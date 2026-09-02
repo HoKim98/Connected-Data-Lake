@@ -1,22 +1,22 @@
 //! A safe reading of one C or C++ translation unit.
 //!
-//! [`sys`] declares clang's C ABI and this module is the only thing that
-//! calls it. What it answers is plain Rust: a [`Cursor`] is three opaque
-//! words copied out of the AST, a [`Type`] is two, and every string clang
-//! owns is copied into an [`::alloc::string::String`] and released before it
-//! is answered. Nothing below this module ever holds a clang pointer, which
-//! is what lets the lowering be written without `unsafe`. [`sys::Library`]
-//! is a safe facade over the C ABI -- see its own documentation for why the
-//! calls through it are safe -- so the only `unsafe` left in this module is
-//! the visitor callback and the two places a clang-owned C string is copied,
-//! each with its reasoning written beside it.
+//! [`sys`] declares clang's C ABI and this module is the only thing that calls
+//! it. What it answers is plain Rust: a [`Cursor`] is three opaque words copied
+//! out of the AST, a [`Type`] is two, and every string clang owns is copied
+//! into an [`::alloc::string::String`] and released before it is answered.
+//! Nothing below this module ever holds a clang pointer, which is what lets the
+//! lowering be written without `unsafe`. [`sys::Library`] is a safe facade over
+//! the C ABI (see its own documentation for why the calls through it are safe),
+//! so the only `unsafe` left in this module is the visitor callback and the two
+//! places a clang-owned C string is copied, each with its reasoning written
+//! beside it.
 //!
-//! The AST is clang's, not this crate's, and it is deliberately not copied
-//! into a tree of the frontend's own: a C++ translation unit's AST is where
-//! overload resolution, template instantiation, implicit conversion and
-//! record layout have already happened, and re-modelling it would be
-//! re-deciding them. What the frontend builds for itself is one step further
-//! down -- [`crate::CIr`] -- and this module is the reading that feeds it.
+//! The AST is clang's, not this crate's, and it is deliberately not copied into
+//! a tree of the frontend's own: a C++ translation unit's AST is where overload
+//! resolution, template instantiation, implicit conversion and record layout
+//! have already happened, and re-modelling it would be re-deciding them. What
+//! the frontend builds for itself is one step further down ([`crate::CIr`]),
+//! and this module is the reading that feeds it.
 
 pub mod sys;
 
@@ -33,10 +33,45 @@ pub use crate::consts::{
     PARSE_OPTIONS, VISIT_CONTINUE, VISIT_RECURSE,
 };
 
+use crate::consts::{
+    ASCII_BACKSPACE, ASCII_BELL, ASCII_DIGIT_ZERO, ASCII_FORM_FEED,
+    ASCII_LOWER_A, ASCII_NUL, ASCII_UPPER_A, ASCII_VERTICAL_TAB,
+    DECIMAL_DIGIT_COUNT, HEXADECIMAL_RADIX,
+};
+
+/// What one object of a record is keyed by while it is lowered.
+///
+/// A variant, because the implicit
+/// `this` of a member function is not a declaration clang ever named and has
+/// no hash or offset to give. Spelling it as a pair of `u32::MAX` works
+/// only for as long as no real declaration hashes to that pair, which is
+/// a promise nothing in clang makes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Identity {
+    /// A declaration clang named.
+    ///
+    /// The hash is clang's own hash of the entity, so two overloads, two
+    /// locals of the same name in two scopes and two instantiations of one
+    /// template are told apart. It is paired with the declaration's byte
+    /// offset because a hash alone is a hash.
+    Declared {
+        /// Clang's hash of the entity.
+        hash: u32,
+        /// The byte the declaration begins at.
+        offset: u32,
+    },
+
+    /// The implicit `this` of a non-static member function.
+    ///
+    /// One per record and never written in the source, so it is named here
+    /// rather than derived from a cursor there is none of.
+    This,
+}
+
 /// One node of a clang AST, copied out by value.
 ///
 /// `Copy`, because that is what the C API answers and because the lowering
-/// walks the same node from several places -- a `for` header is read once to
+/// walks the same node from several places, a `for` header is read once to
 /// classify its clauses and again to lower each of them.
 #[derive(Copy, Clone)]
 pub struct Cursor {
@@ -69,7 +104,7 @@ impl ::core::fmt::Debug for Type {
     }
 }
 
-/// Where one cursor was written.
+/// Where one cursor is written.
 ///
 /// Answered in bytes as well as line and column, because the lowering
 /// classifies a `for` header's clauses by comparing byte offsets against the
@@ -85,7 +120,7 @@ pub struct Site {
     /// The zero-based byte the cursor begins at.
     pub offset: u32,
 
-    /// Whether the cursor was written in the unit being translated rather
+    /// Whether the cursor is written in the unit being translated rather
     /// than in something it included.
     pub main: bool,
 }
@@ -157,8 +192,8 @@ pub enum CursorKind {
     LabelRef,
     /// A reference to a template.
     TemplateRef,
-    /// An expression clang models but does not name -- most often an
-    /// implicit conversion.
+    /// An expression clang models but does not name, most often an implicit
+    /// conversion.
     UnexposedExpr,
     /// A use of a declared name.
     DeclRefExpr,
@@ -470,13 +505,13 @@ impl CursorKind {
     }
 
     /// Answers whether a cursor of this kind declares nothing runnable and
-    /// may be skipped wherever it appears inside a body.
+    /// can be skipped wherever it appears inside a body.
     ///
-    /// A reference cursor is clang's record of a name that was written --
-    /// the type in a declaration, the namespace in a qualified name -- and
-    /// it is a sibling of the thing it belongs to rather than a child of it,
-    /// so a walk that did not skip these would read a type name as though it
-    /// were an initialiser.
+    /// A reference cursor is clang's record of a name that is written (the
+    /// type in a declaration, the namespace in a qualified name), and it is a
+    /// sibling of the thing it belongs to, and no child of it, so a walk
+    /// that did not skip these would read a type name as though it are an
+    /// initialiser.
     #[inline]
     #[must_use]
     pub const fn is_reference(self) -> bool {
@@ -609,9 +644,9 @@ struct Collector {
 /// The visitor libclang calls once per child cursor.
 ///
 /// `extern "C"` because libclang calls it across a C frame, which is also why
-/// nothing in the body may unwind -- a panic crossing that frame is undefined.
+/// nothing in the body may unwind, a panic crossing that frame is undefined.
 /// Every operation here is a pointer test and a `Vec` push, and the push's only
-/// failure mode is an allocation abort rather than an unwind.
+/// failure mode is an allocation abort, and never an unwind.
 ///
 /// The null test is not defensive about libclang: it is what makes the
 /// `unsafe` dereference below sound without assuming anything the caller did
@@ -636,7 +671,7 @@ extern "C" fn collect(
 }
 
 impl Unit {
-    /// Parses one source buffer and answers the unit it became.
+    /// Parses one source buffer and answers the unit it becomes.
     ///
     /// The buffer is handed to clang as an unsaved file under `name`, so a
     /// caller never has to write a temporary file and every diagnostic and
@@ -707,11 +742,15 @@ impl Unit {
             contents: contents.as_ptr(),
             length: source.len() as ::core::ffi::c_ulong,
         };
+        let Ok(argument_count) = ::core::ffi::c_int::try_from(pointers.len())
+        else {
+            bail!(InvalidInput, "more clang arguments than clang can be given")
+        };
         let parsed = self.library.parse_translation_unit(
             self.index,
             filename.as_ptr(),
             pointers.as_ptr(),
-            pointers.len() as i32,
+            argument_count,
             &raw mut unsaved,
             1,
             PARSE_OPTIONS,
@@ -728,11 +767,11 @@ impl Unit {
     ///
     /// Errors are counted but only the first is kept: a caller acts on the fact
     /// that the unit did not parse, and a second message rarely helps once the
-    /// first is known -- while carrying all of them would mean owning an
+    /// first is known, while carrying all of them would mean owning an
     /// unbounded list of strings for a path that ends in a refusal.
     ///
     /// Warnings are deliberately not errors here. A unit that compiles with
-    /// warnings is one clang was able to give a syntax tree for, and this
+    /// warnings is one clang is able to give a syntax tree for, and this
     /// frontend is not the place a project's warning policy is enforced.
     fn refuse_on_diagnostics(&self) -> Result<()> {
         let count = self.library.number_of_diagnostics(self.unit);
@@ -768,7 +807,7 @@ impl Unit {
     /// to a lifetime that ends inside this function. A null pointer answers
     /// the empty string rather than refusing, because clang returns one for
     /// a name that does not exist and that is a fact about the cursor
-    /// rather than a failure.
+    /// and no failure.
     fn own(&self, string: CXString) -> String {
         let pointer = self.library.string_c_str(string);
         let owned = if pointer.is_null() {
@@ -785,7 +824,7 @@ impl Unit {
         owned
     }
 
-    /// Answers the name this unit was parsed under.
+    /// Answers the name this unit is parsed under.
     #[inline]
     #[must_use]
     pub fn name(&self) -> &str {
@@ -803,7 +842,7 @@ impl Unit {
 
     /// Answers one cursor's children, references included.
     ///
-    /// The order is clang's, which is the order they were written.
+    /// The order is clang's, which is the order they are written.
     #[must_use]
     pub fn children(&self, cursor: Cursor) -> Vec<Cursor> {
         let mut collector = Collector {
@@ -838,7 +877,7 @@ impl Unit {
         CursorKind::from_tag(self.library.cursor_kind(cursor.raw))
     }
 
-    /// Answers the name one cursor was written with.
+    /// Answers the name one cursor is written with.
     #[inline]
     #[must_use]
     pub fn spelling(&self, cursor: Cursor) -> String {
@@ -848,8 +887,8 @@ impl Unit {
     /// Answers the linker name one declaration carries.
     ///
     /// This is what tells two C++ overloads apart and what makes a namespaced
-    /// name one flat symbol, so it -- and never the spelling -- is what names
-    /// a record.
+    /// name one flat symbol, so it (and never the spelling) is what names a
+    /// record.
     #[inline]
     #[must_use]
     pub fn mangling(&self, cursor: Cursor) -> String {
@@ -885,7 +924,7 @@ impl Unit {
         }
     }
 
-    /// Answers the declaration one cursor was written inside.
+    /// Answers the declaration one cursor is written inside.
     #[must_use]
     pub fn parent(&self, cursor: Cursor) -> Option<Cursor> {
         let raw = self.library.cursor_semantic_parent(cursor.raw);
@@ -898,27 +937,27 @@ impl Unit {
 
     /// Answers a value that identifies one declaration within this unit.
     ///
-    /// Clang's own hash of an entity rather than anything derived from a
+    /// Clang's own hash of an entity, and nothing derived from a
     /// name, so two overloads, two locals of the same name in two scopes and
     /// two instantiations of one template are told apart. It is paired with
     /// the declaration's byte offset wherever it is used as a key, because a
     /// hash alone is a hash.
     #[inline]
     #[must_use]
-    pub fn identity(&self, cursor: Cursor) -> (u32, u32) {
-        (
-            self.library.cursor_hash(cursor.raw),
-            self.site(cursor).offset,
-        )
+    pub fn identity(&self, cursor: Cursor) -> Identity {
+        Identity::Declared {
+            hash: self.library.cursor_hash(cursor.raw),
+            offset: self.site(cursor).offset,
+        }
     }
 
-    /// Answers the initialiser one object declaration was given.
+    /// Answers the initialiser one object declaration is given.
     ///
-    /// Asked of clang rather than read off the declaration's children,
-    /// because a declaration's children carry the type that was written as
-    /// well as the value that was given -- an array bound is a child, and a
-    /// walk that took the last child as the initialiser would read `int
-    /// cells[8];` as an object initialised to eight.
+    /// Asked of clang rather than read off the declaration's children, because
+    /// a declaration's children carry the type that is written as well as the
+    /// value that is given, an array bound is a child, and a walk that took
+    /// the last child as the initialiser would read `int cells[8];` as an
+    /// object initialised to eight.
     #[must_use]
     pub fn initialiser(&self, cursor: Cursor) -> Option<Cursor> {
         let raw = self.library.variable_initializer(cursor.raw);
@@ -981,7 +1020,7 @@ impl Unit {
         self.library.cursor_field_offset(cursor.raw)
     }
 
-    /// Answers whether one record member was declared with a width.
+    /// Answers whether one record member is declared with a width.
     ///
     /// Asked separately from the offset because a bit-field that happens to
     /// start on a byte boundary has a byte offset like any other member, and
@@ -999,10 +1038,14 @@ impl Unit {
         if count <= 0 {
             return Vec::new();
         }
-        let mut answer = Vec::with_capacity(count as usize);
+        let mut answer =
+            Vec::with_capacity(usize::try_from(count).unwrap_or_default());
         for index in 0..count {
+            let Ok(index) = c_uint::try_from(index) else {
+                break;
+            };
             answer.push(Cursor {
-                raw: self.library.cursor_argument(cursor.raw, index as c_uint),
+                raw: self.library.cursor_argument(cursor.raw, index),
             });
         }
         answer
@@ -1056,11 +1099,9 @@ impl Unit {
         let answer = if kind == EVALUATION_FLOAT {
             Some(self.library.evaluation_double(evaluation))
         } else if kind == EVALUATION_INT {
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "a C integer initialiser of a float object converts"
-            )]
-            Some(self.library.evaluation_integer(evaluation) as f64)
+            Some(widened_to_double(
+                self.library.evaluation_integer(evaluation),
+            ))
         } else {
             None
         };
@@ -1132,8 +1173,8 @@ impl Unit {
     /// Turns one clang source location into this crate's own site.
     ///
     /// Uses the spelling location rather than the expansion location, so a
-    /// construct that came from a macro is reported where it was written rather
-    /// than where the macro was used -- which is where a reader has to go to
+    /// construct that came from a macro is reported where it is written rather
+    /// than where the macro is used, which is where a reader has to go to
     /// change it.
     fn decode(&self, location: CXSourceLocation) -> Site {
         let mut file: CXFile = ::core::ptr::null_mut();
@@ -1161,7 +1202,7 @@ impl Drop for Unit {
     ///
     /// The order is required: a unit belongs to its index, so disposing the
     /// index first would leave the unit pointing at freed state. Both are
-    /// null-tested because a `Unit` can be dropped part-built --
+    /// null-tested because a `Unit` can be dropped part-built,
     /// [`Unit::parse_into`] takes `self` by value precisely so that failure
     /// path runs this destructor.
     fn drop(&mut self) {
@@ -1299,9 +1340,9 @@ impl Unit {
 /// Decodes one written C string literal into the bytes it stands for.
 ///
 /// Concatenation is included, because C joins adjacent literals and clang
-/// answers the joined spelling. A prefix -- `u8`, `L`, `u`, `U` -- is
-/// accepted and dropped, because this frontend places bytes and the width a
-/// prefix asks for is the type's business rather than the spelling's.
+/// answers the joined spelling. A prefix (`u8`, `L`, `u`, `U`) is accepted and
+/// dropped, because this frontend places bytes and the width a prefix asks for
+/// is the type's business rather than the spelling's.
 ///
 /// Answers `None` where the spelling is not a string literal at all.
 #[must_use]
@@ -1311,7 +1352,7 @@ pub fn decode_literal(spelling: &str) -> Option<Vec<u8>> {
     let mut at = 0_usize;
     let mut opened = false;
     while at < source.len() {
-        while at < source.len() && source[at] != b'"' {
+        while source.get(at).is_some_and(|byte| *byte != b'"') {
             at += 1;
         }
         if at >= source.len() {
@@ -1319,9 +1360,11 @@ pub fn decode_literal(spelling: &str) -> Option<Vec<u8>> {
         }
         opened = true;
         at += 1;
-        while at < source.len() && source[at] != b'"' {
-            if source[at] != b'\\' {
-                bytes.push(source[at]);
+        while let Some(byte) =
+            source.get(at).copied().filter(|byte| *byte != b'"')
+        {
+            if byte != b'\\' {
+                bytes.push(byte);
                 at += 1;
                 continue;
             }
@@ -1334,20 +1377,23 @@ pub fn decode_literal(spelling: &str) -> Option<Vec<u8>> {
                 b'n' => bytes.push(b'\n'),
                 b't' => bytes.push(b'\t'),
                 b'r' => bytes.push(b'\r'),
-                b'0' => bytes.push(0),
-                b'a' => bytes.push(7),
-                b'b' => bytes.push(8),
-                b'f' => bytes.push(12),
-                b'v' => bytes.push(11),
+                b'0' => bytes.push(ASCII_NUL),
+                b'a' => bytes.push(ASCII_BELL),
+                b'b' => bytes.push(ASCII_BACKSPACE),
+                b'f' => bytes.push(ASCII_FORM_FEED),
+                b'v' => bytes.push(ASCII_VERTICAL_TAB),
                 b'x' => {
                     let mut value = 0_u32;
                     while let Some(digit) =
                         source.get(at).and_then(|byte| hexadecimal(*byte))
                     {
-                        value = value * 16 + digit;
+                        value = value
+                            .wrapping_mul(HEXADECIMAL_RADIX)
+                            .wrapping_add(digit);
                         at += 1;
                     }
-                    bytes.push(value as u8);
+                    let [lowest, ..] = value.to_le_bytes();
+                    bytes.push(lowest);
                 }
                 other => bytes.push(other),
             }
@@ -1359,11 +1405,33 @@ pub fn decode_literal(spelling: &str) -> Option<Vec<u8>> {
 
 /// Answers the value one hexadecimal digit carries.
 #[must_use]
-const fn hexadecimal(byte: u8) -> Option<u32> {
+fn hexadecimal(byte: u8) -> Option<u32> {
     match byte {
-        b'0'..=b'9' => Some((byte - b'0') as u32),
-        b'a'..=b'f' => Some((byte - b'a' + 10) as u32),
-        b'A'..=b'F' => Some((byte - b'A' + 10) as u32),
+        b'0'..=b'9' => Some(u32::from(byte - ASCII_DIGIT_ZERO)),
+        b'a'..=b'f' => {
+            Some(u32::from(byte - ASCII_LOWER_A) + DECIMAL_DIGIT_COUNT)
+        }
+        b'A'..=b'F' => {
+            Some(u32::from(byte - ASCII_UPPER_A) + DECIMAL_DIGIT_COUNT)
+        }
         _ => None,
     }
+}
+
+/// Answers one C integer constant as the `double` a floating object holds.
+///
+/// C says an integer constant initialising a floating object converts to it,
+/// so the precision a very large integer loses is the language's conversion
+/// and not this frontend's. It is isolated in one named function so that the
+/// one place this file widens an integer into a float reads as a conversion
+/// somebody chose.
+#[inline]
+fn widened_to_double(value: i64) -> f64 {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "C converts an integer constant to the floating type it \
+                  initialises"
+    )]
+    let widened = value as f64;
+    widened
 }

@@ -1,6 +1,6 @@
 //! The buffer emitted text is written into.
 //!
-//! A compilation answers a length rather than an image, so everything the
+//! A compilation answers a length, so everything the
 //! generator writes goes through one fail-closed writer over the caller's
 //! slice. Nothing here allocates, not even to spell a number.
 
@@ -22,7 +22,7 @@ impl<'a> Sink<'a> {
         Self { bytes, written: 0 }
     }
 
-    /// Answers how many bytes have been written.
+    /// Answers how many bytes are written.
     #[inline]
     pub const fn written(&self) -> usize {
         self.written

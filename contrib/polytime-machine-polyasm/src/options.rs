@@ -3,13 +3,13 @@
 //! Two kinds of decision live here and nothing else does. A directive names
 //! what is to happen and never how it is written down, so every place PolyASM
 //! offers more than one instruction for the same directive is a choice this
-//! machine makes rather than one the backend makes. And a container has a
-//! shape the instructions in it do not decide -- what a run enters, how much
-//! memory it declares, how each record is laid out.
+//! machine makes rather than one the backend makes. And a container has a shape
+//! the instructions in it do not decide, what a run enters, how much memory it
+//! declares, how each record is laid out.
 //!
 //! They are one struct because they are one machine's policy. The emitting
 //! half is built from it and the container half reads it back off the machine
-//! that was built, so the two cannot be handed different answers to the same
+//! that is built, so the two cannot be handed different answers to the same
 //! question.
 //!
 //! What a body may assume about an address is deliberately not here. That is
@@ -17,12 +17,11 @@
 //! [`::polytime_core::capability::Capabilities`], and an option here that
 //! disagreed with it would be a second opinion about the same target.
 //!
-//! The one framing figure the specification leaves to a producer -- how far
-//! into an instruction's advance its operands sit -- is not here either. The
-//! emitter reads it off the width of a wire tag, so an option that disagreed
-//! with it would produce a body whose program counters and whose branch
-//! distances were measured against different pitches. It is
-//! [`crate::consts::OPERAND_OFFSET`].
+//! The one framing figure the specification leaves to a producer (how far into
+//! an instruction's advance its operands sit) is not here either. The emitter
+//! reads it off the width of a wire tag, so an option that disagreed with it
+//! would produce a body whose program counters and whose branch distances are
+//! measured against different pitches. It is [`crate::consts::OPERAND_OFFSET`].
 //!
 //! Nothing here is a name or a path: a machine may not allocate, so every
 //! option is a number or a flag and the few names the format needs are
@@ -31,7 +30,7 @@
 use ::clap::Parser;
 use ::std::string::String;
 
-use crate::consts::{ENTRY_RECORD, MEMORY_PAGES, RECORD_ALIGNMENT};
+use crate::consts::{ENTRY_RECORD, MEMORY_BYTES, RECORD_ALIGNMENT};
 
 /// The policy one PolyASM emission is written under.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
@@ -65,13 +64,13 @@ pub struct PolyasmMachineOptions {
     )]
     pub entry: u32,
 
-    /// Guest memory pages the emitted container declares.
+    /// Guest memory bytes the emitted container declares.
     #[arg(
         long = "machine-polyasm-memory-pages",
-        env = "POLYTIME_MACHINE_POLYASM_MEMORY_PAGES",
-        default_value_t = MEMORY_PAGES
+        env = "POLYTIME_MACHINE_POLYASM_MEMORY_BYTES",
+        default_value_t = MEMORY_BYTES
     )]
-    pub memory_pages: u32,
+    pub memory_bytes: u64,
 
     /// Whether a constant is written in the narrowest instruction that holds
     /// it.
@@ -120,11 +119,11 @@ impl Default for PolyasmMachineOptions {
 impl PolyasmMachineOptions {
     /// Reads every option from the environment alone.
     #[inline]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::tracing::instrument(
         name = "polyasm_machine_from_env",
         level = tracing::Level::INFO,
         skip(),
-    ))]
+    )]
     pub fn from_env() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }
@@ -139,7 +138,7 @@ impl PolyasmMachineOptions {
         Self {
             elide_empty_reservations: true,
             entry: ENTRY_RECORD,
-            memory_pages: MEMORY_PAGES,
+            memory_bytes: MEMORY_BYTES,
             narrow_constants: true,
             record_align: RECORD_ALIGNMENT,
             special_constants: true,

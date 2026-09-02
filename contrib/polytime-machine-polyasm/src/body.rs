@@ -1,6 +1,6 @@
 //! Building one record's instruction stream, the way a frontend builds one.
 //!
-//! A body is emitted forward, with a branch naming a label rather than a
+//! A body is emitted forward, with a branch naming a label and never a
 //! byte, and the labels are bound once at the end. Nothing here knows what
 //! any source language is: it is the encoding half, and it is one of the two
 //! places in this crate that writes an operand byte.
@@ -11,10 +11,10 @@
 //! other. [`crate::emit`] is driven by a backend through
 //! [`::polytime_core::machine::Machine`]: one directive at a time, targets
 //! named as step ordinals the backend already counted, into a const-generic
-//! arena, allocating nothing, because a machine may be hardware. This one is
+//! arena, allocating nothing, because a machine can be hardware. This one is
 //! driven by a frontend that is still lowering: it hands out labels before it
 //! knows where they land, names a relocation against a *symbol* it has not
-//! placed, and reorders nothing -- and it may allocate, because a frontend
+//! placed, and reorders nothing, and it may allocate, because a frontend
 //! reading a source file already has a heap.
 //!
 //! What they share is where they end: both answer something
@@ -24,7 +24,7 @@
 //! # Why the check is at the push and not only at the encoder
 //!
 //! [`Body::push`] refuses an operand shape the ISA has no room for at the
-//! point the instruction was selected, naming the opcode. That is what makes
+//! point the instruction is selected, naming the opcode. That is what makes
 //! a wrong operand layout findable: the encoder would refuse the same body
 //! later, but by then the selection that chose it is gone. It has caught two
 //! encoding bugs that reading could not.
@@ -40,15 +40,15 @@ use ::polyasm_format::executable::{
     RelocationTarget,
 };
 use ::polytime_core::Result;
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
-use crate::consts::REGISTER_LIMIT;
+use crate::consts::{DISPLACEMENT_BYTES, REGISTER_LIMIT};
 
 /// One emitted instruction whose branch target may still be a label.
 struct Pending {
     /// The named instruction this frame carries.
     opcode: Opcode,
-    /// The operand bytes it was selected with, target bytes still zero.
+    /// The operand bytes it is selected with, target bytes still zero.
     operands: Vec<u8>,
     /// Where its transfer's distance is to be written, if it has one.
     patch: Option<Patch>,
@@ -130,9 +130,9 @@ impl Body {
     /// Appends one instruction, refusing an operand shape the ISA has no room
     /// for.
     ///
-    /// The check is here rather than at the encoder because a wrong operand
+    /// The check is here, ahead of the encoder, because a wrong operand
     /// length is a mistake in the selection, and naming the opcode at the point
-    /// it was chosen is what makes it findable. It has caught two encoding bugs
+    /// it is chosen is what makes it findable. It has caught two encoding bugs
     /// that reading could not.
     fn push(
         &mut self,
@@ -170,7 +170,7 @@ impl Body {
 
     /// Answers one register number, refusing anything the file cannot name.
     ///
-    /// The limit is the machine's, so it is imported rather than assumed.
+    /// The limit is the machine's, so it is imported from there.
     #[inline]
     fn register(&self, register: u8) -> Result<u8> {
         if register >= REGISTER_LIMIT {
@@ -345,7 +345,11 @@ impl Body {
     ) -> Result<()> {
         let destination = self.register(destination)?;
         let source = self.register(source)?;
-        self.push(opcode, [destination, source, immediate as u8].into(), None)
+        self.push(
+            opcode,
+            [destination, source, immediate.cast_unsigned()].into(),
+            None,
+        )
     }
 
     /// Emits a shift that names its amount in the instruction itself.
@@ -451,10 +455,10 @@ impl Body {
 
     /// Emits a register loaded with the address of a record.
     ///
-    /// A function used as a value -- a vtable slot, a callback, anything the
-    /// guest calls through a pointer -- is reached by the same relocation a
-    /// direct call is, so the address is left to the linker rather than
-    /// guessed at here.
+    /// A function used as a value (a vtable slot, a callback, anything the
+    /// guest calls through a pointer) is reached by the same relocation a
+    /// direct call is, so the address is left to the linker rather than guessed
+    /// at here.
     pub fn address_of_record(
         &mut self,
         register: u8,
@@ -556,15 +560,15 @@ impl Body {
         for pending in &self.pending {
             starts.push(pc);
             let advance = u32::from(self.operand_offset)
-                + u32::try_from(pending.operands.len()).unwrap_or(u32::MAX);
+                + u32::from_usize_or_max(pending.operands.len());
             match pc.checked_add(advance) {
                 None => bail!(InvalidInput, "record code size overflows"),
                 Some(next) => pc = next,
             }
         }
         starts.push(pc);
-        for index in 0..self.pending.len() {
-            let Some(patch) = self.pending[index].patch.as_ref() else {
+        for (index, pending) in self.pending.iter_mut().enumerate() {
+            let Some(patch) = pending.patch.as_ref() else {
                 continue;
             };
             let (at, label) = (patch.at, patch.label);
@@ -574,15 +578,19 @@ impl Body {
             let Some(target) = starts.get(bound).copied() else {
                 bail!(InvalidInput, "branch names a target past the body");
             };
-            let origin = starts[index];
+            let Some(origin) = starts.get(index).copied() else {
+                bail!(InvalidInput, "branch sits past the body it is in");
+            };
             let Some(displacement) = i64::from(target)
                 .checked_sub(i64::from(origin))
                 .and_then(|delta| i32::try_from(delta).ok())
             else {
                 bail!(InvalidInput, "branch displacement does not fit");
             };
-            let operands = &mut self.pending[index].operands;
-            let Some(slot) = operands.get_mut(at..at + 4) else {
+            let Some(slot) = at
+                .checked_add(DISPLACEMENT_BYTES)
+                .and_then(|end| pending.operands.get_mut(at..end))
+            else {
                 bail!(InvalidInput, "branch has no displacement operand");
             };
             slot.copy_from_slice(&displacement.to_le_bytes());
@@ -590,8 +598,8 @@ impl Body {
         let mut records = Vec::with_capacity(self.pending.len());
         for pending in &self.pending {
             let operands = pending.operands.clone();
-            let advance = self.operand_offset
-                + u16::try_from(operands.len()).unwrap_or(u16::MAX);
+            let advance =
+                self.operand_offset + u16::from_usize_or_max(operands.len());
             match InstructionRecord::new(
                 pending.opcode,
                 advance,
@@ -617,7 +625,9 @@ impl Body {
             else {
                 bail!(InvalidData, "relocation names no emitted operand");
             };
-            let place = starts[site.instruction];
+            let Some(place) = starts.get(site.instruction).copied() else {
+                bail!(InvalidData, "relocation names no emitted instruction");
+            };
             relocations.push(Relocation::new(
                 offset,
                 place,

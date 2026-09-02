@@ -37,8 +37,8 @@ pub struct Sha256Sum {
 impl StaticElement for Sha256Sum {
     type Template = Sha256SumTemplate;
 
-    const NUM_SRCS: usize = 1;
     const NUM_SINKS: usize = 1;
+    const NUM_SRCS: usize = 1;
 
     #[inline]
     async fn init(
@@ -104,7 +104,7 @@ impl StaticElement for Sha256Sum {
                 // complete
                 // SAFETY: The only case where the `encode_to_slice` function
                 // returns an error is when the buffer size is insufficient.
-                // Since we have pre-validated the buffer size, we do not
+                // The buffer size is pre-validated already, so there is no
                 // encounter this error.
                 let digest = old_context.finish();
                 unsafe {

@@ -1,10 +1,10 @@
 //! What this check will and will not state about a body.
 //!
-//! Every assertion here is about the difference between a claim and a proof.
-//! A program is built with the transfers a body would really carry, the check
-//! is handed it, and what it answers afterwards is compared against what the
-//! program said about itself -- which is written to disagree on purpose,
-//! because an image that lies is the case the whole arrangement exists for.
+//! Every assertion here is about the difference between a claim and a proof. A
+//! program is built with the transfers a body would really carry, the check is
+//! handed it, and what it answers afterwards is compared against what the
+//! program said about itself, which is written to disagree on purpose, because
+//! an image that lies is the case the whole arrangement exists for.
 
 use ::polyasm_format::{
     error::{Error, ErrorKind},
@@ -48,11 +48,13 @@ impl Built {
                         .enumerate()
                         .map(|(index, target)| Step {
                             opcode: Opcode::Nop,
-                            registers: [0;
-                                ::polyasm_format::ir::STEP_REGISTERS],
+                            registers:
+                                [::polyasm_format::register::Register::ZERO;
+                                    ::polyasm_format::ir::STEP_REGISTERS],
                             immediate: 0,
                             auxiliary: 0,
                             target: *target,
+                            callee: None,
                             pc: u32::try_from_usize(index)
                                 .expect("a fixture is shorter than an ordinal"),
                         })
@@ -138,6 +140,16 @@ impl Program for Built {
         0
     }
 
+    /// Answers no wide immediate, because this program carries none.
+    ///
+    /// Nothing that builds one emits a byte shuffle, so no step here is ever
+    /// asked for a mask. A program that gains one has to gain somewhere to
+    /// keep it, and this is the accessor that would read it.
+    #[inline]
+    fn mask(&self, _record: u32, _index: u32) -> u128 {
+        0
+    }
+
     fn constants(&self) -> &[u8] {
         &[]
     }
@@ -218,7 +230,7 @@ fn a_claim_the_body_contradicts_loses_to_the_walk() {
 
     assert!(
         program.attributes(0).contains(Attributes::BOUNDED_LOOPS),
-        "the image was written to claim it, which is the case under test",
+        "the image is written to claim it, which is the case under test",
     );
 
     read(&plugin, &mut program);
@@ -226,11 +238,11 @@ fn a_claim_the_body_contradicts_loses_to_the_walk() {
     assert_eq!(
         plugin.proven(0),
         Attributes::NONE,
-        "the request was believed over the body the walk actually read",
+        "the request is believed over the body the walk actually read",
     );
 }
 
-/// A record no walk has read has been proved nothing about.
+/// A record no walk has read is proved nothing about.
 #[test]
 fn a_program_that_was_never_read_proves_nothing() {
     let plugin = LoopsPlugin::default();
@@ -240,7 +252,7 @@ fn a_program_that_was_never_read_proves_nothing() {
     }
 }
 
-/// A record past the end of what was read is not proved either.
+/// A record past the end of what is read is not proved either.
 #[test]
 fn a_record_the_program_has_not_got_is_not_proved() {
     let plugin = LoopsPlugin::default();
@@ -268,7 +280,7 @@ fn a_verdict_belongs_to_the_program_it_was_read_from() {
     assert_eq!(
         plugin.proven(1),
         Attributes::NONE,
-        "a record of the program before this one was still answered for",
+        "a record of the program before this one is still answered for",
     );
 }
 
@@ -341,5 +353,8 @@ fn resetting_forgets_every_verdict() {
 /// This check names itself, so a refusal can say which one answered.
 #[test]
 fn the_check_names_itself() {
-    assert_eq!(Guard::name(&LoopsPlugin::default()), "loops");
+    assert_eq!(
+        Guard::name(&LoopsPlugin::default()),
+        ::polyasm_format::plugin::Role::Loops
+    );
 }

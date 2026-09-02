@@ -1,9 +1,9 @@
-//! What this frontend refuses, and that it refuses rather than approximates.
+//! What this frontend refuses, and that a refusal is the whole answer.
 //!
 //! A frontend that guessed would be worse than one that said no, so every
 //! construct with no PolyASM spelling is a refusal at the site that wrote
 //! it. These tests are the record of which constructs those are: each one
-//! failing would mean something was silently lowered to an approximation of
+//! failing would mean something is silently lowered to an approximation of
 //! itself.
 
 mod support;

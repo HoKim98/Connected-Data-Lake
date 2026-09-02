@@ -1,8 +1,22 @@
 //! Every constant this crate defines.
 //!
 //! The tuning an interpreted run is bounded by. Each is a default an option
-//! points at rather than a limit compiled in, so a caller that wants another
-//! says so on the command line and a refusal names a number the caller chose.
+//! points at, so a caller that wants another says so on the command line and
+//! a refusal names a number the caller chose.
+
+/// How many bytes one byte-wide memory access moves.
+///
+/// The access widths PolyASM names are counted in bytes, and this is the
+/// narrowest of them. Named because the widths are read in a `match`, where
+/// a pattern can only be a constant and a bare `1` would say nothing about
+/// which unit it counts.
+pub const BYTE_WIDTH: u32 = 1;
+
+/// How many bytes one half-word memory access moves.
+///
+/// Two, for the same reason [`BYTE_WIDTH`] is one: the unit is bytes and the
+/// pattern has to name it.
+pub const HALF_WORD_WIDTH: u32 = 2;
 
 /// How many registers one host call is handed by default.
 ///
@@ -12,21 +26,12 @@
 /// than a marshalling this crate invented.
 pub const HOST_ARGUMENTS: u32 = 8;
 
-/// How deep a run may call by default.
+/// The bits of a register a 32-bit step reads.
 ///
-/// A thousand and twenty-four. The frames are this process's and not the
-/// guest's, so a run that recurses without end would take the interpreter's
-/// own stack down with it; this is where that becomes a refusal instead.
-pub const MAX_CALL_DEPTH: u32 = 1 << 10;
-
-/// How many steps one run may take by default.
-///
-/// Sixteen million, which is large enough that no terminating body in this
-/// tree reaches it and small enough that one that does not terminate is
-/// refused in well under a second. A compiled body that loops forever is the
-/// operating system's problem; an interpreted one is this loop's, which is why
-/// the bound exists here and in no other backend.
-pub const MAX_STEPS: u64 = 1 << 24;
+/// PolyASM's 32-bit steps take the low half of a 64-bit register and leave
+/// the high half out of the operation entirely, so a comparison that is
+/// spelled 32-bit masks both operands with this before it reads them.
+pub const LOW_WORD_MASK: u64 = 0xffff_ffff;
 
 /// How this backend names the way it reaches a body.
 ///
@@ -41,3 +46,9 @@ pub const NAME: &str = "stepped";
 /// registers. It bounds a buffer on the stack so that a host call allocates
 /// nothing, and a request past it is refused rather than truncated.
 pub const WIDEST_HOST_CALL: usize = 16;
+
+/// How many bytes one word-wide memory access moves.
+///
+/// Four, which is the widest access that is still narrower than a register
+/// and therefore the widest one a signed load has to widen.
+pub const WORD_WIDTH: u32 = 4;

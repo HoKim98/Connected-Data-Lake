@@ -10,7 +10,7 @@
 //! # It is one target among several
 //!
 //! A record is placed on a machine, not a program. What this machine needs at
-//! the seam is unlike anything the others need, and it is worth stating
+//! the seam is unlike anything the others need, and it needs stating
 //! rather than inventing:
 //!
 //! * A body here is **triggered**. Something has to arrange that a descriptor
@@ -53,8 +53,16 @@ pub mod emit;
 mod global;
 pub mod machine;
 pub mod options;
+pub mod select;
 pub mod sink;
 
-pub use ::polytime_core::{Result, capability::Capabilities, machine::Machine};
+pub use ::polytime_core::{
+    Result,
+    capability::Capabilities,
+    environment::Environment,
+    machine::{Emitter, Machine},
+};
 
-pub use self::{machine::DpuMachine, options::DpuMachineOptions};
+pub use self::{
+    machine::DpuMachine, options::DpuMachineOptions, select::Selected,
+};

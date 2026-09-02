@@ -82,7 +82,7 @@ impl PanicHookOptions {
     }
 }
 
-/// Registers a custom panic hook, replacing the previously registered hook.
+/// Registers a custom panic hook, replacing the hook registered before it.
 /// Then invokes a closure, capturing the cause of an unwinding panic if one
 /// occurs.
 ///

@@ -8,19 +8,18 @@ version.workspace = true
 default = ["wasmtime"]
 # `std` gates no item and is never enabled by default: this host server
 # draws on `wasm-direct-core` through the per-functionality features
-# listed in `[dependencies]`, and `clap` is pinned to its own `std`
+# listed under `[dependencies]`, and `clap` is pinned to its own `std`
 # outright.  The `wasm-direct-core` `std` suite is never forwarded.
 std = []
 polyasm = [
-    "dep:polytime-host",
-    "dep:polytime-runtime",
-    "dep:serde",
-    "dep:serde_json",
+    "dep:polyasm",
+    "dep:polytime",
+    "dep:wasm-direct-dylib-polytime",
 ]
 wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
 
 [dependencies]
-clap = { version = "=4.6", features = [
+clap = { workspace = true, features = [
     "color",
     "derive",
     "env",
@@ -31,26 +30,19 @@ clap = { version = "=4.6", features = [
     "unicode",
     "usage",
 ] }
-polytime-host = { path = "../../polytime-host", optional = true, features = [
-    "host-linux",
-] }
-polytime-runtime = { path = "../../polytime-runtime", optional = true, features = [
+polyasm = { workspace = true, optional = true }
+polytime = { workspace = true, optional = true, features = [
     "runtime-portable",
 ] }
-serde = { version = "=1.0.228", default-features = false, optional = true, features = [
-    "derive",
-] }
-serde_json = { version = "=1.0.151", default-features = false, optional = true, features = [
-    "alloc",
-] }
-wasm-direct-core = { path = "../../../crates/wasm-direct-core", default-features = false, features = [
+wasm-direct-core = { workspace = true, features = [
     "clap",
     "edma-io-uring",
     "serde-json",
 ] }
+wasm-direct-dylib-polytime = { workspace = true, optional = true }
 # Named per functionality, never as the `std` suite: `wasm-direct-http`'s own
 # `clap` feature already carries `std`, so the suite is never named here.
-wasm-direct-http = { path = "../../../crates/wasm-direct-http", default-features = false, features = [
+wasm-direct-http = { workspace = true, features = [
     "clap",
     "runtime",
     "serde",

@@ -11,7 +11,6 @@ pub enum ErrorKind {
     LimitExceeded,
     TrailingData,
     UnexpectedEnd,
-    UnsupportedVersion,
 }
 
 /// A location-aware wire-format error.

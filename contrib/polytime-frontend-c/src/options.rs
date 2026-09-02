@@ -79,7 +79,7 @@ pub struct Options {
     /// one.
     ///
     /// Looked up by name after the whole unit is lowered, so the entry does
-    /// not depend on the order the definitions were written in.
+    /// not depend on the order the definitions are written in.
     #[arg(
         long = "c-entry-name",
         env = "POLYTIME_C_ENTRY_NAME",
@@ -103,7 +103,7 @@ pub struct Options {
     )]
     pub result_register: u8,
 
-    /// The lowest register a temporary may be taken from.
+    /// The lowest register a temporary can be taken from.
     #[arg(
         long = "c-first-temporary",
         env = "POLYTIME_C_FIRST_TEMPORARY",

@@ -1,0 +1,74 @@
+[package]
+name = "polytime"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = ["Cargo.toml", "src/**/*.rs", "tests/**/*.rs"]
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# The facade is the one place `DESIGN.md` allows a `cfg` branch, and every
+# feature below is that branch and nothing else: it decides which crate is
+# linked in, never what a combination means. A feature that is off leaves the
+# unit type in the type parameter it would have filled, so nothing above has
+# to ask whether an implementation exists.
+[features]
+default = []
+
+# Gates no item here. The crates below carry `clap` option structs
+# unconditionally, so this exists for a consumer that spells the feature on
+# the whole graph rather than to turn anything on in this crate.
+clap = []
+
+runtime-interpreter = ["dep:polytime-backend-interpret", "runtime-portable"]
+
+runtime-jit = ["dep:polytime-backend-aot"]
+
+# Gates no item here. The execution half of the portable lane belongs to the
+# machine that runs it, so this forwards to `polytime-machine-host` and
+# decides nothing of its own.
+runtime-portable = ["dep:polytime-machine-host"]
+
+std = [
+    "polytime-backend-aot?/std",
+    "polytime-backend-interpret?/std",
+    "polyasm/std",
+    "polyasm-format/std",
+    "polytime-core/std",
+    "polytime-machine-host?/std",
+    "wasm-direct-core/std",
+]
+
+tracing = [
+    "polytime-backend-aot?/tracing",
+    "polyasm-format/tracing",
+    "polytime-core/tracing",
+    "wasm-direct-core/tracing",
+]
+tracing-debug = [
+    "tracing",
+    "polytime-backend-aot?/tracing-debug",
+    "polyasm-format/tracing-debug",
+    "polytime-core/tracing-debug",
+    "wasm-direct-core/tracing-debug",
+]
+
+[dependencies]
+polyasm = { workspace = true }
+polyasm-format = { workspace = true }
+polytime-backend-aot = { workspace = true, optional = true }
+polytime-backend-interpret = { workspace = true, optional = true }
+polytime-core = { workspace = true }
+polytime-machine-host = { workspace = true, optional = true }
+tracing = { workspace = true, features = ["attributes"] }
+wasm-direct-core = { workspace = true, features = ["alloc"] }

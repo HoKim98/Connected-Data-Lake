@@ -4,9 +4,11 @@
 //! sees it, and the point of each test is that the lowering therefore has
 //! nothing new to do: an overload is a distinct mangled name and so a
 //! distinct record, a namespace is part of that name, a reference is a
-//! pointer, and a template is whatever it was instantiated as.
+//! pointer, and a template is whatever it is instantiated as.
 
 mod support;
+
+use ::wasm_direct_core::primitive::{BigPrimitive, Primitive};
 
 use ::polytime_frontend_c::{CxxFrontend, Frontend, Options, Program};
 
@@ -65,7 +67,7 @@ int probe(int &cell) { cell = cell * 2; return cell + 1; }
     let mut machine = Machine::new(&ir, base);
     let cell = 0x2_0000_usize;
     machine.memory[cell..cell + 4].copy_from_slice(&20_i32.to_le_bytes());
-    assert_eq!(machine.enter(record, &[cell as u64]), 41);
+    assert_eq!(machine.enter(record, &[u64::from_usize(cell)]), 41);
     assert_eq!(
         i32::from_le_bytes(
             machine.memory[cell..cell + 4]
@@ -93,7 +95,7 @@ struct Counter {
     let mut machine = Machine::new(&ir, base);
     let object = 0x2_0000_usize;
     machine.memory[object..object + 4].copy_from_slice(&10_i32.to_le_bytes());
-    assert_eq!(machine.enter(0, &[object as u64, 5]), 15);
+    assert_eq!(machine.enter(0, &[u64::from_usize(object), 5]), 15);
     assert_eq!(
         i32::from_le_bytes(
             machine.memory[object..object + 4]
@@ -124,7 +126,7 @@ int probe(Counter *counter) { return counter->bump(4) + counter->bump(6); }
     let mut machine = Machine::new(&ir, base);
     let object = 0x2_0000_usize;
     machine.memory[object..object + 4].copy_from_slice(&0_i32.to_le_bytes());
-    assert_eq!(machine.enter(record, &[object as u64]), 4 + 10);
+    assert_eq!(machine.enter(record, &[u64::from_usize(object)]), 4 + 10);
 }
 
 #[test]
@@ -143,7 +145,8 @@ int probe(int a, long b) {
     let record = found
         .iter()
         .position(|name| name.contains("probe"))
-        .expect("a record for `probe`") as u32;
+        .expect("a record for `probe`");
+    let record = u32::try_from_usize(record).expect("the record number fits");
     let options = Options::default();
     let base = options.constants_base;
     let ir = CxxFrontend::new(options)

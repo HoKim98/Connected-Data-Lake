@@ -159,7 +159,7 @@ where
         };
 
         // Return
-        // SAFETY: The data was received.
+        // SAFETY: The data is received.
         Ok(unsafe { data.assume_init_ref().into() })
     }
 }

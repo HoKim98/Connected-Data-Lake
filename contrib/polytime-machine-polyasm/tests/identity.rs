@@ -2,35 +2,195 @@
 //!
 //! The claim under test is the one the design puts the most weight on: a
 //! PolyASM frontend and a PolyASM machine at the two ends of one pipeline
-//! have nothing to do, and the pairing is a copy rather than a walk. What
-//! makes the fixture worth having is that the bytes are not a constant here
-//! -- they are produced by the emitting half, read back as the program they
-//! spell by the loader's own decoder, and only then passed through. So the
-//! two halves of this crate meet, and the identity is asserted against a file
-//! that a linker and an instruction decoder have both accepted.
+//! have nothing to do, and the pairing is a copy where anything else would
+//! be a walk. What makes the fixture worth having is that the bytes are
+//! produced by the emitting half, saved as a `.poly` on disk, read back as
+//! the program they spell by the loader's own decoder, and only then passed
+//! through. So the two halves of this crate meet, and the identity is
+//! asserted against a file that a linker and an instruction decoder have
+//! both accepted.
+//!
+//! # Three claims, and the third is what holds the other two up
+//!
+//! [`identity`] copies a container, and the fixtures below assert that the
+//! copy is the bytes. That much a memory copy satisfies on its own, so it
+//! says nothing about the emitting half.
+//!
+//! The round trip reaches further: the saved `.poly` is decoded into
+//! instructions, those instructions are handed back to a fresh machine one
+//! directive at a time, the machine is asked for a file again, and the two
+//! files are compared byte for byte. That catches a decode and a re-emission
+//! that disagree.
+//!
+//! It catches nothing that both sides get wrong the same way, and the
+//! emitting half stands on both sides of it, so the anchor is the third
+//! claim: the file the fixture wrote is read back and its opcodes are named
+//! one by one against the directives that are given. An emitter that read
+//! an opcode tag as a family would answer `Xconst64` where `FConst64` is
+//! directed, and it would answer it on both sides of the round trip alike,
+//! which is why the naming is what fails and the byte comparison is what
+//! rests on it. Every directive whose spelling turns on its tag is in the
+//! body for exactly that reason.
 
-use ::polyasm_format::{executable::Opcode, ir::Program};
-use ::polytime_core::{ir::Image, machine::Machine};
+use ::polyasm_format::{
+    decode_container, decode_sections, executable::Opcode, ir::Program,
+};
+use ::polytime_core::portable::abi::REGISTER_SET_WIDTH;
+use ::polytime_core::portable::{
+    decode::{Instruction, Program as Decoded, decode},
+    link::link,
+};
+use ::polytime_core::{ir::Image, machine::Emitter};
 use ::polytime_machine_polyasm::{
     PolyasmMachine, PolyasmMachineOptions, identity, image, passes_through,
 };
-use ::polytime_portable::portable::abi::REGISTER_SET_WIDTH;
 
 /// A machine wide enough for every body these fixtures write.
 type Fixture = PolyasmMachine<REGISTER_SET_WIDTH, 4096, 256>;
 
+/// The instructions [`body`] directs, in the order it directs them.
+///
+/// Written out here so that a fixture asserting on a file names the
+/// directives that are given and never a second reading of what the machine
+/// happened to write.
+const DIRECTED: [Opcode; 6] = [
+    Opcode::Xconst64,
+    Opcode::FConst64,
+    Opcode::Xmov,
+    Opcode::Fmov,
+    Opcode::Xadd64,
+    Opcode::Ret,
+];
+
+/// Answers a machine that takes no spelling choice it can decline.
+///
+/// The plain policy, so a constant is written as the instruction its tag
+/// named and never as the narrowest one that held the value. A round trip
+/// under a narrowing policy would compare a re-narrowed spelling with an
+/// already narrow one and pass while saying less.
+fn plain() -> Box<Fixture> {
+    Box::new(Fixture::new(PolyasmMachineOptions::plain()))
+}
+
+/// Directs one machine with the body every fixture here is written from.
+///
+/// One directive of each kind whose spelling turns on its opcode tag: a
+/// constant into the integer file, one into the wide float file, a move in
+/// each of the two files, an arithmetic step and a return. A machine that
+/// read a tag as a family would place the same register numbers in the wrong
+/// bank and the container would still decode, which is why the assertion
+/// downstream is on the bytes.
+fn body(machine: &mut Fixture) {
+    Emitter::open(machine, 0).expect("a record opened");
+    Emitter::emit_const(machine, u32::from(Opcode::Xconst64.tag()), 0, 9)
+        .expect("an integer constant is placed");
+    Emitter::emit_const(
+        machine,
+        u32::from(Opcode::FConst64.tag()),
+        2,
+        u128::from(f64::to_bits(1.5)),
+    )
+    .expect("a float constant is placed");
+    Emitter::emit_move(machine, u32::from(Opcode::Xmov.tag()), 1, 0)
+        .expect("an integer move is written");
+    Emitter::emit_move(machine, u32::from(Opcode::Fmov.tag()), 3, 2)
+        .expect("a float move is written");
+    Emitter::emit_binary(machine, u32::from(Opcode::Xadd64.tag()), 1, 0, 0)
+        .expect("a sum is written");
+    Emitter::emit_return(machine).expect("a return is written");
+    Emitter::close(machine).expect("a record closed");
+}
+
 /// Answers a file this crate wrote, with one record that computes and
 /// returns.
 fn written() -> Vec<u8> {
-    let mut machine = Box::new(Fixture::new(PolyasmMachineOptions::plain()));
-    machine.open(0).expect("a record opened");
-    machine.emit_const(0, 9).expect("a constant was placed");
-    machine
-        .emit_binary(u32::from(Opcode::Xadd64.tag()), 1, 0, 0)
-        .expect("a sum was written");
-    machine.emit_return().expect("a return was written");
-    machine.close().expect("a record closed");
-    image::encode(&machine).expect("a file was written")
+    let mut machine = plain();
+    body(&mut machine);
+    image::encode(&machine).expect("a file is written")
+}
+
+/// Saves one file under the extension its loaders name and reads it back.
+///
+/// The bytes make the trip through the filesystem so that what the decoder
+/// reads is a `.poly` on disk and never a buffer that stayed in this
+/// process.
+fn saved(bytes: &[u8], name: &str) -> Vec<u8> {
+    let path = std::env::temp_dir()
+        .join(format!("polytime-machine-polyasm-{name}.poly"));
+    std::fs::write(&path, bytes).expect("the file reaches the disk");
+    std::fs::read(&path).expect("the file is read back")
+}
+
+/// Loads one container the way the runtime loads one.
+///
+/// Four steps and no shortcut: the envelope, the section table, the linker
+/// and the instruction decoder. Anything the emitting half got wrong about a
+/// frame, a relocation or a header is a refusal in one of them.
+fn loaded(bytes: &[u8]) -> Decoded {
+    let view = decode_container(bytes).expect("the bytes are a container");
+    let header = view.header();
+    let sections =
+        decode_sections(view.payload()).expect("the payload has sections");
+    let linked = link(&sections, header).expect("the image links");
+    decode(&linked.functions).expect("the image decodes")
+}
+
+/// Directs one machine with one instruction a decoder read off the file.
+///
+/// The opcode is handed back as the tag it came in as, so the machine makes
+/// the same spelling decision it made the first time from the same input. An
+/// opcode outside the body this fixture writes is a decoder answering
+/// something the emitter never wrote, which fails here by name.
+fn direct(machine: &mut Fixture, step: &Instruction) {
+    let tag = u32::from(step.opcode.tag());
+    let answer = match step.opcode {
+        Opcode::Xconst64 | Opcode::FConst64 => Emitter::emit_const(
+            machine,
+            tag,
+            step.regs[0],
+            u128::from(i64::cast_unsigned(step.immediate)),
+        ),
+        Opcode::Xmov | Opcode::Fmov => {
+            Emitter::emit_move(machine, tag, step.regs[0], step.regs[1])
+        }
+        Opcode::Xadd64 => Emitter::emit_binary(
+            machine,
+            tag,
+            step.regs[0],
+            step.regs[1],
+            step.regs[2],
+        ),
+        Opcode::Ret => Emitter::emit_return(machine),
+        other => panic!("this fixture writes no {other:?}"),
+    };
+    answer.expect("the directive the file spells is one this machine writes");
+}
+
+/// Answers every instruction one record decoded to.
+fn steps(program: &Decoded, record: u32) -> &[Instruction] {
+    let (_, body) = program
+        .body_of(record)
+        .expect("the image defines that record");
+    body
+}
+
+/// Answers every opcode one decoded file holds for its only record.
+fn named(program: &Decoded) -> Vec<Opcode> {
+    steps(program, 0).iter().map(|step| step.opcode).collect()
+}
+
+/// Answers the file a fresh machine writes when the decoded one drives it.
+fn reemitted(program: &Decoded) -> Vec<u8> {
+    let mut machine = plain();
+    let records: Vec<u32> = program.records().collect();
+    for record in records {
+        Emitter::open(&mut machine, record).expect("a record opened");
+        for step in steps(program, record) {
+            direct(&mut machine, step);
+        }
+        Emitter::close(&mut machine).expect("a record closed");
+    }
+    image::encode(&machine).expect("a file is written")
 }
 
 /// A program that still has its container passes through byte for byte.
@@ -53,7 +213,7 @@ fn a_program_that_still_has_its_container_passes_through_unchanged() {
 /// would have to re-encode, and a re-encoding that landed on the same length
 /// by accident would still not land on the same bytes, which the fixture
 /// above already checks. What this one adds is that the program's own record
-/// count is never consulted -- the copy is the whole of the work.
+/// count is never consulted, because the copy is the whole of the work.
 #[test]
 fn a_pass_through_answers_the_length_of_the_container_and_no_more() {
     let bytes = written();
@@ -81,7 +241,7 @@ fn a_program_with_no_container_is_refused() {
 
 /// A container passed through is one a loader still accepts.
 ///
-/// The point of the identity path is that nothing was lost, and the way to
+/// The point of the identity path is that nothing is lost, and the way to
 /// say that is to load what came out rather than to compare it with what went
 /// in a second time.
 #[test]
@@ -93,4 +253,62 @@ fn a_container_passed_through_is_still_a_file_that_loads() {
 
     let reloaded = Image::new(into).expect("the copy is a program");
     assert_eq!(reloaded.encoded(), Some(bytes.as_slice()));
+}
+
+/// The instructions the fixture directed are the instructions the file holds.
+///
+/// This is the anchor every claim below leans on, and it is the one a round
+/// trip cannot make for itself: an emitter that dropped an opcode tag would
+/// write the same wrong opcode going out and coming back, so a comparison of
+/// the two files would agree while both are wrong. Naming the six opcodes
+/// against the six directives is what closes that hole. The body carries a
+/// constant and a move in each register file, so a tag read as a family
+/// answers `Xconst64` where `FConst64` is directed and `Xmov` where `Fmov`
+/// is, with every register number still right.
+#[test]
+fn the_file_holds_the_instruction_each_directive_named() {
+    let program = loaded(&saved(&written(), "directed"));
+    let opcodes: Vec<Opcode> =
+        steps(&program, 0).iter().map(|step| step.opcode).collect();
+
+    assert_eq!(opcodes, DIRECTED);
+}
+
+/// A file decoded and handed back one directive at a time is written again
+/// byte for byte.
+///
+/// This is the claim the pass-through fixtures above cannot make. A memory
+/// copy satisfies them; only a machine that spelled every directive the way
+/// the file spells it satisfies this one. The opcodes of both files are
+/// named against the directives as well, so the comparison stands on what
+/// the fixture asked for and never on the two halves agreeing with each
+/// other.
+#[test]
+fn a_file_decoded_and_re_emitted_is_the_same_file() {
+    let original = saved(&written(), "roundtrip");
+    let program = loaded(&original);
+    let again = reemitted(&program);
+
+    assert_eq!(again, original);
+    assert_eq!(named(&program), DIRECTED);
+    assert_eq!(named(&loaded(&again)), DIRECTED);
+}
+
+/// The bits a float constant carries survive the trip through the file.
+///
+/// The value is read back as the double it is written as, so a constant
+/// that reached the integer path and came back narrowed fails here with the
+/// number it becomes.
+#[test]
+fn the_round_trip_keeps_the_bits_a_float_constant_was_given() {
+    let original = saved(&written(), "bits");
+    let again = reemitted(&loaded(&original));
+    let program = loaded(&again);
+    let constant = steps(&program, 0)
+        .iter()
+        .find(|step| step.opcode == Opcode::FConst64)
+        .expect("the record holds a wide float constant");
+
+    assert_eq!(constant.regs[0], 2);
+    assert_eq!(f64::from_bits(i64::cast_unsigned(constant.immediate)), 1.5);
 }

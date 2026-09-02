@@ -2,6 +2,8 @@
 
 mod support;
 
+use ::wasm_direct_core::primitive::{BigPrimitive, ShortPrimitive};
+
 use ::polytime_frontend_c::{CFrontend, Frontend, Options, Program, Shape};
 
 use self::support::{Machine, run_c};
@@ -19,12 +21,12 @@ int probe(int *cell) { *cell = *cell * 3; return *cell + 1; }
     let record = ir.ordinal("probe").expect("a record named `probe`");
     let mut machine = Machine::new(&ir, base);
     let cell = 0x2_0000_u64;
-    machine.memory[cell as usize..cell as usize + 4]
+    machine.memory[cell.to_usize()..cell.to_usize() + 4]
         .copy_from_slice(&14_i32.to_le_bytes());
     assert_eq!(machine.enter(record, &[cell]), 43);
     assert_eq!(
         i32::from_le_bytes(
-            machine.memory[cell as usize..cell as usize + 4]
+            machine.memory[cell.to_usize()..cell.to_usize() + 4]
                 .try_into()
                 .expect("four bytes")
         ),
@@ -53,12 +55,12 @@ int probe(int *base, int count) {
     let mut machine = Machine::new(&ir, base);
     let at = 0x2_0000_usize;
     for index in 0..5_i32 {
-        let slot = at + index as usize * 4;
+        let slot = at + index.to_usize() * 4;
         machine.memory[slot..slot + 4]
             .copy_from_slice(&((index + 1) * 10).to_le_bytes());
     }
     assert_eq!(
-        machine.enter(record, &[at as u64, 5]),
+        machine.enter(record, &[u64::from_usize(at), 5]),
         10 + 20 + 30 + 40 + 50
     );
 }
@@ -121,7 +123,7 @@ long probe(struct Pair *pair) {
     let at = 0x2_0000_usize;
     machine.memory[at..at + 4].copy_from_slice(&41_i32.to_le_bytes());
     machine.memory[at + 8..at + 16].copy_from_slice(&1000_i64.to_le_bytes());
-    assert_eq!(machine.enter(record, &[at as u64]), 1042);
+    assert_eq!(machine.enter(record, &[u64::from_usize(at)]), 1042);
 }
 
 #[test]
@@ -182,7 +184,7 @@ const char *probe(void) { return \"hi\"; }
         .expect("the unit should lower");
     let record = ir.ordinal("probe").expect("a record named `probe`");
     let mut machine = Machine::new(&ir, base);
-    let address = machine.enter(record, &[]) as usize;
+    let address = machine.enter(record, &[]).to_usize();
     assert_eq!(&machine.memory[address..address + 3], b"hi\0");
 }
 
@@ -204,7 +206,7 @@ int probe(const char *text) {
     let mut machine = Machine::new(&ir, base);
     let at = 0x2_0000_usize;
     machine.memory[at..at + 6].copy_from_slice(b"abcde\0");
-    assert_eq!(machine.enter(record, &[at as u64]), 5);
+    assert_eq!(machine.enter(record, &[u64::from_usize(at)]), 5);
 }
 
 #[test]

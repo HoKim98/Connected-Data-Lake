@@ -25,9 +25,15 @@ use ::polytime_machine_ebpf::{
         SOURCE_REGISTER, STX,
     },
 };
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{SignedPrimitive, UnsignedPrimitive},
+};
 
-use crate::consts::{CLASS, MODE, OPERATION, SIZE, SOURCE};
+use crate::consts::{
+    CLASS, DOUBLE_WORD_BITS, HALF_WORD_BITS, MODE, OPERATION, SIZE, SOURCE,
+    WORD_BITS,
+};
 
 /// What one instruction word asks the runtime to do.
 ///
@@ -99,9 +105,9 @@ pub enum Shape {
 
 /// Answers what one instruction word asks for.
 ///
-/// Every refusal here is a word this runtime was handed and cannot run, which
+/// Every refusal here is a word this runtime is handed and cannot run, which
 /// for a program this tree emitted means the emitter and the runtime have
-/// drifted -- so it is refused loudly rather than skipped.
+/// drifted, so it is refused loudly rather than skipped.
 pub fn shape(insn: Insn) -> Result<Shape> {
     let class = insn.opcode & CLASS;
     let operation = insn.opcode & OPERATION;
@@ -123,7 +129,7 @@ pub fn shape(insn: Insn) -> Result<Shape> {
             width: width(insn.opcode & SIZE)?,
         },
         ALU32 | ALU64 if operation == OP_END => Shape::Swap {
-            bits: insn.immediate as u32,
+            bits: insn.immediate.to_unsigned(),
             big: register,
         },
         ALU32 | ALU64 => Shape::Operate {
@@ -171,21 +177,21 @@ pub fn operate(
 ) -> Result<u64> {
     let bits = if wide { u64::BITS } else { u32::BITS };
     let (left, right) = (narrow(left, bits), narrow(right, bits));
-    let mask = (bits - 1) as u64;
+    let mask = u64::from(bits - 1);
     let answer = match operation {
         OP_ADD => left.wrapping_add(right),
         OP_AND => left & right,
-        OP_ARSH => (extend(left, bits) >> (right & mask)) as u64,
+        OP_ARSH => (extend(left, bits) >> (right & mask)).to_unsigned(),
         OP_DIV if right == 0 => 0,
-        OP_DIV if signed => {
-            extend(left, bits).wrapping_div(extend(right, bits)) as u64
-        }
+        OP_DIV if signed => extend(left, bits)
+            .wrapping_div(extend(right, bits))
+            .to_unsigned(),
         OP_DIV => left / right,
-        OP_LSH => left.wrapping_shl((right & mask) as u32),
+        OP_LSH => left.wrapping_shl(low(right & mask)),
         OP_MOD if right == 0 => left,
-        OP_MOD if signed => {
-            extend(left, bits).wrapping_rem(extend(right, bits)) as u64
-        }
+        OP_MOD if signed => extend(left, bits)
+            .wrapping_rem(extend(right, bits))
+            .to_unsigned(),
         OP_MOD => left % right,
         OP_MOV => right,
         OP_MUL => left.wrapping_mul(right),
@@ -226,12 +232,12 @@ pub fn taken(operation: u8, wide: bool, left: u64, right: u64) -> Result<bool> {
 /// Answers what one byte-order conversion leaves in its register.
 pub fn swapped(value: u64, bits: u32, big: bool) -> Result<u64> {
     let answer = match (bits, big) {
-        (16, true) => u64::from((value as u16).to_be()),
-        (16, false) => u64::from((value as u16).to_le()),
-        (32, true) => u64::from((value as u32).to_be()),
-        (32, false) => u64::from((value as u32).to_le()),
-        (64, true) => value.to_be(),
-        (64, false) => value.to_le(),
+        (HALF_WORD_BITS, true) => u64::from(lowest_half_word(value).to_be()),
+        (HALF_WORD_BITS, false) => u64::from(lowest_half_word(value).to_le()),
+        (WORD_BITS, true) => u64::from(low(value).to_be()),
+        (WORD_BITS, false) => u64::from(low(value).to_le()),
+        (DOUBLE_WORD_BITS, true) => value.to_be(),
+        (DOUBLE_WORD_BITS, false) => value.to_le(),
         (bits, _) => bail!(
             InvalidData,
             "eBPF converts sixteen, thirty-two or sixty-four bits, not {bits}"
@@ -264,7 +270,24 @@ const fn narrow(value: u64, bits: u32) -> u64 {
 }
 
 /// Answers one value widened by its own top bit.
-const fn extend(value: u64, bits: u32) -> i64 {
+fn extend(value: u64, bits: u32) -> i64 {
     let slack = u64::BITS - bits;
-    ((value << slack) as i64) >> slack
+    (value << slack).to_signed() >> slack
+}
+
+/// The low half of a register, which is the operand a 32-bit step reads.
+///
+/// The narrowing is spelled through the bytes the value already has, so what
+/// is kept and what is dropped is written down instead of implied.
+#[inline]
+const fn low(value: u64) -> u32 {
+    let [first, second, third, fourth, ..] = value.to_le_bytes();
+    u32::from_le_bytes([first, second, third, fourth])
+}
+
+/// The lowest two bytes of a register.
+#[inline]
+const fn lowest_half_word(value: u64) -> u16 {
+    let [first, second, ..] = value.to_le_bytes();
+    u16::from_le_bytes([first, second])
 }

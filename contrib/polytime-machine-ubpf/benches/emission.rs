@@ -4,7 +4,9 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use polyasm_format::executable::Opcode;
-use polytime_machine_ubpf::{Machine, UbpfMachine, UbpfMachineOptions};
+use polytime_machine_ubpf::{
+    Emitter, Environment, UbpfMachine, UbpfMachineOptions,
+};
 
 /// How wide a register file the machine under test carries.
 const REGISTERS: usize = 8;
@@ -32,44 +34,67 @@ fn emission(criterion: &mut Criterion) {
     group.bench_function("one-record", |bencher| {
         bencher.iter(|| {
             machine.forget();
-            let _ = black_box(machine.open(0));
+            let _ = black_box(Emitter::open(&mut machine, 0));
             for step in 0..DIRECTIVES {
-                let _ = black_box(machine.emit_const(1, u64::from(step)));
+                let _ = black_box(Emitter::emit_const(
+                    &mut machine,
+                    u32::from(Opcode::Xconst64.tag()),
+                    1,
+                    u128::from(step),
+                ));
             }
-            black_box(machine.close())
+            black_box(Emitter::close(&mut machine))
         })
     });
     group.bench_function("one-directive", |bencher| {
         machine.forget();
-        let _ = machine.open(0);
+        let _ = Emitter::open(&mut machine, 0);
         bencher.iter(|| {
-            black_box(machine.emit_binary(
+            black_box(Emitter::emit_binary(
+                &mut machine,
                 black_box(u32::from(Opcode::Xadd64.tag())),
                 1,
                 2,
                 3,
             ))
         });
-        let _ = machine.close();
+        let _ = Emitter::close(&mut machine);
     });
     group.finish();
 
     let mut group = criterion.benchmark_group("ubpf-run");
     machine.forget();
-    let _ = machine.open(0);
-    let _ = machine.emit_const(1, ROUNDS);
-    let _ = machine.emit_const(0, 0);
-    let _ = machine.emit_label(2);
-    let _ = machine.emit_binary_constant(
+    let _ = Emitter::open(&mut machine, 0);
+    let _ = Emitter::emit_const(
+        &mut machine,
+        u32::from(Opcode::Xconst64.tag()),
+        1,
+        u128::from(ROUNDS),
+    );
+    let _ = Emitter::emit_const(
+        &mut machine,
+        u32::from(Opcode::Xconst64.tag()),
+        0,
+        0,
+    );
+    let _ = Emitter::emit_label(&mut machine, 2);
+    let _ = Emitter::emit_binary_constant(
+        &mut machine,
         u32::from(Opcode::Xadd64U32.tag()),
         0,
         0,
         1,
     );
-    let _ =
-        machine.emit_branch(u32::from(Opcode::BrIfXult64.tag()), 0, 1, 0, 2);
-    let _ = machine.emit_return();
-    let _ = machine.close();
+    let _ = Emitter::emit_branch(
+        &mut machine,
+        u32::from(Opcode::BrIfXult64.tag()),
+        0,
+        1,
+        0,
+        2,
+    );
+    let _ = Emitter::emit_return(&mut machine);
+    let _ = Emitter::close(&mut machine);
     group.bench_function("counted-loop", |bencher| {
         bencher.iter(|| black_box(machine.enter(0)))
     });

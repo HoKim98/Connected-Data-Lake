@@ -1,25 +1,28 @@
-//! Canonical v6 `.poly` container envelope and section-table codec.
+//! The `.poly` container envelope and section-table codec.
+//!
+//! The envelope carries no version. There is one encoding of this format and
+//! this is its reader, so a number saying which encoding to expect could only
+//! ever say what every reader already assumes; the magic is what tells a
+//! reader it is holding a `.poly` at all, and that is a different question.
 
 extern crate alloc;
 
 use alloc::vec::Vec;
 
-pub use crate::consts::{
-    CONTAINER_HEADER_SIZE, NO_ENTRY, SECTION_HEADER_SIZE,
-};
+pub use crate::consts::{CONTAINER_HEADER_SIZE, NO_ENTRY, SECTION_HEADER_SIZE};
 use crate::{
-    FORMAT_VERSION, HAS_SECTIONS, POLY_MAGIC, Section,
+    POLY_MAGIC, Section, SectionKind,
     error::{Error, ErrorKind},
     limits::{MAX_PAYLOAD_BYTES, MAX_SECTION_BYTES, MAX_SECTIONS},
     result::Result,
 };
 
-/// Domain-independent fields in a v6 `.poly` header.
+/// Domain-independent fields in a `.poly` header.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     entry: Option<u32>,
     function_count: u32,
-    memory_pages: u32,
+    memory_bytes: u64,
     source_count: u32,
 }
 
@@ -27,7 +30,7 @@ impl Header {
     /// Creates a header for one domain payload and canonical section table.
     #[inline]
     pub const fn new(
-        memory_pages: u32,
+        memory_bytes: u64,
         entry: Option<u32>,
         function_count: u32,
         source_count: u32,
@@ -35,7 +38,7 @@ impl Header {
         Self {
             entry,
             function_count,
-            memory_pages,
+            memory_bytes,
             source_count,
         }
     }
@@ -58,10 +61,22 @@ impl Header {
         self.function_count
     }
 
-    /// Returns the fixed guest-memory page count.
+    /// Returns the whole of one guest's linear memory, in bytes.
+    ///
+    /// A length and never an address. Guests run one to a thread and each one
+    /// maps its own memory of this length, so the image publishes how much a
+    /// guest gets and stays silent about where any of them sits. An address
+    /// here would name one mapping for every thread at once, and every thread
+    /// but one would read another guest's bytes.
+    ///
+    /// Bytes and not pages, and fixed: the linker decides
+    /// how much memory a program has and nothing grows it afterwards, so this
+    /// is the one upper bound every access is checked against. A page count
+    /// would be a second unit for the same fact, and the record a verifier or
+    /// an FPGA synthesis reads cannot express a memory that grows anyway.
     #[inline]
-    pub const fn memory_pages(self) -> u32 {
-        self.memory_pages
+    pub const fn memory_bytes(self) -> u64 {
+        self.memory_bytes
     }
 
     /// Returns the number of source records.
@@ -92,7 +107,7 @@ impl<'a> View<'a> {
     }
 }
 
-/// Encodes a full v6 container around domain-specific record bytes.
+/// Encodes a full container around domain-specific record bytes.
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "encode_container",
     level = tracing::Level::INFO,
@@ -113,8 +128,10 @@ pub fn encode_container(
     let payload_len = u32::try_from(payload_len)
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
     let mut payload = Vec::new();
+    let reserved = usize::try_from(payload_len)
+        .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
     payload
-        .try_reserve_exact(payload_len as usize)
+        .try_reserve_exact(reserved)
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
     payload.extend_from_slice(domain);
     payload.extend_from_slice(&section_table);
@@ -125,10 +142,8 @@ pub fn encode_container(
             .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))?,
     )?;
     output.bytes(&POLY_MAGIC);
-    output.u16(FORMAT_VERSION);
-    output.u16(HAS_SECTIONS);
     output.u32(payload_len);
-    output.u32(header.memory_pages);
+    output.u64(header.memory_bytes);
     output.u32(header.entry.unwrap_or(NO_ENTRY));
     output.u32(header.function_count);
     output.u32(header.source_count);
@@ -139,7 +154,7 @@ pub fn encode_container(
     Ok(output.0)
 }
 
-/// Decodes and structurally validates a full v6 container envelope.
+/// Decodes and structurally validates a full container envelope.
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "decode_container",
     level = tracing::Level::INFO,
@@ -148,20 +163,14 @@ pub fn encode_container(
 ))]
 pub fn decode_container(bytes: &[u8]) -> Result<View<'_>> {
     let mut cursor = Cursor::new(bytes, 0);
-    if cursor.take(4)? != POLY_MAGIC {
+    if cursor.take(POLY_MAGIC.len())? != POLY_MAGIC {
         return Err(Error::at_offset(ErrorKind::InvalidMagic, 0));
     }
-    if cursor.u16()? != FORMAT_VERSION {
-        return Err(Error::at_offset(ErrorKind::UnsupportedVersion, 4));
-    }
-    if cursor.u16()? != HAS_SECTIONS {
-        return Err(Error::at_offset(ErrorKind::InvalidHeader, 6));
-    }
     let payload_len = cursor.len()?;
-    let memory_pages = cursor.u32()?;
+    let memory_bytes = cursor.u64()?;
     let entry = cursor.u32()?;
     let header = Header::new(
-        memory_pages,
+        memory_bytes,
         (entry != NO_ENTRY).then_some(entry),
         cursor.u32()?,
         cursor.u32()?,
@@ -200,7 +209,6 @@ pub fn encode_sections(sections: &[Section]) -> Result<Vec<u8>> {
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
         let start = writer.0.len();
         writer.u16(section.kind());
-        writer.u16(section.version());
         writer.u32(len);
         if writer.0.len().checked_sub(start) != Some(SECTION_HEADER_SIZE) {
             return Err(Error::module(ErrorKind::InvalidSection));
@@ -226,13 +234,15 @@ pub fn decode_sections(bytes: &[u8]) -> Result<Vec<Section>> {
         .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
     for _ in 0..section_count {
         let kind = cursor.u16()?;
-        let version = cursor.u16()?;
+        let Some(kind) = SectionKind::from_number(kind) else {
+            return Err(cursor.error(ErrorKind::InvalidSection));
+        };
         let len = cursor.len()?;
         if len > MAX_SECTION_BYTES {
             return Err(cursor.error(ErrorKind::LimitExceeded));
         }
         let contents = cursor.take(len)?;
-        sections.push(Section::new(kind, version, contents.to_vec()));
+        sections.push(Section::standardized(kind, contents.to_vec()));
     }
     if cursor.remaining() != 0 {
         return Err(cursor.error(ErrorKind::TrailingData));
@@ -245,6 +255,7 @@ little_endian_writer! {
     struct Writer {
         u16,
         u32,
+        u64,
         with_capacity,
     }
 }
@@ -256,6 +267,7 @@ little_endian_cursor! {
         len,
         u16,
         u32,
+        u64,
     }
 }
 
@@ -266,17 +278,13 @@ mod tests {
 
     fn sections() -> [Section; 2] {
         [
-            Section::standardized(
-                SectionKind::ReservedLegacyExecutable1,
-                1,
-                [1, 2, 3],
-            ),
-            Section::new(0x8000, 9, [4, 5]),
+            Section::standardized(SectionKind::WorkLifecycle, [1, 2, 3]),
+            Section::standardized(SectionKind::NativeX86_64, [4, 5]),
         ]
     }
 
     #[test]
-    fn full_container_and_unknown_sections_round_trip() {
+    fn full_container_and_its_section_table_round_trip() {
         let header = Header::new(2, Some(3), 4, 5);
         let bytes = encode_container(header, &[7, 8], &sections()).unwrap();
         let view = decode_container(&bytes).unwrap();
@@ -285,15 +293,24 @@ mod tests {
         assert_eq!(&view.payload()[..2], [7, 8]);
         assert_eq!(decode_sections(&view.payload()[2..]).unwrap(), sections());
         assert_eq!(&bytes[..4], b"POLY");
-        assert_eq!(&bytes[4..6], &FORMAT_VERSION.to_le_bytes());
-        assert_eq!(&bytes[6..8], &HAS_SECTIONS.to_le_bytes());
+    }
+
+    #[test]
+    fn a_section_number_nothing_names_is_refused() {
+        let mut bytes = encode_sections(&sections()).unwrap();
+        bytes[4..6].copy_from_slice(&0x8000_u16.to_le_bytes());
+
+        assert_eq!(
+            decode_sections(&bytes).unwrap_err().kind(),
+            ErrorKind::InvalidSection
+        );
     }
 
     #[test]
     fn truncated_and_trailing_bytes_fail_closed() {
         let bytes =
             encode_container(Header::new(1, Some(0), 0, 0), &[], &sections())
-            .unwrap();
+                .unwrap();
         assert_eq!(
             decode_container(&bytes[..bytes.len() - 1])
                 .unwrap_err()

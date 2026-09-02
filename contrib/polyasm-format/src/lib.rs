@@ -1,9 +1,9 @@
+#![feature(const_convert)]
+#![feature(const_index)]
 #![feature(const_trait_impl)]
 #![no_std]
 
-pub use crate::consts::{
-    CLIF_SHARED_SETTINGS, FORMAT_VERSION, HAS_SECTIONS, POLY_MAGIC,
-};
+pub use crate::consts::{CLIF_SHARED_SETTINGS, POLY_MAGIC};
 
 #[cfg(feature = "clap")]
 extern crate std;
@@ -226,73 +226,94 @@ macro_rules! polyasm_supported_host {
     };
 }
 
-/// Declares a stable bytecode enum beside its byte-tag decoder.
+/// Declares a stable bytecode enum beside its byte-tag codec.
 ///
 /// Every PolyASM crate consumes this one definition, so a tag stays
 /// described exactly once for the container format and the instruction
-/// set alike.
+/// set alike. Naming an encoder after the decoder adds the other direction as
+/// a match over every variant, which is what lets a caller spell a tag
+/// without an `as` cast: `as` on an enum reads the `repr` silently and would
+/// keep answering a number after a variant is renumbered, while an
+/// exhaustive match stops compiling until the new variant is given one.
+///
+/// **One list writes every direction.** The variants, the discriminants, the
+/// decoder and the encoder all come out of the single list a caller writes,
+/// so the numbers exist once and a variant added or renumbered moves every
+/// path at the same moment. That is the property a hand-written table beside
+/// an enum lacks, and it is why a caller states its numbers here.
+///
+/// The `num_enum` derives put the same two directions under the workspace's
+/// standard traits, so a consumer holding a `u8` reaches for `TryFrom` and a
+/// consumer holding a variant reaches for `Into` without knowing this macro
+/// exists. The named `const fn` pair stays beside them because `TryFrom` is
+/// not a const trait and this format decodes inside `const` items: the
+/// registry's own layout assertions run at compile time and call the
+/// decoder there.
 #[macro_export]
 macro_rules! stable_enum {
     (
-        $(#[$attribute:meta])*
-        pub enum $name:ident: $repr:ty {
-            $($variant:ident = $value:literal),+ $(,)?
-        }
-        $decoder:ident($input:ty), $documentation:literal
+        $(
+            $(#[$attribute:meta])*
+            pub enum $name:ident: $repr:ty {
+                $($variant:ident = $value:literal),+ $(,)?
+            }
+            $decoder:ident($input:ty), $documentation:literal,
+            $encoder:ident() -> $output:ty, $encoder_documentation:literal
+        )+
     ) => {
-        $(#[$attribute])*
-        #[repr($repr)]
-        pub enum $name {
-            $($variant = $value),+
-        }
+        $(
+            $(#[$attribute])*
+            #[derive(
+                ::num_enum::IntoPrimitive,
+                ::num_enum::TryFromPrimitive,
+                ::num_enum::UnsafeFromPrimitive,
+            )]
+            #[repr($repr)]
+            pub enum $name {
+                $($variant = $value),+
+            }
 
-        impl $name {
-            #[doc = $documentation]
-            #[inline]
-            pub const fn $decoder(value: $input) -> Option<Self> {
-                match value {
-                    $($value => Some(Self::$variant),)+
-                    _ => None,
+            impl $name {
+                #[doc = $documentation]
+                #[inline]
+                pub const fn $decoder(value: $input) -> Option<Self> {
+                    match value {
+                        $($value => Some(Self::$variant),)+
+                        _ => None,
+                    }
+                }
+
+                #[doc = $encoder_documentation]
+                #[inline]
+                pub const fn $encoder(self) -> $output {
+                    match self {
+                        $(Self::$variant => $value,)+
+                    }
                 }
             }
-        }
+        )+
     };
 }
 
 pub mod access;
+pub mod bank;
 pub mod board;
 mod consts;
 pub mod container;
 pub mod error;
 pub mod executable;
 mod global;
-#[cfg(any(feature = "compiler-private", test))]
-#[cfg_attr(not(test), allow(dead_code, unused_imports))]
-mod interchange;
+pub mod immediate;
 pub mod ir;
 pub mod limits;
 pub mod options;
+pub mod plugin;
+pub mod record;
+pub mod register;
 mod section;
 pub mod syscall;
 pub mod transfer;
 pub mod work;
-
-/// Compiler-private Cranelift interchange types.
-///
-/// These types can only describe the input to the one-way linker translator;
-/// no standardized section or runtime accepts them as execution authority.
-#[doc(hidden)]
-#[cfg(any(feature = "compiler-private", test))]
-pub mod compiler_private {
-    pub use crate::interchange::{
-        ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, AbiExtension, AbiParam,
-        AbiPurpose, AbiType, AtomicAccess, AtomicInstruction, AtomicOperation,
-        AtomicSpelling, ByteOrder, CallConv, Data, EXTENDED_OPCODE_ESCAPE,
-        Function, INTERCHANGE_VERSION, Image, Linkage, NO_SYSCALL_ID,
-        REGISTER_COUNT, Relocation, RelocationKind, RelocationTarget,
-        decode_atomic, encode_atomic, verify, verify_atomic,
-    };
-}
 
 /// Results produced by canonical wire-format codecs.
 pub mod result {

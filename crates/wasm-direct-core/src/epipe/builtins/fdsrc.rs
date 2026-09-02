@@ -51,8 +51,8 @@ pub struct FdSrc {
 impl StaticElement for FdSrc {
     type Template = FdSrcTemplate;
 
-    const NUM_SRCS: usize = 0;
     const NUM_SINKS: usize = 1;
+    const NUM_SRCS: usize = 0;
 
     #[inline]
     fn link_sinks<U>(
@@ -130,7 +130,7 @@ impl StaticElement for FdSrc {
         // get sinks
         let [sink] = sinks;
 
-        // do nothing if the fd was already closed
+        // do nothing if the fd is already closed
         if fd.is_broken() {
             return Ok(ElementResult::Consumed);
         }

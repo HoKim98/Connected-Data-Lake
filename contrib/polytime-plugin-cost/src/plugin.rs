@@ -26,7 +26,7 @@ use ::wasm_direct_core::error::bail;
 
 use crate::{class::CostClass, options::CostOptions};
 
-/// Why one body was refused its price.
+/// Why one body is refused its price.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CostRefusal {
     /// A record no image can hold, which is not a thing to price.
@@ -85,19 +85,27 @@ impl CostPlugin {
         self.spent.get()
     }
 
-    /// Answers why this body was refused, if it was.
+    /// Answers why this body is refused, if it is.
     #[inline]
     pub fn refusal(&self) -> Option<CostRefusal> {
         self.refusal.get()
     }
 
-    /// Whether what has been accrued is still inside the budget.
+    /// Whether what is accrued is still inside the budget.
+    ///
+    /// A body priced under no ceiling is always inside it, because there is
+    /// nothing to be outside of. That is not the same answer as a ceiling
+    /// nothing reaches, and the difference is why the field is an
+    /// [`Option`]: with no ceiling named, no comparison is made and no
+    /// refusal can be earned for the price.
     #[inline]
     pub fn within_budget(&self) -> bool {
-        self.spent.get() <= self.options.budget
+        self.options
+            .budget
+            .is_none_or(|budget| self.spent.get() <= budget)
     }
 
-    /// Forgets what the body being priced accrued, and why it was refused.
+    /// Forgets what the body being priced accrued, and why it is refused.
     #[inline]
     pub fn reset(&self) {
         self.refusal.set(None);
@@ -120,21 +128,21 @@ impl CostPlugin {
         let spent = self.spent.get().saturating_add(price);
         self.spent.set(spent);
 
-        #[cfg(feature = "tracing-debug")]
         ::tracing::trace!(
             "cost: record {} charged {price}, spent {spent}",
             self.record.get(),
         );
 
-        if spent <= self.options.budget {
+        let Some(budget) = self.options.budget else {
+            return true;
+        };
+        if spent <= budget {
             return true;
         }
 
-        #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "cost: record {} spent {spent} over a budget of {}",
+            "cost: record {} spent {spent} over a budget of {budget}",
             self.record.get(),
-            self.options.budget,
         );
 
         self.refused(CostRefusal::Budget(spent));
@@ -149,7 +157,7 @@ impl CostPlugin {
     }
 
     /// Prices every opcode of one body into `charges` and answers how many
-    /// were written.
+    /// are written.
     ///
     /// The caller owns the buffer, so a body can be priced where nothing
     /// allocates. Each charge is written beside the tag that earned it, and
@@ -194,8 +202,8 @@ impl CostPlugin {
 
 impl Guard for CostPlugin {
     #[inline]
-    fn name(&self) -> &str {
-        "cost"
+    fn name(&self) -> ::polyasm_format::plugin::Role {
+        ::polyasm_format::plugin::Role::Cost
     }
 
     /// Starts pricing one body, charging it for being entered at all.
@@ -211,7 +219,6 @@ impl Guard for CostPlugin {
                 self.charge(self.options.entry_price)
             }
             _ => {
-                #[cfg(feature = "tracing")]
                 ::tracing::warn!(
                     "cost: record {record} is not one the spec names",
                 );
@@ -227,7 +234,6 @@ impl Guard for CostPlugin {
         match CostClass::of_tag(opcode) {
             Some(class) => self.charge_class(class),
             None => {
-                #[cfg(feature = "tracing")]
                 ::tracing::warn!("cost: opcode {opcode} has no price");
 
                 self.refused(CostRefusal::Opcode(opcode));
@@ -246,7 +252,6 @@ impl Guard for CostPlugin {
 
     /// Answers whether a body may take its turn without being charged.
     fn admits_unmetered(&self, _record: u32) -> bool {
-        #[cfg(feature = "tracing-debug")]
         ::tracing::trace!(
             "cost: record {} asks to run unmetered",
             self.record.get(),
@@ -294,9 +299,8 @@ impl Guard for CostPlugin {
             ),
             Some(CostRefusal::Budget(spent)) => bail!(
                 QuotaExceeded,
-                "cost: record {record} at {pc} spent {spent} over a budget \
-                 of {}",
-                self.options.budget,
+                "cost: record {record} at {pc} spent {spent}, which is over \
+                 the budget it is priced under",
             ),
             None => Ok(()),
         }

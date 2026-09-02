@@ -16,16 +16,15 @@ use ::wasm_direct_core::{
 
 pub use crate::consts::{DEFAULT_REGISTERS, LANGUAGE};
 use crate::{
-    build, lower, lower::wire, options::Options, shape::Shape,
-    source::Record,
+    build, lower, lower::wire, options::Options, shape::Shape, source::Record,
 };
 
 /// A frontend that raises one source unit through Cranelift and answers
 /// PolyASM.
 ///
 /// `REGISTERS` is the width of the file a record may name, held as a
-/// parameter so the allocator's pool is a fixed array rather than a growable
-/// one, in the same shape [`::polytime_core::machine::Machine`] holds it.
+/// parameter so the allocator's pool is a fixed array, in the same shape
+/// [`::polytime_core::machine::Machine`] holds it.
 #[derive(Clone, Debug, Default)]
 pub struct CraneliftFrontend<const REGISTERS: usize = DEFAULT_REGISTERS> {
     options: Options,
@@ -59,14 +58,14 @@ impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
         let mut placed = ::alloc::vec![0_usize; order.len()];
         for (slot, index) in order.iter().enumerate() {
             let Some(held) = placed.get_mut(*index) else {
-                bail!(InvalidData, "a record was ordered into no slot")
+                bail!(InvalidData, "a record is ordered into no slot")
             };
             *held = slot;
         }
         let mut image = Image::new(Some(self.options.entry_record));
         for index in &order {
             let Some(record) = unit.records().get(*index) else {
-                bail!(InvalidData, "a record was ordered that is not there")
+                bail!(InvalidData, "a record is ordered that is not there")
             };
             let function = build::raise(
                 &unit,
@@ -118,13 +117,13 @@ impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
         Ok(image)
     }
 
-    /// Reads what every record of one source unit turned out to be.
+    /// Reads what every record of one source unit is.
     #[inline]
     pub fn shapes(&self, source: &[u8], shapes: &mut [Shape]) -> Result<usize> {
         crate::shape::read(&self.compile(source)?, shapes)
     }
 
-    /// Reads what one whole source unit turned out to be.
+    /// Reads what one whole source unit is.
     #[inline]
     pub fn shape(&self, source: &[u8]) -> Result<Shape> {
         crate::shape::total(&self.compile(source)?)
@@ -154,12 +153,12 @@ impl<const REGISTERS: usize> Frontend for CraneliftFrontend<REGISTERS> {
 
     /// Answers the PolyASM program one source unit means.
     ///
-    /// The executable section is wrapped in a container before it is read
-    /// back, because a section alone carries no entry, no record count and no
-    /// page declaration -- and [`ProgramImage`] links what it is given, which
-    /// needs all three. Wrapping here rather than leaving it to a caller is
-    /// what makes the answer a whole program rather than a fragment that only
-    /// becomes one if someone remembers to finish it.
+    /// The executable section is wrapped in a container before it is read back,
+    /// because a section alone carries no entry, no record count and no page
+    /// declaration, and [`ProgramImage`] links what it is given, which needs
+    /// all three. Wrapping here, and leaving nothing to a caller, is what
+    /// makes the answer a whole program: a fragment that becomes one only if
+    /// someone remembers to finish it never leaves this function.
     ///
     /// # Errors
     ///
@@ -182,7 +181,7 @@ impl<const REGISTERS: usize> Frontend for CraneliftFrontend<REGISTERS> {
             Ok(records) => records,
         };
         let header = Header::new(
-            self.options.memory_pages,
+            self.options.memory_bytes,
             compiled.entry(),
             records,
             0,

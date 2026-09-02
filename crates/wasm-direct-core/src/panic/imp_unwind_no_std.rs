@@ -26,7 +26,7 @@ unsafe extern "C" {
 
     /// Exits panic handling mode for the current thread.
     ///
-    /// Returns `true` if the current thread's panic has been consumed.
+    /// Returns `true` if the current thread's panic is consumed.
     /// Returns `false` if the panic has not yet been handled.
     ///
     /// # Safety

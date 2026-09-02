@@ -23,7 +23,7 @@ default = []
 # links `std` unconditionally, so there is no lane where this crate is
 # `core`-only to turn on or off.
 std = []
-tracing = ["dep:tracing", "polytime-core/tracing", "wasm-direct-core/tracing"]
+tracing = ["polytime-core/tracing", "wasm-direct-core/tracing"]
 tracing-debug = [
     "tracing",
     "polytime-core/tracing-debug",
@@ -34,5 +34,5 @@ tracing-debug = [
 clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
-tracing = { workspace = true, optional = true }
+tracing = { workspace = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true }

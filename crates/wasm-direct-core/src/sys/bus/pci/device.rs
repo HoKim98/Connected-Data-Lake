@@ -188,9 +188,9 @@ impl PciDevice {
             let attr = super::attr::PciDeviceAttr::IOMMUGroup;
             let path = super::discovery::parse_device_path(addr, attr)?;
             match builtins::fs::read_link(&path).await {
-                Ok(path) => path
-                    .file_name()
-                    .and_then(|name| usize::from_ascii_bytes(name.as_bytes()).ok()),
+                Ok(path) => path.file_name().and_then(|name| {
+                    usize::from_ascii_bytes(name.as_bytes()).ok()
+                }),
                 Err(error) if matches!(error.kind(), ErrorKind::NotFound) => {
                     None
                 }

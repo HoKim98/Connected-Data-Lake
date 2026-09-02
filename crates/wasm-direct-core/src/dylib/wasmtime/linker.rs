@@ -48,7 +48,7 @@ where
     P: PointerWidth,
 {
     if have_pointers {
-        // SAFETY: The memory was initialized.
+        // SAFETY: The memory is initialized.
         let memory = unsafe { memory.assume_init_ref() };
         let base = memory.data_ptr(store);
         let size = memory.data_size(store).to_usize();
@@ -117,7 +117,7 @@ where
             }
         },
         GenericType::ConstPtr | GenericType::MutPtr => {
-            // SAFETY: The memory instance was already defined.
+            // SAFETY: The memory instance is already defined.
             let memory = unsafe { memory.assume_init_ref() };
             let base = memory.data_ptr(&context).expose_provenance();
             let len = memory.data_size(context);
@@ -254,7 +254,7 @@ where
             }
         },
         GenericType::ConstPtr | GenericType::MutPtr => {
-            // SAFETY: The memory instance was already defined.
+            // SAFETY: The memory instance is already defined.
             let memory = unsafe { memory.assume_init_ref() };
             let base = memory.data_ptr(&context).expose_provenance();
             let len = memory.data_size(context);
@@ -438,7 +438,7 @@ where
                 for (index, src) in slots.iter().enumerate().take(types.len()) {
                     let ty = types[index].ty();
                     let offset = types[index].offset();
-                    // SAFETY: The argument buffer was filled.
+                    // SAFETY: The argument buffer is filled.
                     let src = unsafe { src.assume_init_ref() };
                     let dst = unsafe { bar.as_mut_ptr().byte_add(offset) };
                     read::<P>(&context, &memory, ty, src, dst)?
@@ -453,14 +453,14 @@ where
                 mlock(|| f(bar.as_mut_ptr()));
 
                 // Store outputs
-                // NOTE: the linear memory was pinned
+                // NOTE: the linear memory is pinned
                 let types = output.types();
                 for (index, dst) in
                     slots.iter_mut().enumerate().take(types.len())
                 {
                     let ty = types[index].ty();
                     let offset = types[index].offset();
-                    // SAFETY: The output buffer was filled.
+                    // SAFETY: The output buffer is filled.
                     let src = unsafe { bar.as_ptr().byte_add(offset) };
                     write::<P>(&context, &memory, ty, src, dst)?
                 }
@@ -509,7 +509,7 @@ where
                 for (index, src) in slots.iter().enumerate().take(ARGS) {
                     let ty = Args::GENERIC[index];
                     let offset = Args::OFFSETS[index];
-                    // SAFETY: The argument buffer was filled.
+                    // SAFETY: The argument buffer is filled.
                     let src = unsafe { src.assume_init_ref() };
                     let dst = unsafe {
                         args.as_mut_ptr().cast::<u8>().byte_add(offset)
@@ -527,11 +527,11 @@ where
                 let output = mem::MaybeUninit::new(mlock(|| f.call(args)));
 
                 // Store outputs
-                // NOTE: the linear memory was pinned
+                // NOTE: the linear memory is pinned
                 for (index, dst) in slots.iter_mut().enumerate().take(OUTPUT) {
                     let ty = F::Output::GENERIC[index];
                     let offset = F::Output::OFFSETS[index];
-                    // SAFETY: The output buffer was filled.
+                    // SAFETY: The output buffer is filled.
                     let src = unsafe {
                         output.as_ptr().cast::<u8>().byte_add(offset)
                     };

@@ -76,8 +76,8 @@ pub struct NvmeSrc {
 impl StaticElement for NvmeSrc {
     type Template = NvmeSrcTemplate;
 
-    const NUM_SRCS: usize = 0;
     const NUM_SINKS: usize = 1;
+    const NUM_SRCS: usize = 0;
 
     #[inline]
     fn link_sinks<U>(

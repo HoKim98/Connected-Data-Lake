@@ -1,7 +1,7 @@
-//! What one lowering turned out to be, read without running anything.
+//! What one lowering is, read without running anything.
 //!
 //! A test that only asserted a program runs correctly would pass on a
-//! lowering that took a frame for a leaf, spilled a register that was never
+//! lowering that took a frame for a leaf, spilled a register that is never
 //! live, or turned a `switch` into a chain a thousand comparisons long.
 //! These counts are what makes those assertions writable: they are read
 //! straight off [`::polyasm_format::ir::Program`], so they say what a
@@ -12,15 +12,15 @@ use ::polyasm_format::{
     ir::Program,
 };
 
-/// What one record, or one whole program, turned out to be.
+/// What one record, or one whole program, is.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shape {
-    /// How many steps were emitted.
+    /// How many steps are emitted.
     pub steps: u32,
 
     /// How many of them do nothing.
     ///
-    /// A prologue step that turned out to be unnecessary is one of these, so
+    /// A prologue step that is unnecessary is one of these, so
     /// a test that insists a leaf takes no frame reads this rather than
     /// guessing at an absence.
     pub nops: u32,
@@ -45,7 +45,7 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// Reads what one record turned out to be.
+    /// Reads what one record is.
     ///
     /// The program arrives by `impl Program` rather than behind a `dyn`, so
     /// a caller reading the shape of a program it built pays no vtable and
@@ -90,7 +90,7 @@ impl Shape {
         shape
     }
 
-    /// Reads what a whole program turned out to be.
+    /// Reads what a whole program is.
     ///
     /// The frame is the widest any one record takes, because a sum of frames
     /// is a figure no run ever occupies.

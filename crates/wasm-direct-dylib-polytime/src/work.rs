@@ -4,10 +4,9 @@ extern crate std;
 use alloc::vec::Vec;
 use core::{ffi::c_void, ops};
 
-use polytime_host::{CorePortableHost, map_result};
-use polytime_runtime::{
-    PolytimeWorkModule as RawWorkModule, UnsupportedPortableHost,
-};
+use crate::core_host::{CorePortableHost, map_result};
+use polytime::RuntimeWorkModule as RawWorkModule;
+use polytime_machine_host::UnsupportedPortableHost;
 use wasm_direct_core::{
     dylib::{
         abi::{GuestFutureLayout, GuestPoll},
@@ -34,15 +33,18 @@ pub struct PolytimeWorkModule {
 }
 
 /// Creates a new [`PolytimeWorkModule`] from exact loaded bytes.
+///
+/// Which lane a guest retires on is the combination `polytime` is
+/// named with, so an engine that is refused its lane at build time never
+/// reaches here and nothing is re-selected per module.
 #[inline]
 pub(super) fn load(
     engine: super::PolytimeEngine,
     bytes: &[u8],
 ) -> Result<PolytimeWorkModule> {
+    let _ = engine;
     let module = map_result(RawWorkModule::decode(bytes))?;
-    let module = map_result(module.with_lane(engine.lane()))?;
 
-    #[cfg(feature = "tracing")]
     ::tracing::debug!(
         "Decoded a Polytime module: {} bytes, works={:?}, imports={:?}",
         bytes.len(),
@@ -66,7 +68,7 @@ impl PolytimeWorkModule {
     fn template(
         &self,
         id: u32,
-    ) -> Result<::polytime_runtime::PolytimeWorkTemplate<WorkHost>> {
+    ) -> Result<::polytime::RuntimeWorkTemplate<WorkHost>> {
         let module = map_result(self.module.clone().with_host(
             CorePortableHost::with_abi(super::LinkedCoreAbi::new())?,
         ))?;
@@ -76,12 +78,10 @@ impl PolytimeWorkModule {
     /// Creates a new [`PolytimeWorkTemplate`] with its own host provider.
     #[inline]
     pub fn get(&self, id: u32) -> Result<PolytimeWorkTemplate> {
-        #[cfg(feature = "tracing")]
         ::tracing::debug!("Solving a Polytime placement: id={id:#010x}");
 
         let template = self.template(id)?;
 
-        #[cfg(feature = "tracing")]
         ::tracing::debug!("Resolved a Polytime work: {id:#010x}");
         Ok(PolytimeWorkTemplate { template })
     }
@@ -89,7 +89,7 @@ impl PolytimeWorkModule {
 
 /// A reusable Polytime guest-work template.
 pub struct PolytimeWorkTemplate {
-    template: ::polytime_runtime::PolytimeWorkTemplate<WorkHost>,
+    template: ::polytime::RuntimeWorkTemplate<WorkHost>,
 }
 
 impl PolytimeWorkTemplate {
@@ -119,7 +119,7 @@ impl PolytimeWorkTemplate {
         match self.template.instantiate() {
             Ok(work) => Ok(PolytimeWork(work)),
             Err(error) => {
-                ::std::eprintln!("jit refused: {error}");
+                ::tracing::error!("Polytime refused a placement: {error}");
                 map_result(Err(error))
             }
         }
@@ -131,10 +131,10 @@ impl PolytimeWorkTemplate {
 /// The generic guest bridge reports only a category, so a trap would reach a
 /// caller as a bare panic. This wrapper is where the exact PolyASM failure,
 /// with its function and instruction, is published before that happens.
-pub struct PolytimeWork(::polytime_runtime::PolytimeWork<WorkHost>);
+pub struct PolytimeWork(::polytime::RuntimeWork<WorkHost>);
 
 impl ops::Deref for PolytimeWork {
-    type Target = ::polytime_runtime::PolytimeWork<WorkHost>;
+    type Target = ::polytime::RuntimeWork<WorkHost>;
 
     #[inline]
     fn deref(&self) -> &Self::Target {
@@ -153,7 +153,6 @@ impl PolytimeWork {
     /// Reports the exact failure behind a trapped poll, then forwards it.
     #[inline]
     fn report(&self, poll: GuestPoll) -> GuestPoll {
-        #[cfg(feature = "tracing")]
         if poll == GuestPoll::Trap
             && let Some(error) = self.0.trap()
         {

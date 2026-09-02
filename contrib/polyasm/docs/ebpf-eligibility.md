@@ -45,7 +45,7 @@ ID and byte length before comparing inventories by case ID and content digest.
 A second network-free regression compiles that commit's own `bpf_assembler`
 and `bpf_test_parser`, reconstructs every positive program, memory image, and
 expected result, and requires byte-for-byte equality across all 313 rows
-(`contrib/polytime-runtime/src/ebpf/conformance.rs`).
+(`contrib/polytime/src/ebpf/conformance.rs`).
 
 Each negative case is reproduced at its actual boundary rather than being
 called a verifier failure: the production machine rejects the representable
@@ -57,8 +57,8 @@ successful privileged run is kernel evidence.
 
 ## Where to go next
 
-- [Prove a function eBPF-eligible](ebpf-eligible.md) — the complete starter
+- [Prove a function eBPF-eligible](ebpf-eligible.md), the complete starter
   package, the rules a body must satisfy, the local raw-pointer proof, and the
   kernel/user-space split.
-- [Read an eBPF rejection and fix it](ebpf-ineligible.md) — the three compiler
+- [Read an eBPF rejection and fix it](ebpf-ineligible.md), the three compiler
   diagnostics, every rejection reason, and four worked repairs.

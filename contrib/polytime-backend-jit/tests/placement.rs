@@ -2,14 +2,17 @@
 //!
 //! One image is meant to reach every device that is present, and the unit of
 //! that choice is a record. These fixtures are named for the shape of that
-//! spread: which bodies each machine received, and what a call became when its
+//! spread: which bodies each machine received, and what a call becomes when its
 //! callee went somewhere else.
 
-use ::polytime_analysis::{
+use ::wasm_direct_core::primitive::ShortPrimitive;
+
+use ::polyasm_format::ir::Program;
+use ::polytime_backend_jit::analysis::{
     Bodies,
     scenarios::{Body, Guest},
 };
-use ::polytime_backend_jit::{Backend, JitBackend, Machine, Placed};
+use ::polytime_backend_jit::{Emitter, JitBackend, Machine, Placed, walk};
 use ::polytime_core::{
     Result,
     capability::{Capabilities, Ground},
@@ -20,18 +23,18 @@ use ::polytime_core::{
 /// The guest register file every fixture directs against.
 const REGISTERS: usize = 8;
 
-/// What one machine was asked to write down.
+/// What one machine is asked to write down.
 #[derive(Clone, Debug, Default)]
 struct Wrote {
     /// The records it opened.
     records: Vec<u32>,
-    /// The records it was told to enter directly.
+    /// The records it is told to enter directly.
     calls: Vec<u32>,
-    /// The records it was told to reach on another machine, and where.
+    /// The records it is told to reach on another machine, and where.
     foreign: Vec<(u32, Placed)>,
 }
 
-/// A machine that writes nothing down but what it was asked for.
+/// A machine that writes nothing down but what it is asked for.
 #[derive(Clone, Debug)]
 struct Noted {
     capabilities: Capabilities,
@@ -79,7 +82,16 @@ impl Environment for Noted {
     }
 }
 
-impl Machine for Noted {
+impl Emitter for Noted {
+    /// Nothing, because this machine has not been given a selection yet.
+    ///
+    /// The unit type is the truthful answer while [`Machine::select`] and
+    /// [`Machine::finish`] are the refusing defaults: naming a real
+    /// instruction here would say bytes come out of that pair, and none do.
+    /// It becomes this target's own instruction when the lowering below moves
+    /// into a selection.
+    type Emit = ();
+
     /// The width of the register file this machine holds.
     ///
     /// The machine's own parameter, so the file it hands out through
@@ -96,11 +108,21 @@ impl Machine for Noted {
         Ok(0)
     }
 
-    fn emit_const(&mut self, _register: u8, _value: u64) -> Result<()> {
+    fn emit_const(
+        &mut self,
+        _operation: u32,
+        _register: u8,
+        _value: u128,
+    ) -> Result<()> {
         Ok(())
     }
 
-    fn emit_move(&mut self, _into: u8, _from: u8) -> Result<()> {
+    fn emit_move(
+        &mut self,
+        _operation: u32,
+        _into: u8,
+        _from: u8,
+    ) -> Result<()> {
         Ok(())
     }
 
@@ -189,11 +211,11 @@ impl Machine for Noted {
         Ok(())
     }
 
-    fn emit_frame_open(&mut self, _bytes: u32) -> Result<()> {
+    fn emit_frame_open(&mut self, _bytes: u32, _saved: u32) -> Result<()> {
         Ok(())
     }
 
-    fn emit_frame_close(&mut self, _bytes: u32) -> Result<()> {
+    fn emit_frame_close(&mut self, _bytes: u32, _saved: u32) -> Result<()> {
         Ok(())
     }
 
@@ -255,7 +277,21 @@ impl Machine for Noted {
     }
 }
 
-/// The machine that reaches nothing beneath it, so no host call may be placed
+/// This machine walks the program it is handed, and nothing else here reads
+/// one.
+impl<P: Program + ?Sized> Machine<P> for Noted {
+    /// No emits, which is what a machine that selects nothing produces.
+    ///
+    /// A caller sizing a buffer from this lends nothing, which is exactly
+    /// right until [`Machine::select`] answers instructions rather than
+    /// refusing.
+    #[inline]
+    fn upper_bound(&self, _program: &P, _record: u32) -> usize {
+        0
+    }
+}
+
+/// The machine that reaches nothing beneath it, so no host call can be placed
 /// on it.
 fn bare() -> Capabilities {
     Capabilities {
@@ -297,30 +333,22 @@ fn parted() -> (Vec<u8>, u32, u32) {
 }
 
 /// Each record lands on the first machine that can spell it.
+///
+/// Settled in call order from the entry, so the record that calls is placed
+/// before the record it calls and the callee is asked from where its caller
+/// landed.
 #[test]
 fn each_record_lands_where_it_can_be_spelled() {
     let (program, entry, other) = parted();
     let bodies = Bodies::open(&program).expect("a program that will open");
-    let mut first = Noted::new(bare());
-    let mut second = Noted::new(hosted());
+    let machines = (Noted::new(bare()), Noted::new(hosted()));
     let mut placed = [Placed::Interpreted; 8];
-    let backend = JitBackend::default();
-    {
-        let mut machines: [&mut Noted; 2] = [&mut first, &mut second];
-        let opened = Backend::place(
-            &backend,
-            &bodies,
-            ::polytime_backend_jit::Reach::Loaded,
-            &(),
-            &FirstFit,
-            &mut machines,
-            &mut placed,
-        )
+    let backend: JitBackend<(Noted, Noted), FirstFit> = JitBackend::default();
+    backend
+        .settle(&bodies, &machines, &FirstFit, &mut placed)
         .expect("a placement that will not fail");
-        assert_eq!(opened, 0);
-    }
-    assert_eq!(placed[other as usize], Placed::Machine(1));
-    assert_eq!(placed[entry as usize], Placed::Machine(0));
+    assert_eq!(placed[other.to_usize()], Placed::Machine(1));
+    assert_eq!(placed[entry.to_usize()], Placed::Machine(0));
 }
 
 /// A call whose callee went elsewhere becomes the seam and not a call.
@@ -328,23 +356,31 @@ fn each_record_lands_where_it_can_be_spelled() {
 fn a_call_across_machines_becomes_the_seam() {
     let (program, entry, other) = parted();
     let bodies = Bodies::open(&program).expect("a program that will open");
-    let mut first = Noted::new(bare());
-    let mut second = Noted::new(hosted());
+    let machines = (Noted::new(bare()), Noted::new(hosted()));
     let mut placed = [Placed::Interpreted; 8];
-    let backend = JitBackend::default();
-    {
-        let mut machines: [&mut Noted; 2] = [&mut first, &mut second];
-        Backend::place(
-            &backend,
-            &bodies,
-            ::polytime_backend_jit::Reach::Entered(entry),
-            &(),
-            &FirstFit,
-            &mut machines,
-            &mut placed,
-        )
+    let backend: JitBackend<(Noted, Noted), FirstFit> = JitBackend::default();
+    backend
+        .settle(&bodies, &machines, &FirstFit, &mut placed)
         .expect("a placement that will not fail");
-    }
+
+    let mut first = Noted::new(bare());
+    let mut scratch = Vec::new();
+    let body = bodies
+        .bodies()
+        .iter()
+        .find(|body| body.record == entry)
+        .expect("a guest whose entry has a body");
+    walk::direct(
+        &bodies,
+        body,
+        backend.options(),
+        &(),
+        &mut first,
+        &mut scratch,
+        &placed,
+        0,
+    )
+    .expect("a record that will direct");
     assert_eq!(first.wrote.records, vec![entry]);
     assert!(first.wrote.calls.is_empty());
     assert_eq!(first.wrote.foreign, vec![(other, Placed::Machine(1))]);
@@ -355,22 +391,31 @@ fn a_call_across_machines_becomes_the_seam() {
 fn a_record_no_machine_takes_is_left_to_the_interpreter() {
     let (program, entry, other) = parted();
     let bodies = Bodies::open(&program).expect("a program that will open");
-    let mut only = Noted::new(bare());
+    let machines = (Noted::new(bare()),);
     let mut placed = [Placed::Interpreted; 8];
-    let backend = JitBackend::default();
-    {
-        let mut machines: [&mut Noted; 1] = [&mut only];
-        Backend::place(
-            &backend,
-            &bodies,
-            ::polytime_backend_jit::Reach::Entered(entry),
-            &(),
-            &FirstFit,
-            &mut machines,
-            &mut placed,
-        )
+    let backend: JitBackend<(Noted,), FirstFit> = JitBackend::default();
+    backend
+        .settle(&bodies, &machines, &FirstFit, &mut placed)
         .expect("a placement that will not fail");
-    }
-    assert_eq!(placed[other as usize], Placed::Interpreted);
+    assert_eq!(placed[other.to_usize()], Placed::Interpreted);
+
+    let mut only = Noted::new(bare());
+    let mut scratch = Vec::new();
+    let body = bodies
+        .bodies()
+        .iter()
+        .find(|body| body.record == entry)
+        .expect("a guest whose entry has a body");
+    walk::direct(
+        &bodies,
+        body,
+        backend.options(),
+        &(),
+        &mut only,
+        &mut scratch,
+        &placed,
+        0,
+    )
+    .expect("a record that will direct");
     assert_eq!(only.wrote.foreign, vec![(other, Placed::Interpreted)]);
 }

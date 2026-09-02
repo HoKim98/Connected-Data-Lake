@@ -46,8 +46,8 @@ pub struct FileSrc {
 impl StaticElement for FileSrc {
     type Template = FileSrcTemplate;
 
-    const NUM_SRCS: usize = 0;
     const NUM_SINKS: usize = 1;
+    const NUM_SRCS: usize = 0;
 
     #[inline]
     fn link_sinks<U>(
@@ -129,7 +129,7 @@ impl StaticElement for FileSrc {
         // get sinks
         let [sink] = sinks;
 
-        // do nothing if the file was already closed
+        // do nothing if the file is already closed
         let f = match file.take() {
             Some(file) => file,
             None => return Ok(ElementResult::Consumed),

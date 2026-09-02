@@ -59,7 +59,7 @@ impl<T> StreamReturn<T> {
         }
     }
 
-    /// Returns `true` if the work stream has been closed.
+    /// Returns `true` if the work stream is closed.
     ///
     /// # Safety
     ///
@@ -172,7 +172,7 @@ impl<T> ::futures::stream::Stream for WorkStream<T> {
         // Poll next
         this.work_id.wake();
 
-        // SAFETY: The item has been initialized.
+        // SAFETY: The item is initialized.
         Poll::Ready(Some(output))
     }
 }
@@ -188,7 +188,7 @@ impl<T> ::futures::stream::FusedStream for WorkStream<T> {
 impl<T> PinnedDrop for WorkStream<T> {
     #[inline]
     fn drop(self: Pin<&mut Self>) {
-        // Do nothing if the stream was already closed.
+        // Do nothing if the stream is already closed.
         if self.is_terminated() {
             return;
         }

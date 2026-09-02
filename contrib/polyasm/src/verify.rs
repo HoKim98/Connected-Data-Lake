@@ -12,15 +12,14 @@ use crate::{
     error::{Error, ErrorKind},
     format::{
         ALWAYS_SCOPE_SIZE, DEBUG_PROJECTION_SIZE, DEBUG_RANGE_SIZE,
-        DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE, FUNCTION_HEADER_SIZE,
-        HINT_SIZE, LOCATION_SIZE, SOURCE_HEADER_SIZE,
+        DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE, HINT_SIZE, LOCATION_SIZE,
+        RECORD_FUNCTION_HEADER_BYTES, SOURCE_HEADER_SIZE,
     },
     limits::{
         MAX_ALWAYS_SCOPES, MAX_CODE, MAX_DEBUG_PROJECTIONS, MAX_DEBUG_RANGES,
         MAX_DEBUG_SCOPES, MAX_DEBUG_VARIABLES, MAX_FUNCTIONS, MAX_HINTS,
-        MAX_LOCATIONS, MAX_MEMORY_PAGES, MAX_NAME_BYTES, MAX_PARAMETERS,
-        MAX_PATH_BYTES, MAX_PAYLOAD_BYTES, MAX_REGISTERS, MAX_SOURCE_BYTES,
-        MAX_SOURCES,
+        MAX_LOCATIONS, MAX_MEMORY_BYTES, MAX_NAME_BYTES, MAX_PARAMETERS,
+        MAX_PATH_BYTES, MAX_REGISTERS, MAX_SOURCE_BYTES, MAX_SOURCES,
     },
     result::Result,
 };
@@ -33,7 +32,7 @@ use crate::{
     err(Display),
 ))]
 pub fn verify(module: &Module) -> Result<()> {
-    if module.memory_pages() == 0 || module.memory_pages() > MAX_MEMORY_PAGES {
+    if module.memory_bytes() == 0 || module.memory_bytes() > MAX_MEMORY_BYTES {
         return Err(Error::module(ErrorKind::InvalidMemory));
     }
     if module.functions().len() > MAX_FUNCTIONS
@@ -47,7 +46,8 @@ pub fn verify(module: &Module) -> Result<()> {
         work::decode_for_module(module.sections(), function_count)?.is_some();
     let valid_entry = match module.entry() {
         None => has_work,
-        Some(entry) => (entry as usize) < module.functions().len(),
+        Some(entry) => usize::try_from(entry)
+            .is_ok_and(|entry| entry < module.functions().len()),
     };
     if module.functions().is_empty() || !valid_entry {
         return Err(Error::module(ErrorKind::InvalidEntry));
@@ -56,30 +56,33 @@ pub fn verify(module: &Module) -> Result<()> {
         source.path().len() > MAX_PATH_BYTES
             || source.contents().len() > MAX_SOURCE_BYTES
     }) || encoded_payload_len(module)
-        .is_none_or(|length| length > MAX_PAYLOAD_BYTES)
+        .is_none_or(|length| u32::try_from(length).is_err())
     {
         return Err(Error::module(ErrorKind::LimitExceeded));
     }
 
     for (index, function) in module.functions().iter().enumerate() {
+        let ordinal = u32::try_from(index)
+            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
         if function.name().is_empty() {
             return Err(Error::instruction(
                 ErrorKind::InvalidInstruction,
-                index as u32,
+                ordinal,
                 0,
             ));
         }
-        if module.functions()[..index]
-            .iter()
-            .any(|other| other.name() == function.name())
-        {
+        let earlier = module
+            .functions()
+            .get(..index)
+            .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))?;
+        if earlier.iter().any(|other| other.name() == function.name()) {
             return Err(Error::instruction(
                 ErrorKind::DuplicateFunction,
-                index as u32,
+                ordinal,
                 0,
             ));
         }
-        verify_function(module, index as u32, function)?;
+        verify_function(module, ordinal, function)?;
     }
     verify_portable_fallbacks(module)?;
     Ok(())
@@ -89,9 +92,8 @@ pub fn verify(module: &Module) -> Result<()> {
 ///
 /// The limits are checked first and all at once, so that the per-instruction
 /// pass below can index with counts it knows are bounded. Every bound comes
-/// from `crate::limits`, never from a number written here -- the spec owns
-/// them, and a second copy would let this verifier accept what a decoder
-/// rejects.
+/// from `crate::limits`, never from a number written here, the spec owns them,
+/// and a second copy would let this verifier accept what a decoder rejects.
 fn verify_function(
     module: &Module,
     function_index: u32,
@@ -113,8 +115,8 @@ fn verify_function(
             0,
         ));
     }
-    if function.params().len() > function.registers().len()
-        || function.registers()[..function.params().len()] != *function.params()
+    if function.registers().get(..function.params().len())
+        != Some(function.params())
         || function.code().is_empty()
     {
         return Err(Error::instruction(
@@ -124,7 +126,9 @@ fn verify_function(
         ));
     }
     if let Some(source) = function.source()
-        && source as usize >= module.sources().len()
+        && usize::try_from(source)
+            .ok()
+            .is_none_or(|source| source >= module.sources().len())
     {
         return Err(Error::instruction(
             ErrorKind::InvalidSource,
@@ -134,13 +138,9 @@ fn verify_function(
     }
 
     for (pc, instruction) in function.code().iter().enumerate() {
-        verify_instruction(
-            module,
-            function_index,
-            function,
-            pc as u32,
-            instruction,
-        )?;
+        let pc = u32::try_from(pc)
+            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+        verify_instruction(module, function_index, function, pc, instruction)?;
     }
     let Some(last) = function.code().last() else {
         return Err(Error::instruction(
@@ -159,11 +159,11 @@ fn verify_function(
         return Err(Error::instruction(
             ErrorKind::InvalidBranch,
             function_index,
-            function.code().len() as u32 - 1,
+            code_length(function)?.saturating_sub(1),
         ));
     }
 
-    let code_len = function.code().len() as u32;
+    let code_len = code_length(function)?;
     verify_always_scopes(function, function_index)?;
     for hint in function.hints() {
         if hint.start >= hint.end
@@ -181,7 +181,9 @@ fn verify_function(
     let mut previous_pc = None;
     for location in function.locations() {
         if location.pc >= code_len
-            || location.source as usize >= module.sources().len()
+            || usize::try_from(location.source)
+                .ok()
+                .is_none_or(|source| source >= module.sources().len())
             || location.line == 0
             || location.column == 0
             || previous_pc.is_some_and(|pc| location.pc < pc)
@@ -217,7 +219,11 @@ fn verify_debug_variables(
         match (index, scope.parent()) {
             (0, None) => {}
             (0, Some(_)) | (_, None) => return Err(error(0)),
-            (_, Some(parent)) if parent as usize >= index => {
+            (_, Some(parent))
+                if usize::try_from(parent)
+                    .ok()
+                    .is_none_or(|parent| parent >= index) =>
+            {
                 return Err(error(0));
             }
             _ => {}
@@ -226,9 +232,11 @@ fn verify_debug_variables(
     for variable in function.debug_variables() {
         if variable.name().is_empty()
             || variable.name().len() > MAX_NAME_BYTES
-            || variable.scope() as usize >= function.debug_scopes().len()
+            || usize::try_from(variable.scope())
+                .ok()
+                .is_none_or(|scope| scope >= function.debug_scopes().len())
             || variable.register().is_some_and(|register| {
-                register as usize >= function.registers().len()
+                usize::from(register) >= function.registers().len()
             })
             || variable.projections().len() > MAX_DEBUG_PROJECTIONS
             || variable.ranges().is_empty()
@@ -251,23 +259,12 @@ fn verify_debug_variables(
 }
 
 /// Checks that a module using portable fallbacks carries exactly the executable
-/// section they need, and no legacy one.
+/// section they need.
 ///
-/// The reserved legacy section kind is refused outright: it named an execution
-/// authority that this format no longer grants, so accepting a module carrying
-/// it would mean honouring a claim nothing checks any more.
-///
-/// Presence is checked in both directions -- a fallback instruction without the
-/// section, and the section without any fallback -- because either mismatch
-/// means the module and its executable image were built from different
-/// sources.
+/// Presence is checked in both directions (a fallback instruction without the
+/// section, and the section without any fallback), because either mismatch
+/// means the module and its executable image are built from different sources.
 fn verify_portable_fallbacks(module: &Module) -> Result<()> {
-    if module.sections().iter().any(|section| {
-        section.standardized_kind()
-            == Some(SectionKind::ReservedLegacyExecutable1)
-    }) {
-        return Err(Error::module(ErrorKind::InvalidSection));
-    }
     let has_fallback = module.functions().iter().any(|function| {
         function
             .code()
@@ -275,7 +272,7 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
             .any(|instruction| instruction.opcode == Opcode::PortableFallback)
     });
     let mut sections = module.sections().iter().filter(|section| {
-        section.standardized_kind() == Some(SectionKind::PolytimeExecutable)
+        section.standardized_kind() == SectionKind::PolytimeExecutable
     });
     let section = match (sections.next(), has_fallback) {
         (None, false) => return Ok(()),
@@ -295,7 +292,9 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
     for (index, (function, portable)) in
         module.functions().iter().zip(image.functions()).enumerate()
     {
-        let error = |kind| Error::instruction(kind, index as u32, 0);
+        let ordinal = u32::try_from(index)
+            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+        let error = |kind| Error::instruction(kind, ordinal, 0);
         if function.name() != portable.name() {
             return Err(error(ErrorKind::InvalidType));
         }
@@ -310,8 +309,8 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
             && function.params().is_empty()
             && function.registers().is_empty()
             && function.result().is_none()
-            && module.entry() != Some(index as u32)
-            && !has_domain_caller(module, index as u32);
+            && module.entry() != Some(ordinal)
+            && !has_domain_caller(module, ordinal);
         if !signature_matches && !opaque_internal {
             return Err(error(ErrorKind::InvalidType));
         }
@@ -319,7 +318,7 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
         if let Some((pc, fallback)) = fallback
             && (function.code().len() != 1
                 || pc != 0
-                || u32::try_from(fallback.immediate).ok() != Some(index as u32)
+                || u32::try_from(fallback.immediate).ok() != Some(ordinal)
                 || function
                     .always_scopes()
                     .iter()
@@ -333,7 +332,7 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
 
 /// Whether any function issues a direct call to `target`.
 ///
-/// A linear scan over the whole module rather than a precomputed call graph,
+/// A linear scan over the whole module, and no precomputed call graph,
 /// because verification runs once per module and building the graph would cost
 /// more than the scans it saves.
 fn has_domain_caller(module: &Module, target: u32) -> bool {
@@ -349,7 +348,7 @@ fn has_domain_caller(module: &Module, target: u32) -> bool {
 /// share.
 ///
 /// Both directions of the signature are compared, and the absent result is a
-/// case of its own rather than an empty list on one side only: a domain
+/// case of its own: a domain
 /// function with no result must meet a portable one that returns nothing, and
 /// treating a one-element return list as compatible with `None` would let a
 /// caller read an uninitialised value.
@@ -373,13 +372,13 @@ fn portable_signature_matches(
         && returns_match
 }
 
-/// Whether one domain type may be passed as one portable ABI parameter.
+/// Whether one domain type can be passed as one portable ABI parameter.
 ///
 /// A non-normal purpose or a nonzero struct size is refused before the type is
 /// even looked at: those describe an indirect or aggregate passing convention
 /// that PolyASM's register-passed types cannot express, and admitting one would
-/// mean the two sides disagreed about where the value lives rather than about
-/// what it is.
+/// mean the two sides disagreed about where the value lives, leaving what it
+/// is aside.
 ///
 /// The pairs are enumerated rather than derived from widths, because signedness
 /// is part of the boundary: an unsigned domain type may meet a signed portable
@@ -391,7 +390,8 @@ fn compatible_abi(
 ) -> bool {
     use crate::executable::{Extension, Purpose, ScalarType};
 
-    if portable.purpose() != Purpose::Normal || portable.struct_size() != 0 {
+    if portable.purpose() != Purpose::Normal || portable.struct_size().is_some()
+    {
         return false;
     }
     matches!(
@@ -425,8 +425,8 @@ fn compatible_abi(
 ///
 /// An empty scope list is accepted and returns immediately: a function that
 /// proves nothing is not an error, it is a function no placement may rely on.
-/// That is the same rule the whole proof system rests on -- not knowing and not
-/// being able are the same answer -- so a frontend that emits no proofs still
+/// That is the same rule the whole proof system rests on (not knowing and not
+/// being able are the same answer), so a frontend that emits no proofs still
 /// produces valid modules.
 fn verify_always_scopes(
     function: &Function,
@@ -443,8 +443,8 @@ fn verify_always_scopes(
     if !matches!(
         root.kind(),
         AlwaysScopeKind::Closure | AlwaysScopeKind::Function
-    ) || root.block() != u32::MAX
-        || root.instruction() != u32::MAX
+    ) || root.block().is_some()
+        || root.instruction().is_some()
         || root.capabilities() & !crate::ALWAYS_CAPABILITY_MASK != 0
     {
         return Err(error(0));
@@ -460,21 +460,23 @@ fn verify_always_scopes(
                 .copied()
                 .ok_or_else(|| error(instruction))?;
             if scope.kind() != AlwaysScopeKind::Statement
-                || scope.block() != block as u32
-                || scope.instruction() != instruction
+                || scope.block() != u32::try_from(block).ok()
+                || scope.instruction() != Some(instruction)
                 || scope.capabilities() & !crate::ALWAYS_CAPABILITY_MASK != 0
             {
-                return Err(error(scope.instruction()));
+                return Err(error(scope.instruction().unwrap_or(instruction)));
             }
             scope_index += 1;
         }
     }
-    for scope in &scopes[scope_index..] {
+    for scope in scopes.get(scope_index..).unwrap_or_default() {
         let Some(range) = scope.range() else {
-            return Err(error(scope.instruction()));
+            return Err(error(scope.instruction().unwrap_or_default()));
         };
         if range.start >= range.end
-            || range.end > function.code().len() as u32
+            || u32::try_from(function.code().len())
+                .ok()
+                .is_none_or(|length| range.end > length)
             || scope.capabilities() & !crate::ALWAYS_CAPABILITY_MASK != 0
             || required_ranges.last().is_some_and(
                 |previous: &::core::ops::Range<u32>| {
@@ -512,8 +514,7 @@ pub fn always_scopes(
         return None;
     }
     let counts = always_statement_counts(function)?;
-    let mut scopes =
-        vec![AlwaysScope::new(kind, u32::MAX, u32::MAX, capabilities)];
+    let mut scopes = vec![AlwaysScope::root(kind, capabilities)];
     for (block, &statements) in counts.iter().enumerate() {
         let block = u32::try_from(block).ok()?;
         for instruction in 0..statements {
@@ -531,20 +532,22 @@ pub fn always_scopes(
 /// Counts the statements in each `Always` block, excluding a terminator.
 ///
 /// The terminator is subtracted because a block's statement count is what the
-/// proof is about and a branch or return is the block ending rather than a
-/// statement in it. Every arithmetic step is checked and answers `None` on
-/// underflow, so a malformed block boundary is a rejection rather than a
+/// proof is about and a branch or return ends the block, with no statement
+/// of its own. Every arithmetic step is checked and answers `None` on
+/// underflow, so a malformed block boundary is a rejection, and never a
 /// wrapped count that would pass a later comparison.
 fn always_statement_counts(function: &Function) -> Option<Vec<u32>> {
     let starts = always_block_starts(function)?;
     let mut counts = Vec::with_capacity(starts.len());
     for (block, &start) in starts.iter().enumerate() {
-        let end = starts
-            .get(block + 1)
-            .copied()
-            .unwrap_or(function.code().len() as u32);
+        let end = match starts.get(block + 1).copied() {
+            Some(end) => end,
+            None => u32::try_from(function.code().len()).ok()?,
+        };
         let statements = end.checked_sub(start)?;
-        let last = function.code().get(end.checked_sub(1)? as usize);
+        let last = function
+            .code()
+            .get(usize::try_from(end.checked_sub(1)?).ok()?);
         counts.push(
             if last
                 .is_some_and(|instruction| terminates_block(instruction.opcode))
@@ -662,13 +665,6 @@ fn verify_instruction(
             register(function, instruction.dst, ty, error)?;
             require_integer(ty, error)?;
         }
-        Opcode::MemoryGrow => {
-            return Err(error(ErrorKind::UnsupportedInstruction));
-        }
-        Opcode::MemorySize => {
-            register(function, instruction.dst, ty, error)?;
-            require_integer(ty, error)?;
-        }
         Opcode::StoreLittle | Opcode::StoreBig => {
             let address = register_type(function, instruction.src0, error)?;
             require_integer(address, error)?;
@@ -711,11 +707,11 @@ fn verify_instruction(
         Opcode::Call => {
             let callee_index = u32::try_from(instruction.immediate)
                 .map_err(|_| error(ErrorKind::InvalidCall))?;
-            let callee = module
-                .functions()
-                .get(callee_index as usize)
+            let callee = usize::try_from(callee_index)
+                .ok()
+                .and_then(|index| module.functions().get(index))
                 .ok_or_else(|| error(ErrorKind::InvalidCall))?;
-            let count = instruction.src1 as usize;
+            let count = usize::from(instruction.src1);
             if count != callee.params().len() {
                 return Err(error(ErrorKind::InvalidCall));
             }
@@ -749,7 +745,7 @@ fn verify_instruction(
                 .map_err(|_| error(ErrorKind::InvalidInstruction))?;
             let syscall = Syscall::from_number(number)
                 .ok_or_else(|| error(ErrorKind::InvalidInstruction))?;
-            let count = instruction.src1 as usize;
+            let count = usize::from(instruction.src1);
             if count != syscall.parameters().len() || ty != syscall.result() {
                 return Err(error(ErrorKind::InvalidType));
             }
@@ -764,8 +760,8 @@ fn verify_instruction(
 ///
 /// This is what makes a module's bytes its identity: if an unused register or
 /// immediate could hold anything, two different byte sequences would describe
-/// the same program, and the `encoded()` pass-through path -- where a `.poly`
-/// is copied through rather than re-emitted -- would no longer be an identity.
+/// the same program, and the `encoded()` pass-through path (where a `.poly` is
+/// copied through rather than re-emitted) would no longer be an identity.
 /// Rejecting here is what lets every other layer treat the bytes as canonical.
 fn canonical(
     instruction: &Instruction,
@@ -825,11 +821,6 @@ fn canonical(
         | Opcode::AtomicLoadBig
         | Opcode::LoadLittle
         | Opcode::LoadBig => instruction.src1 == unused,
-        Opcode::MemorySize => {
-            instruction.src0 == unused
-                && instruction.src1 == unused
-                && instruction.immediate == 0
-        }
         Opcode::AtomicStoreLittle
         | Opcode::AtomicStoreBig
         | Opcode::StoreLittle
@@ -852,7 +843,6 @@ fn canonical(
                 && instruction.immediate == 0
         }
         Opcode::Select
-        | Opcode::MemoryGrow
         | Opcode::AtomicAddLittle
         | Opcode::AtomicAddBig
         | Opcode::AtomicAndLittle
@@ -886,8 +876,14 @@ fn canonical(
 #[inline]
 const fn canonical_constant(ty: ValueType, immediate: i64) -> bool {
     match ty {
-        ValueType::F32 | ValueType::U32 => immediate == immediate as u32 as i64,
-        ValueType::I32 => immediate == immediate as i32 as i64,
+        ValueType::F32 | ValueType::U32 => match u32::try_from(immediate) {
+            Ok(narrowed) => immediate == i64::from(narrowed),
+            Err(_) => false,
+        },
+        ValueType::I32 => match i32::try_from(immediate) {
+            Ok(narrowed) => immediate == i64::from(narrowed),
+            Err(_) => false,
+        },
         ValueType::F64 | ValueType::I64 | ValueType::U64 => true,
         ValueType::V128 | ValueType::V256 | ValueType::V512 => false,
     }
@@ -914,7 +910,7 @@ fn encoded_payload_len(module: &Module) -> Option<usize> {
         add!(source.contents().len());
     }
     for function in module.functions() {
-        add!(FUNCTION_HEADER_SIZE);
+        add!(RECORD_FUNCTION_HEADER_BYTES);
         add!(function.name().len());
         add!(function.params().len());
         add!(function.registers().len());
@@ -951,7 +947,7 @@ fn encoded_payload_len(module: &Module) -> Option<usize> {
 /// Checks that a run of registers starting at `first` has exactly the expected
 /// types.
 ///
-/// An empty expectation requires the unused sentinel rather than accepting any
+/// An empty expectation requires the unused sentinel, and accepts no other
 /// register: an instruction that takes no arguments must not carry a live
 /// register name, or two encodings of the same call would exist. The end index
 /// is computed with a checked add so a `first` near `u16::MAX` is a rejection
@@ -969,7 +965,7 @@ fn arguments(
             Err(error(ErrorKind::InvalidRegister))
         };
     }
-    let start = first as usize;
+    let start = usize::from(first);
     let end = start
         .checked_add(expected.len())
         .ok_or_else(|| error(ErrorKind::InvalidRegister))?;
@@ -1002,7 +998,7 @@ fn binary(
 /// Checks that a branch target names an instruction of this function.
 ///
 /// The target is stored as a signed immediate but must be a valid index, so the
-/// conversion failure and the range failure both report `InvalidBranch` -- from
+/// conversion failure and the range failure both report `InvalidBranch`, from
 /// the guest's side they are the same mistake.
 fn branch(
     function: &Function,
@@ -1011,7 +1007,10 @@ fn branch(
 ) -> Result<()> {
     let target =
         u32::try_from(target).map_err(|_| error(ErrorKind::InvalidBranch))?;
-    if target as usize >= function.code().len() {
+    if usize::try_from(target)
+        .ok()
+        .is_none_or(|target| target >= function.code().len())
+    {
         return Err(error(ErrorKind::InvalidBranch));
     }
     Ok(())
@@ -1034,7 +1033,7 @@ fn register(
 /// exists.
 ///
 /// Split from [`register`] because several checks need the type itself rather
-/// than a comparison against a known one -- a conversion instruction, for
+/// than a comparison against a known one, a conversion instruction, for
 /// instance, whose two registers must differ.
 fn register_type(
     function: &Function,
@@ -1043,14 +1042,14 @@ fn register_type(
 ) -> Result<ValueType> {
     function
         .registers()
-        .get(register as usize)
+        .get(usize::from(register))
         .copied()
         .ok_or_else(|| error(ErrorKind::InvalidRegister))
 }
 
 /// Refuses a floating-point or vector type where only an integer will do.
 ///
-/// Named as a requirement rather than a predicate so the failure carries the
+/// Named as a requirement, so the failure carries the
 /// same `InvalidType` every other type mismatch does, and the caller does not
 /// have to invent an error for it.
 fn require_integer(
@@ -1072,20 +1071,16 @@ mod tests {
 
     use polyasm_format::work::{self, Table, Work};
 
-    use crate::{
-        ErrorKind, Function, Instruction, Module, Section, SectionKind,
-        ValueType, verify,
-    };
+    use crate::{ErrorKind, Function, Instruction, Module, ValueType, verify};
 
     /// A call with no arguments must carry the unused sentinel and be accepted
     /// with it. This is the pairing that keeps zero-argument calls
-    /// single-encoded -- the check in [`arguments`] is easy to write as
-    /// "anything goes when the list is empty", which would break the
-    /// canonical form.
+    /// single-encoded, the check in [`arguments`] is easy to write as "anything
+    /// goes when the list is empty", which would break the canonical form.
     #[test]
     fn accepts_the_canonical_zero_argument_call_sentinel() {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        let _ = module.push_function(Function::new(
             "constant",
             vec![],
             Some(ValueType::I32),
@@ -1095,7 +1090,7 @@ mod tests {
                 Instruction::return_(ValueType::I32, 0),
             ],
         ));
-        module.push_function(Function::new(
+        let _ = module.push_function(Function::new(
             "entry",
             vec![],
             Some(ValueType::I32),
@@ -1109,34 +1104,12 @@ mod tests {
         assert!(verify(&module).is_ok());
     }
 
-    /// The reserved legacy section is refused. It once granted an execution
-    /// authority nothing verifies any more, so a module carrying it must not
-    /// load; this test is what stops the check from being dropped as
-    /// unused.
-    #[test]
-    fn rejects_legacy_interchange_public_execution_authority() {
-        let mut module = Module::new(1);
-        module.push_function(Function::new(
-            "entry",
-            vec![],
-            None,
-            vec![],
-            vec![Instruction::return_void()],
-        ));
-        module.push_section(Section::standardized(
-            SectionKind::ReservedLegacyExecutable1,
-            1,
-            vec![],
-        ));
-        assert!(verify(&module).is_err());
-    }
-
     /// Builds a module with no entry and one work lifecycle, which is the shape
     /// the test below needs and which is easy to get subtly wrong by
-    /// leaving an entry at zero rather than absent.
+    /// leaving an entry at zero where absence belongs.
     fn entryless_work_module() -> Module {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        let _ = module.push_function(Function::new(
             "work-role",
             vec![],
             None,
@@ -1145,7 +1118,7 @@ mod tests {
         ));
         let mut table = Table::new(0, 0);
         table.push(Work::new(7, 0, 0, 0, 0, 0, vec![]));
-        module.push_section(work::encode(&table).unwrap());
+        let _ = module.push_section(work::encode(&table).unwrap());
         module.set_entry(None);
         module
     }
@@ -1169,7 +1142,7 @@ mod tests {
         );
 
         let mut ordinary = Module::new(1);
-        ordinary.push_function(Function::new(
+        let _ = ordinary.push_function(Function::new(
             "entry",
             vec![],
             None,
@@ -1183,10 +1156,23 @@ mod tests {
         );
 
         let mut duplicate = module;
-        duplicate.push_section(duplicate.sections()[0].clone());
+        let _ = duplicate.push_section(duplicate.sections()[0].clone());
         assert_eq!(
             verify(&duplicate).unwrap_err().kind(),
             ErrorKind::InvalidSection
         );
     }
+}
+
+/// Answers how many instructions one function carries, in the width every
+/// program counter in this file is spelled in.
+///
+/// A code array is bounded by [`MAX_CODE`], which fits the counter width, so
+/// the refusal here is a limit the caller has already been told about rather
+/// than a case a valid module can reach. It is a refusal and not a saturation
+/// because a truncated length would let a branch past the end compare as
+/// inside it.
+fn code_length(function: &Function) -> Result<u32> {
+    u32::try_from(function.code().len())
+        .map_err(|_| Error::module(ErrorKind::LimitExceeded))
 }

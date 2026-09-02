@@ -19,9 +19,9 @@ pub async fn accept_multishot(
         fd,
     );
 
-    // Detect if the work has been completed.
+    // Detect if the work is completed.
     if id.is_nil() {
-        // SAFETY: The work was completed.
+        // SAFETY: The work is completed.
         return unsafe { ret.assume_init_error() };
     }
 

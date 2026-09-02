@@ -6,20 +6,58 @@
 //! define, and this module names only what encoding *policy* this machine
 //! chose, which the specification leaves to the producer.
 
+/// The first ASCII decimal digit.
+///
+/// A record's name is its ordinal spelled in decimal, and a digit's byte is
+/// this plus its value.
+pub(crate) const ASCII_DIGIT_ZERO: u8 = b'0';
+
+/// The radix a record ordinal is spelled in.
+///
+/// Ten, by the definition of the notation rather than by any choice here.
+pub(crate) const DECIMAL_RADIX: u32 = 10;
+
+/// How many bytes a transfer's displacement operand occupies.
+///
+/// Four, written as the size of the type the displacement is spelled in so
+/// that widening that type carries the patch site with it. A branch is
+/// written before its target has an address and the displacement is filled in
+/// once the record's instructions all have one, so the number the writer
+/// reserves and the number the patch covers are one statement rather than two
+/// literals that could drift apart.
+pub(crate) const DISPLACEMENT_BYTES: usize = ::core::mem::size_of::<i32>();
+
 /// The record a container declares as its entry when nothing says otherwise.
 ///
 /// Zero, because a machine is handed records by ordinal and the first one it
 /// is asked to open is the one a run reaches first unless a caller says
 /// otherwise. A container whose entry names no defined record is refused by
-/// the linker, so this is a default rather than a guess the encoder keeps.
+/// the linker, so this is a default, with no guess kept by the encoder.
 pub const ENTRY_RECORD: u32 = 0;
 
-/// Guest memory pages the emitted container declares.
+/// Guest memory bytes the emitted container declares.
 ///
-/// One page is what a body that allocates nothing needs, and the container
-/// header refuses zero. Anything larger is the guest's to ask for through the
-/// option rather than something an encoder decides for it.
-pub const MEMORY_PAGES: u32 = 1;
+/// One WebAssembly page, which is what a body that allocates nothing needs,
+/// and the container header refuses zero. Anything larger is the guest's to
+/// ask for through the option rather than something an encoder decides for
+/// it. It is declared in bytes because the header is: there is one unit for
+/// the size of a memory and no second one that has to agree with it.
+pub const MEMORY_BYTES: u64 = 64 << 10;
+
+/// The source-record count the emitted container's header carries.
+///
+/// This machine writes bytecode from directives and not from a source unit,
+/// so the image genuinely carries no source table. An empty count read
+/// honestly is a value, so it is a constant here.
+pub(crate) const NO_SOURCES: u32 = 0;
+
+/// The bytes one instruction's opcode tag occupies ahead of its operands.
+///
+/// `polyasm_format`'s instruction stream writes the opcode tag as a
+/// little-endian `u16` and the operands directly after it, so every operand
+/// offset and every advance this machine writes counts from here. It is an
+/// encoding fact of the format and not a choice this machine makes.
+pub(crate) const OPCODE_TAG_BYTES: u16 = 2;
 
 /// Virtual bytes between one instruction's start and its operands.
 ///
@@ -57,23 +95,49 @@ pub(crate) const RECORD_NAME_DIGITS: usize = 10;
 
 /// The byte a synthesised record name begins with.
 ///
-/// A machine is handed ordinals and never names -- the directive stream a
-/// backend issues carries no symbol -- so a name has to be made, and it has
-/// two jobs beyond being unique. It must sort before every host-call name the
-/// image imports, because the format refuses functions whose names do not
-/// ascend and the records have to hold the low indices a call names; every
-/// registered host call begins with a lowercase letter, and this is upper
-/// case, which is below all of them. And it must be a name no memory helper
-/// answers to, because `MemoryHelper::named` reads a record's name and a body
-/// accidentally called `memcpy` would be taken for the helper.
+/// A machine is handed ordinals and never names (the directive stream a backend
+/// issues carries no symbol), so a name has to be made, and it has two jobs
+/// beyond being unique. It must sort before every host-call name the image
+/// imports, because the format refuses functions whose names do not ascend and
+/// the records have to hold the low indices a call names; every registered host
+/// call begins with a lowercase letter, and this is upper case, which is below
+/// all of them. And it must be a name no memory helper answers to, because
+/// `MemoryHelper::named` reads a record's name and a body accidentally called
+/// `memcpy` would be taken for the helper.
 pub(crate) const RECORD_NAME_PREFIX: u8 = b'R';
+
+/// How many bytes stand before a record name's digits.
+///
+/// One, for [`RECORD_NAME_PREFIX`]. Named so that the digit loop reads as an
+/// offset past the prefix, with no bare one in an addition.
+pub(crate) const RECORD_NAME_PREFIX_BYTES: usize = 1;
 
 /// Registers a PolyASM operand byte may name.
 ///
 /// PolyASM spells a register set as one machine word of bits, so the file is
 /// exactly that word wide; the width is imported rather than restated.
 pub(crate) const REGISTER_LIMIT: u8 =
-    ::polytime_portable::portable::abi::REGISTER_SET_WIDTH as u8;
+    match u8::try_from(::polytime_core::portable::abi::REGISTER_SET_WIDTH) {
+        Ok(width) => width,
+        Err(_) => REGISTER_LIMIT_FALLBACK,
+    };
+
+/// The register file width used where the ABI's own does not fit an operand.
+///
+/// An operand byte names a register, so a file wider than a byte is one this
+/// machine could not spell at all. The ABI's width is thirty-two and has never
+/// been otherwise, so this is unreachable in practice; it exists because a
+/// `const` cannot refuse, and it is the narrowest honest answer, every register
+/// this machine can name.
+pub(crate) const REGISTER_LIMIT_FALLBACK: u8 = u8::MAX;
+
+/// The byte every high byte of a negative immediate carries.
+///
+/// All ones, which is what two's complement puts above the sign of a value
+/// that is widened. Narrowing an immediate is only lossless when every
+/// byte past the width already reads as the sign, so this is the byte those
+/// bytes are compared against and not a maximum anything is bounded by.
+pub(crate) const SIGN_EXTENSION_BYTE: u8 = 0xff;
 
 /// The operand bytes the widest instruction this machine writes occupies.
 ///
@@ -82,5 +146,5 @@ pub(crate) const REGISTER_LIMIT: u8 =
 /// [`::polyasm_format::executable::OperandLayout`] this machine emits.
 /// Twenty-four bytes covers that widest schema; sizing it as a constant
 /// rather than per instruction is what keeps the emitter free of a heap,
-/// which matters because a machine may be hardware and hardware has none.
+/// which matters because a machine can be hardware and hardware has none.
 pub(crate) const SCRATCH: usize = 24;

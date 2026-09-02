@@ -6,7 +6,7 @@ Scope: `contrib/polytime-cli/src/**` and `build.rs`. What is not here is removed
 
 - One artifact, the `polytime` binary: **no `lib.rs`**, every module private.
 - `#![no_std]` with `alloc` and `#![no_main]` outside `cfg(test)`; the binary
-  requires `jit`, `pinned-memory`, `hosted` = `polytime-runtime/linux-kernel`.
+  requires `jit`, `pinned-memory`, `hosted` = `polytime/linux-kernel`.
 - `build.rs` links Linux `-nostartfiles`, `entry/architecture/` owns one `_start` child per
   architecture, argv reaching `__polytime_cli_start`. With no libc and
   `wasm-direct-core` under `foreign-lang-items`, `lang` owns the core's Linux `GlobalAlloc`, a stderr `panic_handler` exiting 101, and the `eh_personality`
@@ -27,7 +27,7 @@ Scope: `contrib/polytime-cli/src/**` and `build.rs`. What is not here is removed
   `compile-c`/`compile-cpp` also take repeatable `-I <dir>`: `source::Includes`
   is the frontend's only filesystem `IncludeResolver`, searching the input's own
   directory first for a quoted spelling, then each `-I` in order for either spelling, recording the spelling as the retained unit's path and reading it
-  through `polytime_runtime::linux`. An unresolved header stays trivia.
+  through `polytime::linux`. An unresolved header stays trivia.
 - `hello` writes `example::hello()` — fixed memory, eDMA endpoint 1, ePipe 1
   — through `always::derive_and_preserve`, so its root and statement proofs exist.
 - `validate`, `disassemble`, `inspect` decode and print `valid`, the

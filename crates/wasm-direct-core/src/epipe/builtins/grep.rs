@@ -38,8 +38,8 @@ pub struct Grep {
 impl StaticElement for Grep {
     type Template = GrepTemplate;
 
-    const NUM_SRCS: usize = 1;
     const NUM_SINKS: usize = 1;
+    const NUM_SRCS: usize = 1;
 
     #[inline]
     async fn init(

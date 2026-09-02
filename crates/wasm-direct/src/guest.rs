@@ -67,7 +67,7 @@ impl Build<'_> {
     /// Compiles every requested package and collects each artifact produced.
     ///
     /// The returned guard owns the disposable directory when no explicit one
-    /// was asked for, so the caller keeps the artifacts alive by holding it.
+    /// is asked for, so the caller keeps the artifacts alive by holding it.
     pub(crate) fn run(
         &self,
         files: &mut Vec<PathBuf>,

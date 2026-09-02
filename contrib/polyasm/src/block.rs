@@ -1,10 +1,10 @@
 //! Where a basic block begins in one function's bytecode.
 //!
-//! Block partitioning is a property of the code itself, not a check upon it:
-//! a branch target starts a block and an instruction after a terminator
-//! starts a block, whether or not anything is verifying the function. It
-//! lives outside `verify` so that a build which excludes the verifier -- as
-//! every measured build must -- still knows where its blocks are.
+//! Block partitioning is a property of the code itself, not a check upon it: a
+//! branch target starts a block and an instruction after a terminator starts a
+//! block, whether or not anything is verifying the function. It lives outside
+//! `verify` so that a build which excludes the verifier (as every measured
+//! build must) still knows where its blocks are.
 
 extern crate alloc;
 
@@ -30,10 +30,11 @@ pub fn always_block_starts(function: &Function) -> Option<Vec<u32>> {
     }
     starts.sort_unstable();
     starts.dedup();
-    if starts
-        .last()
-        .is_some_and(|&start| start as usize >= function.code().len())
-    {
+    if starts.last().is_some_and(|&start| {
+        usize::try_from(start)
+            .ok()
+            .is_none_or(|start| start >= function.code().len())
+    }) {
         None
     } else {
         Some(starts)

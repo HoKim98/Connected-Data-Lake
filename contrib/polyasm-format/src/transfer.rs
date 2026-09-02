@@ -10,7 +10,7 @@
 //! The branch test is a range over the registry's own numbering because the
 //! branch family is laid out as one contiguous run; naming ninety-six
 //! spellings one at a time would be a second statement of that run, and the
-//! two would drift the first time a comparison was added. The call test names
+//! two would drift the first time a comparison is added. The call test names
 //! its spellings because they are five and are not contiguous with anything.
 
 use crate::executable::Opcode;

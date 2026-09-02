@@ -7,11 +7,11 @@
 //!
 //! What becomes what:
 //!
-//! * A defined function -- and a defined non-virtual C++ member function --
-//!   becomes one record, named by its **mangled** name. C++ overloading,
-//!   namespacing and template instantiation are then not this frontend's
-//!   problems at all: clang has already given each of them a distinct linker
-//!   name, and a distinct linker name is a distinct record.
+//! * A defined function (and a defined non-virtual C++ member function) becomes
+//!   one record, named by its **mangled** name. C++ overloading, namespacing
+//!   and template instantiation are then not this frontend's problems at all:
+//!   clang has already given each of them a distinct linker name, and a
+//!   distinct linker name is a distinct record.
 //! * A declared but undefined function whose linker name is a registered
 //!   PolyASM host operation becomes one host call. C spells that with an `asm`
 //!   label, which is the only portable way to give a C identifier a name
@@ -21,9 +21,9 @@
 //!   [`::polyasm_format::ir::Program::constants`] at a fixed offset, and every
 //!   use of it materialises [`crate::Options::constants_base`] plus that
 //!   offset.
-//! * Everything else -- a type, a `typedef`, an uninstantiated template, a
-//!   `using` -- contributes nothing, because clang has already applied it to
-//!   the things that do.
+//! * Everything else (a type, a `typedef`, an uninstantiated template, a
+//!   `using`) contributes nothing, because clang has already applied it to the
+//!   things that do.
 
 pub mod body;
 pub mod expr;
@@ -37,11 +37,16 @@ use ::alloc::{
     vec::Vec,
 };
 use ::polyasm_format::{ir::Program, syscall};
-use ::wasm_direct_core::{error::bail, result::Result};
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{Primitive, ShortPrimitive},
+    result::Result,
+};
 
 use crate::{
     CIr, Language, Options,
     clang::{Cursor, CursorKind, Unit},
+    consts::{BITS_PER_BYTE, UNINITIALISED_BYTE},
     layout::{Scalar, Shape, shape_of},
 };
 
@@ -68,7 +73,7 @@ pub struct Global {
 /// One function this unit defines.
 #[derive(Clone, Debug)]
 pub struct Defined {
-    /// The record ordinal this function was given.
+    /// The record ordinal this function is given.
     pub ordinal: u32,
 
     /// The linker name the record answers to.
@@ -105,7 +110,7 @@ pub struct Lowering<'a> {
     /// What each linker name a call may reach resolves to.
     ///
     /// Keyed by the linker name rather than by a cursor, because a call site
-    /// names whichever declaration was in scope and a definition further
+    /// names whichever declaration is in scope and a definition further
     /// down the file is a different cursor carrying the same name.
     pub callees: BTreeMap<String, Callee>,
 
@@ -128,18 +133,20 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Reads the whole unit and answers the program it became.
+    /// Reads the whole unit and answers the program it becomes.
     ///
     /// # Errors
     ///
     /// Answers `Err` at the first construct this frontend has no PolyASM
-    /// spelling for, naming the construct and where it was written.
+    /// spelling for, naming the construct and where it is written.
     pub fn run(mut self, language: Language) -> Result<CIr> {
         let root = self.unit.root();
         self.declare(root, language)?;
         let defined = ::core::mem::take(&mut self.defined);
         for function in &defined {
-            self.ir.open(function.name.clone());
+            if self.ir.open(function.name.clone()).is_err() {
+                bail!(Other, "more records than the record numbering can name")
+            }
             body::Body::lower(&mut self, function)?;
         }
         self.defined = defined;
@@ -188,7 +195,7 @@ impl<'a> Lowering<'a> {
 
     /// Records one function, distinguishing a definition from a declaration.
     ///
-    /// A declaration becomes an import rather than a record, because there is
+    /// A declaration becomes an import, because there is
     /// no body to lower and the symbol is resolved outside the unit.
     /// Virtual methods are refused rather than lowered: dispatch through a
     /// vtable is an indirect call this frontend has no spelling for, and
@@ -214,7 +221,9 @@ impl<'a> Lowering<'a> {
             {
                 return Ok(());
             }
-            let ordinal = self.defined.len() as u32;
+            let Some(ordinal) = u32::try_from_usize(self.defined.len()) else {
+                bail!(Other, "more records than the record numbering can name")
+            };
             self.callees.insert(name.clone(), Callee::Record(ordinal));
             self.defined.push(Defined {
                 ordinal,
@@ -226,7 +235,7 @@ impl<'a> Lowering<'a> {
         }
         if let Some(descriptor) = syscall::compiler_by_name(&name) {
             self.callees
-                .insert(name, Callee::Host(descriptor.id() as u8));
+                .insert(name, Callee::Host(descriptor.id().to_byte()));
         }
         Ok(())
     }
@@ -242,7 +251,9 @@ impl<'a> Lowering<'a> {
         let ty = self.unit.ty(cursor);
         let shape = shape_of(self.unit, ty)?;
         let bytes = self.initial_bytes(cursor, shape)?;
-        let offset = self.ir.intern(&bytes, shape.align());
+        let Ok(offset) = self.ir.intern(&bytes, shape.align()) else {
+            bail!(Other, "more constant bytes than the pool can name")
+        };
         self.globals
             .insert(self.name_of(cursor), Global { offset, shape });
         Ok(())
@@ -260,7 +271,8 @@ impl<'a> Lowering<'a> {
         cursor: Cursor,
         shape: Shape,
     ) -> Result<Vec<u8>> {
-        let mut bytes = ::alloc::vec![0_u8; shape.bytes() as usize];
+        let mut bytes =
+            ::alloc::vec![UNINITIALISED_BYTE; shape.bytes().to_usize()];
         let Some(initialiser) = self.unit.initialiser(cursor) else {
             return Ok(bytes);
         };
@@ -271,9 +283,8 @@ impl<'a> Lowering<'a> {
     /// Writes one initialiser into the constant image at `at`.
     ///
     /// Dispatches on the shape rather than on the cursor's type, so a scalar
-    /// and an aggregate are laid out by the same rules the rest of the
-    /// frontend uses -- reading the type again here is how the two would
-    /// come to disagree.
+    /// and an aggregate are laid out by the same rules the rest of the frontend
+    /// uses, reading the type again here is how the two would come to disagree.
     fn write_initial(
         &self,
         cursor: Cursor,
@@ -294,11 +305,10 @@ impl<'a> Lowering<'a> {
 
     /// Writes one scalar initialiser, and writes nothing if it would not fit.
     ///
-    /// Returning quietly rather than refusing is deliberate: the buffer was
+    /// Returning quietly rather than refusing is deliberate: the buffer is
     /// sized from the same shape that produced this write, so a scalar that
-    /// does not fit means the two disagree -- and the bounds test is what
-    /// stops that becoming a write past the image while it is being
-    /// investigated.
+    /// does not fit means the two disagree, and the bounds test is what stops
+    /// that becoming a write past the image while it is being investigated.
     fn write_scalar(
         &self,
         cursor: Cursor,
@@ -306,31 +316,33 @@ impl<'a> Lowering<'a> {
         at: usize,
         bytes: &mut [u8],
     ) {
-        let width = scalar.bytes() as usize;
-        if at + width > bytes.len() {
+        let width = scalar.bytes().to_usize();
+        let Some(end) = at.checked_add(width).filter(|end| *end <= bytes.len())
+        else {
             return;
-        }
+        };
+        let Some(slot) = bytes.get_mut(at..end) else {
+            return;
+        };
         match scalar {
             Scalar::Single => {
                 if let Some(value) = self.unit.constant_double(cursor) {
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        reason = "a `float` initialiser is a `float`"
-                    )]
-                    let narrowed = value as f32;
-                    bytes[at..at + width]
-                        .copy_from_slice(&narrowed.to_le_bytes());
+                    let narrowed = narrowed_to_single(value);
+                    slot.copy_from_slice(&narrowed.to_le_bytes());
                 }
             }
             Scalar::Double => {
                 if let Some(value) = self.unit.constant_double(cursor) {
-                    bytes[at..at + width].copy_from_slice(&value.to_le_bytes());
+                    slot.copy_from_slice(&value.to_le_bytes());
                 }
             }
             Scalar::Integer { .. } | Scalar::Pointer => {
                 if let Some(value) = self.unit.constant(cursor) {
                     let carried = value.to_le_bytes();
-                    bytes[at..at + width].copy_from_slice(&carried[..width]);
+                    let Some(read) = carried.get(..width) else {
+                        return;
+                    };
+                    slot.copy_from_slice(read);
                 }
             }
         }
@@ -339,14 +351,17 @@ impl<'a> Lowering<'a> {
     /// Writes an aggregate initialiser, string literals included.
     ///
     /// A literal is copied clipped to the space left rather than refused,
-    /// because C admits a character array initialised by a string exactly
-    /// as long as itself -- the array holds no terminator, and clipping is
-    /// what produces that layout instead of overrunning by one byte.
+    /// because C admits a character array initialised by a string exactly as
+    /// long as itself, the array holds no terminator, and clipping is what
+    /// produces that layout instead of overrunning by one byte.
     fn write_aggregate(&self, cursor: Cursor, at: usize, bytes: &mut [u8]) {
         if let Some(literal) = self.unit.literal_bytes(cursor) {
-            let end = (at + literal.len()).min(bytes.len());
-            if at < end {
-                bytes[at..end].copy_from_slice(&literal[..end - at]);
+            let end = at.saturating_add(literal.len()).min(bytes.len());
+            if let (Some(slot), Some(read)) = (
+                bytes.get_mut(at..end),
+                literal.get(..end.saturating_sub(at)),
+            ) {
+                slot.copy_from_slice(read);
             }
             return;
         }
@@ -360,9 +375,15 @@ impl<'a> Lowering<'a> {
             let Ok(shape) = shape_of(self.unit, element) else {
                 return;
             };
-            let stride = shape.bytes() as usize;
+            let stride = shape.bytes().to_usize();
             for (index, part) in elements.iter().enumerate() {
-                self.write_initial(*part, shape, at + index * stride, bytes);
+                let Some(place) = index
+                    .checked_mul(stride)
+                    .and_then(|step| at.checked_add(step))
+                else {
+                    return;
+                };
+                self.write_initial(*part, shape, place, bytes);
             }
             return;
         }
@@ -383,7 +404,13 @@ impl<'a> Lowering<'a> {
             let Ok(shape) = shape_of(self.unit, self.unit.ty(*field)) else {
                 continue;
             };
-            self.write_initial(*part, shape, at + (offset / 8) as usize, bytes);
+            let Some(place) = usize::try_from(offset / BITS_PER_BYTE)
+                .ok()
+                .and_then(|bytes| at.checked_add(bytes))
+            else {
+                continue;
+            };
+            self.write_initial(*part, shape, place, bytes);
         }
     }
 
@@ -401,4 +428,65 @@ impl<'a> Lowering<'a> {
             mangled.trim_start_matches('\u{1}').to_string()
         }
     }
+}
+
+/// Answers the guest address one interned constant sits at.
+///
+/// The interner answers an offset into the constant pool and the guest sees
+/// the pool at [`crate::options::COptions::constants_base`], so every load of
+/// a string or an aggregate initialiser goes through this one sum. It refuses
+/// rather than wrapping: an address that wrapped past the signed immediate
+/// would still assemble and would read whatever sits at the wrapped address.
+///
+/// # Errors
+///
+/// Answers `Err` where the sum leaves the range a PolyASM immediate names.
+pub(crate) fn constant_address(base: u64, offset: u32) -> Result<i64> {
+    let Some(address) = base
+        .checked_add(u64::from(offset))
+        .and_then(|address| i64::try_from(address).ok())
+    else {
+        bail!(
+            Unsupported,
+            "an interned constant sits past the addressable pool"
+        )
+    };
+    Ok(address)
+}
+
+/// Answers one `double` initialiser as the `float` a `float` object holds.
+///
+/// C says a `float` object initialised from a wider constant holds the value
+/// rounded to `float`, so the narrowing is the language's and not this
+/// frontend's. It is isolated in one named function so that the one place
+/// this tree rounds a floating value reads as rounding, with no
+/// conversion nobody chose.
+#[inline]
+pub(crate) fn narrowed_to_single(value: f64) -> f32 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "C rounds a wider constant to `float` when it initialises one"
+    )]
+    let narrowed = value as f32;
+    narrowed
+}
+
+/// Answers the displacement one frame slot is loaded and stored at.
+///
+/// A slot's offset is counted from the frame pointer as an unsigned number
+/// and a load carries a signed displacement, so the two meet here. It refuses
+/// rather than wrapping: a frame deeper than the displacement can name would
+/// otherwise address memory below the frame and still assemble.
+///
+/// # Errors
+///
+/// Answers `Err` where the offset leaves the range a displacement names.
+pub(crate) fn frame_displacement(offset: u32) -> Result<i32> {
+    let Ok(displacement) = i32::try_from(offset) else {
+        bail!(
+            Unsupported,
+            "a frame slot sits past the displacement a load can carry"
+        )
+    };
+    Ok(displacement)
 }

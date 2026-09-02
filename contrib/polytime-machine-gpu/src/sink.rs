@@ -1,13 +1,13 @@
 //! The buffer emitted text is written into.
 //!
-//! A compilation answers a length rather than an image, so everything the
+//! A compilation answers a length, so everything the
 //! generator writes goes through one fail-closed writer over the caller's
 //! slice. Nothing here allocates, not even to spell a number.
 
 use ::polytime_core::Result;
 use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
-use crate::consts::{DECIMAL_RADIX, DIGITS, ASCII_DIGIT_ZERO};
+use crate::consts::{ASCII_DIGIT_ZERO, DECIMAL_RADIX, DIGITS};
 
 /// One appending writer over a buffer the caller owns.
 pub struct Sink<'a> {
@@ -22,7 +22,7 @@ impl<'a> Sink<'a> {
         Self { bytes, written: 0 }
     }
 
-    /// Answers how many bytes have been written.
+    /// Answers how many bytes are written.
     #[inline]
     pub const fn written(&self) -> usize {
         self.written
@@ -44,14 +44,15 @@ impl<'a> Sink<'a> {
                 bail!(StorageFull, "a number is wider than its spelling")
             };
             position = next;
-            let Some(digit) = u8::try_from_usize(
-                (rest % DECIMAL_RADIX).to_usize_or_max(),
-            ) else {
+            let Some(digit) =
+                u8::try_from_usize((rest % DECIMAL_RADIX).to_usize_or_max())
+            else {
                 bail!(InvalidInput, "a decimal digit is not a digit")
             };
-            let (Some(slot), Some(spelled)) =
-                (digits.get_mut(position), ASCII_DIGIT_ZERO.checked_add(digit))
-            else {
+            let (Some(slot), Some(spelled)) = (
+                digits.get_mut(position),
+                ASCII_DIGIT_ZERO.checked_add(digit),
+            ) else {
                 bail!(InvalidInput, "a decimal digit has no spelling")
             };
             *slot = spelled;
@@ -75,7 +76,7 @@ impl<'a> Sink<'a> {
         self.decimal(value.unsigned_abs())
     }
 
-    /// Appends one guest register, as the virtual register it became.
+    /// Appends one guest register, as the virtual register it becomes.
     #[inline]
     pub fn register(&mut self, index: u8) -> Result<()> {
         self.text("%r")?;

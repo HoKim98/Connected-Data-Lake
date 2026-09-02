@@ -66,7 +66,7 @@ and assert only on-tree paths. Assertions protected `crates`, `scenarios` or
   unit byte-exactly too, an unresolved one opening none; every C and Rust `op=` is folded
   against Rust's own arithmetic. `wrap_hints.rs`: `wrap` hints reach each consumer, fabricating no
   static or branch fact; its key answers Prometheus and kprobe at one inlet.
-- **`polytime-runtime/tests/`** — all 13 `ebpf_userland_strict.rs` cases are
+- **`polytime/tests/`** — all 13 `ebpf_userland_strict.rs` cases are
   identity/count-gated; the machine fails closed at exact instruction and execution limits, keeps
   call frames mutually unreadable, invalidates only caller-saved registers, and
   bars raw conformance programs from the private fixed-memory helpers.
@@ -90,7 +90,7 @@ and assert only on-tree paths. Assertions protected `crates`, `scenarios` or
 
 ## 4. eBPF conformance corpus
 
-`contrib/polytime-runtime/src/ebpf/conformance/`, pinned to Alan-Jowett/bpf_conformance
+`contrib/polytime/src/ebpf/conformance/`, pinned to Alan-Jowett/bpf_conformance
 commit `5ec6ba9e02fcecb568e617855578710d1fedad87`.
 
 - **The counts and both boundaries.** Five offline tests are exact-count gated;
@@ -109,7 +109,7 @@ commit `5ec6ba9e02fcecb568e617855578710d1fedad87`.
 
 ## 5. Verilog differential
 
-`contrib/polytime-runtime/tests/verilog_differential.rs`. Icarus is a test oracle:
+`contrib/polytime/tests/verilog_differential.rs`. Icarus is a test oracle:
 `iverilog -g2012 -s testbench` compiles emitted RTL plus a testbench on stdin;
 all seven identity/count-gated cases make `vvp` print `PASS` on three boards.
 
@@ -149,7 +149,7 @@ the Wasm guard-elision speedup; the RV32I ISS and RTL models live under
 
 ## 7. How `validate.sh` sequences them
 
-Three feature-explicit `cargo test` calls open the run, ahead of guest work: `polytime-compiler` `cranelift,std`, `polytime-runtime` `jit,linux-kernel,portable,std`, `wasm-direct-http` `std,serde-full,macros,tracing,runtime`; then a private content-checked `polytime` snapshot drives CLI.
+Three feature-explicit `cargo test` calls open the run, ahead of guest work: `polytime-compiler` `cranelift,std`, `polytime` `jit,linux-kernel,portable,std`, `wasm-direct-http` `std,serde-full,macros,tracing,runtime`; then a private content-checked `polytime` snapshot drives CLI.
 
 - **Host compile checks.** The host runtime compiles without defaults, core features alloc, four builtins, foreign lang items, itertools, runtime.
 - **Rust target, one regular mixed artifact/function map, every Wasm replacement.**

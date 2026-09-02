@@ -8,7 +8,7 @@
 //! what its `guard-read-only` decides at every store.
 //!
 //! Two windows and nothing else are addressable. The linear window starts at
-//! guest zero and runs for as many bytes as the image was linked with. The
+//! guest zero and runs for as many bytes as the image is linked with. The
 //! private stack sits at the top of the guest space, at its own base, for its
 //! own length. An offset in neither, an offset that cannot be placed at all,
 //! or a width no test can be built at is refused, and the lowering emits the
@@ -42,10 +42,8 @@ use ::polyasm_format::{
     options::DEFAULT_HEAP_BYTES,
 };
 use ::polytime_core::Result;
+use ::polytime_core::consts::{PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES};
 pub use ::polytime_core::plugin::{Guard, Refusal};
-use ::polytime_portable::portable::memory::{
-    PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES,
-};
 use ::std::string::String;
 use ::wasm_direct_core::{error::bail, primitive::BigPrimitive};
 
@@ -53,7 +51,7 @@ pub use crate::consts::DEFAULT_MAX_ACCESS_BYTES;
 
 /// The windows a guest address is admitted into without a test.
 ///
-/// One type is both the declaration of what may be tuned and the check that
+/// One type is both the declaration of what can be tuned and the check that
 /// reads it, so there is no second place a geometry could drift to. The
 /// defaults are the geometry the rest of the project already agreed on:
 /// `polyasm_format`'s linked heap and `polytime_portable`'s private stack,
@@ -61,7 +59,7 @@ pub use crate::consts::DEFAULT_MAX_ACCESS_BYTES;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
 #[command(next_help_heading = "PolyASM bounds")]
 pub struct BoundsPlugin {
-    /// Whether an access may be asked to carry a bound test at all.
+    /// Whether an access can be asked to carry a bound test at all.
     ///
     /// Off means no test is ever emitted, so every access is lowered bare
     /// and this check admits all of them. On is the ordinary case, where
@@ -109,7 +107,7 @@ pub struct BoundsPlugin {
     ///
     /// A test compares a cell's last byte against a window's end, so a width
     /// the lowering has no ceiling for is one no test can be built at. Such
-    /// an access is refused rather than admitted bare.
+    /// an access is refused.
     #[arg(
         long = "bounds-max-access-bytes",
         env = "POLYTIME_BOUNDS_MAX_ACCESS_BYTES",
@@ -119,7 +117,7 @@ pub struct BoundsPlugin {
 
     /// How many bytes at the foot of the linear window a store may not reach.
     ///
-    /// This is the read-only span: constant data the image was linked with,
+    /// This is the read-only span: constant data the image is linked with,
     /// which a load may name and a store may not. Zero names no such span,
     /// which is what a runtime that has not turned the read-only end on asks
     /// for.
@@ -145,7 +143,7 @@ impl Default for BoundsPlugin {
 }
 
 impl BoundsPlugin {
-    /// Reads the geometry out of the environment the build was started under.
+    /// Reads the geometry out of the environment the build is started under.
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "bounds_from_env",
         level = tracing::Level::INFO,
@@ -227,12 +225,12 @@ impl BoundsPlugin {
         width > 0 && at < self.read_only_bytes
     }
 
-    /// Whether one memory access may be lowered without a bound test.
+    /// Whether one memory access can be lowered without a bound test.
     ///
-    /// The inherent spelling of [`Guard::admits_access`]. The trait method
-    /// and [`BoundsPlugin::refused_accesses`] both read it, so what this
-    /// geometry admits cannot come to mean two things -- and neither of them
-    /// has to name an IR type to ask a question that does not depend on one.
+    /// The inherent spelling of [`Guard::admits_access`]. The trait method and
+    /// [`BoundsPlugin::refused_accesses`] both read it, so what this geometry
+    /// admits cannot come to mean two things, and neither of them has to name
+    /// an IR type to ask a question that does not depend on one.
     #[inline]
     fn access_admitted(&self, offset: i64, width: u32) -> bool {
         if !self.tested {
@@ -266,10 +264,10 @@ impl BoundsPlugin {
             if self.access_admitted(*offset, *width) {
                 continue;
             }
-            if written == refused.len() {
+            let Some(slot) = refused.get_mut(written) else {
                 break;
-            }
-            refused[written] = index;
+            };
+            *slot = index;
             written += 1;
         }
         written
@@ -278,8 +276,8 @@ impl BoundsPlugin {
 
 impl Guard for BoundsPlugin {
     #[inline]
-    fn name(&self) -> &str {
-        "bounds"
+    fn name(&self) -> ::polyasm_format::plugin::Role {
+        ::polyasm_format::plugin::Role::Bounds
     }
 
     #[inline]
@@ -300,7 +298,7 @@ impl Guard for BoundsPlugin {
 
     /// Answers a refusal for the two questions this check answers.
     ///
-    /// A refusal of anything else was some other check's, and answering it
+    /// A refusal of anything else is some other check's, and answering it
     /// here would name this one in a pair that consults both.
     #[inline]
     #[cfg_attr(feature = "tracing-debug", ::tracing::instrument(

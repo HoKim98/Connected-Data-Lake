@@ -12,24 +12,24 @@
 //!
 //! # Why clang parses and this crate lowers
 //!
-//! C++ is not a language a frontend can usefully re-parse. Overload
-//! resolution, template instantiation, implicit conversion sequences, record
-//! layout, name mangling and constant folding are the language, and clang has
-//! already done all of them by the time it answers an AST. So [`clang`]
-//! reads that AST through the index API -- opened at run time from
-//! [`Options::libclang`], never linked -- and [`lower`] turns it into
-//! [`CIr`]. Nothing between the two is a second model of C: a type's width
-//! is `clang_Type_getSizeOf`, a field's offset is
-//! `clang_Cursor_getOffsetOfField`, and `sizeof` is `clang_Cursor_Evaluate`.
+//! C++ is not a language a frontend can usefully re-parse. Overload resolution,
+//! template instantiation, implicit conversion sequences, record layout, name
+//! mangling and constant folding are the language, and clang has already done
+//! all of them by the time it answers an AST. So [`clang`] reads that AST
+//! through the index API (opened at run time from [`Options::libclang`], never
+//! linked), and [`lower`] turns it into [`CIr`]. Nothing between the two is a
+//! second model of C: a type's width is `clang_Type_getSizeOf`, a field's
+//! offset is `clang_Cursor_getOffsetOfField`, and `sizeof` is
+//! `clang_Cursor_Evaluate`.
 //!
 //! # The two frontends
 //!
-//! [`CFrontend`] and [`CxxFrontend`] differ in one thing: which language
-//! clang is told to read the buffer as, and which standard. They share every
-//! other line, because C is the subset of C++ this lowering already handles
-//! and the constructs C++ adds -- namespaces, overloads, references,
-//! non-virtual member functions, templates -- reduce to constructs C already
-//! had once clang has resolved them.
+//! [`CFrontend`] and [`CxxFrontend`] differ in one thing: which language clang
+//! is told to read the buffer as, and which standard. They share every other
+//! line, because C is the subset of C++ this lowering already handles and the
+//! constructs C++ adds (namespaces, overloads, references, non-virtual member
+//! functions, templates) reduce to constructs C already had once clang has
+//! resolved them.
 //!
 //! # What is refused
 //!

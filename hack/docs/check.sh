@@ -21,6 +21,15 @@ test "$#" -gt 0 || {
     exit 2
 }
 
+# The locale every check runs under.
+#
+# A bracket range over Hangul answers "Invalid collation character" under a
+# UTF-8 collation, and the `|| true` beside each check swallows that failure
+# while `wc -l` counts zero, so a broken pattern reads as a clean file. Byte
+# ordering makes the ranges mean what they are written to mean.
+LC_ALL=C
+export LC_ALL
+
 EX="--exclude-dir=target --exclude-dir=legacy --exclude-dir=.git --exclude-dir=3rd --exclude-dir=vendor --exclude-dir=node_modules --exclude-dir=build"
 
 printf 'targets\t%s\n\n' "$*"
@@ -53,6 +62,38 @@ printf '=== english: diary voice ===\n'
 timeout 120 grep -rnIE '\b(used to|previously|we found|I found|turns out|note that)\b' $EX "$@" || true
 printf 'english_diary\t%s\n\n' "$(timeout 120 grep -rnIE '\b(used to|previously|we found|I found|turns out|note that)\b' $EX "$@" | wc -l)"
 
+printf '=== korean: diary voice ===\n'
+timeout 120 grep -rnIE '(적었다|적어 두었다|찾았다|드러났다|밝혀졌다|알려졌다|바 있다|적이 있|던 적|해 왔|있어 왔|이번 변경|이번 판정|앞 장이|앞서 (적|본|말|판정|보고)|내가 (셌|세었|찾|보|적|고쳤)|그 사이|한때)' $EX "$@" || true
+printf 'korean_diary\t%s\n\n' "$(timeout 120 grep -rnIE '(적었다|적어 두었다|찾았다|드러났다|밝혀졌다|알려졌다|바 있다|적이 있|던 적|해 왔|있어 왔|이번 변경|이번 판정|앞 장이|앞서 (적|본|말|판정|보고)|내가 (셌|세었|찾|보|적|고쳤)|그 사이|한때)' $EX "$@" | wc -l)"
+
+printf '=== korean: past tense ===\n'
+timeout 120 grep -rnIE '(았|었|였|했)(다|다\.|고|으며|지만|는데|던)|[가-힣]던 ' $EX "$@" || true
+printf 'korean_tense\t%s\n\n' "$(timeout 120 grep -rnIE '(았|었|였|했)(다|다\.|고|으며|지만|는데|던)|[가-힣]던 ' $EX "$@" | wc -l)"
+
+printf '=== english: past tense ===\n'
+timeout 120 grep -rnIE '\b(was|were|had been|has been|have been|used to be|became|existed|turned out|at one point|in practice|historically|has ever|have ever)\b' $EX "$@" || true
+printf 'english_tense\t%s\n\n' "$(timeout 120 grep -rnIE '\b(was|were|had been|has been|have been|used to be|became|existed|turned out|at one point|in practice|historically|has ever|have ever)\b' $EX "$@" | wc -l)"
+
+printf '=== provenance: findings and counts as narrative ===\n'
+timeout 120 grep -rnIE '(자리가 (있었|서 있었)|하고 있었다|되고 있었다|있던 것|그런 날이|본보기다|증거다|확인했다|세었다|정확하다)' $EX "$@" || true
+printf 'provenance\t%s\n\n' "$(timeout 120 grep -rnIE '(자리가 (있었|서 있었)|하고 있었다|되고 있었다|있던 것|그런 날이|본보기다|증거다|확인했다|세었다|정확하다)' $EX "$@" | wc -l)"
+
+printf '=== forbidden words ===\n'
+timeout 120 grep -rnIE '(회차|지시|하명|구간|질문창|다음|남은|이어서|그다음)' $EX "$@" || true
+printf 'forbidden\t%s\n\n' "$(timeout 120 grep -rnIE '(회차|지시|하명|구간|질문창|다음|남은|이어서|그다음)' $EX "$@" | wc -l)"
+
+printf '=== self reference and appraisal ===\n'
+timeout 120 grep -rnIE '(내가 |우리(가|는|의) |이 문서(는|가|에)|앞서 |값지다|훌륭|중요한 것은|주목할|명심|잊지 마)' $EX "$@" || true
+printf 'self_reference\t%s\n\n' "$(timeout 120 grep -rnIE '(내가 |우리(가|는|의) |이 문서(는|가|에)|앞서 |값지다|훌륭|중요한 것은|주목할|명심|잊지 마)' $EX "$@" | wc -l)"
+
+printf '=== english: self reference and appraisal ===\n'
+timeout 120 grep -rnIE "\\b(I |we |our |this document|as (mentioned|noted|we saw|above)|importantly|it is worth|worth noting|keep in mind|remember that|obviously|clearly|simply put)\\b|[^0-9.] us \\b" $EX "$@" || true
+printf 'english_self_reference\t%s\n\n' "$(timeout 120 grep -rnIE "\\b(I |we |our |this document|as (mentioned|noted|we saw|above)|importantly|it is worth|worth noting|keep in mind|remember that|obviously|clearly|simply put)\\b|[^0-9.] us \\b" $EX "$@" | wc -l)"
+
+printf '=== english: sequencing and leftovers ===\n'
+timeout 120 grep -rnIE "\\b(next up|the next step|what(.s| is) next|remaining work|left to do|for now|later on|tbd)\\b" $EX "$@" || true
+printf 'english_sequencing\t%s\n\n' "$(timeout 120 grep -rnIE "\\b(next up|the next step|what(.s| is) next|remaining work|left to do|for now|later on|tbd)\\b" $EX "$@" | wc -l)"
+
 printf '=== punctuation ===\n'
-timeout 120 grep -rnIE ' -- |—' $EX "$@" || true
-printf 'punctuation\t%s\n' "$(timeout 120 grep -rnIE ' -- |—' $EX "$@" | wc -l)"
+timeout 120 grep -rnIE ' -- |—' $EX "$@" | grep -vE '(numactl|xargs|env) --' || true
+printf 'punctuation\t%s\n' "$(timeout 120 grep -rnIE ' -- |—' $EX "$@" | grep -vcE '(numactl|xargs|env) --')"

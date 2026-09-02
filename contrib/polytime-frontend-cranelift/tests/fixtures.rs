@@ -1,11 +1,11 @@
 //! The source units the emission tests translate.
 //!
-//! These are fixtures of this test binary, not of the crate: a frontend ships
-//! a translator, not a table of bodies to translate. Each one is named for the
-//! shape it exercises -- a copy of one word, a copy inside a loop, a host call
-//! whose result is returned, two chained host calls -- because what this
-//! suite checks is that the translator handles that shape, and a name borrowed
-//! from whatever a separate harness happens to measure would tie this crate to
+//! These are fixtures of this test binary, not of the crate: a frontend ships a
+//! translator, not a table of bodies to translate. Each one is named for the
+//! shape it exercises (a copy of one word, a copy inside a loop, a host call
+//! whose result is returned, two chained host calls), because what this suite
+//! checks is that the translator handles that shape, and a name borrowed from
+//! whatever a separate harness happens to measure would tie this crate to
 //! something it must be free to ignore.
 
 /// One named source unit.
@@ -47,7 +47,7 @@ end
 /// A zero-byte request is the degenerate one: nothing is
 /// returned to write to, so what it isolates is the allocator's bookkeeping
 /// and the call around it, with no cost from the block itself.
-/// It asks `host-allocate`, so the block comes back with whatever was in it.
+/// It asks `host-allocate`, so the block comes back with whatever is in it.
 /// It is held as source text so a test can read the body it asserts on.
 const MALLOC_0_UNINIT: &str = "\
 host host-allocate
@@ -65,7 +65,7 @@ end
 /// A zero-byte request is the degenerate one: nothing is
 /// returned to write to, so what it isolates is the allocator's bookkeeping
 /// and the call around it, with no cost from the block itself.
-/// It asks `host-allocate`, so the block comes back with whatever was in it.
+/// It asks `host-allocate`, so the block comes back with whatever is in it.
 ///
 /// The body repeats the request a thousand times, so the measurement divides
 /// out the fixed cost of entering the record and leaves the per-call cost.
@@ -132,7 +132,7 @@ end
 /// Eight bytes is one word, the smallest request that still
 /// carries a value, so the cost is almost entirely the allocator's fixed
 /// path rather than work on the block.
-/// It asks `host-allocate`, so the block comes back with whatever was in it.
+/// It asks `host-allocate`, so the block comes back with whatever is in it.
 /// It is held as source text so a test can read the body it asserts on.
 const MALLOC_8_UNINIT: &str = "\
 host host-allocate
@@ -150,7 +150,7 @@ end
 /// Eight bytes is one word, the smallest request that still
 /// carries a value, so the cost is almost entirely the allocator's fixed
 /// path rather than work on the block.
-/// It asks `host-allocate`, so the block comes back with whatever was in it.
+/// It asks `host-allocate`, so the block comes back with whatever is in it.
 ///
 /// The body repeats the request a thousand times, so the measurement divides
 /// out the fixed cost of entering the record and leaves the per-call cost.
@@ -216,7 +216,7 @@ end
 ///
 /// Sixty-four bytes is one cache line, the point at
 /// which a request first costs a whole line to bring in.
-/// It asks `host-allocate`, so the block comes back with whatever was in it.
+/// It asks `host-allocate`, so the block comes back with whatever is in it.
 /// It is held as source text so a test can read the body it asserts on.
 const MALLOC_64_UNINIT: &str = "\
 host host-allocate
@@ -233,7 +233,7 @@ end
 ///
 /// Sixty-four bytes is one cache line, the point at
 /// which a request first costs a whole line to bring in.
-/// It asks `host-allocate`, so the block comes back with whatever was in it.
+/// It asks `host-allocate`, so the block comes back with whatever is in it.
 ///
 /// The body repeats the request a thousand times, so the measurement divides
 /// out the fixed cost of entering the record and leaves the per-call cost.
@@ -298,7 +298,7 @@ end
 ///
 /// Four kibibytes is one page, the point at which a
 /// request is large enough that the allocator may go to the host for it.
-/// It asks `host-allocate`, so the block comes back with whatever was in it.
+/// It asks `host-allocate`, so the block comes back with whatever is in it.
 /// It is held as source text so a test can read the body it asserts on.
 const MALLOC_4KIB_UNINIT: &str = "\
 host host-allocate
@@ -315,7 +315,7 @@ end
 ///
 /// Four kibibytes is one page, the point at which a
 /// request is large enough that the allocator may go to the host for it.
-/// It asks `host-allocate`, so the block comes back with whatever was in it.
+/// It asks `host-allocate`, so the block comes back with whatever is in it.
 ///
 /// The body repeats the request a thousand times, so the measurement divides
 /// out the fixed cost of entering the record and leaves the per-call cost.

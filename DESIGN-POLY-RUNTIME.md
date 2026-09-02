@@ -1,6 +1,6 @@
 # PolyASM runtime design
 
-Scope: every Rust file under `contrib/polytime-runtime/src/**`; anything not described here is removed from the implementation.
+Scope: every Rust file under `contrib/polytime/src/**`; anything not described here is removed from the implementation.
 
 ## 1. Shape
 

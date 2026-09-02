@@ -3,7 +3,7 @@
 //! Every check is read through `Guard::`, which names no IR at all. That is
 //! the point these tests stand on: not one of the answers below depends on
 //! the program, so not one of them should have had to name a program type to
-//! be asked. Before the read half was its own trait each of these calls
+//! be asked. Before the read half is its own trait each of these calls
 //! spelled `Plugin::<()>::`, naming the empty program as the IR of a check
 //! that never looks at one.
 
@@ -16,7 +16,7 @@ use ::wasm_direct_core::error::ErrorKind;
 fn charged() -> FuelPlugin {
     FuelPlugin {
         metered: true,
-        turn_depth_limit: 4,
+        turn_depth_limit: Some(4),
         ..FuelPlugin::default()
     }
 }
@@ -74,10 +74,13 @@ fn the_order_of_a_pair_does_not_change_what_it_admits() {
 /// The pair's name is the first check's, whichever one did the refusing.
 #[test]
 fn a_pair_is_named_by_the_check_consulted_first() {
-    assert_eq!(Guard::name(&ChainPlugin::new(charged(), narrow())), "fuel");
+    assert_eq!(
+        Guard::name(&ChainPlugin::new(charged(), narrow())),
+        ::polyasm_format::plugin::Role::Fuel
+    );
     assert_eq!(
         Guard::name(&ChainPlugin::new(narrow(), charged())),
-        "bounds"
+        ::polyasm_format::plugin::Role::Bounds
     );
 }
 
@@ -108,7 +111,7 @@ fn a_pair_nests_into_another_pair() {
     assert!(!Guard::admits_depth(&nested, 9));
     assert!(Guard::admits_access(&nested, 0, 8));
     assert!(!Guard::admits_access(&nested, -1, 8));
-    assert_eq!(Guard::name(&nested), "fuel");
+    assert_eq!(Guard::name(&nested), ::polyasm_format::plugin::Role::Fuel);
 }
 
 /// A pair admits only what both admit, on every question the trait carries.
@@ -157,7 +160,7 @@ fn a_pair_answers_nothing_for_a_question_neither_half_owns() {
     }
 }
 
-/// A pair that accumulates nothing settles whatever it was given.
+/// A pair that accumulates nothing settles whatever it is given.
 #[test]
 fn a_pair_settles_when_neither_half_added_anything_up() {
     let pair = ChainPlugin::new(charged(), narrow());

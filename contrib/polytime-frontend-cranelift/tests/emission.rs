@@ -59,7 +59,7 @@ fn every_scenario_translates_into_a_program_that_links() {
         let program = frontend
             .translate(scenario.source.as_bytes())
             .unwrap_or_else(|error| {
-                panic!("{} was refused: {error}", scenario.name)
+                panic!("{} is refused: {error}", scenario.name)
             });
         assert!(
             program.records() > 0,
@@ -133,7 +133,7 @@ fn no_scenario_ever_calls_through_a_register() {
             "{} reached a record through a trampoline",
             scenario.name
         );
-        assert!(shape.calls_are_direct(), "{} was not direct", scenario.name);
+        assert!(shape.calls_are_direct(), "{} is not direct", scenario.name);
     }
 }
 
@@ -174,14 +174,14 @@ fn a_call_pair_stays_two_direct_calls() {
 fn a_store_the_load_beneath_it_reaches_leaves_no_load() {
     let scenario = find("forwarded-load").expect("forwarded-load is missing");
     let shape = record_shape(scenario.source, scenario.record);
-    assert_eq!(shape.loads, 0, "a forwarded load was still emitted");
-    assert_eq!(shape.stores, 1, "the store that fed it was dropped");
+    assert_eq!(shape.loads, 0, "a forwarded load is still emitted");
+    assert_eq!(shape.stores, 1, "the store that fed it is dropped");
 }
 
 #[test]
 fn one_cell_read_twice_is_read_once() {
     let shape = record_shape(REDUNDANT_LOAD, "redundant-load");
-    assert_eq!(shape.loads, 1, "a redundant load was still emitted");
+    assert_eq!(shape.loads, 1, "a redundant load is still emitted");
 }
 
 #[test]
@@ -229,7 +229,7 @@ fn a_repeat_below_the_limit_is_straight_line() {
     let shape = frontend
         .shape(source.as_bytes())
         .expect("the frontend refused a short repeat");
-    assert_eq!(shape.back_edges, 0, "a short repeat became a loop");
+    assert_eq!(shape.back_edges, 0, "a short repeat becomes a loop");
 
     let frontend = CraneliftFrontend::<32>::new(Options {
         unroll_limit: 2,
@@ -238,7 +238,7 @@ fn a_repeat_below_the_limit_is_straight_line() {
     let shape = frontend
         .shape(source.as_bytes())
         .expect("the frontend refused a short repeat");
-    assert_eq!(shape.back_edges, 1, "the named limit was not honoured");
+    assert_eq!(shape.back_edges, 1, "the named limit is not honoured");
 }
 
 #[test]
@@ -347,7 +347,7 @@ fn a_source_nothing_reads_is_refused_rather_than_guessed_at() {
     ] {
         assert!(
             frontend.shape(source.as_bytes()).is_err(),
-            "a source nothing reads was accepted: {source:?}"
+            "a source nothing reads is accepted: {source:?}"
         );
     }
 }

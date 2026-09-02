@@ -8,10 +8,10 @@
 //!
 //! # The prologue is staged, not predicted
 //!
-//! A record's frame is not known until its last local has been seen, and its
-//! saved-register mask is not known until its last local has been given a
+//! A record's frame is not known until its last local is seen, and its
+//! saved-register mask is not known until its last local is given a
 //! home, but both belong at the top of the record. Rather than emit
-//! placeholders and hope the count was right, the body is lowered first and
+//! placeholders and hope the count is right, the body is lowered first and
 //! the prologue is handed to
 //! [`::polyasm_format::ir::Program::stage`] at index zero once it is known.
 //! Nothing moves until [`::polyasm_format::ir::Program::commit`], which the
@@ -19,8 +19,8 @@
 //! step index and every [`Step::target`] the insertions displaced.
 //!
 //! This is the trait's own staged-insertion machinery used for the thing it
-//! was designed for, and it is why a record that needs no frame carries no
-//! step saying so rather than a `Nop` where one would have gone.
+//! is designed for, and it is why a record that needs no frame carries no
+//! step saying so, and no `Nop` where one would have gone.
 
 use ::alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -31,12 +31,12 @@ use ::polyasm_format::{
     executable::Opcode,
     ir::{Program, STEP_REGISTERS, Step},
 };
-use ::polytime_portable::portable::abi::INTEGER_ARGUMENT_REGISTERS;
+use ::polytime_core::portable::abi::INTEGER_ARGUMENT_REGISTERS;
 use ::wasm_direct_core::{error::bail, result::Result};
 
-pub use crate::consts::THIS;
 use crate::{
-    clang::{Cursor, CursorKind, Site, UnaryOperator},
+    clang::{Cursor, CursorKind, Identity, Site, UnaryOperator},
+    ir::entered,
     layout::{Scalar, Shape, shape_of},
     lower::{
         Defined, Lowering,
@@ -91,10 +91,10 @@ pub struct Body<'a, 'u> {
     pub frame: Frame,
 
     /// Where each of this record's own objects lives.
-    pub locals: BTreeMap<(u32, u32), Local>,
+    pub locals: BTreeMap<Identity, Local>,
 
     /// The declarations whose address this record takes.
-    pub escaping: BTreeSet<(u32, u32)>,
+    pub escaping: BTreeSet<Identity>,
 
     /// The loops and switches this lowering is inside, innermost last.
     pub enclosing: Vec<Enclosing>,
@@ -172,7 +172,7 @@ impl<'a, 'u> Body<'a, 'u> {
         else {
             bail!(
                 InvalidData,
-                "`{}` was declared a definition with no body",
+                "`{}` is declared a definition with no body",
                 function.name,
             )
         };
@@ -285,13 +285,13 @@ impl<'a, 'u> Body<'a, 'u> {
 
     /// Emits the single exit every `return` in the body branches to.
     ///
-    /// One landing rather than an epilogue per `return`, so the frame teardown
+    /// One landing for every `return`, so the frame teardown
     /// and the register restore are written once however many returns the
     /// body has. That is also why the returns are collected during lowering
     /// and retargeted here: their destination does not exist until the body
     /// is finished.
     ///
-    /// The frame is emitted only when one was actually taken, so a body whose
+    /// The frame is emitted only when one is actually taken, so a body whose
     /// locals all stayed in registers pays no prologue and no epilogue.
     fn emit_epilogue(&mut self) -> Result<()> {
         let landing = self.here();
@@ -346,10 +346,12 @@ impl<'a, 'u> Body<'a, 'u> {
         for (opcode, auxiliary) in staged {
             let step = Step {
                 opcode,
-                registers: [0; STEP_REGISTERS],
+                registers: [::polyasm_format::register::Register::ZERO;
+                    STEP_REGISTERS],
                 immediate: 0,
                 auxiliary,
                 target: None,
+                callee: entered(opcode, 0),
                 pc: 0,
             };
             if self.lowering.ir.stage(ordinal, 0, step).is_err() {
@@ -359,7 +361,7 @@ impl<'a, 'u> Body<'a, 'u> {
         Ok(())
     }
 
-    /// Resolves every forward `goto` once the whole body has been walked.
+    /// Resolves every forward `goto` once the whole body is walked.
     ///
     /// Deferred because a `goto` may name a label that appears later, so the
     /// target is unknown when the branch is emitted. A label the body never
@@ -381,14 +383,13 @@ impl<'a, 'u> Body<'a, 'u> {
         Ok(())
     }
 
-    /// Turns every transfer that reaches the next step into a `Nop`.
+    /// Turns every transfer that reaches the step after it into a `Nop`.
     ///
-    /// Emission runs forward and cannot know that the step a branch is aimed
-    /// at will turn out to be the one after it -- the `return` that closes a
-    /// body reaches the epilogue, and the epilogue is what follows it. This
-    /// is the one peephole that removes them, and it rewrites rather than
-    /// deletes because deleting would move every index and every target in
-    /// the record.
+    /// Emission runs forward and cannot know that the step a branch is aimed at
+    /// will turn out to be the one after it, the `return` that closes a body
+    /// reaches the epilogue, and the epilogue is what follows it. This is the
+    /// one peephole that removes them, and it rewrites rather than deletes
+    /// because deleting would move every index and every target in the record.
     fn settle_transfers(&mut self) -> Result<()> {
         let ordinal = self.lowering.ir.records().saturating_sub(1);
         let steps = self.lowering.ir.steps(ordinal);
@@ -396,9 +397,7 @@ impl<'a, 'u> Body<'a, 'u> {
             let Some(step) = self.lowering.ir.step(ordinal, index) else {
                 continue;
             };
-            if step.opcode == Opcode::Jump
-                && step.target == Some(index + 1)
-            {
+            if step.opcode == Opcode::Jump && step.target == Some(index + 1) {
                 self.rewrite(index, Opcode::Nop, [0; STEP_REGISTERS], 0, 0)?;
             }
         }
@@ -417,7 +416,7 @@ impl<'a, 'u> Body<'a, 'u> {
         if function.member {
             let home = self.take_home(Shape::Scalar(Scalar::Pointer))?;
             self.settle_parameter(home, register)?;
-            self.locals.insert(THIS, home);
+            self.locals.insert(Identity::This, home);
             register += 1;
         }
         for parameter in parameters {
@@ -486,7 +485,14 @@ impl<'a, 'u> Body<'a, 'u> {
                     )
                 };
                 let stack = self.registers.stack();
-                self.store(arriving, stack, offset as i32, scalar)
+                let Ok(displacement) = i32::try_from(offset) else {
+                    bail!(
+                        Unsupported,
+                        "a parameter's frame slot sits past the displacement \
+                         a store can carry",
+                    )
+                };
+                self.store(arriving, stack, displacement, scalar)
             }
         }
     }
@@ -525,7 +531,7 @@ impl<'a, 'u> Body<'a, 'u> {
         Ok(Local::Slot { offset, shape })
     }
 
-    /// Answers the index the next step will take.
+    /// Answers the index the step after this one takes.
     #[inline]
     #[must_use]
     pub fn here(&self) -> u32 {
@@ -546,10 +552,10 @@ impl<'a, 'u> Body<'a, 'u> {
     /// Emits one step and answers its index in the record.
     ///
     /// Every instruction this frontend produces goes through here, so the
-    /// operand conventions of a [`Step`] -- `registers[0]` is the
-    /// destination, `registers[1]` and `registers[2]` are the sources, a
-    /// signed operand is `immediate` and an unsigned one is `auxiliary` --
-    /// are honoured in one place.
+    /// operand conventions of a [`Step`] (`registers[0]` is the destination,
+    /// `registers[1]` and `registers[2]` are the sources, a signed operand is
+    /// `immediate` and an unsigned one is `auxiliary`) are honoured in one
+    /// place.
     pub fn emit(
         &mut self,
         opcode: Opcode,
@@ -560,13 +566,17 @@ impl<'a, 'u> Body<'a, 'u> {
     ) -> Result<u32> {
         let step = Step {
             opcode,
-            registers,
+            registers: ::polyasm_format::register::named(registers),
             immediate,
             auxiliary,
             target,
+            callee: entered(opcode, immediate),
             pc: 0,
         };
-        Ok(self.lowering.ir.push(step, self.site))
+        let Ok(index) = self.lowering.ir.push(step, self.site) else {
+            bail!(Other, "a step is emitted before any record is opened")
+        };
+        Ok(index)
     }
 
     /// Emits one step naming only registers.
@@ -584,8 +594,8 @@ impl<'a, 'u> Body<'a, 'u> {
     /// This is how a forward branch gets its destination: the step is emitted
     /// with a placeholder and rewritten once the target is known. It goes
     /// through `replace_step`, which cannot change the step count, so every
-    /// index already handed out stays valid -- staging an insertion here
-    /// would invalidate the very indices being repaired.
+    /// index already handed out stays valid, staging an insertion here would
+    /// invalidate the very indices being repaired.
     fn rewrite(
         &mut self,
         index: u32,
@@ -597,10 +607,11 @@ impl<'a, 'u> Body<'a, 'u> {
         let ordinal = self.lowering.ir.records().saturating_sub(1);
         let step = Step {
             opcode,
-            registers,
+            registers: ::polyasm_format::register::named(registers),
             immediate,
             auxiliary,
             target: None,
+            callee: entered(opcode, immediate),
             pc: 0,
         };
         if self.lowering.ir.replace_step(ordinal, index, step).is_err() {
@@ -678,13 +689,13 @@ impl<'a, 'u> Body<'a, 'u> {
         match value {
             0 => self.emit(Opcode::Xzero, one, 0, 0, None)?,
             1 => self.emit(Opcode::Xone, one, 0, 0, None)?,
-            value if i64::from(value as i8) == value => {
+            value if i8::try_from(value).is_ok() => {
                 self.emit(Opcode::Xconst8, one, value, 0, None)?
             }
-            value if i64::from(value as i16) == value => {
+            value if i16::try_from(value).is_ok() => {
                 self.emit(Opcode::Xconst16, one, value, 0, None)?
             }
-            value if i64::from(value as i32) == value => {
+            value if i32::try_from(value).is_ok() => {
                 self.emit(Opcode::Xconst32, one, value, 0, None)?
             }
             value => self.emit(Opcode::Xconst64, one, value, 0, None)?,

@@ -25,8 +25,8 @@ impl<T> GlobalCell<T> {
     /// This function should never be called more than once,
     /// and there is no code to verify this, making it unsafe.
     ///
-    /// If this function is called twice, previously defined global variables
-    /// will be replaced without being dropped, which is likely to cause
+    /// If this function is called twice, the global variables it defined
+    /// before will be replaced without being dropped, which is likely to cause
     /// `Unexpected Behavior (UB)`.
     ///
     /// We strongly recommend protecting access via a `Guard` object.
@@ -45,8 +45,8 @@ impl<T> GlobalCell<T> {
     /// This function should never be called more than once,
     /// and there is no code to verify this, making it unsafe.
     ///
-    /// If this function is called twice, previously defined global variables
-    /// will be replaced without being dropped, which is likely to cause
+    /// If this function is called twice, the global variables it defined
+    /// before will be replaced without being dropped, which is likely to cause
     /// `Unexpected Behavior (UB)`.
     ///
     /// We strongly recommend protecting access via a `Guard` object.

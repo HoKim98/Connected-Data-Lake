@@ -8,8 +8,13 @@
 //! a port access, a taken transfer and a host handshake cost. No assertion
 //! reads a clock.
 
+#![feature(const_trait_impl)]
+
+use wasm_direct_core::primitive::{Primitive, ShortPrimitive};
+
 use polyasm_format::{
     executable::{Opcode, instructions},
+    ir::{STEP_REGISTERS, Step},
     syscall::Id,
 };
 use polytime_core::capability::Ground;
@@ -19,8 +24,15 @@ use polytime_machine_host::{
     step::STEP_BYTES,
 };
 use polytime_machine_verilog::{
-    Machine, VerilogMachine, VerilogMachineOptions, decode::fields,
+    Emitter, Environment, Machine, Selected, VerilogMachine,
+    VerilogMachineOptions, decode::fields,
 };
+
+/// The callee-saved set a fixture frame preserves.
+///
+/// Empty: these bodies open a frame for their locals and save no
+/// register, which is the plain `PushFrame` PolyASM spells.
+const SAVES_NOTHING: u32 = 0;
 
 /// How much room an emitted design is given.
 const OBJECT_BYTES: usize = 1 << 20;
@@ -38,7 +50,6 @@ fn options() -> VerilogMachineOptions {
     VerilogMachineOptions {
         address_bits: 32,
         branch_cycles: 0,
-        cycle_limit: 1 << 34,
         host_call_cycles: 0,
         identity: 7,
         instruction_cycles: 1,
@@ -120,7 +131,6 @@ fn every_record_answers_what_the_host_machine_answers() {
         HostMachineOptions {
             identity: 7,
             stack_bytes: 8 * 1024 * 1024,
-            step_limit: 1 << 32,
         },
     )
     .expect("the machine takes the program");
@@ -133,7 +143,8 @@ fn every_record_answers_what_the_host_machine_answers() {
     )
     .expect("the design takes the image");
     for (record, named) in program.named().iter().enumerate() {
-        let record = record as u32;
+        let record =
+            u32::try_from_usize(record).expect("the record numbers fit");
         let answered = host.enter(record).expect("the host machine runs it");
         let emitted = design.enter(record).expect("the design runs it");
         assert_eq!(answered, emitted, "{}", named.name);
@@ -248,30 +259,6 @@ fn a_thousand_passes_cost_a_thousand_times_what_one_pass_costs() {
 }
 
 #[test]
-fn a_record_that_outruns_its_cycle_limit_is_given_up_on() {
-    let program = program();
-    let mut linear = vec![0; program.linear_bytes()];
-    let mut object = vec![0; OBJECT_BYTES];
-    let mut machine = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        VerilogMachineOptions {
-            cycle_limit: 16,
-            ..options()
-        },
-    )
-    .expect("the design takes the image");
-    let record = program
-        .record("copy-one-page-in-loop")
-        .expect("it is there");
-    assert!(machine.enter(record).is_err());
-    let record = program.record("constant-return").expect("it is there");
-    assert!(machine.enter(record).is_ok());
-}
-
-#[test]
 fn a_record_this_design_has_not_is_refused() {
     let program = program();
     let mut linear = vec![0; program.linear_bytes()];
@@ -284,7 +271,14 @@ fn a_record_this_design_has_not_is_refused() {
         options(),
     )
     .expect("the design takes the image");
-    assert!(machine.enter(program.named().len() as u32).is_err());
+    assert!(
+        machine
+            .enter(
+                u32::try_from_usize(program.named().len())
+                    .expect("the record count fits")
+            )
+            .is_err()
+    );
 }
 
 #[test]
@@ -303,7 +297,7 @@ fn a_host_call_answers_into_the_slice_it_was_given_or_refuses() {
     let mut answers = [u64::MAX; 4];
     assert_eq!(
         machine
-            .call(Id::RuntimeCurrentId as u32, &[], &mut answers)
+            .call(u32::from(Id::RuntimeCurrentId.to_byte()), &[], &mut answers)
             .expect("the design knows which one it is"),
         1
     );
@@ -311,32 +305,29 @@ fn a_host_call_answers_into_the_slice_it_was_given_or_refuses() {
     assert_eq!(answers[1], u64::MAX);
     assert!(
         machine
-            .call(Id::RuntimeCurrentId as u32, &[], &mut [])
+            .call(u32::from(Id::RuntimeCurrentId.to_byte()), &[], &mut [])
             .is_err()
     );
     assert!(
         machine
-            .call(Id::TimeSleepRaw as u32, &[], &mut [0; 4])
+            .call(u32::from(Id::TimeSleepRaw.to_byte()), &[], &mut [0; 4])
             .is_err()
     );
     assert!(machine.call(u32::MAX, &[], &mut [0; 4]).is_err());
     assert!(
         machine
-            .call(Id::EdmaRead as u32, &[0; 4], &mut [0; 4])
+            .call(u32::from(Id::EdmaRead.to_byte()), &[0; 4], &mut [0; 4])
             .is_err()
     );
     assert!(
         machine
-            .call(Id::RuntimeAbort as u32, &[0], &mut [0; 4])
+            .call(u32::from(Id::RuntimeAbort.to_byte()), &[0], &mut [0; 4])
             .is_err()
     );
 }
 
 /// Answers what any machine answers for one record, naming no machine.
-fn through_the_boundary<const REGISTERS: usize>(
-    machine: &mut impl Machine,
-    record: u32,
-) -> u32 {
+fn through_the_boundary(machine: &mut impl Machine, record: u32) -> u32 {
     machine.enter(record).expect("the record runs")
 }
 
@@ -367,7 +358,10 @@ fn the_no_op_machine_and_this_design_are_reached_the_same_way() {
 /// the directive family names neither, so whoever walks it must borrow a
 /// register to hold the immediate and the comparison. That choice is the
 /// backend's, which is why it is made here and not in either machine.
-const SCRATCH: u8 = (REGISTERS - 1) as u8;
+const SCRATCH: u8 = match (REGISTERS - 1).try_to_u8() {
+    Some(name) => name,
+    None => panic!("the scratch register has to name one byte"),
+};
 
 /// Answers the wire tag one opcode carries.
 fn tag(opcode: Opcode) -> u32 {
@@ -375,43 +369,44 @@ fn tag(opcode: Opcode) -> u32 {
 }
 
 /// Issues one directive of every kind, as a backend walking a record does.
-fn direct(
-    machine: &mut impl Machine,
-    record: u32,
-) -> usize {
-    machine.open(record).expect("the record opens");
-    machine.emit_const(1, 42).expect("a constant");
-    machine.emit_move(2, 1).expect("a move");
-    machine
-        .emit_binary(tag(Opcode::Xadd64), 3, 1, 2)
+fn direct(machine: &mut impl Machine, record: u32) -> usize {
+    Emitter::open(&mut *machine, record).expect("the record opens");
+    Emitter::emit_const(&mut *machine, tag(Opcode::Xconst64), 1, 42)
+        .expect("a constant");
+    Emitter::emit_move(&mut *machine, tag(Opcode::Xmov), 2, 1).expect("a move");
+    Emitter::emit_binary(&mut *machine, tag(Opcode::Xadd64), 3, 1, 2)
         .expect("a sum");
-    machine
-        .emit_binary_constant(tag(Opcode::Xadd64U32), 3, 1, 16)
-        .expect("a folded sum");
-    machine
-        .emit_unary(tag(Opcode::Zext8), 4, 3)
+    Emitter::emit_binary_constant(
+        &mut *machine,
+        tag(Opcode::Xadd64U32),
+        3,
+        1,
+        16,
+    )
+    .expect("a folded sum");
+    Emitter::emit_unary(&mut *machine, tag(Opcode::Zext8), 4, 3)
         .expect("an extension");
-    machine
-        .emit_load(tag(Opcode::XLoad64LeO32), 5, 1, 0)
+    Emitter::emit_load(&mut *machine, tag(Opcode::XLoad64LeO32), 5, 1, 0)
         .expect("a load");
-    machine
-        .emit_store(tag(Opcode::XStore64LeO32), 5, 2, 8)
+    Emitter::emit_store(&mut *machine, tag(Opcode::XStore64LeO32), 5, 2, 8)
         .expect("a store");
-    machine
-        .emit_binary(tag(Opcode::Xult64), 6, 1, 2)
+    Emitter::emit_binary(&mut *machine, tag(Opcode::Xult64), 6, 1, 2)
         .expect("a comparison");
-    machine
-        .emit_branch(tag(Opcode::BrIfXult64), 1, 2, 0, 0)
+    Emitter::emit_branch(&mut *machine, tag(Opcode::BrIfXult64), 1, 2, 0, 0)
         .expect("a branch");
-    machine.emit_jump(11).expect("a jump");
-    machine.emit_frame_open(64).expect("a frame opening");
-    machine.emit_frame_pointer(7).expect("a frame pointer");
-    machine.emit_frame_close(64).expect("a frame closing");
-    machine
-        .emit_host_call(Id::TimeSleepRaw as u32)
-        .expect("a host call");
-    machine.emit_trap(3, 7).expect("a guard");
-    machine.emit_return().expect("a return");
+    Emitter::emit_jump(&mut *machine, 11).expect("a jump");
+    Emitter::emit_frame_open(&mut *machine, 64, SAVES_NOTHING)
+        .expect("a frame opening");
+    Emitter::emit_frame_pointer(&mut *machine, 7).expect("a frame pointer");
+    Emitter::emit_frame_close(&mut *machine, 64, SAVES_NOTHING)
+        .expect("a frame closing");
+    Emitter::emit_host_call(
+        &mut *machine,
+        u32::from(Id::TimeSleepRaw.to_byte()),
+    )
+    .expect("a host call");
+    Emitter::emit_trap(&mut *machine, 3, 7).expect("a guard");
+    Emitter::emit_return(&mut *machine).expect("a return");
     16
 }
 
@@ -426,14 +421,10 @@ fn arms(text: &str) -> usize {
 /// immediate must materialise the immediate first, and a compare-and-branch
 /// must compare into a register the branch then reads. Both are the walk's
 /// business, which is exactly what keeps them out of the machine.
-fn walk(
-    program: &Program,
-    record: u32,
-    machine: &mut impl Machine,
-) -> usize {
-    let body = program.bodies()[record as usize];
-    let start = body[0] as usize;
-    let bytes = &program.code()[start..start + body[1] as usize];
+fn walk(program: &Program, record: u32, machine: &mut impl Machine) -> usize {
+    let body = program.bodies()[record.to_usize()];
+    let start = body[0].to_usize();
+    let bytes = &program.code()[start..start + body[1].to_usize()];
 
     let mut positions = Vec::new();
     let mut pc = 0_u32;
@@ -451,50 +442,67 @@ fn walk(
             .expect("the target names an instruction")
     };
 
-    machine.open(record).expect("the record opens");
+    Emitter::open(&mut *machine, record).expect("the record opens");
     let mut pc = 0_u32;
     for frame in instructions(bytes, body[2]).expect("the body is framed") {
         let fields = fields(frame, pc).expect("the operands read");
         let [first, second, _] = fields.regs;
         match frame.opcode() {
-            Opcode::Xzero => machine.emit_const(first, 0).expect("a constant"),
-            Opcode::Xconst64 => machine
-                .emit_const(first, fields.immediate as u64)
-                .expect("a constant"),
-            Opcode::XLoad64LeO32 => machine
-                .emit_load(tag(frame.opcode()), first, second, fields.immediate)
-                .expect("a load"),
-            Opcode::XStore64LeO32 => machine
-                .emit_store(
-                    tag(frame.opcode()),
-                    first,
-                    second,
-                    fields.immediate,
-                )
-                .expect("a store"),
-            Opcode::Xadd64U32 => machine
-                .emit_binary_constant(
-                    tag(frame.opcode()),
-                    first,
-                    second,
-                    i64::from(fields.aux),
-                )
-                .expect("a folded sum"),
-            Opcode::BrIfXult64 => machine
-                .emit_branch(
-                    tag(frame.opcode()),
-                    first,
-                    second,
-                    0,
-                    at(fields.target),
-                )
-                .expect("a branch"),
-            Opcode::Ret => machine.emit_return().expect("a return"),
+            Opcode::Xzero => Emitter::emit_const(
+                &mut *machine,
+                tag(Opcode::Xconst64),
+                first,
+                0,
+            )
+            .expect("a constant"),
+            Opcode::Xconst64 => Emitter::emit_const(
+                &mut *machine,
+                tag(Opcode::Xconst64),
+                first,
+                u128::from(fields.immediate.cast_unsigned()),
+            )
+            .expect("a constant"),
+            Opcode::XLoad64LeO32 => Emitter::emit_load(
+                &mut *machine,
+                tag(frame.opcode()),
+                first,
+                second,
+                fields.immediate,
+            )
+            .expect("a load"),
+            Opcode::XStore64LeO32 => Emitter::emit_store(
+                &mut *machine,
+                tag(frame.opcode()),
+                first,
+                second,
+                fields.immediate,
+            )
+            .expect("a store"),
+            Opcode::Xadd64U32 => Emitter::emit_binary_constant(
+                &mut *machine,
+                tag(frame.opcode()),
+                first,
+                second,
+                i64::from(fields.aux),
+            )
+            .expect("a folded sum"),
+            Opcode::BrIfXult64 => Emitter::emit_branch(
+                &mut *machine,
+                tag(frame.opcode()),
+                first,
+                second,
+                0,
+                at(fields.target),
+            )
+            .expect("a branch"),
+            Opcode::Ret => {
+                Emitter::emit_return(&mut *machine).expect("a return")
+            }
             opcode => panic!("the walk does not direct {opcode:?}"),
         }
         pc += u32::from(frame.advance());
     }
-    position as usize
+    position.to_usize()
 }
 
 #[test]
@@ -512,7 +520,6 @@ fn one_directive_stream_reaches_both_machines_and_both_answer_for_it() {
         HostMachineOptions {
             identity: 7,
             stack_bytes: 8 * 1024 * 1024,
-            step_limit: 1 << 32,
         },
     )
     .expect("the machine takes the program");
@@ -530,34 +537,48 @@ fn one_directive_stream_reaches_both_machines_and_both_answer_for_it() {
     assert_eq!(directed, direct(&mut design, record));
 
     for (name, refused) in [("a vector step", true), ("an atomic step", true)] {
-        assert_eq!(host.emit_vector(0, 1, 2, 3).is_err(), refused, "{name}");
-        assert_eq!(design.emit_vector(0, 1, 2, 3).is_err(), refused, "{name}");
-        assert_eq!(host.emit_atomic(0, 1, 2, 3).is_err(), refused, "{name}");
-        assert_eq!(design.emit_atomic(0, 1, 2, 3).is_err(), refused, "{name}");
+        assert_eq!(
+            Emitter::emit_vector(&mut host, 0, 1, 2, 3).is_err(),
+            refused,
+            "{name}"
+        );
+        assert_eq!(
+            Emitter::emit_vector(&mut design, 0, 1, 2, 3).is_err(),
+            refused,
+            "{name}"
+        );
+        assert_eq!(
+            Emitter::emit_atomic(&mut host, 0, 1, 2, 3).is_err(),
+            refused,
+            "{name}"
+        );
+        assert_eq!(
+            Emitter::emit_atomic(&mut design, 0, 1, 2, 3).is_err(),
+            refused,
+            "{name}"
+        );
     }
     assert!(
-        !host
-            .emit_memory_constant(0, 1, 2, 8)
+        !Emitter::emit_memory_constant(&mut host, 0, 1, 2, 8)
             .expect("the host answers"),
         "the host declines an expansion, as its capabilities say"
     );
     assert!(
-        !design
-            .emit_memory_constant(0, 1, 2, 8)
+        !Emitter::emit_memory_constant(&mut design, 0, 1, 2, 8)
             .expect("the design answers"),
         "the design declines an expansion, as its capabilities say"
     );
     assert!(
-        host.emit_call(record).is_ok(),
+        Emitter::emit_call(&mut host, record).is_ok(),
         "a machine with a step table can call a record"
     );
     assert!(
-        design.emit_call(record).is_err(),
+        Emitter::emit_call(&mut design, record).is_err(),
         "a design of one module per record has no stack to return through"
     );
 
-    host.close().expect("the record closes");
-    design.close().expect("the record closes");
+    Emitter::close(&mut host).expect("the record closes");
+    Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
     assert_eq!(arms(&text), directed);
@@ -579,7 +600,7 @@ fn a_record_walked_from_polyasm_becomes_one_arm_for_each_directive() {
     .expect("the design takes the image");
     let record = program.record("copy-one-word").expect("it is there");
     let directed = walk(&program, record, &mut design);
-    let written = design.close().expect("the record closes");
+    let written = Emitter::close(&mut design).expect("the record closes");
     assert_eq!(design.emitted_records(), 1);
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
@@ -616,12 +637,12 @@ fn nothing_unsynthesizable_is_written() {
     .expect("the design takes the image");
     let record = program.record("copy-one-cache-line").expect("it is there");
     walk(&program, record, &mut design);
-    design.close().expect("the record closes");
+    Emitter::close(&mut design).expect("the record closes");
     design.emit_top().expect("the top module is written");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
     for forbidden in ["initial", "$display", "$finish", "/*", "//"] {
-        assert!(!text.contains(forbidden), "{forbidden} was emitted");
+        assert!(!text.contains(forbidden), "{forbidden} is emitted");
     }
     assert_eq!(
         text.matches('#').count(),
@@ -651,14 +672,12 @@ fn a_load_drives_the_registered_port_in_two_phases() {
         options(),
     )
     .expect("the design takes the image");
-    design.open(0).expect("the record opens");
-    design
-        .emit_load(tag(Opcode::XLoad64LeO32), 4, 5, 0)
+    Emitter::open(&mut design, 0).expect("the record opens");
+    Emitter::emit_load(&mut design, tag(Opcode::XLoad64LeO32), 4, 5, 0)
         .expect("a load");
-    design
-        .emit_store(tag(Opcode::XStore8O32), 4, 6, 16)
+    Emitter::emit_store(&mut design, tag(Opcode::XStore8O32), 4, 6, 16)
         .expect("a store");
-    design.close().expect("the record closes");
+    Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
     assert!(text.contains("if (!phase) begin"));
@@ -685,10 +704,10 @@ fn a_guard_becomes_a_signal_rather_than_a_transfer() {
         options(),
     )
     .expect("the design takes the image");
-    design.open(0).expect("the record opens");
-    design.emit_trap(9, 4).expect("a guard");
-    design.emit_return().expect("a return");
-    design.close().expect("the record closes");
+    Emitter::open(&mut design, 0).expect("the record opens");
+    Emitter::emit_trap(&mut design, 9, 4).expect("a guard");
+    Emitter::emit_return(&mut design).expect("a return");
+    Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
     assert!(text.contains("trapped <= 1'b1;"));
@@ -715,21 +734,18 @@ fn a_host_call_names_the_ordinal_it_hands_the_host() {
         options(),
     )
     .expect("the design takes the image");
-    design.open(0).expect("the record opens");
-    design
-        .emit_host_call(Id::TimeSleepRaw as u32)
+    Emitter::open(&mut design, 0).expect("the record opens");
+    Emitter::emit_host_call(&mut design, u32::from(Id::TimeSleepRaw.to_byte()))
         .expect("a host call");
-    assert!(design.emit_host_call(u32::MAX).is_err());
-    design.close().expect("the record closes");
+    assert!(Emitter::emit_host_call(&mut design, u32::MAX).is_err());
+    Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
     assert!(text.contains("host_request <= 1'b1;"));
-    assert!(
-        text.contains(&format!(
-            "host_ordinal <= 8'd{};",
-            Id::TimeSleepRaw as u8
-        ))
-    );
+    assert!(text.contains(&format!(
+        "host_ordinal <= 8'd{};",
+        Id::TimeSleepRaw.to_byte()
+    )));
     assert!(text.contains("if (host_ready) begin"));
     assert!(text.contains("x[0] <= host_answer;"));
 }
@@ -753,9 +769,10 @@ fn the_shape_of_the_design_is_the_shape_the_options_named() {
         },
     )
     .expect("the design takes the image");
-    design.open(0).expect("the record opens");
-    design.emit_const(1, 7).expect("a constant");
-    design.close().expect("the record closes");
+    Emitter::open(&mut design, 0).expect("the record opens");
+    Emitter::emit_const(&mut design, tag(Opcode::Xconst64), 1, 7)
+        .expect("a constant");
+    Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
     assert!(text.starts_with("module acme_r0 #("));
@@ -783,23 +800,23 @@ fn a_register_the_design_has_not_is_refused() {
         options(),
     )
     .expect("the design takes the image");
-    design.open(0).expect("the record opens");
-    design.emit_const(3, 1).expect("a register it has");
-    assert!(design.emit_const(4, 1).is_err());
-    assert!(design.emit_move(0, 9).is_err());
+    Emitter::open(&mut design, 0).expect("the record opens");
+    Emitter::emit_const(&mut design, tag(Opcode::Xconst64), 3, 1)
+        .expect("a register it has");
     assert!(
-        design
-            .emit_load(tag(Opcode::XLoad64LeO32), 9, 0, 0)
+        Emitter::emit_const(&mut design, tag(Opcode::Xconst64), 4, 1).is_err()
+    );
+    assert!(Emitter::emit_move(&mut design, tag(Opcode::Xmov), 0, 9).is_err());
+    assert!(
+        Emitter::emit_load(&mut design, tag(Opcode::XLoad64LeO32), 9, 0, 0)
             .is_err()
     );
     assert!(
-        design
-            .emit_load(tag(Opcode::XLoad64LeG32), 0, 0, 0)
+        Emitter::emit_load(&mut design, tag(Opcode::XLoad64LeG32), 0, 0, 0)
             .is_err()
     );
     assert!(
-        design
-            .emit_store(tag(Opcode::XLoad64LeO32), 0, 0, 0)
+        Emitter::emit_store(&mut design, tag(Opcode::XLoad64LeO32), 0, 0, 0)
             .is_err()
     );
 }
@@ -817,7 +834,7 @@ fn a_buffer_that_cannot_hold_the_design_is_refused() {
         options(),
     )
     .expect("the design takes the image");
-    assert!(design.open(0).is_err());
+    assert!(Emitter::open(&mut design, 0).is_err());
 }
 
 #[test]
@@ -839,7 +856,7 @@ fn the_same_record_is_emitted_the_same_way_twice() {
         let record =
             program.record("copy-one-cache-line").expect("it is there");
         walk(&program, record, &mut design);
-        design.close().expect("the record closes");
+        Emitter::close(&mut design).expect("the record closes");
         design.emit_top().expect("the top module is written");
         kept.extend_from_slice(design.emitted());
     }
@@ -869,7 +886,9 @@ fn what_this_design_can_be_asked_for_is_what_it_was_parameterised_with() {
     assert_eq!(capabilities.page_bytes, None);
     assert_eq!(capabilities.pointer_width, 32);
     assert_eq!(capabilities.word_bytes, 4);
-    let design = capabilities.design.expect("a built machine states a design");
+    let design = capabilities
+        .design
+        .expect("a built machine states a design");
     assert_eq!(design.address_bits, 24);
     assert_eq!(design.data_bits, 32);
     assert!(design.synthesised);
@@ -877,11 +896,16 @@ fn what_this_design_can_be_asked_for_is_what_it_was_parameterised_with() {
     let timing = capabilities.timing.expect("a design states its cycles");
     assert_eq!(
         timing.scalar,
-        options().instruction_cycles as u32
+        options()
+            .instruction_cycles
+            .try_to_u32()
+            .expect("the cycle count fits")
     );
     assert_eq!(
         timing.load,
-        (options().instruction_cycles + options().memory_cycles) as u32
+        (options().instruction_cycles + options().memory_cycles)
+            .try_to_u32()
+            .expect("the cycle count fits")
     );
     assert!(capabilities.checked().is_ok());
     assert!(!capabilities.needs_atomics());
@@ -889,7 +913,10 @@ fn what_this_design_can_be_asked_for_is_what_it_was_parameterised_with() {
     assert_eq!(capabilities.vector_bytes(), 0);
     assert!(!capabilities.vectorises_search());
     assert!(!capabilities.expands_copy(1));
-    assert_eq!(capabilities.held_registers, REGISTERS as u32);
+    assert_eq!(
+        capabilities.held_registers,
+        u32::try_from_usize(REGISTERS).expect("the count fits a register name")
+    );
 }
 
 #[test]
@@ -905,24 +932,21 @@ fn a_branch_carries_its_own_comparator_rather_than_reading_a_predicate() {
         options(),
     )
     .expect("the design takes the image");
-    design.open(0).expect("the record opens");
-    design
-        .emit_branch(tag(Opcode::BrIfXult64), 1, 2, 0, 6)
+    Emitter::open(&mut design, 0).expect("the record opens");
+    Emitter::emit_branch(&mut design, tag(Opcode::BrIfXult64), 1, 2, 0, 6)
         .expect("an unsigned wide branch");
-    design
-        .emit_branch(tag(Opcode::BrIfXslt32), 1, 2, 0, 6)
+    Emitter::emit_branch(&mut design, tag(Opcode::BrIfXslt32), 1, 2, 0, 6)
         .expect("a signed narrow branch");
-    design
-        .emit_branch(tag(Opcode::BrIfXeq64I32), 3, 0, -1, 6)
+    Emitter::emit_branch(&mut design, tag(Opcode::BrIfXeq64I32), 3, 0, -1, 6)
         .expect("a branch against a constant");
-    design
-        .emit_branch(tag(Opcode::BrIf), 4, 0, 0, 6)
+    Emitter::emit_branch(&mut design, tag(Opcode::BrIf), 4, 0, 0, 6)
         .expect("a branch on a register alone");
     assert!(
-        design.emit_branch(tag(Opcode::Xadd64), 1, 2, 0, 6).is_err(),
+        Emitter::emit_branch(&mut design, tag(Opcode::Xadd64), 1, 2, 0, 6)
+            .is_err(),
         "an arithmetic tag is no transfer"
     );
-    design.close().expect("the record closes");
+    Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
     assert!(
@@ -962,20 +986,35 @@ fn a_folded_constant_becomes_a_literal_in_the_arm_it_is_read_in() {
         options(),
     )
     .expect("the design takes the image");
-    design.open(0).expect("the record opens");
-    design
-        .emit_binary_constant(tag(Opcode::Xadd64U32), 1, 1, 4096)
-        .expect("a folded sum");
-    design
-        .emit_binary_constant(tag(Opcode::Xband64S32), 2, 1, 255)
-        .expect("a folded mask");
+    Emitter::open(&mut design, 0).expect("the record opens");
+    Emitter::emit_binary_constant(
+        &mut design,
+        tag(Opcode::Xadd64U32),
+        1,
+        1,
+        4096,
+    )
+    .expect("a folded sum");
+    Emitter::emit_binary_constant(
+        &mut design,
+        tag(Opcode::Xband64S32),
+        2,
+        1,
+        255,
+    )
+    .expect("a folded mask");
     assert!(
-        design
-            .emit_binary_constant(tag(Opcode::Xult64), 3, 1, 1)
-            .is_err(),
+        Emitter::emit_binary_constant(
+            &mut design,
+            tag(Opcode::Xult64),
+            3,
+            1,
+            1
+        )
+        .is_err(),
         "a comparison carries no folded constant here"
     );
-    design.close().expect("the record closes");
+    Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
     assert!(text.contains("x[1] <= x[1] + 64'h1000;"));
@@ -996,16 +1035,17 @@ fn a_landing_writes_no_arm_and_is_held_to_the_arm_it_stands_before() {
         options(),
     )
     .expect("the design takes the image");
-    design.open(0).expect("the record opens");
-    design.emit_label(0).expect("a landing at the first arm");
-    design.emit_const(1, 7).expect("a constant");
+    Emitter::open(&mut design, 0).expect("the record opens");
+    Emitter::emit_label(&mut design, 0).expect("a landing at the first arm");
+    Emitter::emit_const(&mut design, tag(Opcode::Xconst64), 1, 7)
+        .expect("a constant");
     assert!(
-        design.emit_label(0).is_err(),
+        Emitter::emit_label(&mut design, 0).is_err(),
         "a landing that names a written arm has drifted"
     );
-    design.emit_label(1).expect("a landing at the next arm");
-    design.emit_jump(0).expect("a jump back to the landing");
-    design.close().expect("the record closes");
+    Emitter::emit_label(&mut design, 1).expect("a landing at the next arm");
+    Emitter::emit_jump(&mut design, 0).expect("a jump back to the landing");
+    Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
     assert_eq!(arms(&text), 2, "a landing is no arm of its own");
@@ -1025,14 +1065,21 @@ fn the_frame_pointer_a_guest_reads_is_the_stack_pointer_the_module_holds() {
         options(),
     )
     .expect("the design takes the image");
-    design.open(0).expect("the record opens");
-    design.emit_frame_open(32).expect("a frame opening");
-    design.emit_frame_pointer(2).expect("a frame pointer");
+    Emitter::open(&mut design, 0).expect("the record opens");
+    Emitter::emit_frame_open(&mut design, 32, SAVES_NOTHING)
+        .expect("a frame opening");
+    Emitter::emit_frame_pointer(&mut design, 2).expect("a frame pointer");
     assert!(
-        design.emit_frame_pointer(REGISTERS as u8).is_err(),
+        Emitter::emit_frame_pointer(
+            &mut design,
+            REGISTERS
+                .try_to_u8()
+                .expect("the count fits a register name")
+        )
+        .is_err(),
         "a register the design has not is refused"
     );
-    design.close().expect("the record closes");
+    Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
     assert!(text.contains("sp <= sp - 32'd32;"));
@@ -1052,17 +1099,14 @@ fn a_narrow_load_widens_the_way_its_tag_asks_and_no_other_way() {
         options(),
     )
     .expect("the design takes the image");
-    design.open(0).expect("the record opens");
-    design
-        .emit_load(tag(Opcode::XLoad8U32O32), 1, 0, 0)
+    Emitter::open(&mut design, 0).expect("the record opens");
+    Emitter::emit_load(&mut design, tag(Opcode::XLoad8U32O32), 1, 0, 0)
         .expect("an unsigned byte");
-    design
-        .emit_load(tag(Opcode::XLoad8S32O32), 2, 0, 0)
+    Emitter::emit_load(&mut design, tag(Opcode::XLoad8S32O32), 2, 0, 0)
         .expect("a signed byte");
-    design
-        .emit_load(tag(Opcode::XLoad16LeS32O32), 3, 0, 0)
+    Emitter::emit_load(&mut design, tag(Opcode::XLoad16LeS32O32), 3, 0, 0)
         .expect("a signed halfword");
-    design.close().expect("the record closes");
+    Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
     assert!(text.contains("x[1] <= {{(XLEN-8){1'b0}}, mem_rdata[7:0]};"));
@@ -1074,4 +1118,420 @@ fn a_narrow_load_widens_the_way_its_tag_asks_and_no_other_way() {
     );
     assert_eq!(text.matches("mem_strobe <= 8'h1;").count(), 2);
     assert_eq!(text.matches("mem_strobe <= 8'h3;").count(), 1);
+}
+
+/// The tool this crate's emitted design is checked against.
+///
+/// `iverilog`, because a claim that this machine emits Verilog is a claim
+/// about what a Verilog front end accepts and elaborates, and nothing weaker.
+/// A missing tool fails the assertion rather than skipping it: an unmade
+/// check reported as a pass is the exact trap these tests exist to avoid.
+///
+/// It is the weakest of the three tools this design is handed to, and it is
+/// kept because it is the one that answers about elaboration alone. What a
+/// linter and a synthesiser add is asserted separately, below.
+const ELABORATOR: &str = "iverilog";
+
+/// How wide a buffer one selection is written into.
+const SELECTION_BYTES: usize = 1 << 14;
+
+/// The bodies a design under test is built over.
+///
+/// One record whose window is empty, because these fixtures emit rather than
+/// run: the module a selection is spliced into is opened for record zero and
+/// nothing reads its instruction image.
+const ONE_EMPTY_BODY: &[[u32; 3]] = &[[0, 0, 0]];
+
+/// Answers what `iverilog` said about one emitted design.
+fn elaborated(text: &str) -> std::process::Output {
+    use std::process::Command;
+
+    let path = std::env::temp_dir().join("polytime-selection.v");
+    std::fs::write(&path, text).expect("the design reaches a file");
+    Command::new(ELABORATOR)
+        .arg("-g2012")
+        .arg("-t")
+        .arg("null")
+        .arg("-o")
+        .arg("/dev/null")
+        .arg(&path)
+        .output()
+        .unwrap_or_else(|error| {
+            panic!(
+                "this assertion needs {ELABORATOR} and it is not on this \
+                 machine ({error}); the claim that this text is Verilog \
+                 cannot be checked without it"
+            )
+        })
+}
+
+/// Answers one step naming registers and no transfer.
+fn step(opcode: Opcode, registers: [u8; STEP_REGISTERS], pc: u32) -> Step {
+    Step {
+        opcode,
+        registers: ::polyasm_format::register::named(registers),
+        immediate: 0,
+        auxiliary: 0,
+        target: None,
+        callee: None,
+        pc,
+    }
+}
+
+/// Answers the whole design one selection of steps becomes.
+///
+/// The steps carry a constant, a sum, a load and a transfer, which is the
+/// set an arm can be written wrong for. The module is the record's text with
+/// the selection spliced into it and the top module after, because a design
+/// is what a tool is handed and an arm on its own is not one.
+///
+/// The sum into register zero at the end is what makes the body observable.
+/// `Ret` answers through register zero, so a body that never writes it leaves
+/// the whole register file unreachable from any port, and a synthesiser is
+/// entitled to fold every one of those bits away. An earlier version of this
+/// fixture did exactly that: it elaborated, it linted, it synthesised, and
+/// the circuit it becomes answered the constant zero. Nine flip-flops survived
+/// out of a file holding five hundred and twelve bits.
+fn one_design() -> String {
+    let steps = [
+        Step {
+            opcode: Opcode::Xconst64,
+            registers: ::polyasm_format::register::named([1, 0, 0, 0, 0, 0]),
+            immediate: 42,
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 0,
+        },
+        step(Opcode::Xadd64, [3, 1, 2, 0, 0, 0], 1),
+        Step {
+            opcode: Opcode::XLoad32LeO32,
+            registers: ::polyasm_format::register::named([4, 2, 0, 0, 0, 0]),
+            immediate: 8,
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 2,
+        },
+        Step {
+            opcode: Opcode::BrIfXeq64,
+            registers: ::polyasm_format::register::named([3, 2, 0, 0, 0, 0]),
+            immediate: 0,
+            auxiliary: 0,
+            target: Some(0),
+            callee: None,
+            pc: 3,
+        },
+        step(Opcode::Xadd64, [0, 3, 4, 0, 0, 0], 4),
+        step(Opcode::Ret, [0; STEP_REGISTERS], 5),
+    ];
+
+    let mut linear = vec![0_u8; 1 << 16];
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let mut design = VerilogMachine::<REGISTERS>::new(
+        &[],
+        ONE_EMPTY_BODY,
+        &mut linear,
+        &mut object,
+        options(),
+    )
+    .expect("the design takes the image");
+
+    let mut emits = vec![Selected::default(); steps.len()];
+    let mut written = 0;
+    for held in &steps {
+        written += Emitter::select(&design, *held, &mut emits[written..])
+            .expect("the step is selected");
+    }
+    assert_eq!(written, steps.len(), "one arm names one step");
+    let mut bytes = vec![0_u8; SELECTION_BYTES];
+    let length = Emitter::finish(&design, &emits[..written], &mut bytes)
+        .expect("the selection is written");
+    bytes.truncate(length);
+    let arms = String::from_utf8(bytes).expect("it is text");
+
+    assert!(
+        arms.contains("32'd3: begin"),
+        "the arm number of a step is its index in the selection: {arms}"
+    );
+    assert!(
+        arms.contains("? 32'd0 :"),
+        "the transfer names arm zero, which is the step it reaches, with \
+         nothing measured in between: {arms}"
+    );
+
+    Emitter::open(&mut design, 0).expect("the record opens");
+    let opened = design.emitted().len();
+    Emitter::close(&mut design).expect("the record closes");
+    design.emit_top().expect("the top module is written");
+    let emitted =
+        String::from_utf8(design.emitted().to_vec()).expect("it is text");
+    let (head, tail) = emitted.split_at(opened);
+    let module = format!("{head}{arms}{tail}");
+
+    module
+}
+
+#[test]
+fn a_selection_becomes_a_design_iverilog_elaborates() {
+    let module = one_design();
+    let answer = elaborated(&module);
+    assert!(
+        answer.status.success(),
+        "iverilog refused this design:\n{module}\n{}",
+        String::from_utf8_lossy(&answer.stderr)
+    );
+}
+
+#[test]
+fn refuses_a_floating_point_step_rather_than_assigning_an_integer_register() {
+    let mut linear = vec![0_u8; 1 << 16];
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let design = VerilogMachine::<REGISTERS>::new(
+        &[],
+        ONE_EMPTY_BODY,
+        &mut linear,
+        &mut object,
+        options(),
+    )
+    .expect("the design takes the image");
+    let mut emits = [Selected::default(); 1];
+
+    for opcode in [Opcode::FConst64, Opcode::Fmov, Opcode::Vconst128] {
+        let refusal = Emitter::select(
+            &design,
+            step(opcode, [1, 2, 0, 0, 0, 0], 0),
+            &mut emits,
+        );
+        assert!(
+            refusal.is_err(),
+            "{opcode:?} names a register file this design synthesises none \
+             of, and a design that selected it would assign an integer \
+             register"
+        );
+    }
+}
+
+#[test]
+fn refuses_a_call_because_a_record_here_is_a_module_with_no_return_stack() {
+    let mut linear = vec![0_u8; 1 << 16];
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let design = VerilogMachine::<REGISTERS>::new(
+        &[],
+        ONE_EMPTY_BODY,
+        &mut linear,
+        &mut object,
+        options(),
+    )
+    .expect("the design takes the image");
+    let mut emits = [Selected::default(); 1];
+
+    for opcode in [Opcode::Call, Opcode::CallIndirect] {
+        let refusal = Emitter::select(
+            &design,
+            step(opcode, [1, 0, 0, 0, 0, 0], 0),
+            &mut emits,
+        );
+        assert!(
+            refusal.is_err(),
+            "{opcode:?} enters another module, and there is no stack to \
+             return through"
+        );
+    }
+    let host = Emitter::select(
+        &design,
+        step(Opcode::CallIndirectHost, [0; STEP_REGISTERS], 0),
+        &mut emits,
+    );
+    assert!(
+        host.is_ok(),
+        "the host call is a handshake on this design's own port and is the \
+         one call it spells"
+    );
+}
+
+/// The linter this crate's emitted design is checked against.
+///
+/// `verilator --lint-only`, which reads the same text `iverilog` elaborates
+/// and refuses four things it lets through: a non-blocking assignment in a
+/// combinational process, an assignment whose right side is wider than its
+/// left, a delay a synthesiser cannot honour, and an identifier nobody
+/// declared. Each of those is a design that elaborates and is still wrong.
+const LINTER: &str = "verilator";
+
+/// The synthesiser this crate's emitted design is checked against.
+///
+/// `yosys`, because the design going to an FPGA is the claim this machine
+/// exists to support, and elaborating is not synthesising.
+const SYNTHESISER: &str = "yosys";
+
+/// The top module a design is synthesised from.
+const TOP: &str = "polytime_top";
+
+/// Writes one design out and answers the path it reached.
+///
+/// `named` is what keeps two assertions running at once out of each other's
+/// file: the tests below hand different designs to the same tool, and a
+/// shared path means one of them reads the other's text.
+fn written(text: &str, named: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("polytime-{named}.v"));
+    std::fs::write(&path, text).expect("the design reaches a file");
+    path
+}
+
+/// Answers what the linter said about one emitted design.
+fn linted(text: &str, named: &str) -> std::process::Output {
+    use std::process::Command;
+
+    let path = written(text, named);
+    Command::new(LINTER)
+        .arg("--lint-only")
+        .arg(&path)
+        .output()
+        .unwrap_or_else(|error| {
+            panic!(
+                "this assertion needs {LINTER} and it is not on this machine \
+                 ({error}); the claim that this design lints cannot be \
+                 checked without it"
+            )
+        })
+}
+
+/// Answers what the synthesiser said about one emitted design.
+///
+/// `-noautowire` is passed because without it an identifier nobody declared
+/// is implicitly given a one-bit net and the run still exits zero, which
+/// would make this assertion accept a design naming a register that does not
+/// exist. With it, that is an error.
+fn synthesised(text: &str, named: &str) -> std::process::Output {
+    use std::process::Command;
+
+    let path = written(text, named);
+    let script = format!(
+        "read_verilog -sv -noautowire {}; hierarchy -top {TOP}; \
+         synth -top {TOP}; stat",
+        path.display()
+    );
+    Command::new(SYNTHESISER)
+        .arg("-p")
+        .arg(&script)
+        .output()
+        .unwrap_or_else(|error| {
+            panic!(
+                "this assertion needs {SYNTHESISER} and it is not on this \
+                 machine ({error}); the claim that this design synthesises \
+                 cannot be checked without it"
+            )
+        })
+}
+
+/// A design this machine emits is one a linter reads without complaint.
+///
+/// Stricter than elaboration and cheaper than synthesis. What it defends is
+/// the set of mistakes a Verilog front end is required to accept and a
+/// synthesiser is not: widths that do not match across an assignment, a
+/// clocked process written as a combinational one, and a name nobody
+/// declared.
+#[test]
+fn a_design_this_machine_emits_is_one_a_linter_reads_without_complaint() {
+    let module = one_design();
+    let answer = linted(&module, "linted");
+    assert!(
+        answer.status.success(),
+        "{LINTER} refused this design:\n{}",
+        String::from_utf8_lossy(&answer.stderr)
+    );
+}
+
+/// How few flip-flops mean the register file is folded away.
+///
+/// The file this fixture runs holds eight registers of sixty-four bits, and the
+/// body writes three of them and answers through a fourth. Not all five hundred
+/// and twelve bits can survive (a register nothing reads is still dead, and
+/// that is the optimiser doing its job), but the answer travels through a full
+/// word and a loaded half word, so the state that reaches a port is counted in
+/// tens and never in single figures. Sixty-four is set below what this design
+/// synthesises to and far above what a design with a folded file does, which is
+/// nine.
+const LIVE_STATE_FLOOR: usize = 64;
+
+/// Answers how many flip-flops one synthesis report counted.
+///
+/// The report names each cell type on its own line with a count after it,
+/// and the flop types are the ones whose name carries `DFF`. They are summed
+/// rather than matched one by one because the exact type a synthesiser picks
+/// depends on how the reset and the enable came out, and what is being asked
+/// here is how much state survived and not which flop holds it.
+fn flops(said: &str) -> usize {
+    let Some(hierarchy) = said.split("=== design hierarchy ===").nth(1) else {
+        return 0;
+    };
+    hierarchy
+        .lines()
+        .filter(|line| line.contains("DFF"))
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .filter_map(|count| count.parse::<usize>().ok())
+        .sum()
+}
+
+/// A design this machine emits is one a synthesiser takes down to gates.
+///
+/// This is the claim the crate exists to support: the text is not merely
+/// Verilog, it is a circuit. What passing means is that `yosys` mapped both
+/// modules to a gate-level netlist, that the record module survived as an
+/// instance inside the top, and that the register file survived with it.
+///
+/// The last of those is the one worth stating. Synthesis accepting a design
+/// says the text is a circuit; it says nothing about the circuit computing
+/// the body, because a body whose result reaches no port folds to a constant
+/// and folding to a constant is a thing synthesis does gladly and quietly.
+/// Counting the state that survived is what separates the two, and it is the
+/// assertion an earlier version of this fixture would have failed.
+#[test]
+fn a_design_this_machine_emits_is_one_a_synthesiser_takes_down_to_gates() {
+    let module = one_design();
+    let answer = synthesised(&module, "gates");
+    assert!(
+        answer.status.success(),
+        "{SYNTHESISER} refused this design:\n{}",
+        String::from_utf8_lossy(&answer.stderr)
+    );
+    let said = String::from_utf8_lossy(&answer.stdout);
+    assert!(
+        said.contains("polytime_r0"),
+        "the record module did not survive synthesis into the top:\n{said}"
+    );
+    let held = flops(&said);
+    assert!(
+        held >= LIVE_STATE_FLOOR,
+        "only {held} flip-flops survived synthesis, which is too few to be \n         holding this body's register file: the result reaches no port and \n         the optimiser folded the file away, so this design synthesises and \n         computes nothing:\n{said}"
+    );
+}
+
+/// The synthesiser refuses a design naming a register nothing declared.
+///
+/// The counterpart, and what keeps the assertion above from being vacuous.
+/// Without `-noautowire` this mutation synthesises and exits zero, so what
+/// is being defended here is the flag as much as the design.
+#[test]
+fn the_synthesiser_refuses_a_design_naming_a_register_nothing_declared() {
+    let module =
+        one_design().replace("status <= x[0];", "status <= x_gone[0];");
+    assert!(
+        module.contains("x_gone"),
+        "the mutation did not reach the design it is meant to change"
+    );
+    let answer = synthesised(&module, "undeclared");
+    assert!(
+        !answer.status.success(),
+        "{SYNTHESISER} accepted an undeclared register, so the assertion \
+         above is checking nothing"
+    );
+    assert!(
+        String::from_utf8_lossy(&answer.stdout).contains("implicitly declared")
+            || String::from_utf8_lossy(&answer.stderr)
+                .contains("implicitly declared"),
+        "{SYNTHESISER} refused for some reason other than the missing \
+         declaration"
+    );
 }

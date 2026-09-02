@@ -9,7 +9,7 @@
 //! # It is one target among several
 //!
 //! A record is placed on a machine, not a program. This machine emits the
-//! records it was given and nothing else, so a guest whose other records went
+//! records it is given and nothing else, so a guest whose other records went
 //! to the kernel, to a design or to a fallback still works. What it needs at
 //! that seam is a *launch*: a record here cannot be called, only launched,
 //! and a launch is asynchronous, has a geometry, and completes rather than
@@ -47,11 +47,18 @@ pub mod emit;
 mod global;
 pub mod machine;
 pub mod options;
+pub mod select;
 pub mod sink;
 
-pub use ::polytime_core::{Result, capability::Capabilities, machine::Machine};
+pub use ::polytime_core::{
+    Result,
+    capability::Capabilities,
+    environment::Environment,
+    machine::{Emitter, Machine},
+};
 
 pub use self::{
     machine::{Emitted, GpuMachine},
     options::GpuMachineOptions,
+    select::Selected,
 };

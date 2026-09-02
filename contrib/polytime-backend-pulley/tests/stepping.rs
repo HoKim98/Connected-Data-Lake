@@ -2,17 +2,19 @@
 //!
 //! Nothing here times anything and nothing here may. This environment is not
 //! fast and is not meant to be: what it is for is showing that a body can be
-//! reached by stepping through the same boundary a body is reached by
-//! compiling through. So every assertion below names a register, a cell of
-//! memory, a landing, or a count of steps taken -- never a duration.
+//! reached by stepping through the same boundary a body is reached by compiling
+//! through. So every assertion below names a register, a cell of memory, a
+//! landing, or a count of steps taken, never a duration.
+
+use ::wasm_direct_core::primitive::{Primitive, ShortPrimitive};
 
 use ::polyasm_format::ir::Program;
-use ::polytime_analysis::{
+use ::polytime_backend_jit::analysis::{
     recording::RecordingMachine,
     scenarios::{self, DST, SRC, TURNS},
 };
 use ::polytime_backend_pulley::{
-    Backend, Host, Interpreter, PulleyBackend, PulleyOptions, SilentHost,
+    Host, Interpreter, PulleyBackend, PulleyOptions, Reacher, SilentHost,
     Status,
 };
 use ::polytime_core::{
@@ -32,7 +34,7 @@ const MEMORY: usize = 128 * 1024;
 
 type Stepper<'a> = Interpreter<'a, FILE, DEEP>;
 
-/// A host that writes down what it was asked for.
+/// A host that writes down what it is asked for.
 #[derive(Debug, Default)]
 struct Heard {
     ordinals: Vec<u32>,
@@ -50,7 +52,7 @@ impl Host for Heard {
     }
 }
 
-/// A check that refuses whatever it was built to refuse.
+/// A check that refuses whatever it is built to refuse.
 #[derive(Debug, Default)]
 struct Refuses {
     record: Option<u32>,
@@ -58,8 +60,8 @@ struct Refuses {
 }
 
 impl Guard for Refuses {
-    fn name(&self) -> &str {
-        "refuses"
+    fn name(&self) -> ::polyasm_format::plugin::Role {
+        ::polyasm_format::plugin::Role::Bounds
     }
 
     fn admits_record(&self, record: u32) -> bool {
@@ -101,7 +103,7 @@ fn memory() -> Vec<u8> {
 #[test]
 fn names_how_a_body_is_reached_and_not_what_it_is_reached_on() {
     let backend = PulleyBackend::default();
-    assert_eq!(Backend::<FILE>::name(&backend), "stepping");
+    assert_eq!(backend.name(), "stepping");
 }
 
 #[test]
@@ -109,14 +111,14 @@ fn asks_a_machine_for_nothing_at_all() {
     let (bytes, record) = program("copy-one-cache-line-in-loop");
     let backend = PulleyBackend::default();
     for moment in [Reach::Loaded, Reach::Entered(record)] {
-        let extent = Backend::<FILE>::extent::<(), _>(
+        let extent = Reacher::extent::<_>(
             &backend,
             &bytes,
             moment,
             &(),
             &Capabilities::NATIVE,
         )
-        .expect("an extent was refused");
+        .expect("an extent is refused");
         assert_eq!(
             extent,
             Extent::default(),
@@ -130,14 +132,14 @@ fn never_touches_the_machine_it_is_handed() {
     let (bytes, _record) = program("copy-one-cache-line-in-loop");
     let backend = PulleyBackend::default();
     let mut machine: RecordingMachine<FILE> = RecordingMachine::default();
-    let opened = Backend::<FILE>::reach::<(), _, _>(
+    let opened = Reacher::reach::<_, _>(
         &backend,
         &bytes,
         Reach::Loaded,
         &(),
         &mut machine,
     )
-    .expect("a program was refused");
+    .expect("a program is refused");
     assert_eq!(opened, 0, "an interpreter opened a record");
     assert!(
         machine.directives().is_empty(),
@@ -159,7 +161,7 @@ fn refuses_a_body_the_check_refuses() {
         opcode: None,
     };
     assert!(
-        Backend::<FILE>::reach::<(), _, _>(
+        Reacher::reach::<_, _>(
             &backend,
             &bytes,
             Reach::Loaded,
@@ -167,7 +169,7 @@ fn refuses_a_body_the_check_refuses() {
             &mut machine,
         )
         .is_err(),
-        "a refused record was admitted",
+        "a refused record is admitted",
     );
 }
 
@@ -183,7 +185,7 @@ fn refuses_an_opcode_the_check_refuses() {
         )),
     };
     assert!(
-        Backend::<FILE>::reach::<(), _, _>(
+        Reacher::reach::<_, _>(
             &backend,
             &bytes,
             Reach::Loaded,
@@ -191,7 +193,7 @@ fn refuses_an_opcode_the_check_refuses() {
             &mut machine,
         )
         .is_err(),
-        "a refused opcode was admitted",
+        "a refused opcode is admitted",
     );
 }
 
@@ -261,9 +263,9 @@ fn reaches_the_host_call_a_body_names() {
 #[test]
 fn copies_the_bytes_a_copy_body_names() {
     let mut linear = memory();
-    let source = SRC as usize;
+    let source = SRC.to_usize();
     for (offset, cell) in linear[source..source + 8].iter_mut().enumerate() {
-        *cell = offset as u8 + 1;
+        *cell = offset.try_to_u8().expect("the offset fits a byte") + 1;
     }
     let (bytes, record) = program("copy-one-word");
     let backend = PulleyBackend::new(PulleyOptions::unshaped());
@@ -274,7 +276,7 @@ fn copies_the_bytes_a_copy_body_names() {
         .enter(record, &mut SilentHost)
         .expect("a body refused to step");
     assert_eq!(status, Status::Returned);
-    let destination = DST as usize;
+    let destination = DST.to_usize();
     assert_eq!(
         &stepper.linear()[destination..destination + 8],
         [1, 2, 3, 4, 5, 6, 7, 8],
@@ -306,7 +308,7 @@ fn steps_a_loop_until_its_counter_reaches_the_bound() {
 fn stops_a_run_that_reaches_the_step_limit_it_was_given() {
     let mut linear = memory();
     let options = PulleyOptions {
-        step_limit: 64,
+        step_limit: Some(64),
         ..PulleyOptions::unshaped()
     };
     let (status, taken, _registers) = run(
@@ -377,7 +379,7 @@ fn writes_through_the_frame_pointer_a_body_reads() {
 #[test]
 fn counts_what_a_byte_loop_found_in_the_memory_it_was_lent() {
     let mut linear = memory();
-    let source = SRC as usize;
+    let source = SRC.to_usize();
     for (offset, cell) in linear[source..source + 4096].iter_mut().enumerate() {
         *cell = u8::from(offset % 4 == 0);
     }
@@ -400,7 +402,7 @@ fn counts_what_a_byte_loop_found_in_the_memory_it_was_lent() {
 #[test]
 fn steps_every_scenario_to_a_finish() {
     let options = PulleyOptions {
-        step_limit: 20_000_000,
+        step_limit: Some(20_000_000),
         ..PulleyOptions::default()
     };
     for scenario in scenarios::all().expect("the scenarios refused to build") {

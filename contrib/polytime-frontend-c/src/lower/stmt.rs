@@ -9,7 +9,7 @@
 //! clang answers a byte offset for every cursor, so [`Body::for_clauses`]
 //! finds the semicolons in the caller's own source and sorts the children by
 //! the region they fall in. It is the only place this frontend looks at
-//! characters rather than at the AST, and it looks at exactly two of them.
+//! characters, away from the AST, and it looks at exactly two of them.
 //!
 //! # `switch` is dispatched after its body
 //!
@@ -22,14 +22,21 @@
 
 use ::alloc::vec::Vec;
 use ::polyasm_format::executable::Opcode;
-use ::wasm_direct_core::{error::bail, result::Result};
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{Primitive, ShortPrimitive, SignedPrimitive},
+    result::Result,
+};
 
 use crate::{
     clang::{Cursor, CursorKind},
+    consts::DENSE_TABLE_RATIO,
     layout::{Shape, shape_of},
     lower::{
         body::{Body, Enclosing, Local},
+        constant_address,
         expr::Place,
+        frame_displacement,
         regs::Bank,
     },
 };
@@ -178,9 +185,9 @@ impl Body<'_, '_> {
     /// Gives one local a home, in a register or in the frame.
     ///
     /// A local whose address is taken must live in the frame, because a
-    /// register has no address to hand out. That is why escape analysis
-    /// runs before this rather than a local being promoted afterwards --
-    /// the decision has to be made before the first reference is lowered.
+    /// register has no address to hand out. That is why escape analysis runs
+    /// before this, with no local promoted afterwards, the decision
+    /// has to be made before the first reference is lowered.
     fn declare_local(&mut self, cursor: Cursor) -> Result<()> {
         let ty = self.lowering.unit.ty(cursor);
         let shape = shape_of(self.lowering.unit, ty)?;
@@ -202,11 +209,7 @@ impl Body<'_, '_> {
             }
             Local::Slot { offset, shape } => Place::Memory {
                 base: self.registers.stack(),
-                #[expect(
-                    clippy::cast_possible_wrap,
-                    reason = "a frame offset is bounded by the frame"
-                )]
-                offset: offset as i32,
+                offset: frame_displacement(offset)?,
                 owned: false,
                 shape,
             },
@@ -228,10 +231,9 @@ impl Body<'_, '_> {
 
     /// Initialises one aggregate from bytes clang folded.
     ///
-    /// The braced initialiser is folded to bytes, interned beside the
-    /// program's other constants, and copied in. An initialiser clang cannot
-    /// fold -- one naming a local, or a call -- is refused rather than
-    /// half-applied.
+    /// The braced initialiser is folded to bytes, interned beside the program's
+    /// other constants, and copied in. An initialiser clang cannot fold (one
+    /// naming a local, or a call) is refused rather than half-applied.
     fn initialise_aggregate(
         &mut self,
         declaration: Cursor,
@@ -253,14 +255,12 @@ impl Body<'_, '_> {
         }
         let shape = Shape::Aggregate { bytes, align };
         let folded = self.lowering.initial_bytes(declaration, shape)?;
-        let offset = self.lowering.ir.intern(&folded, align);
+        let Ok(offset) = self.lowering.ir.intern(&folded, align) else {
+            bail!(Other, "more constant bytes than the pool can name")
+        };
         let base = self.registers.take(Bank::Integer)?;
-        #[expect(
-            clippy::cast_possible_wrap,
-            reason = "an interned address is bounded by the constants"
-        )]
         let address =
-            (self.lowering.options.constants_base + u64::from(offset)) as i64;
+            constant_address(self.lowering.options.constants_base, offset)?;
         self.constant(base, address)?;
         let source = Place::Memory {
             base,
@@ -275,7 +275,7 @@ impl Body<'_, '_> {
 
     /// Lowers a `return`, converting to the declared result type.
     ///
-    /// The conversion happens here rather than at the epilogue because each
+    /// The conversion happens here, well before the epilogue, because each
     /// return carries its own expression and its own type; converting at
     /// the single exit would need the type of whichever return reached it.
     /// A bare `return` in a non-void function leaves the result register
@@ -392,11 +392,10 @@ impl Body<'_, '_> {
 
     /// Lowers `for`, including the forms that omit clauses.
     ///
-    /// An absent condition is an unconditional loop rather than an error, which
-    /// is how `for (;;)` is written. The step clause is emitted at the
-    /// point `continue` branches to, not at the end of the body -- a
-    /// `continue` must run it, and placing it after the body's last
-    /// statement would skip it.
+    /// An absent condition is an unconditional loop, which
+    /// is how `for (;;)` is written. The step clause is emitted at the point
+    /// `continue` branches to, not at the end of the body, a `continue` must
+    /// run it, and placing it after the body's last statement would skip it.
     fn repeat_for(&mut self, cursor: Cursor) -> Result<()> {
         let clauses = self.for_clauses(cursor)?;
         for part in &clauses.initial {
@@ -443,9 +442,8 @@ impl Body<'_, '_> {
     /// a chain of comparisons otherwise.
     ///
     /// The control value is materialised into a register it owns, because the
-    /// table index is computed from it by subtracting the low bound --
-    /// doing that in place would clobber a value the fallback chain still
-    /// needs.
+    /// table index is computed from it by subtracting the low bound, doing that
+    /// in place would clobber a value the fallback chain still needs.
     fn dispatch(&mut self, cursor: Cursor) -> Result<()> {
         let parts = self.lowering.unit.parts(cursor);
         if parts.len() < 2 {
@@ -502,18 +500,13 @@ impl Body<'_, '_> {
                 .checked_sub(low)
                 .and_then(|span| u32::try_from(span).ok()?.checked_add(1))
             && span <= self.lowering.options.jump_table_limit
-            && arms.cases.len() * 2 >= span as usize
+            && arms.cases.len() * DENSE_TABLE_RATIO >= span.to_usize()
         {
             return self.emit_table(control, arms, low, span);
         }
         for (value, target) in &arms.cases {
-            let index = if i64::from(*value as i32) == *value {
-                #[expect(
-                    clippy::cast_sign_loss,
-                    clippy::cast_possible_truncation,
-                    reason = "the value was checked to fit thirty-two bits"
-                )]
-                let carried = *value as i32 as u32;
+            let index = if let Ok(narrowed) = i32::try_from(*value) {
+                let carried = narrowed.to_unsigned();
                 self.emit(
                     Opcode::BrIfXeq64I32,
                     Self::pack(&[control]),
@@ -593,13 +586,8 @@ impl Body<'_, '_> {
                     .or(default_step)
             })
             .collect();
-        let table = self.emit(
-            Opcode::BrTable32,
-            Self::pack(&[index]),
-            0,
-            span,
-            None,
-        )?;
+        let table =
+            self.emit(Opcode::BrTable32, Self::pack(&[index]), 0, span, None)?;
         self.registers.release(Bank::Integer, index);
         if self.lowering.ir.attach_table(table, &landing).is_err() {
             bail!(Other, "a jump table could not be attached to its step")
@@ -608,11 +596,9 @@ impl Body<'_, '_> {
             let Some(target) = *target else {
                 continue;
             };
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "the span was checked against the table limit"
-            )]
-            let arm = slot as u32;
+            let Some(arm) = u32::try_from_usize(slot) else {
+                bail!(Other, "a jump table outgrew the arm numbering")
+            };
             if self.lowering.ir.patch_arm(table, arm, target).is_err() {
                 bail!(Other, "a jump-table arm could not be pointed")
             }
@@ -640,16 +626,16 @@ impl Body<'_, '_> {
     pub fn for_clauses(&self, cursor: Cursor) -> Result<Clauses> {
         let (start, _) = self.lowering.unit.extent(cursor);
         let source = self.lowering.source;
-        let mut position = start.offset as usize;
-        while position < source.len() && source[position] != b'(' {
+        let mut position = start.offset.to_usize();
+        while source.get(position).is_some_and(|byte| *byte != b'(') {
             position += 1;
         }
         let mut depth = 0_i32;
         let mut semicolons: Vec<usize> = Vec::new();
         let mut closing = source.len();
         let mut scan = position;
-        while scan < source.len() {
-            match source[scan] {
+        while let Some(byte) = source.get(scan).copied() {
+            match byte {
                 b'(' | b'[' | b'{' => depth += 1,
                 b')' | b']' | b'}' => {
                     depth -= 1;
@@ -659,11 +645,12 @@ impl Body<'_, '_> {
                     }
                 }
                 b';' if depth == 1 => semicolons.push(scan),
-                b'"' | b'\'' => {
-                    let quote = source[scan];
+                quote @ (b'"' | b'\'') => {
                     scan += 1;
-                    while scan < source.len() && source[scan] != quote {
-                        scan += if source[scan] == b'\\' { 2 } else { 1 };
+                    while let Some(inside) =
+                        source.get(scan).copied().filter(|byte| *byte != quote)
+                    {
+                        scan += if inside == b'\\' { 2 } else { 1 };
                     }
                 }
                 _ => {}
@@ -681,7 +668,7 @@ impl Body<'_, '_> {
         let second = semicolons[1];
         let mut clauses = Clauses::default();
         for child in self.lowering.unit.parts(cursor) {
-            let at = self.lowering.unit.site(child).offset as usize;
+            let at = self.lowering.unit.site(child).offset.to_usize();
             if at < first {
                 clauses.initial.push(child);
             } else if at < second {

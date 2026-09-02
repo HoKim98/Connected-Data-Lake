@@ -1,0 +1,568 @@
+//! Which register file each operand slot of one instruction names.
+//!
+//! A PolyASM step carries [`STEP_REGISTERS`] register slots and a machine has
+//! to know, for each one, which of its register files that slot indexes.
+//! [`Access`] answers where the *memory* side of an instruction goes and it
+//! answers for the seventeen percent of the registry that touches memory; the
+//! floating-point and vector opcodes that touch none had nowhere to say which
+//! file they name at all, and a machine reading them off the opcode's spelling
+//! is reading a name, not a declaration.
+//!
+//! **One bank per opcode does not serve.** A hundred and twenty-four rows name
+//! more than one file at once. `Feq32` reads two floating-point registers and
+//! writes an *integer* one; `Vbitmask8x16` reads a vector and writes an
+//! integer; `VSplatF32` reads a float and writes a vector; every shift of a
+//! vector by a scalar takes its amount from the integer file. `FSelect32`
+//! settles the shape on its own: its condition is an integer and its other
+//! three operands are floats, so no pairing of "what it writes" with "what it
+//! reads" can state it and only a per-slot answer can.
+//!
+//! The answer is declared on the opcode, in `opcode.rs`, beside the tag, the
+//! operand schema and the access, and it is **not optional there**. A row that
+//! says nothing about memory is saying it touches none, which is the ordinary
+//! case; a row that said nothing about banks would be saying nothing at all,
+//! and a reader would have to guess. Six times in this tree a table standing
+//! beside the registry is wrong in a way nothing detected. The registry
+//! is the only place that knows the whole set, so it is the only place that can
+//! be made to answer for all of it.
+//!
+//! [`Access`]: crate::access::Access
+
+use crate::{consts::STEP_REGISTERS, executable::Opcode};
+
+/// One of the register files a PolyASM operand slot can name.
+///
+/// A closed set and not a number, because a machine picks a physical file by
+/// what the bank *is*: an ordinal would make that choice a comparison against
+/// a value whose meaning lived in this declaration's ordering, and adding a
+/// file would silently renumber every consumer that had written one down.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Bank {
+    /// The floating-point file, holding one scalar `f32` or `f64`.
+    Float,
+
+    /// The integer file, holding one whole register-wide integer.
+    ///
+    /// Also what every address, every branch condition, every call argument
+    /// and every vector shift amount names, which is why this is the answer
+    /// most slots give.
+    Integer,
+
+    /// The vector file, holding one packed value of the opcode's own width.
+    Vector,
+}
+
+/// Which register file each of one instruction's register slots names.
+///
+/// Indexed exactly as [`Step::registers`] is, so a reader zips the two and
+/// never has to know how the operands are laid out on the wire. A slot that
+/// names no register at all answers `None`, an instruction that names two
+/// registers leaves the last four unnamed, an atomic store names no destination
+/// and leaves its *first* slot unnamed, and a `PackedU6` shift carries its
+/// amount in the third slot as a number, so that slot names no register.
+/// `None` is the whole of that statement, so nothing has to compare a slot
+/// against a count or a sentinel to learn it holds nothing.
+///
+/// [`Step::registers`]: crate::ir::Step::registers
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Banks([Option<Bank>; STEP_REGISTERS]);
+
+impl Banks {
+    /// Declares one answer slot by slot.
+    ///
+    /// The general form, and what the terse spellings below are written in.
+    /// A row reaches for it where the slots it names are not the leading ones:
+    /// an atomic store names an address and a source and no destination, so
+    /// its first slot is empty while the two after it are not, and none of
+    /// [`floats`], [`integers`], [`vectors`], [`two`], [`three`] or [`four`]
+    /// can say that.
+    #[inline]
+    pub const fn new(slots: [Option<Bank>; STEP_REGISTERS]) -> Self {
+        Self(slots)
+    }
+
+    /// Answers how many of the slots name a register.
+    ///
+    /// What a walk that has to visit every register operand asks, and what
+    /// the completeness test compares against the operand schema: the two are
+    /// independent statements of the same count, and a row that miscounts is
+    /// exactly the quietly-wrong table this declaration exists to prevent.
+    #[inline]
+    pub const fn named(&self) -> usize {
+        let mut count = 0;
+        let mut at = 0;
+        while at < STEP_REGISTERS {
+            if let Some(slot) = self.0.get(at)
+                && slot.is_some()
+            {
+                count += 1;
+            }
+            at += 1;
+        }
+        count
+    }
+
+    /// Answers what each slot names, in the order a decoded step holds them.
+    ///
+    /// The whole array is borrowed, because an accessor taking a slot
+    /// number has to answer something for a number past the last slot, and
+    /// every answer it could give is a lie: `None` says "this slot names no
+    /// register" about a slot the width leaves out. Handing back the array
+    /// leaves the reader's own `get` to say that.
+    #[inline]
+    pub const fn slots(&self) -> &[Option<Bank>; STEP_REGISTERS] {
+        &self.0
+    }
+}
+
+/// Answers which register file each of one opcode's slots names.
+///
+/// A delegation, because the answer is declared on the opcode itself. It is
+/// here so a consumer that already reads [`crate::access::access`] reaches for
+/// both the same way, and so this module owns the vocabulary and the accessor
+/// together the way `access` does.
+#[inline]
+pub const fn banks(opcode: Opcode) -> Banks {
+    opcode.banks()
+}
+
+/// Declares that the first `count` slots all name the floating-point file.
+#[inline]
+pub const fn floats(count: usize) -> Banks {
+    uniform(Bank::Float, count)
+}
+
+/// Declares four slots that do not all name the same file.
+///
+/// `FSelect32` is why this exists: a destination and two values in the
+/// floating-point file with an integer condition between them.
+#[inline]
+pub const fn four(
+    first: Bank,
+    second: Bank,
+    third: Bank,
+    fourth: Bank,
+) -> Banks {
+    Banks([
+        Some(first),
+        Some(second),
+        Some(third),
+        Some(fourth),
+        None,
+        None,
+    ])
+}
+
+/// Declares that the first `count` slots all name the integer file.
+#[inline]
+pub const fn integers(count: usize) -> Banks {
+    uniform(Bank::Integer, count)
+}
+
+/// Declares that no slot names a register.
+///
+/// What a transfer, a trap, a frame directive and a fence answer. It is a
+/// spelling of its own rather than `integers(0)` so that a row saying "this
+/// instruction has no register operand" reads as that statement and not as a
+/// count that happens to be zero.
+#[inline]
+pub const fn nothing() -> Banks {
+    Banks([None; STEP_REGISTERS])
+}
+
+/// Declares three slots that do not all name the same file.
+///
+/// The floating-point comparisons are spelled with it (two float sources and an
+/// integer destination) as is every vector shift whose amount rides the integer
+/// file.
+#[inline]
+pub const fn three(first: Bank, second: Bank, third: Bank) -> Banks {
+    Banks([Some(first), Some(second), Some(third), None, None, None])
+}
+
+/// Declares two slots that do not name the same file.
+///
+/// Every conversion and every bitcast between two files is spelled with it,
+/// as is a floating-point or vector access, whose value is in its own file
+/// and whose address is in the integer one.
+#[inline]
+pub const fn two(first: Bank, second: Bank) -> Banks {
+    Banks([Some(first), Some(second), None, None, None, None])
+}
+
+/// Declares that the first `count` slots all name the vector file.
+#[inline]
+pub const fn vectors(count: usize) -> Banks {
+    uniform(Bank::Vector, count)
+}
+
+/// Declares that the first `count` slots all name one file.
+///
+/// A count above [`STEP_REGISTERS`] fills the width and no more, because
+/// there is no seventh slot to fill. Nothing here refuses it: what holds a
+/// row's count honest is the test that compares it against the opcode's own
+/// operand schema, which is an independent statement of the same number.
+const fn uniform(bank: Bank, count: usize) -> Banks {
+    let mut slots: [Option<Bank>; STEP_REGISTERS] = [None; STEP_REGISTERS];
+    let mut at = 0;
+    while at < count && at < STEP_REGISTERS {
+        if let Some(slot) = slots.get_mut(at) {
+            *slot = Some(bank);
+        }
+        at += 1;
+    }
+    Banks(slots)
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate alloc;
+
+    use alloc::vec::Vec;
+
+    use super::*;
+    use crate::{
+        access::{AddressFamily, GUARDED_REGISTERS, Value, access},
+        executable::{AtomicOperation, OperandLayout},
+    };
+
+    /// How many register slots one operand schema carries.
+    ///
+    /// A second statement of the registry's own layouts, and deliberately so:
+    /// a test exists to hold two independent declarations against each other,
+    /// and this one is what makes a row's slot count answerable at all. The
+    /// match is exhaustive, so a schema added to [`OperandLayout`] stops the
+    /// build here rather than joining the set of rows nothing checks.
+    ///
+    /// Two schemas answer `None` because neither determines one count.
+    /// `Unsupported` is the schema of an opcode whose operands this format
+    /// has not settled, and a number would be an invention; `Atomic` carries
+    /// a destination and a source only where its operation names them, which
+    /// is why the atomics are held by a test of their own.
+    ///
+    /// This counts the registers the schema's **bytes** name. A guarded
+    /// access names three more inside its word, and those are added by the
+    /// caller from the access's own family, because the schema cannot say it:
+    /// `RegisterU32` is carried by a guarded float load and by `FConst32`
+    /// alike, and only one of the two packs registers into its word.
+    fn schema_slots(layout: OperandLayout) -> Option<usize> {
+        Some(match layout {
+            OperandLayout::None
+            | OperandLayout::Target
+            | OperandLayout::U32
+            | OperandLayout::Byte => 0,
+            OperandLayout::RegistersTarget(registers) => usize::from(registers),
+            OperandLayout::JumpTable
+            | OperandLayout::Register
+            | OperandLayout::RegisterTarget
+            | OperandLayout::RegisterI8
+            | OperandLayout::RegisterI16
+            | OperandLayout::RegisterI32
+            | OperandLayout::RegisterI64
+            | OperandLayout::RegisterImmediate8Target
+            | OperandLayout::RegisterImmediate32Target
+            | OperandLayout::RegisterU32
+            | OperandLayout::U32Register
+            | OperandLayout::AddressGuarded => 1,
+            OperandLayout::TwoRegisters
+            | OperandLayout::TwoRegistersTarget
+            | OperandLayout::TwoRegistersU8
+            | OperandLayout::TwoRegistersI8
+            | OperandLayout::TwoRegistersU32
+            | OperandLayout::AddressOffset
+            | OperandLayout::PackedU6 => 2,
+            OperandLayout::PackedRegisters
+            | OperandLayout::ThreeRegisters
+            | OperandLayout::ThreeRegistersU128 => 3,
+            OperandLayout::FourRegisters => 4,
+            OperandLayout::SixRegisters => 6,
+            OperandLayout::Atomic => {
+                return None;
+            }
+            OperandLayout::Unsupported => {
+                return None;
+            }
+        })
+    }
+
+    /// Every opcode the registry names, in tag order.
+    fn every_opcode() -> Vec<Opcode> {
+        (0..=u16::MAX).filter_map(Opcode::from_tag).collect()
+    }
+
+    /// Every row answers, and its count agrees with its operand schema.
+    ///
+    /// The two are independent statements of the same number (one written on
+    /// the row beside the banks, one derived from the schema the decoder
+    /// advances by), so a row that names three files where its schema carries
+    /// two fails here. That is the whole guard against the shape this tree has
+    /// met six times: a table beside the registry that is quietly short, and
+    /// nothing that notices.
+    ///
+    /// The covered count is asserted so that a schema leaving `Unsupported`
+    /// shows up here as a change, and never as coverage arriving unremarked.
+    /// The rows outside it are the hundred and ninety-nine unsettled schemas
+    /// and the ninety-nine atomics, and both are covered elsewhere.
+    #[test]
+    fn every_row_names_as_many_slots_as_its_schema_carries() {
+        let mut covered = 0;
+        let mut guarded = 0;
+        for opcode in every_opcode() {
+            let Some(slots) = schema_slots(opcode.operand_layout()) else {
+                continue;
+            };
+            covered += 1;
+            let packed = access(opcode).is_some_and(|shape| {
+                matches!(shape.family, AddressFamily::Guarded)
+            });
+            if packed {
+                guarded += 1;
+            }
+            let expected = slots + if packed { GUARDED_REGISTERS } else { 0 };
+
+            assert_eq!(
+                opcode.banks().named(),
+                expected,
+                "{opcode:?} names a different number of slots than it carries"
+            );
+        }
+
+        assert_eq!(covered, 387);
+        assert_eq!(guarded, 34);
+    }
+
+    /// No row names a slot past the width a step carries.
+    ///
+    /// The named slots are the leading ones for every row but the atomic
+    /// stores, which name no destination; nothing else leaves a hole, so a
+    /// hole anywhere else is a row that meant to name a different slot.
+    #[test]
+    fn the_named_slots_are_contiguous_but_for_an_atomic_store() {
+        for opcode in every_opcode() {
+            let banks = opcode.banks();
+            let leading = banks
+                .slots()
+                .iter()
+                .take_while(|slot| slot.is_some())
+                .count();
+            if leading == banks.named() {
+                continue;
+            }
+
+            assert_eq!(
+                AtomicOperation::from_opcode(opcode),
+                Some(AtomicOperation::Store),
+                "{opcode:?} leaves a hole no operation explains"
+            );
+        }
+    }
+
+    /// An access names its value in its own file and its address in the
+    /// integer one.
+    ///
+    /// The two answers are declared separately (the banks on the row, the
+    /// access beside them), and this is what holds them to one story. A guarded
+    /// access names three integer registers where the other families name one:
+    /// its base, its bound and its guest address ride packed inside the
+    /// schema's word, and [`GuardedRegisters`] is what recovers them. The slot
+    /// order follows the word's own fields from the top down, so slot one is
+    /// the base in all three families and a reader never has to ask which
+    /// family it is holding to find the base.
+    ///
+    /// [`GuardedRegisters`]: crate::access::GuardedRegisters
+    #[test]
+    fn an_access_names_its_value_in_the_file_the_value_belongs_to() {
+        let mut checked = 0;
+        for opcode in every_opcode() {
+            let Some(shape) = access(opcode) else {
+                continue;
+            };
+            if shape.atomic.is_some() {
+                continue;
+            }
+            checked += 1;
+            let banks = opcode.banks();
+            let slots = banks.slots();
+            let value = match shape.value {
+                Value::Integer { .. } => Bank::Integer,
+                Value::Float => Bank::Float,
+                Value::Vector { .. } => Bank::Vector,
+            };
+
+            assert_eq!(slots[0], Some(value), "{opcode:?} moves a {value:?}");
+            assert_eq!(
+                slots[1],
+                Some(Bank::Integer),
+                "{opcode:?} addresses through a base register"
+            );
+            match shape.family {
+                AddressFamily::Guarded => {
+                    assert_eq!(slots[2], Some(Bank::Integer), "{opcode:?}");
+                    assert_eq!(slots[3], Some(Bank::Integer), "{opcode:?}");
+                }
+                AddressFamily::Offset | AddressFamily::Zero => {
+                    assert_eq!(slots[2], None, "{opcode:?} names one address");
+                }
+            }
+        }
+
+        assert_eq!(checked, 89);
+    }
+
+    /// An atomic names a destination and a source exactly when its operation
+    /// carries one, and every slot it names is an integer.
+    #[test]
+    fn an_atomic_names_the_slots_its_operation_carries() {
+        for opcode in every_opcode() {
+            if !matches!(opcode.operand_layout(), OperandLayout::Atomic) {
+                continue;
+            }
+            let banks = opcode.banks();
+            let slots = banks.slots();
+            let Some(operation) = AtomicOperation::from_opcode(opcode) else {
+                assert_eq!(opcode, Opcode::AtomicFence);
+                assert_eq!(opcode.banks(), nothing());
+                continue;
+            };
+            let named = |carried: bool| carried.then_some(Bank::Integer);
+
+            assert_eq!(slots[0], named(operation.names_destination()));
+            assert_eq!(slots[1], Some(Bank::Integer));
+            assert_eq!(slots[2], named(operation.names_source()));
+        }
+    }
+
+    /// A packed shift amount is a number and not a register.
+    ///
+    /// The `PackedU6` schema packs two registers and a six-bit amount into
+    /// one word, and a decoder writes the amount into the third slot. A row
+    /// naming three integer slots would have a register allocator keep a
+    /// value alive for an operand that is not one.
+    #[test]
+    fn a_packed_shift_amount_names_no_register() {
+        for opcode in [
+            Opcode::Xshl32U6,
+            Opcode::Xshr32SU6,
+            Opcode::Xshr32UU6,
+            Opcode::Xshl64U6,
+            Opcode::Xshr64SU6,
+            Opcode::Xshr64UU6,
+        ] {
+            assert_eq!(
+                opcode.banks().slots(),
+                &[
+                    Some(Bank::Integer),
+                    Some(Bank::Integer),
+                    None,
+                    None,
+                    None,
+                    None
+                ]
+            );
+        }
+    }
+
+    /// The rows that name more than one file, named one by one.
+    ///
+    /// Nothing in these spellings says which file each slot belongs to.
+    /// `Feq32` writes an integer, `Vbitmask8x16` writes an integer, `VSplatF32`
+    /// reads a float and writes a vector, and `FSelect32` puts an integer
+    /// condition between three floats. The count is asserted so a row that
+    /// stops crossing files, or starts, is a change here and not a silent one.
+    #[test]
+    fn the_cross_bank_rows_are_these_and_there_are_this_many() {
+        use Bank::{Float, Integer, Vector};
+
+        for (opcode, expected) in [
+            (Opcode::Feq32, three(Integer, Float, Float)),
+            (Opcode::Flteq64, three(Integer, Float, Float)),
+            (Opcode::FSelect32, four(Float, Integer, Float, Float)),
+            (Opcode::FSelect64, four(Float, Integer, Float, Float)),
+            (Opcode::BitcastIntFromFloat32, two(Integer, Float)),
+            (Opcode::BitcastFloatFromInt64, two(Float, Integer)),
+            (Opcode::F64FromX32S, two(Float, Integer)),
+            (Opcode::X64FromF32USat, two(Integer, Float)),
+            (Opcode::Fload32LeO32, two(Float, Integer)),
+            (Opcode::Fstore64LeZ, two(Float, Integer)),
+            (Opcode::VSplatX8, two(Vector, Integer)),
+            (Opcode::VSplatF64, two(Vector, Float)),
+            (Opcode::Vbitmask8x16, two(Integer, Vector)),
+            (Opcode::Valltrue64x2, two(Integer, Vector)),
+            (Opcode::Vanytrue32x4, two(Integer, Vector)),
+            (Opcode::XExtractV16x8, two(Integer, Vector)),
+            (Opcode::FExtractV32x4, two(Float, Vector)),
+            (Opcode::VInsertX32, three(Vector, Vector, Integer)),
+            (Opcode::VInsertF64, three(Vector, Vector, Float)),
+            (Opcode::VShrI16x8U, three(Vector, Vector, Integer)),
+            (Opcode::Vselect, four(Vector, Integer, Vector, Vector)),
+            (Opcode::VectorSplat8X256, two(Vector, Integer)),
+            (Opcode::VectorBitmask8X512, two(Integer, Vector)),
+            (Opcode::VectorShiftLeft8X128, three(Vector, Vector, Integer)),
+            (Opcode::VectorLoadX512, two(Vector, Integer)),
+            (Opcode::Fload64LeG32, four(Float, Integer, Integer, Integer)),
+            (
+                Opcode::Fstore32LeG32,
+                four(Float, Integer, Integer, Integer),
+            ),
+            (Opcode::VLoad128G32, four(Vector, Integer, Integer, Integer)),
+        ] {
+            assert_eq!(opcode.banks(), expected, "{opcode:?}");
+        }
+
+        let crossing = every_opcode()
+            .into_iter()
+            .filter(|opcode| {
+                let mut files = opcode
+                    .banks()
+                    .slots()
+                    .iter()
+                    .filter_map(|slot| *slot)
+                    .collect::<Vec<_>>();
+                files.dedup();
+                files.sort_by_key(|bank| match bank {
+                    Bank::Float => 0,
+                    Bank::Integer => 1,
+                    Bank::Vector => 2,
+                });
+                files.dedup();
+                files.len() > 1
+            })
+            .count();
+
+        assert_eq!(crossing, 130);
+    }
+
+    /// Only the instructions with no register operand answer nothing.
+    ///
+    /// Thirteen of them: the transfers that name no register, the frame and
+    /// stack directives whose operand is a count, the trap, the host call
+    /// named by a byte, and the fence. Any other row answering nothing is a
+    /// row that is never filled in, which is precisely the failure a
+    /// mandatory declaration exists to make impossible.
+    #[test]
+    fn only_the_registerless_instructions_answer_nothing() {
+        let silent = every_opcode()
+            .into_iter()
+            .filter(|opcode| opcode.banks() == nothing())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            silent,
+            [
+                Opcode::Nop,
+                Opcode::Ret,
+                Opcode::Call,
+                Opcode::Jump,
+                Opcode::PushFrame,
+                Opcode::PopFrame,
+                Opcode::PushFrameSave,
+                Opcode::PopFrameRestore,
+                Opcode::StackAlloc32,
+                Opcode::StackFree32,
+                Opcode::Trap,
+                Opcode::CallIndirectHost,
+                Opcode::AtomicFence,
+            ]
+        );
+    }
+}

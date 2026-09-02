@@ -3,26 +3,87 @@
 extern crate alloc;
 extern crate std;
 
+/// Declares the `Host` overrides that route back to a type's `PortableHost`.
+///
+/// Came from `polytime-host` with [`crate::core_host`], which is the one module
+/// that expands it. It lived in that crate's root because a `macro_rules!` is
+/// only in scope after its definition, so it has to be declared before the
+/// module that uses it, which is why it sits here and not beside the impls it
+/// writes.
+///
+/// Both hosted providers expose the wider numeric `wasm-direct-core` table by
+/// delegating to their own portable half, so that delegation is written once.
+macro_rules! portable_host_override {
+    () => {
+        #[inline]
+        fn supports_portable(&self, id: Id) -> bool {
+            PortableHost::supports(self, id)
+        }
+
+        #[inline(always)]
+        fn portable_call(
+            &mut self,
+            id: Id,
+            args: &[u64],
+            memory: &mut dyn PortableGuestMemory,
+            site: Option<::polytime_core::portable::site::Site>,
+        ) -> ::polytime_core::portable::error::Result<u64> {
+            PortableHost::call(self, id, args, memory, site)
+        }
+
+        #[inline(always)]
+        unsafe fn portable_call_admitted(
+            &mut self,
+            id: Id,
+            args: &[u64],
+            memory: &mut dyn PortableGuestMemory,
+            site: Option<::polytime_core::portable::site::Site>,
+        ) -> ::polytime_core::portable::error::Result<u64> {
+            // SAFETY: the obligation is forwarded whole to this caller.
+            unsafe { PortableHost::call_admitted(self, id, args, memory, site) }
+        }
+    };
+}
+
 mod abi;
 mod consts;
+mod core_host;
+mod dispatch;
 mod emitter;
 mod global;
+mod object;
+mod stub;
 mod work;
 
+/// `String` is named by nothing *this module* writes and by everything
+/// `clap` derives here: a `default_value_t` expands to one in this scope,
+/// so the type has to be imported wherever the derive is enabled and is
+/// idle wherever it is not. `emitter` and `object` write `String`
+/// themselves and import it themselves.
+#[allow(
+    unused_imports,
+    reason = "`clap`'s `default_value_t` expands to `String` in this scope, \
+              so the import is read under that feature and idle without it"
+)]
 use alloc::{string::String, vec::Vec};
 use core::fmt;
 use std::{fs, path::Path};
 
 pub use ::polyasm_format::work::Work;
-use polytime_host::map_result;
-// Re-exported so a consumer can assert, at compile time, that the lane it
-// declared is the lane that was actually compiled: `is_compiled` reads
-// `polytime-runtime`'s own `cfg!`, which is the only place that knows.
-pub use polytime_runtime::PortableLane;
 use wasm_direct_core::{default::TryDefault, result::Result};
 
+/// Where this process maps the guest's linear memory.
+///
+/// Re-exported so that the binary publishing the symbol an emitted library
+/// imports and the reservation that maps the memory read one value. They
+/// is one constant baked into two separately compiled binaries,
+/// which is an agreement by promise; this is the same constant reached
+/// through the crate that makes the mapping, so a reader can see that the
+/// address published and the address mapped are the same expression.
 pub use self::{
     abi::LinkedCoreAbi,
+    core_host::{CoreAbi, CorePortableHost, UnavailableCoreAbi, map_result},
+    dispatch::host_dispatch,
     emitter::Emitter,
     work::{
         PolytimeWork, PolytimeWorkInstance, PolytimeWorkModule,
@@ -32,76 +93,25 @@ pub use self::{
 
 /// Compiles one `.poly` into the shared object a run then loads.
 ///
-/// `emitter` is the whole of what a caller decides here. Both lowerings are
-/// compiled into this binary, so which one a guest is emitted by is answered
-/// once, at the boundary, rather than by a `cfg` that would make the two
-/// measurements come from two different builds.
-#[cfg(feature = "runtime-jit")]
+/// `emitter` is the whole of what a caller decides here, and there is one
+/// lowering left to decide between: the route through `polytime-jit` went
+/// with that crate, so what a guest is emitted by is the machine that owns
+/// the silicon it is emitted for.
+///
+/// Which symbols the library publishes is not among what a caller decides. A
+/// work is entered under the namespace and the name its own image carries, and
+/// a caller that named them from the file would publish a library whose symbols
+/// name a work the image does not have, which is exactly what a run then fails
+/// to resolve. The harness discovers what a library published rather than
+/// assuming it, so the image is the only authority needed.
 pub fn compile_shared_object(
     poly: &Path,
     out: &Path,
-    exported: &[String],
     emitter: Emitter,
-    options: ::polytime_runtime::JitLoweringOptions,
 ) -> Result<()> {
-    use std::process::Command;
-
-    if matches!(emitter, Emitter::MachineHost) {
-        return self::emitter::compile_shared_object(poly, out, exported);
+    match emitter {
+        Emitter::MachineHost => self::emitter::compile_shared_object(poly, out),
     }
-
-    let bytes = fs::read(poly)?;
-    let artifact =
-        map_result(::polytime_runtime::PortableArtifact::decode(&bytes))?;
-    // The path a guest takes is the composition and not a call into a
-    // lowering: the ahead-of-time backend states the policy -- every record
-    // compiled before any is entered -- and the emission underneath is the
-    // implementation that is already measured, unchanged.
-    let backend = ::polytime_backend_aot::AheadOfTime::default();
-    let emitted = backend
-        .compile_object(&artifact, exported, options)
-        .map_err(|error| {
-            ::std::eprintln!("failed to compile {}: {error}", poly.display());
-            ::wasm_direct_core::error::Error::from_kind(
-                ::wasm_direct_core::error::ErrorKind::InvalidData,
-            )
-        })?;
-
-    ::std::eprintln!(
-        "compiled {}/{} records; unlowered opcodes {:?}",
-        emitted.compiled,
-        emitted.slots,
-        emitted.refused,
-    );
-
-    let object = out.with_extension("o");
-    fs::write(&object, &emitted.object)?;
-
-    let staged = out.with_extension("so.new");
-    let _ = fs::remove_file(&staged);
-    let mut command = Command::new("cc");
-    command
-        .arg("-shared")
-        .arg("-fPIC")
-        .arg("-o")
-        .arg(&staged)
-        .arg(&object);
-    let status = command
-        .arg("-Wl,-Bsymbolic")
-        .arg("-lpthread")
-        .arg("-ldl")
-        .arg("-lm")
-        .arg("-lrt")
-        .status()?;
-    if !status.success() {
-        ::wasm_direct_core::error::bail!(
-            InvalidData,
-            "failed to link {}: {status}",
-            out.display(),
-        )
-    }
-    fs::rename(&staged, out)?;
-    Ok(())
 }
 
 /// Reserves the fixed guest address space one AOT image runs in.
@@ -109,29 +119,61 @@ pub fn compile_shared_object(
 /// The image addresses its memory by absolute constant, so the reservation is
 /// made once around a measurement and released when it ends rather than being
 /// created and destroyed inside it.
+///
+/// How wide it is is the image's own answer and not a number written here. The
+/// header carries the whole of the guest's linear memory in bytes (fixed by the
+/// linker, since nothing grows it), so that is what is reserved. It is widened
+/// to reach the private stack window when the image itself does not, because a
+/// guest's stack pointer starts at the top of that window whichever lane
+/// retires its steps, and a reservation that stopped below it would leave the
+/// first push outside the mapping.
+///
+/// The runtime it reads the container with names no frontend, no plugin, no
+/// backend and no placement, because asking where the linker put the guest's
+/// bytes needs none of them.
 pub fn reserve_aot_guest_memory(
     poly: &Path,
-) -> Result<::polytime_runtime::virtual_memory::VirtualMemory> {
-    let base: *mut u8 = ::core::ptr::without_provenance_mut(
-        ::polytime_runtime::LINEAR_MEMORY_BASE,
-    );
-    let bytes = 1_usize << 32;
-    let reserved = ::polytime_runtime::virtual_memory::reserve_at(base, bytes)
-        .map_err(|_| {
-            ::wasm_direct_core::error::Error::from_kind(
-                ::wasm_direct_core::error::ErrorKind::OutOfMemory,
-            )
-        })?;
-    // SAFETY: the reservation was just made at this address for this length.
-    unsafe { ::polytime_runtime::virtual_memory::commit_at(base, bytes) }
-        .map_err(|_| {
-            ::wasm_direct_core::error::Error::from_kind(
-                ::wasm_direct_core::error::ErrorKind::OutOfMemory,
-            )
-        })?;
+) -> Result<::polytime_machine_host::virtual_memory::GuestMapping> {
+    use ::wasm_direct_core::primitive::{BigPrimitive, Primitive};
+
     let bytes_read = fs::read(poly)?;
-    let artifact =
-        map_result(::polytime_runtime::PortableArtifact::decode(&bytes_read))?;
+    let container =
+        map_result(::polytime_core::portable::container::decode(&bytes_read))?;
+    let stack = ::polytime_machine_host::portable::memory::PORTABLE_STACK_BASE
+        .checked_add(u64::from_usize(
+            ::polytime_machine_host::portable::memory::PORTABLE_STACK_BYTES,
+        ));
+    let Some(bytes) = stack
+        .map(|stack| container.header.memory_bytes().max(stack))
+        .and_then(Primitive::try_to_usize)
+    else {
+        ::wasm_direct_core::error::bail!(
+            OutOfMemory,
+            "the image asks for more guest memory than this host addresses"
+        )
+    };
+    self::global::set_guest_memory_bytes(bytes);
+    // The mapping and the address an emitted guest reads are one value: it
+    // publishes where the kernel placed it for exactly as long as it stands,
+    // so a caller that holds this holds both and a caller that drops it has
+    // neither.
+    let reserved =
+        ::polytime_machine_host::virtual_memory::GuestMapping::map(bytes)
+            .map_err(|_| {
+                ::wasm_direct_core::error::Error::from_kind(
+                    ::wasm_direct_core::error::ErrorKind::OutOfMemory,
+                )
+            })?;
+    let base = reserved.base();
+    // SAFETY: the reservation is just made at this address for this length.
+    unsafe { ::polytime_machine_host::virtual_memory::commit_at(base, bytes) }
+        .map_err(|_| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::OutOfMemory,
+            )
+        })?;
+    let runtime = ::polytime::Runtime::<(), (), (), ()>::default();
+    let artifact = map_result(runtime.image(&bytes_read))?;
     let image = artifact.data();
     // SAFETY: the reservation covers the whole guest address space and the
     // image is smaller than it by construction.
@@ -150,33 +192,6 @@ pub fn reserve_aot_guest_memory(
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", group(skip))]
 pub struct PolytimeEngineBuilder {
-    /// Polytime guest call-depth ceiling.
-    #[cfg_attr(
-        feature = "clap",
-        arg(
-            long = "polytime-call-depth",
-            env = "POLYTIME_CALL_DEPTH",
-            default_value_t = Self::default_call_depth(),
-        )
-    )]
-    call_depth: u32,
-
-    /// Polytime guest instruction ceiling for one invocation.
-    ///
-    /// The default leaves the ceiling unreachable, exactly as the Wasmtime
-    /// engine leaves `consume_fuel` off: a ceiling low enough to be reached
-    /// would be a cost this engine pays and the one it is compared against
-    /// does not.
-    #[cfg_attr(
-        feature = "clap",
-        arg(
-            long = "polytime-fuel",
-            env = "POLYTIME_FUEL",
-            default_value_t = Self::default_fuel(),
-        )
-    )]
-    fuel: u64,
-
     /// Whether a guest may retire its instructions on the switch loop.
     ///
     /// A run that quietly drops from the Cranelift lane to the interpreter
@@ -199,11 +214,12 @@ pub struct PolytimeEngineBuilder {
 
     /// Which lowering a guest of this engine is emitted by.
     ///
-    /// `polytime-jit` and `polytime-machine-host` each carry a lowering of
-    /// the same PolyASM image, and whether the first is still needed is a
-    /// measurement rather than a reading. Both are linked in, so this
-    /// selects between them without rebuilding anything, and it defaults to
-    /// the one every recorded number was taken from.
+    /// One lowering answers this today: the route through `polytime-jit` went
+    /// with that crate, and `polytime-machine-host` carries the emission that
+    /// is left. The flag stays because the question it asks is a run-time one,
+    /// a second lowering is linked in beside the first and selected without
+    /// rebuilding anything, so two measurements differ in the route taken and
+    /// in nothing else.
     #[cfg_attr(
         feature = "clap",
         arg(
@@ -214,35 +230,9 @@ pub struct PolytimeEngineBuilder {
         )
     )]
     emitter: Emitter,
-
-    /// Every choice the Polytime lowering makes that nothing else forces.
-    ///
-    /// Flattened rather than restated: the lowering owns the fields and their
-    /// defaults, so a knob added there reaches this command line without
-    /// being spelled twice.
-    #[cfg(feature = "runtime-jit")]
-    #[cfg_attr(feature = "clap", command(flatten))]
-    lowering: ::polytime_runtime::JitLoweringOptions,
 }
 
 impl PolytimeEngineBuilder {
-    /// The call-depth ceiling one guest invocation is held to.
-    ///
-    /// Wasmtime bounds a guest by its native stack rather than by a counted
-    /// depth, and the runtime default of 64 traps every ePipe guest measured
-    /// here with `CallDepthExceeded`. This ceiling is therefore raised until
-    /// it is unreachable for a real guest, while still bounding the host
-    /// stack the portable machine recurses on.
-    #[inline]
-    const fn default_call_depth() -> u32 {
-        1 << 10
-    }
-
-    #[inline]
-    const fn default_fuel() -> u64 {
-        u64::MAX
-    }
-
     /// Whether the switch loop is offered when this build compiled it.
     ///
     /// A build without the `interpreter` feature has no switch loop to offer,
@@ -257,49 +247,35 @@ impl Default for PolytimeEngineBuilder {
     #[inline]
     fn default() -> Self {
         Self {
-            call_depth: Self::default_call_depth(),
             emitter: Emitter::default(),
-            fuel: Self::default_fuel(),
             interpreter: Self::default_interpreter(),
-            #[cfg(feature = "runtime-jit")]
-            lowering: ::polytime_runtime::JitLoweringOptions::default(),
         }
     }
 }
 
 impl PolytimeEngineBuilder {
     /// Creates a new [`PolytimeEngine`].
+    ///
+    /// A lane this build never compiled cannot be offered, and answering the
+    /// request on the other lane is exactly the substitution these knobs
+    /// exist to prevent. Which lanes exist is what the combination
+    /// `polytime` names decides, and `cfg!` is the one place that
+    /// knows whether the crate behind one is linked in at all.
     pub fn build(&self) -> Result<PolytimeEngine> {
         let &Self {
-            #[allow(unused_variables)]
-            call_depth,
             emitter,
-            #[allow(unused_variables)]
-            fuel,
             interpreter,
-            #[cfg(feature = "runtime-jit")]
-            lowering,
         } = self;
-        // A lane this build never compiled cannot be offered, and answering
-        // the request on the other lane is exactly the substitution these
-        // knobs exist to prevent.
-        let lane = if interpreter {
-            PortableLane::Interpreter
-        } else {
-            PortableLane::Native
-        };
-        map_result(lane.compiled())?;
+        if interpreter && !cfg!(feature = "runtime-interpreter") {
+            ::wasm_direct_core::error::bail!(
+                Unsupported,
+                "this build compiled no stepping backend, so the interpreted \
+                 lane cannot be offered",
+            )
+        }
         Ok(PolytimeEngine {
             emitter,
-            lane,
-            #[cfg(feature = "runtime-jit")]
-            lowering,
-            // `consume_fuel` is off here exactly as it is off on the engine
-            // this one is placed beside, and it is said once, as a flag. The
-            // sentinel is only how this engine spells "off" on its own
-            // command line: nothing below it re-derives the answer from the
-            // number, because a domain call hands its callee the remaining
-            // budget and that is never the sentinel it started at.
+            interpreter,
         })
     }
 }
@@ -313,10 +289,10 @@ impl PolytimeEngineBuilder {
 pub struct PolytimeEngine {
     /// The lowering every guest of this engine is emitted by.
     emitter: Emitter,
-    lane: PortableLane,
-    /// The lowering policy every guest of this engine is compiled under.
-    #[cfg(feature = "runtime-jit")]
-    lowering: ::polytime_runtime::JitLoweringOptions,
+
+    /// Whether a guest of this engine may retire its steps on the
+    /// interpreted lane.
+    interpreter: bool,
 }
 
 impl TryDefault for PolytimeEngine {
@@ -325,7 +301,6 @@ impl TryDefault for PolytimeEngine {
         PolytimeEngineBuilder::default().build()
     }
 }
-
 impl PolytimeEngine {
     /// Returns the lowering every guest of this engine is emitted by.
     #[inline]
@@ -333,17 +308,16 @@ impl PolytimeEngine {
         self.emitter
     }
 
-    /// Returns the lane every guest of this engine retires its work on.
+    /// Returns whether a guest of this engine may retire its steps on the
+    /// interpreted lane.
+    ///
+    /// Declared and not discovered: a run that quietly drops to stepping
+    /// reports interpreted time under a compiled lane's name, so what a
+    /// measurement is taken on is read off the engine rather than off the
+    /// guest that happened to be loaded.
     #[inline]
-    pub const fn lane(&self) -> PortableLane {
-        self.lane
-    }
-
-    /// Returns the lowering policy this engine compiles a guest under.
-    #[cfg(feature = "runtime-jit")]
-    #[inline]
-    pub const fn lowering(&self) -> ::polytime_runtime::JitLoweringOptions {
-        self.lowering
+    pub const fn interpreter(&self) -> bool {
+        self.interpreter
     }
 
     /// Creates a new [`PolytimeWorkModule`] with given file.

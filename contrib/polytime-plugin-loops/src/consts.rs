@@ -15,7 +15,7 @@ pub const MAX_TABLE_ARMS: usize = 256;
 
 /// Whether this check states anything at all by default.
 ///
-/// True. A check that is assembled is a check that was asked for, so the
+/// True. A check that is assembled is a check that is asked for, so the
 /// default is to answer; turning it off is how a caller asks what a build with
 /// no proof does, which is what a benchmark gets for free by assembling no
 /// plugin at all.

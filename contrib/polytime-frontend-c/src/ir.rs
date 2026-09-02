@@ -3,17 +3,16 @@
 //!
 //! # Why it is columnar
 //!
-//! [`Program`] hands a [`Step`] over by value in both directions and never
-//! by reference, and the point of that decision is that an implementor is
-//! free to store its instructions in whatever shape suits it. A C frontend
-//! takes that freedom: [`CIr`] stores one `Vec` per field of a step rather
-//! than one `Vec` of steps. Two things follow. A plugin that only reads
-//! opcodes -- a cost model, a fuel charge, a survey of which instruction
-//! classes a unit reached -- walks one tightly packed `Vec<u16>` and touches
-//! none of the immediates or registers beside it. And a program is one
-//! allocation per field for the whole unit rather than one per record, which
-//! is what makes [`Program::commit`] a single rebuild rather than a
-//! shuffle of many small buffers.
+//! [`Program`] hands a [`Step`] over by value in both directions and never by
+//! reference, and the point of that decision is that an implementor is free to
+//! store its instructions in whatever shape suits it. A C frontend takes that
+//! freedom: [`CIr`] stores one `Vec` per field of a step rather than one `Vec`
+//! of steps. Two things follow. A plugin that only reads opcodes (a cost model,
+//! a fuel charge, a survey of which instruction classes a unit reached) walks
+//! one tightly packed `Vec<u16>` and touches none of the immediates or
+//! registers beside it. And a program is one allocation per field for the whole
+//! unit rather than one per record, which is what makes [`Program::commit`] a
+//! single rebuild, with no shuffle of many small buffers.
 //!
 //! The trait costs nothing for this: a [`Step`] is a handful of machine words
 //! and is built on the stack from six loads, which is the same work a `&mut
@@ -45,8 +44,13 @@ use ::polyasm_format::{
     ir::{Program, Record, STEP_REGISTERS, Step},
     result::Result,
 };
+use ::wasm_direct_core::primitive::{Primitive, ShortPrimitive};
 
 pub use crate::clang::Site;
+
+use crate::consts::{
+    MINIMUM_ALIGNMENT, NO_FRAME_BYTES, NO_STEPS, PADDING_BYTE,
+};
 
 /// What one record of a [`CIr`] is, apart from its steps.
 ///
@@ -69,9 +73,9 @@ pub struct Body {
 
     /// How many bytes of frame this record allocates on entry.
     ///
-    /// Carried because it is a property of the record that no step spells --
-    /// the allocation is one `StackAlloc32` whose operand a plugin may
-    /// rewrite -- and because a test asserts on it directly.
+    /// Carried because it is a property of the record that no step spells (the
+    /// allocation is one `StackAlloc32` whose operand a plugin may rewrite),
+    /// and because a test asserts on it directly.
     pub frame: u32,
 
     /// Whether this record's body reaches another record or a host call.
@@ -80,7 +84,7 @@ pub struct Body {
 
 /// Where one step's jump table sits in [`CIr::arms`].
 ///
-/// A start and a count rather than a start whose leading arena slot carries
+/// A start and a count, and no start whose leading arena slot carries
 /// the count: the arms are `Option<u32>` now, and a count sharing that arena
 /// would have to be read back out of an `Option` that is never absent, which
 /// is a second unrepresentable state invented to store a number.
@@ -120,6 +124,17 @@ pub struct CIr {
     targets: Vec<Option<u32>>,
     lines: Vec<u32>,
     columns: Vec<u32>,
+    /// Where each step's source site begins, as a byte offset into the unit.
+    ///
+    /// Carried rather than reconstructed because a step that is
+    /// rewritten still came from somewhere, and a site rebuilt without it
+    /// would have to name some byte, which is a fabricated answer wearing
+    /// the shape of a real one.
+    offsets: Vec<u32>,
+    /// Whether each step is written in the unit being translated rather than
+    /// in something it included, for the same reason [`CIr::offsets`] is
+    /// carried.
+    mains: Vec<bool>,
     /// Where each step's jump table sits in [`CIr::arms`], absent for a step
     /// that carries no table.
     arms_at: Vec<Option<Table>>,
@@ -150,42 +165,53 @@ impl CIr {
     /// Steps pushed after this belong to it until the next record is opened,
     /// which is why a program is built one record at a time and never
     /// interleaved.
-    pub fn open(&mut self, name: String) -> u32 {
-        let ordinal = self.bodies.len() as u32;
-        let first = self.opcodes.len() as u32;
+    pub fn open(&mut self, name: String) -> Result<u32> {
+        let (Some(ordinal), Some(first)) = (
+            u32::try_from_usize(self.bodies.len()),
+            u32::try_from_usize(self.opcodes.len()),
+        ) else {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        };
         self.bodies.push(Body {
             name,
             first,
-            steps: 0,
-            frame: 0,
+            steps: NO_STEPS,
+            frame: NO_FRAME_BYTES,
             calls: false,
         });
-        ordinal
+        Ok(ordinal)
     }
 
     /// Appends one step to the record opened last and answers its index in
     /// that record.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics where no record has been opened, which is a bug in the
-    /// lowering and never something a source unit can cause.
-    pub fn push(&mut self, step: Step, site: Site) -> u32 {
-        let body = self
-            .bodies
-            .last_mut()
-            .expect("a step was pushed before any record was opened");
+    /// Answers `Err` where no record is opened. A lowering that emits
+    /// before opening a record is a defect in the lowering rather than in the
+    /// source unit, and the caller already carries a `Result`, so the defect
+    /// arrives as a refusal, with no unwind through a frontend that
+    /// has no unwinder.
+    pub fn push(&mut self, step: Step, site: Site) -> Result<u32> {
+        let Some(body) = self.bodies.last_mut() else {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        };
         let index = body.steps;
         body.steps += 1;
         self.opcodes.push(step.opcode.tag());
-        self.registers.extend_from_slice(&step.registers);
+        self.registers
+            .extend_from_slice(&::polyasm_format::register::numbers(
+                step.registers,
+            ));
         self.immediates.push(step.immediate);
         self.auxiliaries.push(step.auxiliary);
         self.targets.push(step.target);
         self.lines.push(site.line);
         self.columns.push(site.column);
+        self.offsets.push(site.offset);
+        self.mains.push(site.main);
         self.arms_at.push(None);
-        index
+        Ok(index)
     }
 
     /// Gives the step at `index` of the record opened last a jump table.
@@ -208,13 +234,18 @@ impl CIr {
         if index >= body.steps {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
-        let at = self.arms.len() as u32;
+        let (Some(at), Some(count), Some(slot)) = (
+            u32::try_from_usize(self.arms.len()),
+            u32::try_from_usize(arms.len()),
+            body.first.checked_add(index),
+        ) else {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        };
+        let Some(cell) = self.arms_at.get_mut(slot.to_usize()) else {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        };
         self.arms.extend_from_slice(arms);
-        let position = (body.first + index) as usize;
-        self.arms_at[position] = Some(Table {
-            at,
-            count: arms.len() as u32,
-        });
+        *cell = Some(Table { at, count });
         Ok(())
     }
 
@@ -234,8 +265,14 @@ impl CIr {
         if index >= body.steps {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
-        let position = (body.first + index) as usize;
-        self.targets[position] = Some(target);
+        let Some(cell) = body
+            .first
+            .checked_add(index)
+            .and_then(|position| self.targets.get_mut(position.to_usize()))
+        else {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        };
+        *cell = Some(target);
         Ok(())
     }
 
@@ -257,14 +294,25 @@ impl CIr {
         if index >= body.steps {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
-        let position = (body.first + index) as usize;
-        let Some(table) = self.arms_at[position] else {
+        let Some(Some(table)) = body
+            .first
+            .checked_add(index)
+            .and_then(|position| self.arms_at.get(position.to_usize()))
+            .copied()
+        else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
         if arm >= table.count {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
-        self.arms[(table.at + arm) as usize] = Some(target);
+        let Some(cell) = table
+            .at
+            .checked_add(arm)
+            .and_then(|slot| self.arms.get_mut(slot.to_usize()))
+        else {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        };
+        *cell = Some(target);
         Ok(())
     }
 
@@ -299,21 +347,23 @@ impl CIr {
 
     /// Appends bytes to the program's read-only data and answers where they
     /// landed.
-    pub fn intern(&mut self, bytes: &[u8], align: u32) -> u32 {
-        let align = align.max(1) as usize;
+    pub fn intern(&mut self, bytes: &[u8], align: u32) -> Result<u32> {
+        let align = Ord::max(align, MINIMUM_ALIGNMENT).to_usize();
         while self.constants.len() % align != 0 {
-            self.constants.push(0);
+            self.constants.push(PADDING_BYTE);
         }
-        let at = self.constants.len() as u32;
+        let Some(at) = u32::try_from_usize(self.constants.len()) else {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        };
         self.constants.extend_from_slice(bytes);
-        at
+        Ok(at)
     }
 
     /// Answers what one record of this program is.
     #[inline]
     #[must_use]
     pub fn body(&self, ordinal: u32) -> Option<&Body> {
-        self.bodies.get(ordinal as usize)
+        self.bodies.get(ordinal.to_usize())
     }
 
     /// Answers every record of this program, in ordinal order.
@@ -330,10 +380,10 @@ impl CIr {
         self.bodies
             .iter()
             .position(|body| body.name == name)
-            .map(|position| position as u32)
+            .and_then(u32::try_from_usize)
     }
 
-    /// Answers where in the source the step at one program counter was
+    /// Answers where in the source the step at one program counter is
     /// written.
     ///
     /// This is the half of [`Step::pc`] that a source frontend owns: the pc
@@ -341,12 +391,12 @@ impl CIr {
     /// the C, and this turns it back into something the guest can be shown.
     #[must_use]
     pub fn site(&self, pc: u32) -> Option<Site> {
-        let position = pc as usize;
+        let position = pc.to_usize();
         Some(Site {
             line: *self.lines.get(position)?,
             column: *self.columns.get(position)?,
-            offset: 0,
-            main: true,
+            offset: *self.offsets.get(position)?,
+            main: *self.mains.get(position)?,
         })
     }
 
@@ -356,8 +406,14 @@ impl CIr {
     pub fn holder(&self, pc: u32) -> Option<u32> {
         self.bodies
             .iter()
-            .position(|body| pc >= body.first && pc < body.first + body.steps)
-            .map(|position| position as u32)
+            .position(|body| {
+                pc >= body.first
+                    && body
+                        .first
+                        .checked_add(body.steps)
+                        .is_some_and(|end| pc < end)
+            })
+            .and_then(u32::try_from_usize)
     }
 
     /// Gathers one step out of the parallel arrays it is stored in.
@@ -368,39 +424,67 @@ impl CIr {
     /// is reassembled on demand.
     ///
     /// Every array is indexed through `get`, so a position past any one of them
-    /// answers `None` rather than panicking -- the arrays are grown together,
-    /// but nothing in the type system says so.
+    /// answers `None` rather than panicking, the arrays are grown together, but
+    /// nothing in the type system says so.
     fn read(&self, position: usize) -> Option<Step> {
         let tag = *self.opcodes.get(position)?;
         let opcode = Opcode::from_tag(tag)?;
         let start = position * STEP_REGISTERS;
         let registers = self.registers.get(start..start + STEP_REGISTERS)?;
-        let mut carried = [0_u8; STEP_REGISTERS];
-        carried.copy_from_slice(registers);
+        let mut carried =
+            [::polyasm_format::register::Register::ZERO; STEP_REGISTERS];
+        for (slot, number) in carried.iter_mut().zip(registers) {
+            *slot = ::polyasm_format::register::Register::new(*number);
+        }
+        let immediate = *self.immediates.get(position)?;
         Some(Step {
             opcode,
             registers: carried,
-            immediate: *self.immediates.get(position)?,
+            immediate,
             auxiliary: *self.auxiliaries.get(position)?,
             target: *self.targets.get(position)?,
-            pc: position as u32,
+            callee: entered(opcode, immediate),
+            pc: u32::try_from_usize(position)?,
         })
     }
 
     /// Scatters one step back across the same arrays.
     ///
-    /// Indexed rather than `get_mut`, because the only caller has already
-    /// resolved the position through [`CIr::position`]; a bounds failure
-    /// here would mean the arrays had fallen out of step with each other,
-    /// which is not a condition a caller could handle.
-    fn write(&mut self, position: usize, step: Step) {
-        self.opcodes[position] = step.opcode.tag();
+    /// The only caller has already resolved the position through
+    /// [`CIr::position`], so a slot that is not there means the arrays have
+    /// fallen out of step with each other. That is a defect in this file and
+    /// not something the source unit did, and it arrives as a refusal because
+    /// a frontend has no unwinder to raise it through.
+    ///
+    /// # Errors
+    ///
+    /// Answers `Err` where any one of the arrays is shorter than `position`.
+    fn write(&mut self, position: usize, step: Step) -> Result<()> {
         let start = position * STEP_REGISTERS;
-        self.registers[start..start + STEP_REGISTERS]
-            .copy_from_slice(&step.registers);
-        self.immediates[position] = step.immediate;
-        self.auxiliaries[position] = step.auxiliary;
-        self.targets[position] = step.target;
+        let (
+            Some(opcode),
+            Some(registers),
+            Some(immediate),
+            Some(auxiliary),
+            Some(target),
+        ) = (
+            self.opcodes.get_mut(position),
+            self.registers.get_mut(start..start + STEP_REGISTERS),
+            self.immediates.get_mut(position),
+            self.auxiliaries.get_mut(position),
+            self.targets.get_mut(position),
+        )
+        else {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        };
+        *opcode = step.opcode.tag();
+        registers.copy_from_slice(&::polyasm_format::register::numbers(
+            step.registers,
+        ));
+        *immediate = step.immediate;
+        *auxiliary = step.auxiliary;
+        *target = step.target;
+        Ok(())
     }
 
     /// Turns a record-relative step index into an absolute one.
@@ -411,12 +495,26 @@ impl CIr {
     /// the check.
     #[inline]
     fn position(&self, record: u32, index: u32) -> Option<usize> {
-        let body = self.bodies.get(record as usize)?;
+        let body = self.bodies.get(record.to_usize())?;
         if index >= body.steps {
             return None;
         }
-        Some((body.first + index) as usize)
+        Some(body.first.checked_add(index)?.to_usize())
     }
+}
+
+/// Answers the record one step enters, by ordinal.
+///
+/// This lowering knows every callee's ordinal when it emits the call and
+/// writes it into the immediate, so the ordinal is recovered by reading that
+/// field back. Written once and read by both the accessor and every site that
+/// builds a step, so a step handed to this program carries the same answer a
+/// reader takes out of it.
+pub(crate) fn entered(opcode: Opcode, immediate: i64) -> Option<u32> {
+    if !::polyasm_format::transfer::calls_direct(opcode) {
+        return None;
+    }
+    u32::try_from(immediate).ok()
 }
 
 impl Program for CIr {
@@ -427,17 +525,22 @@ impl Program for CIr {
         self.entry
     }
 
-    /// How many records were lowered, saturating at `u32::MAX` rather than
-    /// truncating -- a count that wrapped would name fewer records than exist
-    /// and a walk would stop early.
+    /// How many records are lowered.
+    ///
+    /// [`CIr::open`] is the only way a record enters this program and it
+    /// refuses once the count would leave the `u32` numbering, so the length
+    /// is proven to fit here rather than converted with a check that could
+    /// not fail.
     #[inline]
     fn records(&self) -> u32 {
-        self.bodies.len() as u32
+        // SAFETY: `CIr::open` refuses past the `u32` numbering, so the body
+        // count cannot exceed what a `u32` names.
+        unsafe { u32::from_usize_unchecked(self.bodies.len()) }
     }
 
     /// One record's shape, or `None` where the ordinal names none.
     fn record(&self, ordinal: u32) -> Option<Record> {
-        let body = self.bodies.get(ordinal as usize)?;
+        let body = self.bodies.get(ordinal.to_usize())?;
         Some(Record {
             ordinal,
             steps: body.steps,
@@ -448,12 +551,12 @@ impl Program for CIr {
 
     /// One record's name, empty where the ordinal names no record.
     ///
-    /// Empty rather than a refusal because a name is used for diagnosis, and a
+    /// Empty, because a name is used for diagnosis, and a
     /// diagnostic that panics is worse than one that says nothing.
     #[inline]
     fn record_name(&self, ordinal: u32) -> &str {
         self.bodies
-            .get(ordinal as usize)
+            .get(ordinal.to_usize())
             .map_or("", |body| body.name.as_str())
     }
 
@@ -462,8 +565,8 @@ impl Program for CIr {
     #[inline]
     fn steps(&self, record: u32) -> u32 {
         self.bodies
-            .get(record as usize)
-            .map_or(0, |body| body.steps)
+            .get(record.to_usize())
+            .map_or(NO_STEPS, |body| body.steps)
     }
 
     /// One step, reassembled from the parallel arrays.
@@ -475,18 +578,13 @@ impl Program for CIr {
     /// Answers the record one call step enters.
     ///
     /// This lowering has no relocation to resolve: it knows every callee's
-    /// ordinal when it emits the call and writes it into the immediate, so
-    /// this reads it back. That is exactly why the accessor exists rather
-    /// than a rule that callees live in some particular field -- the field a
-    /// frontend used is the frontend's business, and this is where it says
-    /// so.
+    /// ordinal when it emits the call and writes it into the immediate, so this
+    /// reads it back. That is exactly why the accessor exists, with no
+    /// rule that callees live in some particular field, the field a frontend
+    /// used is the frontend's business, and this is where it says so.
     #[inline]
     fn callee(&self, record: u32, index: u32) -> Option<u32> {
-        let step = self.step(record, index)?;
-        if !::polyasm_format::transfer::calls_direct(step.opcode) {
-            return None;
-        }
-        u32::try_from(step.immediate).ok()
+        self.step(record, index)?.callee
     }
 
     /// Writes one step over another in place.
@@ -504,8 +602,7 @@ impl Program for CIr {
         let Some(position) = self.position(record, index) else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
-        self.write(position, step);
-        Ok(())
+        self.write(position, step)
     }
 
     /// Copies a jump table's arms into the caller's buffer.
@@ -528,20 +625,38 @@ impl Program for CIr {
             return 0;
         };
         if !matches!(
-            Opcode::from_tag(self.opcodes[position])
+            self.opcodes
+                .get(position)
+                .copied()
+                .and_then(Opcode::from_tag)
                 .map(Opcode::operand_layout),
             Some(OperandLayout::JumpTable)
         ) {
             return 0;
         }
-        let Some(table) = self.arms_at[position] else {
+        let Some(Some(table)) = self.arms_at.get(position).copied() else {
             return 0;
         };
-        let count = table.count as usize;
-        let written = count.min(arms.len());
-        let start = table.at as usize;
-        arms[..written].copy_from_slice(&self.arms[start..start + written]);
+        let written = table.count.to_usize().min(arms.len());
+        let start = table.at.to_usize();
+        let (Some(into), Some(read)) = (
+            arms.get_mut(..written),
+            self.arms.get(start..start + written),
+        ) else {
+            return 0;
+        };
+        into.copy_from_slice(read);
         written
+    }
+
+    /// Answers no wide immediate, because this program carries none.
+    ///
+    /// Nothing that builds one emits a byte shuffle, so no step here is ever
+    /// asked for a mask. A program that gains one has to gain somewhere to
+    /// keep it, and this is the accessor that would read it.
+    #[inline]
+    fn mask(&self, _record: u32, _index: u32) -> u128 {
+        0
     }
 
     /// The read-only data the lowering placed, borrowed because nothing below
@@ -553,15 +668,15 @@ impl Program for CIr {
 
     /// Records an insertion without performing it.
     ///
-    /// `index` may equal the record's step count -- appending after the last
-    /// step is a legal insertion, which is why the bound is `>` and not
-    /// `>=` as it is in [`CIr::position`].
+    /// `index` may equal the record's step count, appending after the last step
+    /// is a legal insertion, which is why the bound is `>` and not `>=` as it
+    /// is in [`CIr::position`].
     ///
     /// Nothing moves until [`Program::commit`], so a walk in progress keeps
     /// every index it holds. This implementation can grow, so it accepts; a
     /// fixed-arena one refuses here instead.
     fn stage(&mut self, record: u32, index: u32, step: Step) -> Result<()> {
-        let Some(body) = self.bodies.get(record as usize) else {
+        let Some(body) = self.bodies.get(record.to_usize()) else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
         if index > body.steps {
@@ -600,20 +715,27 @@ impl Program for CIr {
         };
         let mut moved: Vec<Vec<u32>> = Vec::with_capacity(self.bodies.len());
         for (ordinal, body) in self.bodies.iter().enumerate() {
-            let ordinal = ordinal as u32;
-            let mut places = Vec::with_capacity(body.steps as usize + 1);
-            let first = rebuilt.opcodes.len() as u32;
+            let (Some(ordinal), Some(first)) = (
+                u32::try_from_usize(ordinal),
+                u32::try_from_usize(rebuilt.opcodes.len()),
+            ) else {
+                return Err(Error::module(ErrorKind::InvalidSection));
+            };
+            let mut places = Vec::with_capacity(body.steps.to_usize() + 1);
             let mut carried = Body {
                 name: body.name.clone(),
                 first,
-                steps: 0,
+                steps: NO_STEPS,
                 frame: body.frame,
                 calls: body.calls,
             };
             for index in 0..=body.steps {
+                let Some(at) = body.first.checked_add(index) else {
+                    return Err(Error::module(ErrorKind::InvalidSection));
+                };
                 for entry in &staged {
                     if entry.record == ordinal && entry.index == index {
-                        let site = self.site_of(body.first + index);
+                        let site = self.site_of(at);
                         rebuilt.carry(&mut carried, entry.step, site, None);
                     }
                 }
@@ -622,16 +744,13 @@ impl Program for CIr {
                     break;
                 }
                 places.push(carried.steps);
-                let position = (body.first + index) as usize;
-                let step = self
-                    .read(position)
-                    .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
-                rebuilt.carry(
-                    &mut carried,
-                    step,
-                    self.site_of(body.first + index),
-                    self.arms_at[position],
-                );
+                let position = at.to_usize();
+                let (Some(step), Some(arms)) =
+                    (self.read(position), self.arms_at.get(position).copied())
+                else {
+                    return Err(Error::module(ErrorKind::InvalidSection));
+                };
+                rebuilt.carry(&mut carried, step, self.site_of(at), arms);
             }
             rebuilt.bodies.push(carried);
             moved.push(places);
@@ -648,9 +767,9 @@ impl CIr {
     /// [`Program`] has no removal, and for a good reason: a step count that
     /// changed under a walk would make every index a plugin holds wrong at
     /// once, so the trait's own spelling for deleting a step is writing
-    /// [`Opcode::Nop`] over it. That leaves the complement to the
-    /// implementor, and this is it -- the same repair
-    /// [`Program::commit`] performs, run in the other direction.
+    /// [`Opcode::Nop`] over it. That leaves the complement to the implementor,
+    /// and this is it, the same repair [`Program::commit`] performs, run in the
+    /// other direction.
     ///
     /// A transfer that named a dropped step is pointed at the first
     /// surviving step after it, which is where control would have arrived
@@ -675,26 +794,34 @@ impl CIr {
         };
         let mut moved: Vec<Vec<u32>> = Vec::with_capacity(self.bodies.len());
         for body in &self.bodies {
-            let mut places = Vec::with_capacity(body.steps as usize + 1);
+            let Some(first) = u32::try_from_usize(rebuilt.opcodes.len()) else {
+                return Err(Error::module(ErrorKind::InvalidSection));
+            };
+            let mut places = Vec::with_capacity(body.steps.to_usize() + 1);
             let mut carried = Body {
                 name: body.name.clone(),
-                first: rebuilt.opcodes.len() as u32,
-                steps: 0,
+                first,
+                steps: NO_STEPS,
                 frame: body.frame,
                 calls: body.calls,
             };
             for index in 0..body.steps {
                 places.push(carried.steps);
-                let position = (body.first + index) as usize;
-                if self.opcodes[position] == Opcode::Nop.tag() {
+                let Some(at) = body.first.checked_add(index) else {
+                    return Err(Error::module(ErrorKind::InvalidSection));
+                };
+                let position = at.to_usize();
+                if self.opcodes.get(position).copied()
+                    == Some(Opcode::Nop.tag())
+                {
                     continue;
                 }
-                let step = self
-                    .read(position)
-                    .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
-                let site = self.site_of(body.first + index);
-                let arms = self.arms_at[position];
-                rebuilt.carry(&mut carried, step, site, arms);
+                let (Some(step), Some(arms)) =
+                    (self.read(position), self.arms_at.get(position).copied())
+                else {
+                    return Err(Error::module(ErrorKind::InvalidSection));
+                };
+                rebuilt.carry(&mut carried, step, self.site_of(at), arms);
             }
             places.push(carried.steps);
             rebuilt.bodies.push(carried);
@@ -707,12 +834,12 @@ impl CIr {
 
     /// The source site one step came from, for diagnostics after a rewrite.
     fn site_of(&self, position: u32) -> Site {
-        let position = position as usize;
+        let position = position.to_usize();
         Site {
             line: self.lines.get(position).copied().unwrap_or_default(),
             column: self.columns.get(position).copied().unwrap_or_default(),
-            offset: 0,
-            main: true,
+            offset: self.offsets.get(position).copied().unwrap_or_default(),
+            main: self.mains.get(position).copied().unwrap_or_default(),
         }
     }
 
@@ -720,7 +847,7 @@ impl CIr {
     /// arms with it.
     ///
     /// Every array is extended together here, which is what keeps them the same
-    /// length -- the invariant [`CIr::write`] indexes on without checking.
+    /// length, the invariant [`CIr::write`] indexes on without checking.
     fn carry(
         &mut self,
         body: &mut Body,
@@ -730,12 +857,17 @@ impl CIr {
     ) {
         body.steps += 1;
         self.opcodes.push(step.opcode.tag());
-        self.registers.extend_from_slice(&step.registers);
+        self.registers
+            .extend_from_slice(&::polyasm_format::register::numbers(
+                step.registers,
+            ));
         self.immediates.push(step.immediate);
         self.auxiliaries.push(step.auxiliary);
         self.targets.push(step.target);
         self.lines.push(site.line);
         self.columns.push(site.column);
+        self.offsets.push(site.offset);
+        self.mains.push(site.main);
         self.arms_at.push(arms);
     }
 
@@ -746,8 +878,8 @@ impl CIr {
     /// old positions are gone, and a target repaired from the new layout
     /// alone would have nothing to be repaired against.
     ///
-    /// This is why insertion is the implementation's job rather than a plugin's
-    /// -- only the implementation knows how it spells a target.
+    /// This is why insertion is the implementation's job and no
+    /// plugin's, only the implementation knows how it spells a target.
     ///
     /// # Errors
     ///
@@ -755,37 +887,48 @@ impl CIr {
     /// position for. That is a broken rewrite and not a transfer to nowhere:
     /// the map is built from the same walk that rebuilt the arrays, so every
     /// step it covers has an entry, and a target outside it means the two
-    /// disagree about what the program is. This used to write the absent
-    /// spelling into the target instead, which turned a rebuild bug into a
-    /// branch that silently fell through.
+    /// disagree about what the program is. An earlier form wrote the absent
+    /// spelling into the target, which turned a rebuild bug into a branch
+    /// that silently fell through.
     fn repair(&mut self, moved: &[Vec<u32>]) -> Result<()> {
         for (ordinal, places) in moved.iter().enumerate() {
             let Some(body) = self.bodies.get(ordinal) else {
                 continue;
             };
-            let first = body.first as usize;
-            let steps = body.steps as usize;
+            let first = body.first.to_usize();
+            let steps = body.steps.to_usize();
             for position in first..first + steps {
-                if let Some(target) = self.targets[position] {
-                    let Some(moved) = places.get(target as usize).copied()
+                let Some(held) = self.targets.get_mut(position) else {
+                    return Err(Error::module(ErrorKind::InvalidSection));
+                };
+                if let Some(target) = *held {
+                    let Some(moved) = places.get(target.to_usize()).copied()
                     else {
                         return Err(Error::module(ErrorKind::InvalidSection));
                     };
-                    self.targets[position] = Some(moved);
+                    *held = Some(moved);
                 }
-                let Some(table) = self.arms_at[position] else {
+                let Some(Some(table)) = self.arms_at.get(position).copied()
+                else {
                     continue;
                 };
                 for arm in 0..table.count {
-                    let slot = (table.at + arm) as usize;
-                    let Some(target) = self.arms[slot] else {
-                        continue;
-                    };
-                    let Some(moved) = places.get(target as usize).copied()
+                    let Some(slot) =
+                        table.at.checked_add(arm).map(ShortPrimitive::to_usize)
                     else {
                         return Err(Error::module(ErrorKind::InvalidSection));
                     };
-                    self.arms[slot] = Some(moved);
+                    let Some(held) = self.arms.get_mut(slot) else {
+                        return Err(Error::module(ErrorKind::InvalidSection));
+                    };
+                    let Some(target) = *held else {
+                        continue;
+                    };
+                    let Some(moved) = places.get(target.to_usize()).copied()
+                    else {
+                        return Err(Error::module(ErrorKind::InvalidSection));
+                    };
+                    *held = Some(moved);
                 }
             }
         }

@@ -1,6 +1,6 @@
 //! Every tuning decision the Verilog machine reads.
 //!
-//! What a cycle costs is a property of the design that was synthesized, not
+//! What a cycle costs is a property of the design that is synthesized, not
 //! of the guest, so each cost is named once here with a long name, an
 //! environment variable and a default rather than being a literal in the
 //! datapath.
@@ -9,7 +9,7 @@ use std::string::String;
 
 use ::clap::Parser;
 
-/// What the Verilog machine was told about the design it emits and runs.
+/// What the Verilog machine is told about the design it emits and runs.
 ///
 /// One struct carries both halves because they are one decision: what the
 /// emitted arm costs in cycles is what the simulated design charges for it.
@@ -50,9 +50,9 @@ pub struct VerilogMachineOptions {
 
     /// How many cycles a memory port access stalls the state machine.
     ///
-    /// The emitted port is registered -- the address is driven on one clock
-    /// and the answer taken on the next -- so one stall cycle is what the
-    /// emitted arm actually costs, and that is what this defaults to.
+    /// The emitted port is registered (the address is driven on one clock and
+    /// the answer taken on the next), so one stall cycle is what the emitted
+    /// arm actually costs, and that is what this defaults to.
     #[arg(
         long = "machine-verilog-memory-cycles",
         env = "POLYTIME_MACHINE_VERILOG_MEMORY_CYCLES",
@@ -103,14 +103,6 @@ pub struct VerilogMachineOptions {
         default_value_t = crate::consts::STACK_BYTES
     )]
     pub stack_bytes: u64,
-
-    /// How many cycles one record may run before it is given up on.
-    #[arg(
-        long = "machine-verilog-cycle-limit",
-        env = "POLYTIME_MACHINE_VERILOG_CYCLE_LIMIT",
-        default_value_t = crate::consts::CYCLE_LIMIT
-    )]
-    pub cycle_limit: u64,
 }
 
 impl Default for VerilogMachineOptions {

@@ -1,12 +1,14 @@
 //! What the IR this frontend builds answers through [`Program`].
 //!
-//! These are the tests of the boundary rather than of the translation: that
-//! a walk sees what the lowering put there, that a rewrite through
-//! `replace_step` is visible to the next walk, that `stage` moves nothing
-//! until `commit` and that `commit` repairs every index and every target it
-//! displaced -- including the arms of a jump table.
+//! These are the tests of the boundary rather than of the translation: that a
+//! walk sees what the lowering put there, that a rewrite through `replace_step`
+//! is visible to the next walk, that `stage` moves nothing until `commit` and
+//! that `commit` repairs every index and every target it displaced, including
+//! the arms of a jump table.
 
 mod support;
+
+use ::wasm_direct_core::primitive::ShortPrimitive;
 
 use ::polyasm_format::executable::Opcode;
 use ::polytime_frontend_c::{
@@ -97,7 +99,7 @@ fn a_program_built_from_source_carries_no_canonical_bytes() {
     let ir = lower(COUNTED);
     assert!(
         ir.encoded().is_none(),
-        "nothing here was ever a `.poly`, so there is nothing to copy \
+        "nothing here is ever a `.poly`, so there is nothing to copy \
          through"
     );
 }
@@ -132,10 +134,11 @@ fn nothing_moves_until_a_commit_and_everything_is_repaired_by_one() {
     let before = ir.steps(0);
     let charge = Step {
         opcode: Opcode::Nop,
-        registers: [0; 6],
+        registers: [::polyasm_format::register::Register::ZERO; 6],
         immediate: 0,
         auxiliary: 0,
         target: None,
+        callee: None,
         pc: 0,
     };
     let transfers: Vec<(u32, u32)> = (0..before)
@@ -187,8 +190,8 @@ int probe(int value) {
         }
     }
     let (index, arms) = found.expect("a dense switch builds a table");
-    let mut buffer = vec![None; arms as usize];
-    assert_eq!(ir.table(0, index, &mut buffer), arms as usize);
+    let mut buffer = vec![None; arms.to_usize()];
+    assert_eq!(ir.table(0, index, &mut buffer), arms.to_usize());
     assert!(
         buffer
             .iter()
@@ -224,10 +227,11 @@ int probe(int value) {
     let mut ir = lower(source);
     let charge = Step {
         opcode: Opcode::Nop,
-        registers: [0; 6],
+        registers: [::polyasm_format::register::Register::ZERO; 6],
         immediate: 0,
         auxiliary: 0,
         target: None,
+        callee: None,
         pc: 0,
     };
     for index in 0..ir.steps(0) {

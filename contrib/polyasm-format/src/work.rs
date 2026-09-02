@@ -4,11 +4,9 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-#[cfg(any(feature = "guard-verify", test))]
-use crate::consts::NO_FUNCTION;
+pub use crate::consts::NO_FUNCTION;
 #[cfg(test)]
 use crate::consts::WORK_ID;
-pub use crate::consts::WORK_TABLE_VERSION;
 use crate::{
     Section, SectionKind,
     consts::{WORK_HEADER_SIZE, WORK_TABLE_HEADER_SIZE},
@@ -27,7 +25,8 @@ stable_enum! {
         Drop = 3,
         Dealloc = 4
     }
-    from_byte(u8), "Decodes a stable guest-work role."
+    from_byte(u8), "Decodes a stable guest-work role.",
+    to_byte() -> u8, "Encodes a stable guest-work role."
 }
 
 /// Five execution-authoritative function indexes for one guest work.
@@ -44,7 +43,11 @@ pub struct Work {
 
 impl Work {
     /// Creates one numerically identified guest-work lifecycle.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a wire record names every field it carries, and a constructor \\
+                  that took fewer would leave one of them to be set later"
+    )]
     pub fn new(
         id: u32,
         alloc: u32,
@@ -166,7 +169,6 @@ impl Table {
 }
 
 /// Encodes one canonical numeric work-lifecycle section.
-#[cfg(feature = "compiler-private")]
 pub fn compiler_id(namespace: &str, name: &str) -> u32 {
     let mut state = 0x811c_9dc5_u32;
     let mut mix = |bytes: &[u8]| {
@@ -188,7 +190,6 @@ pub fn compiler_id(namespace: &str, name: &str) -> u32 {
     err(Display),
 ))]
 pub fn encode(table: &Table) -> Result<Section> {
-    #[cfg(feature = "guard-verify")]
     verify(table)?;
     let work_count = u32::try_from(table.works.len())
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
@@ -225,11 +226,7 @@ pub fn encode(table: &Table) -> Result<Section> {
         }
         writer.bytes(&work.manifest);
     }
-    Ok(Section::standardized(
-        SectionKind::WorkLifecycle,
-        WORK_TABLE_VERSION,
-        writer.0,
-    ))
+    Ok(Section::standardized(SectionKind::WorkLifecycle, writer.0))
 }
 
 /// Decodes and structurally verifies one numeric work-lifecycle section.
@@ -240,9 +237,7 @@ pub fn encode(table: &Table) -> Result<Section> {
     err(Display),
 ))]
 pub fn decode(section: &Section) -> Result<Table> {
-    if section.standardized_kind() != Some(SectionKind::WorkLifecycle)
-        || section.version() != WORK_TABLE_VERSION
-    {
+    if section.standardized_kind() != SectionKind::WorkLifecycle {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
     }
     let mut cursor = Cursor::new(section.contents(), 0);
@@ -268,7 +263,6 @@ pub fn decode(section: &Section) -> Result<Table> {
     if cursor.remaining() != 0 {
         return Err(cursor.error(ErrorKind::TrailingData));
     }
-    #[cfg(feature = "guard-verify")]
     verify(&table)?;
     Ok(table)
 }
@@ -288,7 +282,7 @@ pub fn decode_for_module(
 ) -> Result<Option<Table>> {
     let mut lifecycle = None;
     for section in sections {
-        if section.standardized_kind() != Some(SectionKind::WorkLifecycle) {
+        if section.standardized_kind() != SectionKind::WorkLifecycle {
             continue;
         }
         if lifecycle.is_some() {
@@ -296,7 +290,6 @@ pub fn decode_for_module(
         }
         lifecycle = Some(decode(section)?);
     }
-    #[cfg(feature = "guard-verify")]
     if let Some(table) = &lifecycle {
         verify_functions(table, function_count)?;
     }
@@ -305,7 +298,6 @@ pub fn decode_for_module(
 }
 
 /// Verifies canonical identities, indexes, and manifest representation.
-#[cfg(feature = "guard-verify")]
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "verify_work",
     level = tracing::Level::INFO,
@@ -346,7 +338,6 @@ pub fn verify(table: &Table) -> Result<()> {
 }
 
 /// Checks every numeric function index against a module function count.
-#[cfg(feature = "guard-verify")]
 pub fn verify_functions(table: &Table, function_count: u32) -> Result<()> {
     let valid = |function| function < function_count;
     if !valid(table.heap_alloc) || !valid(table.heap_dealloc) {
@@ -369,7 +360,6 @@ pub fn verify_functions(table: &Table, function_count: u32) -> Result<()> {
 }
 
 #[inline]
-#[cfg(feature = "guard-verify")]
 fn verify_function(function: u32) -> Result<()> {
     if function == NO_FUNCTION {
         return Err(Error::module(ErrorKind::InvalidEntry));
@@ -377,11 +367,9 @@ fn verify_function(function: u32) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "guard-verify")]
 fn verify_manifest(manifest: &[u8]) -> Result<()> {
-    if !manifest.is_empty()
-        && (manifest.last() != Some(&0)
-            || manifest[..manifest.len() - 1].contains(&0))
+    if let Some((terminator, names)) = manifest.split_last()
+        && (*terminator != 0 || names.contains(&0))
     {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
@@ -426,7 +414,7 @@ mod tests {
         let table = table();
         let section = encode(&table).unwrap();
 
-        assert_eq!(section.kind(), SectionKind::WorkLifecycle as u16);
+        assert_eq!(section.kind(), SectionKind::WorkLifecycle.to_number());
         assert_eq!(decode(&section).unwrap(), table);
         assert_eq!(table.heap_alloc(), 7);
         assert_eq!(table.heap_dealloc(), 8);
@@ -439,23 +427,21 @@ mod tests {
     /// itself gated: an ungated test naming a gated item leaves this whole
     /// module uncompilable under default features, which is what it did.
     #[test]
-    #[cfg(feature = "guard-verify")]
     fn every_numeric_function_index_is_inside_the_module() {
         assert_eq!(verify_functions(&table(), 14), Ok(()));
     }
 
     /// Refuses a lifecycle table whose records are not closed and unique.
     ///
-    /// Gated because the refusal is: [`encode`] and [`decode`] call [`verify`]
-    /// only under `guard-verify`, so a build without the guard deliberately
-    /// does not check this and a test asserting the refusal would fail for
-    /// stating what that build does not promise. Every "fails closed" test in
-    /// this module carries the gate for the same reason.
+    /// [`encode`] and [`decode`] call [`verify`] unconditionally, because an
+    /// image is bytes whoever holds the file wrote and a decoder that only
+    /// sometimes checks is a decoder whose promise depends on what a consumer
+    /// turned on.
     #[test]
-    #[cfg(feature = "guard-verify")]
     fn module_lifecycle_is_unique_and_closes_function_indexes() {
         let lifecycle = encode(&table()).unwrap();
-        let unknown = Section::new(0x8000, 1, Vec::new());
+        let unknown =
+            Section::standardized(SectionKind::NativeX86_64, Vec::new());
         assert_eq!(decode_for_module(&[], 14).unwrap(), None);
         assert_eq!(
             decode_for_module(&[unknown, lifecycle.clone()], 14).unwrap(),
@@ -499,7 +485,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "guard-verify")]
     fn duplicate_identity_fails_closed() {
         let mut duplicate = table();
         duplicate.push(work(WORK_ID));
@@ -510,7 +495,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "guard-verify")]
     fn unsorted_identity_fails_closed() {
         let mut unsorted = Table::new(0, 1);
         unsorted.push(work(2));
@@ -522,7 +506,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "guard-verify")]
     fn missing_terminal_nul_fails_closed() {
         let mut bad_manifest = Table::new(0, 1);
         bad_manifest.push(Work::new(1, 2, 3, 4, 5, 6, vec![1]));
@@ -533,7 +516,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "guard-verify")]
     fn out_of_range_function_fails_closed() {
         assert_eq!(
             verify_functions(&table(), 13).unwrap_err().kind(),
@@ -542,7 +524,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "guard-verify")]
     fn invalid_heap_authority_fails_closed() {
         let mut sentinel = Table::new(NO_FUNCTION, 1);
         sentinel.push(work(1));
@@ -558,7 +539,6 @@ mod tests {
     /// [`every_numeric_function_index_is_inside_the_module`] is; the encoder
     /// half of this refusal is checked above and stays ungated.
     #[test]
-    #[cfg(feature = "guard-verify")]
     fn out_of_range_heap_authority_fails_closed() {
         let table = Table {
             heap_alloc: 14,
@@ -576,11 +556,8 @@ mod tests {
         let section = encode(&table()).unwrap();
         let mut contents = section.contents().to_vec();
         contents.push(0);
-        let section = Section::standardized(
-            SectionKind::WorkLifecycle,
-            WORK_TABLE_VERSION,
-            contents,
-        );
+        let section =
+            Section::standardized(SectionKind::WorkLifecycle, contents);
         assert_eq!(
             decode(&section).unwrap_err().kind(),
             ErrorKind::TrailingData
@@ -591,12 +568,11 @@ mod tests {
     fn count_overflow_fails_before_record_allocation() {
         let section = encode(&table()).unwrap();
         let mut contents = section.contents().to_vec();
-        contents[8..12].copy_from_slice(&(MAX_WORKS as u32 + 1).to_le_bytes());
-        let section = Section::standardized(
-            SectionKind::WorkLifecycle,
-            WORK_TABLE_VERSION,
-            contents,
-        );
+        let over =
+            u32::try_from(MAX_WORKS).expect("the work limit fits a count") + 1;
+        contents[8..12].copy_from_slice(&over.to_le_bytes());
+        let section =
+            Section::standardized(SectionKind::WorkLifecycle, contents);
         assert_eq!(
             decode(&section).unwrap_err().kind(),
             ErrorKind::LimitExceeded
@@ -608,7 +584,6 @@ mod tests {
         let section = encode(&table()).unwrap();
         let truncated = Section::standardized(
             SectionKind::WorkLifecycle,
-            WORK_TABLE_VERSION,
             &section.contents()[..section.contents().len() - 1],
         );
         assert_eq!(
@@ -618,11 +593,10 @@ mod tests {
     }
 
     #[test]
-    fn unknown_section_fails_closed() {
+    fn another_kind_fails_closed() {
         assert_eq!(
-            decode(&Section::new(
-                0x8000,
-                WORK_TABLE_VERSION,
+            decode(&Section::standardized(
+                SectionKind::NativeX86_64,
                 vec![0; WORK_TABLE_HEADER_SIZE]
             ))
             .unwrap_err()

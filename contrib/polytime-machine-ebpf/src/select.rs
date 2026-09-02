@@ -1,0 +1,1499 @@
+//! What one PolyASM step is selected as, and how a selection becomes bytes.
+//!
+//! [`Selected`] carries names and not positions. An operation tag, the guest
+//! registers, the two immediates, the step a transfer names and the guest's
+//! own program counter; no slot, no displacement, no eBPF register. What an
+//! instruction costs in slots is not knowable while one step is being looked
+//! at, so it is not written down here: [`crate::emit::BpfMachine::finish`]
+//! walks the whole selection and computes it, and because the run of
+//! instructions one step becomes is decided by its opcode, its operands and
+//! this machine's policy alone, a second walk reproduces the first walk's
+//! slots exactly. That is what lets a transfer be resolved without a map
+//! buffer beside the emits.
+//!
+//! [`Insn`] is made here and never selected. Its four fields carry a resolved
+//! displacement and a resolved register pair and name no target at all, so it
+//! cannot survive a `&self` selection that has not yet seen the rest of the
+//! record; it is what an [`Assembler`] writes once the selection is whole.
+//!
+//! The lowering lives on that assembler and nowhere else. Both roads into this
+//! machine (the directive family a backend walks, and the selection the design
+//! names) run the same bodies over the same instruction vocabulary, so a
+//! spelling this target chose is chosen once. The two differ only in what they
+//! write into: a directive writes into the machine's own arena of [`Insn`], and
+//! a selection writes into the caller's bytes.
+
+use ::polyasm_format::{
+    access::{AddressFamily, Direction, Value, access},
+    executable::{AtomicOperation, Opcode, OperandLayout},
+    ir::STEP_REGISTERS,
+    transfer::{branches, calls},
+};
+use ::polytime_core::Result;
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{
+        Primitive, ShortPrimitive, SignedPrimitive, U64Primitive,
+        UnsignedPrimitive,
+    },
+};
+
+use crate::{
+    consts::{
+        ADDRESS_BYTES, ALU32, ALU64, ATOMIC_CMPXCHG, ATOMIC_FETCH, ATOMIC_XCHG,
+        CALL_PSEUDO, FRAME_POINTER, INSTRUCTION_BYTES, JMP, JMP32, LD, LDX,
+        LOW_WORD_MASK, MODE_ATOMIC, MODE_IMM, MODE_MEM, NO_FRAME_BYTES, OP_ADD,
+        OP_AND, OP_ARSH, OP_CALL, OP_DIV, OP_END, OP_EXIT, OP_JA, OP_JEQ,
+        OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSGE, OP_JSGT, OP_JSLE,
+        OP_JSLT, OP_LSH, OP_MOD, OP_MOV, OP_MUL, OP_NEG, OP_OR, OP_RSH, OP_SUB,
+        OP_XOR, REFUSED_STATUS, SIGNED, SIZE_B, SIZE_DW, SIZE_H, SIZE_W,
+        SKIPS_ONE, SOURCE_IMMEDIATE, SOURCE_REGISTER, STX, WORD_BITS,
+    },
+    emit::Insn,
+    options::BpfMachineOptions,
+};
+
+/// One instruction this machine has decided to write.
+///
+/// `Default` is required of every [`::polytime_core::machine::Machine::Emit`]
+/// because the caller has to create the buffer it lends before anything is
+/// selected into it. The default value is that empty buffer slot and never an
+/// instruction: every element up to the length `select` answers is written
+/// before it is read.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Selected {
+    /// The operation this instruction performs, as the opcode tag it came
+    /// from.
+    ///
+    /// The tag and not a decoded enum, so this crate never owns a second
+    /// spelling of the instruction set: an opcode added to `polyasm-format`
+    /// needs no change here.
+    pub operation: u32,
+
+    /// The guest registers the step's schema named, in schema order.
+    ///
+    /// As wide as [`STEP_REGISTERS`], so a schema naming six is carried
+    /// whole. A schema naming fewer leaves the rest zero, and the opcode's
+    /// own layout says how many are live.
+    pub registers: [u8; STEP_REGISTERS],
+
+    /// The signed immediate the step's schema named.
+    pub immediate: i64,
+
+    /// The unsigned immediate the step's schema named.
+    pub auxiliary: u32,
+
+    /// The step index a transfer reaches, absent where this is no transfer.
+    ///
+    /// An index into the selection and not a slot, because how many
+    /// instructions the steps between here and there become is not known
+    /// until every one of them is lowered.
+    pub target: Option<u32>,
+
+    /// The program counter the guest's own image gave the step.
+    ///
+    /// Carried so a refusal can name where in the guest's own body it
+    /// happened rather than in this machine's numbering.
+    pub pc: u32,
+}
+
+impl Selected {
+    /// Answers the opcode this instruction is selected as.
+    ///
+    /// A `Result` and not an `Option`, because a tag that names no opcode is
+    /// a selection this machine cannot have made and the caller has to hear
+    /// which one it is.
+    #[inline]
+    pub fn opcode(&self) -> Result<Opcode> {
+        let Some(tag) = u16::try_from_usize(self.operation.to_usize()) else {
+            bail!(
+                InvalidData,
+                "{} is wider than a PolyASM opcode tag",
+                self.operation
+            )
+        };
+        let Some(opcode) = Opcode::from_tag(tag) else {
+            bail!(InvalidData, "{tag} names no PolyASM opcode")
+        };
+        Ok(opcode)
+    }
+}
+
+/// Where an assembler puts the instructions it writes.
+///
+/// The one difference between the two roads into this machine. A directive
+/// stream lands in the machine's own arena, a selection lands in the caller's
+/// bytes, and a walk that only wants to know how many slots a lowering takes
+/// lands nowhere; everything else about the lowering is the same code.
+pub trait Sink {
+    /// Writes one instruction at one slot.
+    ///
+    /// The slot is absolute rather than relative to whatever is written
+    /// before it, because a directive stream opens a record part-way through
+    /// an arena and a selection starts at the beginning of a buffer, and only
+    /// the assembler's own cursor knows which.
+    fn put(&mut self, slot: u32, insn: Insn) -> Result<()>;
+}
+
+/// The sink that writes into an arena of instructions.
+///
+/// What the directive family writes into: the machine holds its record as
+/// [`Insn`] values so a caller can assert on the fields it chose rather than
+/// on the bytes they pack into.
+#[derive(Debug)]
+pub struct Slots<'a> {
+    /// The arena, whose length is the ceiling on what can be written.
+    into: &'a mut [Insn],
+}
+
+impl<'a> Slots<'a> {
+    /// Reads a sink that fills `into`.
+    #[inline]
+    pub fn new(into: &'a mut [Insn]) -> Self {
+        Self { into }
+    }
+}
+
+impl Sink for Slots<'_> {
+    /// Writes the instruction at its slot, refusing an arena that is full.
+    #[inline]
+    fn put(&mut self, slot: u32, insn: Insn) -> Result<()> {
+        let Some(room) = self.into.get_mut(slot.to_usize()) else {
+            bail!(OutOfMemory, "this machine holds no further instruction")
+        };
+        *room = insn;
+        Ok(())
+    }
+}
+
+/// The sink that writes into the bytes a caller lent.
+///
+/// What a selection writes into. Every eBPF instruction is the same
+/// sixty-four-bit word, so a slot is [`INSTRUCTION_BYTES`] and a slot index
+/// is a byte offset divided by it.
+#[derive(Debug)]
+pub struct Bytes<'a> {
+    /// The lent bytes, whose length is the ceiling on what can be written.
+    into: &'a mut [u8],
+}
+
+impl<'a> Bytes<'a> {
+    /// Reads a sink that fills `into`.
+    #[inline]
+    pub fn new(into: &'a mut [u8]) -> Self {
+        Self { into }
+    }
+}
+
+impl Sink for Bytes<'_> {
+    /// Writes the instruction's eight bytes, refusing a buffer that is full.
+    #[inline]
+    fn put(&mut self, slot: u32, insn: Insn) -> Result<()> {
+        let start = slot.to_usize().saturating_mul(INSTRUCTION_BYTES);
+        let end = start.saturating_add(INSTRUCTION_BYTES);
+        let Some(room) = self.into.get_mut(start..end) else {
+            bail!(
+                OutOfMemory,
+                "a record needs more bytes than the {} it is lent",
+                self.into.len()
+            )
+        };
+        room.copy_from_slice(&insn.bytes());
+        Ok(())
+    }
+}
+
+/// The sink that writes nothing and only lets the cursor advance.
+///
+/// How a selection learns where a transfer's landing sits without keeping a map
+/// beside the emits: the same lowering runs over the steps before the landing
+/// and the cursor it leaves is the slot. It writes nothing, so it can never
+/// disagree with the walk that does, the instruction count is the same code
+/// path in both.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Counted;
+
+impl Sink for Counted {
+    /// Accepts the instruction and writes it nowhere.
+    #[inline]
+    fn put(&mut self, _slot: u32, _insn: Insn) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// The frame one reservation leaves open, and the peak it sets.
+///
+/// eBPF has no stack pointer a program may move: the frame is a fixed window
+/// the verifier sizes from the offsets the program actually names, so a
+/// reservation is a fact to be checked against the ceiling, with no
+/// instruction to write. Written once here because both roads into this
+/// machine make the same check and a second spelling of it would be a second
+/// ceiling.
+pub fn reserved(
+    held: u32,
+    peak: u32,
+    bytes: u32,
+    ceiling: u32,
+) -> Result<(u32, u32)> {
+    let Some(reserved) = held.checked_add(bytes) else {
+        bail!(InvalidInput, "a frame reservation outran its own counter")
+    };
+    if reserved > ceiling {
+        bail!(
+            Unsupported,
+            "eBPF holds a frame of {ceiling} bytes and this record asked for \
+             {reserved}"
+        )
+    }
+    Ok((reserved, if reserved > peak { reserved } else { peak }))
+}
+
+/// The frame one release leaves open.
+pub fn released(held: u32, bytes: u32) -> Result<u32> {
+    let Some(reserved) = held.checked_sub(bytes) else {
+        bail!(
+            InvalidInput,
+            "a frame closed by {bytes} bytes, more than it had open"
+        )
+    };
+    Ok(reserved)
+}
+
+/// Answers the opcode one operation tag names.
+#[inline]
+pub fn named(operation: u32) -> Result<Opcode> {
+    let Some(tag) = u16::try_from_usize(operation.to_usize()) else {
+        bail!(InvalidInput, "a directive names no PolyASM opcode")
+    };
+    let Some(opcode) = Opcode::from_tag(tag) else {
+        bail!(
+            InvalidInput,
+            "a directive names opcode {tag}, which PolyASM does not carry"
+        )
+    };
+    Ok(opcode)
+}
+
+/// Answers whether an arithmetic operation may read its operands either way
+/// round.
+#[inline]
+const fn commutes(operation: u8) -> bool {
+    matches!(operation, OP_ADD | OP_MUL | OP_AND | OP_OR | OP_XOR)
+}
+
+/// Answers the class and transfer one comparison opcode lands on.
+///
+/// `None` where the opcode is no comparison at all, which is the ordinary
+/// answer for every arithmetic step and is why this is an `Option` rather
+/// than a refusal.
+pub fn comparison(opcode: Opcode) -> Option<(u8, u8)> {
+    let answer = match opcode {
+        Opcode::Xeq64 => (JMP, OP_JEQ),
+        Opcode::Xneq64 => (JMP, OP_JNE),
+        Opcode::Xslt64 => (JMP, OP_JSLT),
+        Opcode::Xslteq64 => (JMP, OP_JSLE),
+        Opcode::Xult64 => (JMP, OP_JLT),
+        Opcode::Xulteq64 => (JMP, OP_JLE),
+        Opcode::Xeq32 => (JMP32, OP_JEQ),
+        Opcode::Xneq32 => (JMP32, OP_JNE),
+        Opcode::Xslt32 => (JMP32, OP_JSLT),
+        Opcode::Xslteq32 => (JMP32, OP_JSLE),
+        Opcode::Xult32 => (JMP32, OP_JLT),
+        Opcode::Xulteq32 => (JMP32, OP_JLE),
+        _ => return None,
+    };
+    Some(answer)
+}
+
+/// Answers the class and transfer one branch opcode lands on.
+///
+/// The third field says whether the comparison reads the instruction's own
+/// immediate, leaving a second register unread, which is what tells a caller
+/// which of the two operands it holds is live.
+pub fn transfer(opcode: Opcode) -> Result<(u8, u8, bool)> {
+    let answer = match opcode {
+        Opcode::BrIf => (JMP, OP_JNE, true),
+        Opcode::BrIfNot => (JMP, OP_JEQ, true),
+        Opcode::BrIfXeq32 => (JMP32, OP_JEQ, false),
+        Opcode::BrIfXneq32 => (JMP32, OP_JNE, false),
+        Opcode::BrIfXslt32 => (JMP32, OP_JSLT, false),
+        Opcode::BrIfXslteq32 => (JMP32, OP_JSLE, false),
+        Opcode::BrIfXult32 => (JMP32, OP_JLT, false),
+        Opcode::BrIfXulteq32 => (JMP32, OP_JLE, false),
+        Opcode::BrIfXeq64 => (JMP, OP_JEQ, false),
+        Opcode::BrIfXneq64 => (JMP, OP_JNE, false),
+        Opcode::BrIfXslt64 => (JMP, OP_JSLT, false),
+        Opcode::BrIfXslteq64 => (JMP, OP_JSLE, false),
+        Opcode::BrIfXult64 => (JMP, OP_JLT, false),
+        Opcode::BrIfXulteq64 => (JMP, OP_JLE, false),
+        Opcode::BrIfXeq32I8 | Opcode::BrIfXeq32I32 => (JMP32, OP_JEQ, true),
+        Opcode::BrIfXneq32I8 | Opcode::BrIfXneq32I32 => (JMP32, OP_JNE, true),
+        Opcode::BrIfXslt32I8 | Opcode::BrIfXslt32I32 => (JMP32, OP_JSLT, true),
+        Opcode::BrIfXsgt32I8 | Opcode::BrIfXsgt32I32 => (JMP32, OP_JSGT, true),
+        Opcode::BrIfXslteq32I8 | Opcode::BrIfXslteq32I32 => {
+            (JMP32, OP_JSLE, true)
+        }
+        Opcode::BrIfXsgteq32I8 | Opcode::BrIfXsgteq32I32 => {
+            (JMP32, OP_JSGE, true)
+        }
+        Opcode::BrIfXult32U8 | Opcode::BrIfXult32U32 => (JMP32, OP_JLT, true),
+        Opcode::BrIfXugt32U8 | Opcode::BrIfXugt32U32 => (JMP32, OP_JGT, true),
+        Opcode::BrIfXulteq32U8 | Opcode::BrIfXulteq32U32 => {
+            (JMP32, OP_JLE, true)
+        }
+        Opcode::BrIfXugteq32U8 | Opcode::BrIfXugteq32U32 => {
+            (JMP32, OP_JGE, true)
+        }
+        Opcode::BrIfXeq64I8 | Opcode::BrIfXeq64I32 => (JMP, OP_JEQ, true),
+        Opcode::BrIfXneq64I8 | Opcode::BrIfXneq64I32 => (JMP, OP_JNE, true),
+        Opcode::BrIfXslt64I8 | Opcode::BrIfXslt64I32 => (JMP, OP_JSLT, true),
+        Opcode::BrIfXsgt64I8 | Opcode::BrIfXsgt64I32 => (JMP, OP_JSGT, true),
+        Opcode::BrIfXslteq64I8 | Opcode::BrIfXslteq64I32 => {
+            (JMP, OP_JSLE, true)
+        }
+        Opcode::BrIfXsgteq64I8 | Opcode::BrIfXsgteq64I32 => {
+            (JMP, OP_JSGE, true)
+        }
+        Opcode::BrIfXult64U8 | Opcode::BrIfXult64U32 => (JMP, OP_JLT, true),
+        Opcode::BrIfXugt64U8 | Opcode::BrIfXugt64U32 => (JMP, OP_JGT, true),
+        Opcode::BrIfXulteq64U8 | Opcode::BrIfXulteq64U32 => (JMP, OP_JLE, true),
+        Opcode::BrIfXugteq64U8 | Opcode::BrIfXugteq64U32 => (JMP, OP_JGE, true),
+        _ => bail!(Unsupported, "{opcode:?} is not a transfer eBPF spells"),
+    };
+    Ok(answer)
+}
+
+/// Answers the access size and signedness one memory opcode names.
+///
+/// Read off `polyasm-format`'s own access table rather than off a list of
+/// spellings this crate would have to keep agreeing with it: the width, the
+/// sign, the addressing family and the address width are all facts about the
+/// instruction set, and the registry is where they are stated.
+///
+/// Two of those four are refusals here. eBPF forms an address one way (a base
+/// register plus the instruction's own signed offset), so neither the guarded
+/// family nor the one that names no register has a spelling. And the base
+/// register is read whole: there is no mode that narrows it first, so an opcode
+/// forming a four-byte address is refused rather than emitted as an eight-byte
+/// one that silently keeps the upper half the guest meant to drop.
+pub fn sized(opcode: Opcode) -> Result<(u8, bool)> {
+    let Some(access) = access(opcode) else {
+        bail!(
+            Unsupported,
+            "{opcode:?} names no access at all, so this machine has no \
+             addressing mode to spell it with"
+        )
+    };
+    if !matches!(access.family, AddressFamily::Offset) {
+        bail!(
+            Unsupported,
+            "{opcode:?} forms its address as {:?}, and eBPF has one plain \
+             addressing mode: a base register and a signed offset",
+            access.family
+        )
+    }
+    if access.address_bytes != ADDRESS_BYTES {
+        bail!(
+            Unsupported,
+            "{opcode:?} forms a {}-byte address, and eBPF reads the whole \
+             base register",
+            access.address_bytes
+        )
+    }
+    let size = match access.width {
+        1 => SIZE_B,
+        2 => SIZE_H,
+        4 => SIZE_W,
+        8 => SIZE_DW,
+        width => bail!(
+            Unsupported,
+            "eBPF spells no {width}-byte access, and {opcode:?} names one"
+        ),
+    };
+    Ok((
+        size,
+        matches!(access.value, Value::Integer { signed: true }),
+    ))
+}
+
+/// Answers the value one constant-placing step names.
+///
+/// `Xzero` and `Xone` carry theirs in the opcode and nowhere else (their schema
+/// is one register and no immediate), so reading the immediate field answers
+/// zero for both and turns every `Xone` into an `Xzero`.
+#[inline]
+fn constant_of(selected: &Selected, opcode: Opcode) -> u64 {
+    match opcode {
+        Opcode::Xzero => 0,
+        Opcode::Xone => 1,
+        _ => selected.immediate.to_unsigned(),
+    }
+}
+
+/// Answers whether one word-wide folded operand can be negative.
+///
+/// The schema does not carry the signedness: `Xadd64U32` and `Xband64S32` are
+/// both `TwoRegistersU32` and both spell the same unsigned field, and only
+/// the opcode says whether the thirty-two bits in it mean a number up to four
+/// thousand million or one that can be negative. Reading the field and not
+/// the opcode turns every negative mask into a positive one.
+const fn folds_signed(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        Opcode::Xband32S32
+            | Opcode::Xband64S32
+            | Opcode::Xbor32S32
+            | Opcode::Xbor64S32
+            | Opcode::Xbxor32S32
+            | Opcode::Xbxor64S32
+    )
+}
+
+/// Answers the constant one immediate-carrying step combines.
+///
+/// Read off the schema the way `polytime-machine-polyasm` writes it, so a
+/// record this machine lowers and the same record encoded back into `.poly`
+/// read the same field: a byte-wide signed operand is the step's
+/// `immediate`, and every unsigned schema is its `auxiliary`.
+fn folded(selected: &Selected, opcode: Opcode) -> Result<i64> {
+    let answer = match opcode.operand_layout() {
+        OperandLayout::TwoRegistersI8 => selected.immediate,
+        OperandLayout::TwoRegistersU8 => i64::from(selected.auxiliary),
+        OperandLayout::TwoRegistersU32 => {
+            if folds_signed(opcode) {
+                selected.auxiliary.to_signed().to_i64()
+            } else {
+                i64::from(selected.auxiliary)
+            }
+        }
+        layout => bail!(
+            InvalidData,
+            "{opcode:?} carries a {layout:?} operand and folds no constant"
+        ),
+    };
+    Ok(answer)
+}
+
+/// Answers the constant one branch compares against.
+///
+/// A branch whose schema carries no constant compares against none, which is
+/// an ordinary zero and not an absence: the comparison against a register
+/// reads no immediate at all.
+#[inline]
+fn compared(selected: &Selected, opcode: Opcode) -> i64 {
+    match opcode.operand_layout() {
+        OperandLayout::RegisterImmediate8Target
+        | OperandLayout::RegisterImmediate32Target => selected.immediate,
+        _ => 0,
+    }
+}
+
+/// The frame width one frame step reserves or releases.
+///
+/// `PushFrameSave` and `PopFrameRestore` pack their one word operand as two
+/// halves, the width below and the callee-saved bank above; every other frame
+/// opcode carries its width where the schema says. eBPF preserves no bank of
+/// its own (the verifier sizes the frame from the offsets a program names), so
+/// only the width is read here.
+fn framed(selected: &Selected, opcode: Opcode) -> u32 {
+    match opcode {
+        Opcode::PushFrame | Opcode::PopFrame => NO_FRAME_BYTES,
+        Opcode::PushFrameSave | Opcode::PopFrameRestore => {
+            let [low, high, ..] = selected.auxiliary.to_le_bytes();
+            u32::from(u16::from_le_bytes([low, high]))
+        }
+        _ => selected.auxiliary,
+    }
+}
+
+/// The lowering, over whatever a caller lends it.
+///
+/// Every instruction this machine writes is written by one of the methods
+/// below, so a spelling eBPF forced (a comparison that is three instructions, a
+/// sign extension that is two shifts, a wide constant that is two slots) is
+/// chosen in exactly one place whichever road reached it.
+///
+/// It allocates nothing. A machine can be hardware and hardware has no heap,
+/// so the sink is the caller's and the only state here is a cursor and the
+/// frame arithmetic.
+#[derive(Debug)]
+pub struct Assembler<'a, S> {
+    /// The policy this lowering spells by.
+    options: &'a BpfMachineOptions,
+
+    /// How wide the guest register file is.
+    ///
+    /// A value and not a parameter, because one assembler serves a machine
+    /// whose width is a const generic and a selection whose width is the
+    /// trait's associated constant, and both are the same number.
+    registers: usize,
+
+    /// Where the instructions go.
+    sink: S,
+
+    /// The next slot to be written.
+    written: u32,
+
+    /// How many bytes of frame stand open.
+    frame_bytes: u32,
+
+    /// The most bytes of frame that stood open at once.
+    frame_peak: u32,
+}
+
+impl<'a, S: Sink> Assembler<'a, S> {
+    /// Reads an assembler that writes into `sink` from `written` onward.
+    #[inline]
+    pub fn new(
+        options: &'a BpfMachineOptions,
+        registers: usize,
+        sink: S,
+        written: u32,
+    ) -> Self {
+        Self {
+            options,
+            registers,
+            sink,
+            written,
+            frame_bytes: NO_FRAME_BYTES,
+            frame_peak: NO_FRAME_BYTES,
+        }
+    }
+
+    /// Answers the slot this assembler would write next.
+    #[inline]
+    pub const fn written(&self) -> u32 {
+        self.written
+    }
+
+    /// Answers the most bytes of frame that stood open at once.
+    #[inline]
+    pub const fn frame_peak(&self) -> u32 {
+        self.frame_peak
+    }
+
+    /// Writes one instruction and answers the slot it took.
+    pub fn put(&mut self, insn: Insn) -> Result<u32> {
+        if self
+            .options
+            .instruction_limit
+            .is_some_and(|limit| self.written >= limit)
+        {
+            bail!(
+                OutOfMemory,
+                "this program passed the verifier's limit of {} instructions",
+                self.written
+            )
+        }
+        let at = self.written;
+        self.sink.put(at, insn)?;
+        let Some(next) = at.checked_add(1) else {
+            bail!(OutOfMemory, "this machine wrote past what a step can count")
+        };
+        self.written = next;
+        Ok(at)
+    }
+
+    /// The eBPF register a directive may use when it needs a third one.
+    ///
+    /// eBPF arithmetic reads and writes one register, so a three-operand
+    /// directive whose destination is also its right operand has nowhere to
+    /// stage the left one. Where the guest file is narrower than the machine,
+    /// the register below the frame pointer is unclaimed and serves; where it
+    /// is not, there is no answer and the directive is refused rather than
+    /// mis-spelled.
+    #[inline]
+    const fn scratch(&self) -> Option<u8> {
+        if self.registers < FRAME_POINTER.to_usize() {
+            Some(FRAME_POINTER - 1)
+        } else {
+            None
+        }
+    }
+
+    /// Refuses a guest register eBPF has nowhere to put.
+    fn holds(&self, register: u8) -> Result<u8> {
+        if register.to_usize() >= self.registers {
+            bail!(
+                InvalidInput,
+                "a directive names guest register {register}, past a file of \
+                 {}",
+                self.registers
+            )
+        }
+        if register >= FRAME_POINTER {
+            bail!(
+                InvalidInput,
+                "eBPF register {register} is the frame pointer and is not \
+                 writable"
+            )
+        }
+        Ok(register)
+    }
+
+    /// Narrows an access displacement to the signed halfword eBPF spells.
+    fn displacement(&self, offset: i64) -> Result<i16> {
+        let Ok(displacement) = i16::try_from(offset) else {
+            bail!(
+                InvalidInput,
+                "eBPF displaces an access by a signed halfword and is given \
+                 {offset}"
+            )
+        };
+        Ok(displacement)
+    }
+
+    /// Narrows an immediate to the signed word eBPF carries.
+    fn narrow(&self, immediate: i64) -> Result<i32> {
+        let Ok(narrow) = i32::try_from(immediate) else {
+            bail!(
+                InvalidInput,
+                "eBPF carries a signed word immediate and is given \
+                 {immediate}"
+            )
+        };
+        Ok(narrow)
+    }
+
+    /// Answers the class, operation and modifier one arithmetic opcode lands
+    /// on.
+    ///
+    /// The modifier is the instruction's own offset field, which every
+    /// arithmetic step leaves at zero except the signed divide and the signed
+    /// remainder: those are the unsigned opcodes with the offset set to one,
+    /// which is how the newer instruction set spells them without spending a
+    /// second opcode byte.
+    fn arithmetic(&self, opcode: Opcode) -> Result<(u8, u8, i16)> {
+        let answer = match opcode {
+            Opcode::Xadd32 | Opcode::Xadd32U8 | Opcode::Xadd32U32 => {
+                (ALU32, OP_ADD, 0)
+            }
+            Opcode::Xadd64 | Opcode::Xadd64U8 | Opcode::Xadd64U32 => {
+                (ALU64, OP_ADD, 0)
+            }
+            Opcode::Xsub32 | Opcode::Xsub32U8 | Opcode::Xsub32U32 => {
+                (ALU32, OP_SUB, 0)
+            }
+            Opcode::Xsub64 | Opcode::Xsub64U8 | Opcode::Xsub64U32 => {
+                (ALU64, OP_SUB, 0)
+            }
+            Opcode::XMul32 | Opcode::Xmul32S8 | Opcode::Xmul32S32 => {
+                (ALU32, OP_MUL, 0)
+            }
+            Opcode::XMul64 | Opcode::Xmul64S8 | Opcode::Xmul64S32 => {
+                (ALU64, OP_MUL, 0)
+            }
+            Opcode::XBand32 | Opcode::Xband32S8 | Opcode::Xband32S32 => {
+                (ALU32, OP_AND, 0)
+            }
+            Opcode::XBand64 | Opcode::Xband64S8 | Opcode::Xband64S32 => {
+                (ALU64, OP_AND, 0)
+            }
+            Opcode::XBor32 | Opcode::Xbor32S8 | Opcode::Xbor32S32 => {
+                (ALU32, OP_OR, 0)
+            }
+            Opcode::XBor64 | Opcode::Xbor64S8 | Opcode::Xbor64S32 => {
+                (ALU64, OP_OR, 0)
+            }
+            Opcode::XBxor32 | Opcode::Xbxor32S8 | Opcode::Xbxor32S32 => {
+                (ALU32, OP_XOR, 0)
+            }
+            Opcode::XBxor64 | Opcode::Xbxor64S8 | Opcode::Xbxor64S32 => {
+                (ALU64, OP_XOR, 0)
+            }
+            Opcode::Xshl32 | Opcode::Xshl32U6 => (ALU32, OP_LSH, 0),
+            Opcode::Xshl64 | Opcode::Xshl64U6 => (ALU64, OP_LSH, 0),
+            Opcode::Xshr32U | Opcode::Xshr32UU6 => (ALU32, OP_RSH, 0),
+            Opcode::Xshr64U | Opcode::Xshr64UU6 => (ALU64, OP_RSH, 0),
+            Opcode::Xshr32S | Opcode::Xshr32SU6 => (ALU32, OP_ARSH, 0),
+            Opcode::Xshr64S | Opcode::Xshr64SU6 => (ALU64, OP_ARSH, 0),
+            Opcode::XDiv32U => (ALU32, OP_DIV, 0),
+            Opcode::XDiv64U => (ALU64, OP_DIV, 0),
+            Opcode::XRem32U => (ALU32, OP_MOD, 0),
+            Opcode::XRem64U => (ALU64, OP_MOD, 0),
+            Opcode::XDiv32S
+            | Opcode::XDiv64S
+            | Opcode::XRem32S
+            | Opcode::XRem64S => {
+                if !self.options.signed_division {
+                    bail!(
+                        Unsupported,
+                        "eBPF has no signed divide, so {opcode:?} cannot be \
+                         spelled"
+                    )
+                }
+                match opcode {
+                    Opcode::XDiv32S => (ALU32, OP_DIV, SIGNED),
+                    Opcode::XDiv64S => (ALU64, OP_DIV, SIGNED),
+                    Opcode::XRem32S => (ALU32, OP_MOD, SIGNED),
+                    _ => (ALU64, OP_MOD, SIGNED),
+                }
+            }
+            _ => bail!(
+                Unsupported,
+                "{opcode:?} is not an arithmetic step eBPF spells"
+            ),
+        };
+        Ok(answer)
+    }
+
+    /// Moves one register into another, unless they are already the same.
+    fn stage(&mut self, into: u8, from: u8) -> Result<()> {
+        if into == from {
+            return Ok(());
+        }
+        self.put(Insn::new(
+            ALU64 | OP_MOV | SOURCE_REGISTER,
+            into,
+            from,
+            0,
+            0,
+        ))?;
+        Ok(())
+    }
+
+    /// Widens a narrow value in place by shifting it up and back down.
+    ///
+    /// eBPF has no sign-extending load and no sign-extending move below the
+    /// newer instruction set, so the two shifts are what a sign extension
+    /// costs here. It is written as its own step so that every site that
+    /// needs one spells it the same way.
+    fn sign_extend(&mut self, register: u8, bits: i32) -> Result<()> {
+        let shift = WORD_BITS.saturating_sub(bits);
+        self.put(Insn::new(
+            ALU64 | OP_LSH | SOURCE_IMMEDIATE,
+            register,
+            0,
+            0,
+            shift,
+        ))?;
+        self.put(Insn::new(
+            ALU64 | OP_ARSH | SOURCE_IMMEDIATE,
+            register,
+            0,
+            0,
+            shift,
+        ))?;
+        Ok(())
+    }
+
+    /// Writes a constant as a move where it fits and as a wide load where not.
+    ///
+    /// eBPF's immediate is a signed word, so any value that survives the
+    /// round trip through `i32` is one instruction and everything else is the
+    /// two-slot `lddw`. That is the whole of the choice, and it is made on
+    /// the value rather than on a policy because there is no third spelling
+    /// to prefer.
+    pub fn constant(&mut self, register: u8, value: u64) -> Result<()> {
+        let register = self.holds(register)?;
+        let signed = value.to_i64();
+        if let Ok(narrow) = i32::try_from(signed) {
+            self.put(Insn::new(
+                ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+                register,
+                0,
+                0,
+                narrow,
+            ))?;
+            return Ok(());
+        }
+        // SAFETY: masking a `u64` to the low `u32::BITS` bits, and
+        // shifting one right by `u32::BITS`, each leave a value below
+        // `2^32`, so each half is a `u32` exactly.
+        let (low, high) = unsafe {
+            (
+                u32::from_usize_unchecked((value & LOW_WORD_MASK).to_usize())
+                    .to_signed(),
+                u32::from_usize_unchecked((value >> u32::BITS).to_usize())
+                    .to_signed(),
+            )
+        };
+        self.put(Insn::new(LD | MODE_IMM | SIZE_DW, register, 0, 0, low))?;
+        self.put(Insn::new(0, 0, 0, 0, high))?;
+        Ok(())
+    }
+
+    /// Moves one guest register into another.
+    pub fn moved(&mut self, into: u8, from: u8) -> Result<()> {
+        let into = self.holds(into)?;
+        let from = self.holds(from)?;
+        self.put(Insn::new(
+            ALU64 | OP_MOV | SOURCE_REGISTER,
+            into,
+            from,
+            0,
+            0,
+        ))?;
+        Ok(())
+    }
+
+    /// Writes a three-operand step as the two-operand run eBPF has.
+    ///
+    /// `dst = dst op src` is the only arithmetic form, so a directive is one
+    /// instruction where the destination is already the left operand, two
+    /// where it is neither operand, and either two or a refusal where it is
+    /// the right one: a commuting operation reads them the other way round,
+    /// and everything else needs a register to stage the left operand in.
+    ///
+    /// A comparison is not arithmetic here at all. eBPF compares only inside
+    /// a branch, so `Xeq64` and its kin become a move of one, a conditional
+    /// skip and a move of zero.
+    pub fn binary(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()> {
+        let opcode = named(operation)?;
+        let into = self.holds(into)?;
+        let left = self.holds(left)?;
+        let right = self.holds(right)?;
+        if let Some((class, transfer)) = comparison(opcode) {
+            if !self.options.synthesise_compares {
+                bail!(
+                    Unsupported,
+                    "eBPF compares only in a branch, so {opcode:?} has no \
+                     instruction"
+                )
+            }
+            if into == left || into == right {
+                bail!(
+                    InvalidInput,
+                    "a comparison writing one of its own operands cannot be \
+                     staged, and eBPF reserves no register for it"
+                )
+            }
+            self.put(Insn::new(
+                ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+                into,
+                0,
+                0,
+                1,
+            ))?;
+            self.put(Insn::new(
+                class | transfer | SOURCE_REGISTER,
+                left,
+                right,
+                SKIPS_ONE,
+                0,
+            ))?;
+            self.put(Insn::new(
+                ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+                into,
+                0,
+                0,
+                0,
+            ))?;
+            return Ok(());
+        }
+        let (class, operation, modifier) = self.arithmetic(opcode)?;
+        let source = if into == right && left != right {
+            if commutes(operation) {
+                left
+            } else {
+                let Some(scratch) = self.scratch() else {
+                    bail!(
+                        Unsupported,
+                        "{opcode:?} writes its own right operand and eBPF \
+                         reserves no register to stage the left one in"
+                    )
+                };
+                self.stage(scratch, left)?;
+                self.put(Insn::new(
+                    class | operation | SOURCE_REGISTER,
+                    scratch,
+                    right,
+                    modifier,
+                    0,
+                ))?;
+                self.stage(into, scratch)?;
+                return Ok(());
+            }
+        } else {
+            self.stage(into, left)?;
+            right
+        };
+        self.put(Insn::new(
+            class | operation | SOURCE_REGISTER,
+            into,
+            source,
+            modifier,
+            0,
+        ))?;
+        Ok(())
+    }
+
+    /// Folds an immediate into the instruction that carries one.
+    ///
+    /// eBPF's arithmetic is two-operand here as well, so the destination is
+    /// staged first where it is not already the left operand. Nothing is
+    /// declined: the capability set already said this machine folds.
+    pub fn binary_constant(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        immediate: i64,
+    ) -> Result<()> {
+        let opcode = named(operation)?;
+        let into = self.holds(into)?;
+        let left = self.holds(left)?;
+        let (class, operation, modifier) = self.arithmetic(opcode)?;
+        let immediate = self.narrow(immediate)?;
+        self.stage(into, left)?;
+        self.put(Insn::new(
+            class | operation | SOURCE_IMMEDIATE,
+            into,
+            0,
+            modifier,
+            immediate,
+        ))?;
+        Ok(())
+    }
+
+    /// Writes a load, widening it afterwards where the tag asked for a sign.
+    ///
+    /// Every eBPF load zero-extends, so a signed narrow load is the load and
+    /// the two shifts that follow it. The tag says which, so the machine
+    /// never guesses.
+    pub fn load(
+        &mut self,
+        operation: u32,
+        into: u8,
+        base: u8,
+        offset: i64,
+    ) -> Result<()> {
+        let opcode = named(operation)?;
+        let into = self.holds(into)?;
+        let base = self.holds(base)?;
+        let (size, signed) = sized(opcode)?;
+        let displacement = self.displacement(offset)?;
+        self.put(Insn::new(
+            LDX | MODE_MEM | size,
+            into,
+            base,
+            displacement,
+            0,
+        ))?;
+        if signed {
+            let bits = match size {
+                SIZE_B => 8,
+                SIZE_H => 16,
+                _ => 32,
+            };
+            self.sign_extend(into, bits)?;
+        }
+        Ok(())
+    }
+
+    /// Writes a store of one register into memory.
+    pub fn store(
+        &mut self,
+        operation: u32,
+        from: u8,
+        base: u8,
+        offset: i64,
+    ) -> Result<()> {
+        let opcode = named(operation)?;
+        let from = self.holds(from)?;
+        let base = self.holds(base)?;
+        let (size, _) = sized(opcode)?;
+        let displacement = self.displacement(offset)?;
+        self.put(Insn::new(
+            STX | MODE_MEM | size,
+            base,
+            from,
+            displacement,
+            0,
+        ))?;
+        Ok(())
+    }
+
+    /// Writes an unconditional transfer and answers the slot it took.
+    ///
+    /// `distance` is what the transfer reaches, in slots, relative to the
+    /// slot after this one, which is what eBPF's own displacement means. A
+    /// caller that does not yet know it writes zero and patches the slot this
+    /// answers.
+    #[inline]
+    pub fn jump(&mut self, distance: i16) -> Result<u32> {
+        self.put(Insn::new(JMP | OP_JA, 0, 0, distance, 0))
+    }
+
+    /// Writes a fused compare and branch, which is what eBPF has.
+    ///
+    /// The tag carries the comparison and says whether the second operand is
+    /// a register or the instruction's own immediate, so nothing is
+    /// materialised first.
+    pub fn branch(
+        &mut self,
+        operation: u32,
+        left: u8,
+        right: u8,
+        immediate: i64,
+        distance: i16,
+    ) -> Result<u32> {
+        let opcode = named(operation)?;
+        let left = self.holds(left)?;
+        let (class, transfer, folded) = transfer(opcode)?;
+        let at = if folded {
+            let immediate = self.narrow(immediate)?;
+            self.put(Insn::new(
+                class | transfer | SOURCE_IMMEDIATE,
+                left,
+                0,
+                distance,
+                immediate,
+            ))?
+        } else {
+            let right = self.holds(right)?;
+            self.put(Insn::new(
+                class | transfer | SOURCE_REGISTER,
+                left,
+                right,
+                distance,
+                0,
+            ))?
+        };
+        Ok(at)
+    }
+
+    /// Reads the frame pointer, which eBPF holds in one fixed register.
+    pub fn frame_pointer(&mut self, into: u8) -> Result<()> {
+        let into = self.holds(into)?;
+        self.put(Insn::new(
+            ALU64 | OP_MOV | SOURCE_REGISTER,
+            into,
+            FRAME_POINTER,
+            0,
+            0,
+        ))?;
+        Ok(())
+    }
+
+    /// Writes a call and answers the slot whose displacement a linker owes.
+    ///
+    /// The record a call enters is not in the bytes this writes: eBPF spells
+    /// a call to a body in the same program as a relative instruction
+    /// displacement, and what lies between two records is not a record's own
+    /// business. The slot is answered so that whatever holds the records can
+    /// note it.
+    #[inline]
+    pub fn call(&mut self) -> Result<u32> {
+        self.put(Insn::new(JMP | OP_CALL, 0, CALL_PSEUDO, 0, 0))
+    }
+
+    /// Writes a call of a kernel helper by ordinal.
+    pub fn host_call(&mut self, ordinal: u32) -> Result<()> {
+        let Ok(ordinal) = i32::try_from(ordinal) else {
+            bail!(
+                InvalidInput,
+                "eBPF names a helper in a signed word and is given {ordinal}"
+            )
+        };
+        self.put(Insn::new(JMP | OP_CALL, 0, 0, 0, ordinal))?;
+        Ok(())
+    }
+
+    /// Accounts for a frame reservation without writing an instruction.
+    ///
+    /// A directive asking for more than the window holds is refused here,
+    /// where the refusal can say the number, rather than by a loader that
+    /// would only say no.
+    pub fn frame_open(&mut self, bytes: u32) -> Result<()> {
+        let (held, peak) = reserved(
+            self.frame_bytes,
+            self.frame_peak,
+            bytes,
+            self.options.stack_bytes,
+        )?;
+        self.frame_bytes = held;
+        self.frame_peak = peak;
+        Ok(())
+    }
+
+    /// Accounts for a frame release without writing an instruction.
+    pub fn frame_close(&mut self, bytes: u32) -> Result<()> {
+        self.frame_bytes = released(self.frame_bytes, bytes)?;
+        Ok(())
+    }
+
+    /// Writes a widening, a negation or a byte swap as eBPF spells it.
+    pub fn unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
+        let opcode = named(operation)?;
+        let into = self.holds(into)?;
+        let from = self.holds(from)?;
+        match opcode {
+            Opcode::Zext8 | Opcode::Zext16 => {
+                let mask = if opcode == Opcode::Zext8 {
+                    0xff
+                } else {
+                    0xffff
+                };
+                self.stage(into, from)?;
+                self.put(Insn::new(
+                    ALU64 | OP_AND | SOURCE_IMMEDIATE,
+                    into,
+                    0,
+                    0,
+                    mask,
+                ))?;
+            }
+            Opcode::Zext32 => {
+                self.put(Insn::new(
+                    ALU32 | OP_MOV | SOURCE_REGISTER,
+                    into,
+                    from,
+                    0,
+                    0,
+                ))?;
+            }
+            Opcode::Sext8 | Opcode::Sext16 | Opcode::Sext32 => {
+                let bits = match opcode {
+                    Opcode::Sext8 => 8,
+                    Opcode::Sext16 => 16,
+                    _ => 32,
+                };
+                self.stage(into, from)?;
+                self.sign_extend(into, bits)?;
+            }
+            Opcode::Xneg32 | Opcode::Xneg64 => {
+                let class = if opcode == Opcode::Xneg32 {
+                    ALU32
+                } else {
+                    ALU64
+                };
+                self.stage(into, from)?;
+                self.put(Insn::new(
+                    class | OP_NEG | SOURCE_IMMEDIATE,
+                    into,
+                    0,
+                    0,
+                    0,
+                ))?;
+            }
+            Opcode::XBnot32 | Opcode::XBnot64 => {
+                let class = if opcode == Opcode::XBnot32 {
+                    ALU32
+                } else {
+                    ALU64
+                };
+                self.stage(into, from)?;
+                self.put(Insn::new(
+                    class | OP_XOR | SOURCE_IMMEDIATE,
+                    into,
+                    0,
+                    0,
+                    -1,
+                ))?;
+            }
+            Opcode::Bswap32 | Opcode::Bswap64 => {
+                let bits = if opcode == Opcode::Bswap32 { 32 } else { 64 };
+                self.stage(into, from)?;
+                self.put(Insn::new(
+                    ALU32 | OP_END | SOURCE_REGISTER,
+                    into,
+                    0,
+                    0,
+                    bits,
+                ))?;
+            }
+            _ => bail!(
+                Unsupported,
+                "{opcode:?} is not a one-operand step eBPF spells"
+            ),
+        }
+        Ok(())
+    }
+
+    /// Writes an atomic as the one read-modify-write class eBPF has.
+    ///
+    /// Which atomic it is lives in the immediate rather than in the opcode, and
+    /// whether the old value is answered is one bit of that immediate. So a
+    /// PolyASM atomic naming a destination carries the fetch bit and one naming
+    /// none does not. The four operations eBPF spells are add, and, or and xor,
+    /// plus exchange and compare-and-swap; the rest (subtract, nand, the minima
+    /// and the maxima) have no instruction and are refused rather than
+    /// expanded, because expanding one without a lock would not be atomic.
+    pub fn atomic(
+        &mut self,
+        operation: u32,
+        into: u8,
+        base: u8,
+        operand: u8,
+    ) -> Result<()> {
+        let opcode = named(operation)?;
+        if !matches!(opcode.operand_layout(), OperandLayout::Atomic) {
+            bail!(
+                Unsupported,
+                "{opcode:?} is not an atomic step this machine writes"
+            )
+        }
+        if opcode == Opcode::AtomicFence {
+            bail!(
+                Unsupported,
+                "eBPF has no fence instruction: every atomic it spells is \
+                 already ordered"
+            )
+        }
+        let Some(atomic) = AtomicOperation::from_opcode(opcode) else {
+            bail!(Unsupported, "{opcode:?} names no atomic operation")
+        };
+        let mut immediate = match atomic {
+            AtomicOperation::Add => i32::from(OP_ADD),
+            AtomicOperation::And => i32::from(OP_AND),
+            AtomicOperation::Or => i32::from(OP_OR),
+            AtomicOperation::Xor => i32::from(OP_XOR),
+            AtomicOperation::Exchange => ATOMIC_XCHG,
+            AtomicOperation::CompareAndSwap => ATOMIC_CMPXCHG,
+            _ => bail!(
+                Unsupported,
+                "eBPF has no atomic {atomic:?}, and expanding one would not \
+                 be atomic"
+            ),
+        };
+        let base = self.holds(base)?;
+        let operand = self.holds(operand)?;
+        if atomic.names_destination()
+            && !matches!(
+                atomic,
+                AtomicOperation::Exchange | AtomicOperation::CompareAndSwap
+            )
+        {
+            let into = self.holds(into)?;
+            if into != operand {
+                bail!(
+                    InvalidInput,
+                    "an eBPF fetching atomic answers into the register it \
+                     is given, so its destination and its operand are one"
+                )
+            }
+            immediate |= ATOMIC_FETCH;
+        }
+        self.put(Insn::new(
+            STX | MODE_ATOMIC | SIZE_DW,
+            base,
+            operand,
+            0,
+            immediate,
+        ))?;
+        Ok(())
+    }
+
+    /// Writes a refusal as the only refusal eBPF has: a status and an exit.
+    ///
+    /// There is no trap instruction. A program that must not continue answers
+    /// and leaves, so the kind the guard decided on becomes the status the
+    /// program answers. The program counter it stood at has nowhere to go and
+    /// is dropped, which is a loss the trait cannot express.
+    pub fn trap(&mut self, kind: u32) -> Result<()> {
+        let Ok(kind) = i32::try_from(kind) else {
+            bail!(
+                InvalidInput,
+                "eBPF answers a status in a signed word and is given {kind}"
+            )
+        };
+        self.put(Insn::new(ALU64 | OP_MOV | SOURCE_IMMEDIATE, 0, 0, 0, kind))?;
+        self.put(Insn::new(JMP | OP_EXIT, 0, 0, 0, 0))?;
+        Ok(())
+    }
+
+    /// Writes a return, which eBPF spells as an exit.
+    #[inline]
+    pub fn returned(&mut self) -> Result<()> {
+        self.put(Insn::new(JMP | OP_EXIT, 0, 0, 0, 0))?;
+        Ok(())
+    }
+
+    /// Writes the instructions one selected step becomes.
+    ///
+    /// The dispatch a directive stream does above this machine, done here
+    /// instead, because a selection is one step and not one directive: what
+    /// kind of step an opcode is is read off `polyasm-format`'s own registry
+    /// (its access table, its transfer table and its operand schema), and never
+    /// off a second classification this crate would have to keep agreeing with
+    /// it.
+    ///
+    /// `distance` is what a transfer reaches, in slots relative to the slot
+    /// after it; it is `None` where the step is no transfer.
+    pub fn lower(
+        &mut self,
+        selected: &Selected,
+        distance: Option<i16>,
+    ) -> Result<()> {
+        let opcode = selected.opcode()?;
+        let operation = selected.operation;
+        let registers = selected.registers;
+        let (Some(first), Some(second), Some(third)) =
+            (registers.first(), registers.get(1), registers.get(2))
+        else {
+            bail!(
+                InvalidData,
+                "a selection carries fewer registers than a step names"
+            )
+        };
+        if let Some(access) = access(opcode) {
+            return match access.direction {
+                Direction::Read => {
+                    self.load(operation, *first, *second, selected.immediate)
+                }
+                Direction::Write => {
+                    self.store(operation, *first, *second, selected.immediate)
+                }
+                Direction::ReadModifyWrite => {
+                    self.atomic(operation, *first, *second, *third)
+                }
+            };
+        }
+        if branches(opcode) {
+            let Some(distance) = distance else {
+                bail!(
+                    InvalidData,
+                    "a branch at pc {} names no step to reach",
+                    selected.pc
+                )
+            };
+            self.branch(
+                operation,
+                *first,
+                *second,
+                compared(selected, opcode),
+                distance,
+            )?;
+            return Ok(());
+        }
+        if calls(opcode) {
+            return match opcode {
+                Opcode::CallIndirect => bail!(
+                    Unsupported,
+                    "eBPF has no indirect call: a tail call replaces the \
+                     caller and never returns to it"
+                ),
+                Opcode::CallIndirectHost => self.host_call(selected.auxiliary),
+                _ => {
+                    self.call()?;
+                    Ok(())
+                }
+            };
+        }
+        match opcode {
+            Opcode::Nop => Ok(()),
+            Opcode::Jump => {
+                let Some(distance) = distance else {
+                    bail!(
+                        InvalidData,
+                        "a jump at pc {} names no step to reach",
+                        selected.pc
+                    )
+                };
+                self.jump(distance)?;
+                Ok(())
+            }
+            Opcode::Ret => self.returned(),
+            Opcode::Trap => self.trap(REFUSED_STATUS),
+            Opcode::XmovFp => self.frame_pointer(*first),
+            Opcode::Xmov => self.moved(*first, *second),
+            Opcode::PushFrame
+            | Opcode::PushFrameSave
+            | Opcode::StackAlloc32 => self.frame_open(framed(selected, opcode)),
+            Opcode::PopFrame
+            | Opcode::PopFrameRestore
+            | Opcode::StackFree32 => self.frame_close(framed(selected, opcode)),
+            Opcode::Xzero
+            | Opcode::Xone
+            | Opcode::Xconst8
+            | Opcode::Xconst16
+            | Opcode::Xconst32
+            | Opcode::Xconst64 => {
+                self.constant(*first, constant_of(selected, opcode))
+            }
+            Opcode::Zext8
+            | Opcode::Zext16
+            | Opcode::Zext32
+            | Opcode::Sext8
+            | Opcode::Sext16
+            | Opcode::Sext32
+            | Opcode::Xneg32
+            | Opcode::Xneg64
+            | Opcode::XBnot32
+            | Opcode::XBnot64
+            | Opcode::Bswap32
+            | Opcode::Bswap64 => self.unary(operation, *first, *second),
+            _ if matches!(opcode.operand_layout(), OperandLayout::Atomic) => {
+                self.atomic(operation, *first, *second, *third)
+            }
+            _ => match opcode.operand_layout() {
+                OperandLayout::PackedRegisters
+                | OperandLayout::ThreeRegisters => {
+                    self.binary(operation, *first, *second, *third)
+                }
+                OperandLayout::TwoRegistersI8
+                | OperandLayout::TwoRegistersU8
+                | OperandLayout::TwoRegistersU32 => self.binary_constant(
+                    operation,
+                    *first,
+                    *second,
+                    folded(selected, opcode)?,
+                ),
+                layout => bail!(
+                    Unsupported,
+                    "{opcode:?} carries a {layout:?} operand, which this \
+                     machine does not spell yet"
+                ),
+            },
+        }
+    }
+}
+
+/// Answers which slot one selected step's instructions begin at.
+///
+/// Counted by running the same lowering the emitting walk runs, over the
+/// steps before it and into nothing, which is what lets a transfer be
+/// resolved without a map buffer beside the emits: the count is not a second
+/// statement of what a step costs, it is the statement.
+pub fn slot_of(
+    options: &BpfMachineOptions,
+    registers: usize,
+    emits: &[Selected],
+    upto: usize,
+) -> Result<u32> {
+    let Some(before) = emits.get(..upto) else {
+        bail!(
+            InvalidData,
+            "a transfer reaches step {upto}, and the selection holds {}",
+            emits.len()
+        )
+    };
+    let mut counting = Assembler::new(options, registers, Counted, 0);
+    for emit in before {
+        counting.lower(emit, Some(0))?;
+    }
+    Ok(counting.written())
+}
+
+/// Answers how far one transfer reaches, in instruction slots.
+///
+/// Measured from the slot after the transfer to the slot the step it names
+/// begins at, which is the displacement eBPF spells.
+pub fn distance(
+    options: &BpfMachineOptions,
+    registers: usize,
+    emits: &[Selected],
+    from: usize,
+    target: u32,
+) -> Result<i16> {
+    let here = slot_of(options, registers, emits, from)?;
+    let there = slot_of(options, registers, emits, target.to_usize())?;
+    let reach = i64::from(there)
+        .saturating_sub(i64::from(here))
+        .saturating_sub(1);
+    let Ok(distance) = i16::try_from(reach) else {
+        bail!(
+            InvalidData,
+            "a transfer reaches further than eBPF's signed halfword \
+             displacement spells"
+        )
+    };
+    Ok(distance)
+}

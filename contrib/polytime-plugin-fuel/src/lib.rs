@@ -8,15 +8,15 @@
 //! is a number, and a number about instructions is a price. Pricing is a
 //! different question, answered by a different crate.
 //!
-//! Metering is a decision about the image rather than about one body, so
-//! whichever record a site names does not narrow it: every body in a charged
-//! image is charged. A check that wanted to answer it per body would have to
+//! Metering is a decision about the image, so whichever record a site names
+//! does not narrow it: every body in a charged image is charged. A check
+//! that wanted to answer it per body would have to
 //! carry state across the boundary the trait draws, and this one carries
 //! none, which is why a lowering may hold and copy it freely.
 //!
 //! Two guards in the native lowering are what this stands for. `guard-fuel`
 //! is the charge itself, which is why a charged body may not be opened into
-//! its caller: an opened body never reaches the charge that would have been
+//! its caller: an opened body never reaches the charge that would be
 //! its own. `guard-call-depth` is the other end of the same turn, since a
 //! recursion that never returns spends one turn forever.
 //!
@@ -46,7 +46,7 @@ use ::wasm_direct_core::error::bail;
 
 /// The turn a body is charged for.
 ///
-/// One type is both the declaration of what may be tuned and the check that
+/// One type is both the declaration of what can be tuned and the check that
 /// reads it, so there is no second place a default could drift to. Every
 /// field is a decision the build makes rather than one a guest may make for
 /// itself.
@@ -73,26 +73,24 @@ pub struct FuelPlugin {
 
     /// The call depth at which a turn stops being one turn.
     ///
-    /// A call reaching this depth is refused, so the charge a turn was given
-    /// cannot be spent by a recursion that never returns. The widest value
-    /// names no limit a body can reach; the depth a site passes when it
-    /// cannot describe the one it means is that same widest value, and it is
-    /// refused, because admitting a depth that stands for every depth would
-    /// admit every one of them.
+    /// A call reaching this depth is refused, so the charge a turn is given
+    /// cannot be spent by a recursion that never returns. Absence of a limit
+    /// is [`None`] rather than the widest value, because the widest value is
+    /// a depth a body can genuinely reach and reading it as "no limit" makes
+    /// that one real depth unrepresentable.
     #[arg(
         long = "fuel-turn-depth-limit",
-        env = "POLYTIME_FUEL_TURN_DEPTH_LIMIT",
-        default_value_t = u32::MAX,
+        env = "POLYTIME_FUEL_TURN_DEPTH_LIMIT"
     )]
-    pub turn_depth_limit: u32,
+    pub turn_depth_limit: Option<u32>,
 
     /// Whether a charged body may still be opened into its caller.
     ///
     /// A body opened into its caller does not reach the charge that would
-    /// have been its own, so metering refuses the opening by default. Naming
+    /// are its own, so metering refuses the opening by default. Naming
     /// this says the caller's charge is accepted as standing for both, which
-    /// is a choice about where a turn is charged rather than about what a
-    /// body costs.
+    /// is a choice about where a turn is charged, leaving what a body costs
+    /// untouched.
     #[arg(
         long = "fuel-inline-metered",
         env = "POLYTIME_FUEL_INLINE_METERED",
@@ -111,14 +109,14 @@ impl Default for FuelPlugin {
     fn default() -> Self {
         Self {
             metered: false,
-            turn_depth_limit: u32::MAX,
+            turn_depth_limit: None,
             inline_metered: false,
         }
     }
 }
 
 impl FuelPlugin {
-    /// Reads the turn out of the environment the build was started under.
+    /// Reads the turn out of the environment the build is started under.
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "fuel_from_env",
         level = tracing::Level::INFO,
@@ -129,7 +127,7 @@ impl FuelPlugin {
         <Self as Parser>::parse_from([env!("CARGO_PKG_NAME")])
     }
 
-    /// Whether a body may be opened into its caller.
+    /// Whether a body can be opened into its caller.
     ///
     /// Not a [`Guard`] method, because the trait carries no question about
     /// where a body is placed and inlining is exactly that question. It is
@@ -140,15 +138,18 @@ impl FuelPlugin {
         !self.metered || self.inline_metered
     }
 
-    /// Whether one call may be entered at the depth it would reach.
+    /// Whether one call can be entered at the depth it would reach.
     ///
-    /// The inherent spelling of [`Guard::admits_depth`]. The trait method
-    /// and [`FuelPlugin::refused_depths`] both read it, so what this turn
-    /// refuses cannot come to mean two things -- and neither of them has to
-    /// name an IR type to ask a question that does not depend on one.
+    /// The inherent spelling of [`Guard::admits_depth`]. The trait method and
+    /// [`FuelPlugin::refused_depths`] both read it, so what this turn refuses
+    /// cannot come to mean two things, and neither of them has to name an IR
+    /// type to ask a question that does not depend on one.
     #[inline]
     const fn depth_admitted(&self, depth: u32) -> bool {
-        depth < self.turn_depth_limit
+        match self.turn_depth_limit {
+            Some(limit) => depth < limit,
+            None => true,
+        }
     }
 
     /// Reports which of `depths` this turn refuses to be entered at.
@@ -184,8 +185,8 @@ impl FuelPlugin {
 
 impl Guard for FuelPlugin {
     #[inline]
-    fn name(&self) -> &str {
-        "fuel"
+    fn name(&self) -> ::polyasm_format::plugin::Role {
+        ::polyasm_format::plugin::Role::Fuel
     }
 
     #[inline]
@@ -200,7 +201,7 @@ impl Guard for FuelPlugin {
 
     /// Answers a refusal for the two questions this check answers.
     ///
-    /// A refusal of anything else was some other check's, and answering it
+    /// A refusal of anything else is some other check's, and answering it
     /// here would name this one in a pair that consults both.
     #[inline]
     #[cfg_attr(feature = "tracing-debug", ::tracing::instrument(

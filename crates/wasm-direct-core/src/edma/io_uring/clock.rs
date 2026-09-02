@@ -2,7 +2,6 @@ use crate::{edma::link::LinkOptions, result::Result, time::Duration};
 
 impl crate::builtins::clock::Clock for super::LocalIoUring {
     const __FILL_RANDOM_RAW_OPTIONS: LinkOptions = LinkOptions::FORCE_BLOCKING;
-
     const __WALL_CLOCK_NOW_RAW_OPTIONS: LinkOptions =
         LinkOptions::FORCE_BLOCKING;
 

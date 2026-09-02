@@ -440,8 +440,8 @@ where
     /// # Safety
     ///
     /// **This method must be called on guest!** If `to_guest` is called on host
-    /// and then `to_host` is called again, the pointer that was pointing to
-    /// host may be mapped back, which causes unexpected behavior.
+    /// and then `to_host` is called again, the pointer that is pointing to
+    /// host can be mapped back, which causes unexpected behavior.
     #[inline]
     pub unsafe fn to_guest(&self) -> RawGraph<Src, Sink, U, U>
     where

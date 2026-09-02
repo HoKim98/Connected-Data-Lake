@@ -116,7 +116,7 @@ impl Work {
         cx: &mut Context<'_>,
         blocking: bool,
     ) -> WorkState {
-        // Do nothing if the work was already completed.
+        // Do nothing if the work is already completed.
         if self.with_bar(|bar| bar.is_terminated()) {
             return WorkState::Ready;
         }
@@ -229,7 +229,7 @@ impl Drop for Work {
         }
 
         // Drop the handle
-        // SAFETY: The handle was bound to this work.
+        // SAFETY: The handle is bound to this work.
         unsafe { ::core::mem::drop(Box::from_raw(self.handle)) }
     }
 }

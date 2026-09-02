@@ -109,7 +109,7 @@ cfg_select! {
 
         /// # Safety
         ///
-        /// **In fact, we can't cross thread boundaries!**
+        /// **In fact, thread boundaries stay uncrossed!**
         /// This reference must be used thread-locally.
         #[cfg(not(feature = "threads"))]
         unsafe impl Sync for GlobalAlloc {}

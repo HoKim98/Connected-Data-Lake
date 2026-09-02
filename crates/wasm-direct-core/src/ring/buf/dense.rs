@@ -102,7 +102,7 @@ where
 
         let mut indices = Vec::with_capacity(capacity_usize);
         for index in 0..capacity_usize {
-            // SAFETY: The capacity was validated on `len`
+            // SAFETY: The capacity is validated on `len`
             let offset = unsafe { chunk_usize.unchecked_mul(index) };
             // SAFETY: Valid slice
             let ptr = unsafe { ptr.byte_add(offset).cast() };

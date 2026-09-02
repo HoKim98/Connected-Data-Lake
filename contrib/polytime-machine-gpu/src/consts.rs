@@ -6,6 +6,16 @@
 //! constant this machine reads comes from `polyasm-format`, which is where
 //! the bytecode specification lives.
 
+/// The address width this module forms in emitted PTX.
+///
+/// Four. A guest address is materialised into a register and added to the
+/// memory base, and that arithmetic is written for a four-byte address, so an
+/// eight-byte access is refused at [`crate::emit::access`] rather than
+/// emitted as arithmetic that would drop the upper half. It is named here so
+/// the restriction reads as a decision about the emitter and not as a number
+/// in a filter.
+pub const ADDRESSED_BYTES: u8 = 4;
+
 /// Whether a branch is written as if the lanes of a warp may disagree.
 ///
 /// True, and it has to be: nothing in a PolyASM step says whether the lanes
@@ -44,11 +54,11 @@ pub const REGISTER_BYTES: u32 = 8;
 
 /// How far an atomic step's ordering reaches.
 ///
-/// `gpu`, which is every thread of one device and not the host beside it.
-/// PTX names a scope on every atomic and every fence, PolyASM carries none,
-/// and [`::polytime_core::capability::Ordering`] says only whether fences are
-/// needed -- so this is an answer to a question the program never asked, and
-/// the middle of the three is the one that is neither wrong nor free.
+/// `gpu`, which is every thread of one device and not the host beside it. PTX
+/// names a scope on every atomic and every fence, PolyASM carries none, and
+/// [`::polytime_core::capability::Ordering`] says only whether fences are
+/// needed, so this is an answer to a question the program never asked, and the
+/// middle of the three is the one that is neither wrong nor free.
 pub const SCOPE: &str = "gpu";
 
 /// The architecture the emitted image names.
@@ -69,10 +79,19 @@ pub const THREADS: u32 = 256;
 
 /// The register an address is computed into before every access.
 ///
-/// A guest address is an offset into the window the entry was handed, so
+/// A guest address is an offset into the window the entry is handed, so
 /// every access adds the base to it first, and the sum needs somewhere to
 /// live that no guest register named.
 pub(crate) const ADDRESS: &str = "%addr";
+
+/// The name a record's function gives its answer parameter.
+///
+/// A PTX parameter is scoped to the function that declares it, so this name
+/// needed no record ordinal in it and carrying one made every directive that
+/// touched the parameter ask for a record it otherwise had no use for. The
+/// selection road is handed no record at all, which is what turned that into
+/// a refusal the type states.
+pub(crate) const ANSWER: &str = "answer";
 
 /// The byte one decimal digit is spelled from.
 ///
@@ -104,6 +123,16 @@ pub(crate) const DECIMAL_RADIX: u64 = 10;
 /// into a stack buffer of this size, which is what keeps the writer free of a
 /// heap.
 pub(crate) const DIGITS: usize = 20;
+
+/// The name a record's function gives its per-thread frame array.
+///
+/// Function-scoped for the same reason [`ANSWER`] is.
+pub(crate) const FRAME: &str = "frame";
+
+/// The name a record's function gives its memory-window parameter.
+///
+/// Function-scoped for the same reason [`ANSWER`] is.
+pub(crate) const MEMORY: &str = "memory";
 
 /// The register a shift amount is narrowed into.
 ///

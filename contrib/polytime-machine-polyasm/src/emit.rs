@@ -10,29 +10,29 @@
 //! # What is written and what is not
 //!
 //! Every instruction is written as its opcode's own operand schema, read off
-//! [`Opcode::operand_layout`], and the bytes go into a caller-sized arena
-//! this machine was built with. What is **not** written is the canonical
-//! frame header `polyasm-format` wraps each instruction in: that header's
-//! width is that crate's constant and its only writer is
-//! [`::polyasm_format::executable::InstructionStream`], which owns a `Vec`.
-//! A machine may be hardware and hardware has no heap, so the framing stays
-//! where the format is and this machine answers a [`Frame`] per instruction
-//! instead -- exactly the four fields
+//! [`Opcode::operand_layout`], and the bytes go into a caller-sized arena this
+//! machine is built with. What is **not** written is the canonical frame
+//! header `polyasm-format` wraps each instruction in: that header's width is
+//! that crate's constant and its only writer is
+//! [`::polyasm_format::executable::InstructionStream`], which owns a `Vec`. A
+//! machine can be hardware and hardware has no heap, so the framing stays where
+//! the format is and this machine answers a [`Frame`] per instruction instead,
+//! exactly the four fields
 //! [`::polyasm_format::executable::InstructionRecord::new`] asks for.
 //! [`crate::image`] is the half that may allocate and does the framing.
 //!
 //! # Where a target is written
 //!
 //! A transfer names the ordinal of a directed step, and the step it names may
-//! not have been directed yet. Each transfer therefore leaves four zero bytes
+//! not are directed yet. Each transfer therefore leaves four zero bytes
 //! and a note of where they are; [`PolyasmMachine::close`] walks the notes and
 //! writes each distance once every landing in the record is known. A call
 //! leaves the same four bytes and a [`Called`], because one record cannot
-//! know where another was placed and the distance is a linker's to write.
+//! know where another is placed and the distance is a linker's to write.
 //!
 //! # What the directive stream cannot carry back
 //!
-//! This machine is the identity case, and it is worth naming where the
+//! This machine is the identity case, and it needs naming where the
 //! identity is not exact. Four directives arrive with less than the
 //! instruction they came from carried: [`Machine::emit_trap`] loses its kind
 //! and its program counter, because PolyASM's `Trap` has no operands;
@@ -43,18 +43,28 @@
 //! and not the same bytes, which is the whole argument for
 //! [`crate::identity`] existing beside this.
 
-use ::polyasm_format::executable::{
-    Opcode, OperandLayout, PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
+use ::polyasm_format::{
+    executable::{
+        Opcode, OperandLayout, PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
+    },
+    ir::{Program, Step},
+    register::numbers,
 };
 use ::polytime_core::{
     Result,
     capability::{Capabilities, Instructions},
     environment::Environment,
-    machine::Machine,
+    machine::{Emitter, Machine},
 };
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{
+    error::{bail, error},
+    primitive::{Primitive, ShortPrimitive},
+};
 
-use crate::consts::SCRATCH;
+use crate::{
+    consts::{OPCODE_TAG_BYTES, SCRATCH},
+    select::{self, Selected},
+};
 
 /// One instruction this machine wrote, described the way the format asks.
 ///
@@ -90,7 +100,7 @@ impl Frame {
     };
 }
 
-/// One transfer whose landing was not known when it was written.
+/// One transfer whose landing is not known when it is written.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Fixup {
     /// Where the four target bytes sit in the arena.
@@ -120,11 +130,11 @@ impl Fixup {
 /// One call whose record this machine cannot place.
 ///
 /// A machine is opened one record at a time and a call names another, so the
-/// distance between them is a linker's to write and not this machine's. It
-/// is named for what it records -- that a record was called -- rather than
+/// distance between them is a linker's to write and not this machine's. It is
+/// named for what it records (that a record is called) rather than
 /// `Relocation`, because [`::polyasm_format::executable::Relocation`] is the
-/// relocation the format carries and [`crate::image`] builds one of those
-/// from this.
+/// relocation the format carries and [`crate::image`] builds one of those from
+/// this.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Called {
     /// Where the four target bytes sit in the arena.
@@ -133,12 +143,12 @@ pub struct Called {
     pub origin: u32,
     /// The record the call enters.
     pub record: u32,
-    /// The record the call was written in.
+    /// The record the call is written in.
     pub within: u32,
 }
 
 impl Called {
-    /// The note that names nothing.
+    /// The note naming nothing.
     pub const EMPTY: Self = Self {
         at: 0,
         origin: 0,
@@ -150,7 +160,7 @@ impl Called {
 /// Where one record's instructions sit in the arena.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Opened {
-    /// The record that was opened.
+    /// The record that is opened.
     pub record: u32,
     /// Index of its first frame.
     pub first: u32,
@@ -163,7 +173,7 @@ pub struct Opened {
 }
 
 impl Opened {
-    /// The record that was never opened.
+    /// The record that is never opened.
     pub const EMPTY: Self = Self {
         record: 0,
         first: 0,
@@ -175,12 +185,11 @@ impl Opened {
 
 /// The machine PolyASM is, on the side that writes instructions.
 ///
-/// Every buffer is a const-generic array, so this machine allocates nothing
-/// and can be built wherever a `Machine` is asked for -- including where
-/// there is no heap to ask. `REGISTERS` is the guest file the trait carries,
-/// `CODE` bounds every operand byte of every record together, and `STEPS`
-/// bounds the instructions, landings, transfers, calls and records one
-/// emission may hold.
+/// Every buffer is a const-generic array, so this machine allocates nothing and
+/// can be built wherever a `Machine` is asked for, including where there is no
+/// heap to ask. `REGISTERS` is the guest file the trait carries, `CODE` bounds
+/// every operand byte of every record together, and `STEPS` bounds the
+/// instructions, landings, transfers, calls and records one emission may hold.
 #[derive(Clone, Debug)]
 pub struct PolyasmMachine<
     const REGISTERS: usize,
@@ -193,10 +202,10 @@ pub struct PolyasmMachine<
     /// The program counter each directed step of the open record landed on.
     ///
     /// `None` until [`PolyasmMachine::emit_label`] marks the step, because a
-    /// counter of zero is a landing a real step takes -- the first step of
-    /// every record takes it -- so a reserved ordinal here would be a
-    /// landing this machine could not tell from an unmarked step, and one
-    /// addition on a target would turn a real landing into an unmarked one.
+    /// counter of zero is a landing a real step takes (the first step of every
+    /// record takes it), so a reserved ordinal here would be a landing this
+    /// machine could not tell from an unmarked step, and one addition on a
+    /// target would turn a real landing into an unmarked one.
     labels: [Option<u32>; STEPS],
     fixups: [Fixup; STEPS],
     relocations: [Called; STEPS],
@@ -253,13 +262,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         }
     }
 
-    /// Answers every operand byte written, in the order it was written.
+    /// Answers every operand byte written, in the order it is written.
     #[inline]
     pub fn bytes(&self) -> &[u8] {
         self.code.get(..self.written).unwrap_or(&[])
     }
 
-    /// Answers every instruction written, in the order it was written.
+    /// Answers every instruction written, in the order it is written.
     #[inline]
     pub fn frames(&self) -> &[Frame] {
         self.frames.get(..self.frame_count).unwrap_or(&[])
@@ -271,7 +280,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         self.relocations.get(..self.relocation_count).unwrap_or(&[])
     }
 
-    /// Answers every record that was opened, in the order it was opened.
+    /// Answers every record that is opened, in the order it is opened.
     #[inline]
     pub fn opened(&self) -> &[Opened] {
         self.opened.get(..self.opened_count).unwrap_or(&[])
@@ -280,8 +289,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     /// Answers one instruction's operand bytes.
     #[inline]
     pub fn operands(&self, frame: &Frame) -> &[u8] {
-        let start = frame.operands as usize;
-        let end = start.saturating_add(frame.operand_len as usize);
+        let Ok(start) = usize::try_from(frame.operands) else {
+            return &[];
+        };
+        let end = start.saturating_add(usize::from(frame.operand_len));
         self.code.get(start..end).unwrap_or(&[])
     }
 
@@ -292,11 +303,12 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
             .opened()
             .iter()
             .find(|opened| opened.record == record)?;
-        let first = opened.first as usize;
-        self.frames().get(first..first + opened.count as usize)
+        let first = usize::try_from(opened.first).ok()?;
+        let count = usize::try_from(opened.count).ok()?;
+        self.frames().get(first..first.checked_add(count)?)
     }
 
-    /// Forgets everything written, keeping the policy it was built with.
+    /// Forgets everything written, keeping the policy it is built with.
     pub fn forget(&mut self) {
         self.written = 0;
         self.frame_count = 0;
@@ -323,7 +335,97 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     /// than restated here.
     #[inline]
     const fn operand_offset() -> u16 {
-        ::core::mem::size_of::<u16>() as u16
+        OPCODE_TAG_BYTES
+    }
+
+    /// Answers the opcode this machine spells one step's operation with.
+    ///
+    /// The selection decision, and the only place this machine departs from
+    /// the step it is handed. A constant has several spellings of equal
+    /// meaning and unequal length, and which one is written is this machine's
+    /// to choose; everything else is spelled as it arrived.
+    fn chosen(&self, step: Step) -> Result<Opcode> {
+        if !matches!(
+            step.opcode,
+            Opcode::Xconst8
+                | Opcode::Xconst16
+                | Opcode::Xconst32
+                | Opcode::Xconst64
+        ) {
+            return Ok(step.opcode);
+        }
+        if self.options.special_constants {
+            if step.immediate == 0 {
+                return Ok(Opcode::Xzero);
+            }
+            if step.immediate == 1 {
+                return Ok(Opcode::Xone);
+            }
+        }
+        if self.options.narrow_constants {
+            if i8::try_from(step.immediate).is_ok() {
+                return Ok(Opcode::Xconst8);
+            }
+            if i16::try_from(step.immediate).is_ok() {
+                return Ok(Opcode::Xconst16);
+            }
+            if i32::try_from(step.immediate).is_ok() {
+                return Ok(Opcode::Xconst32);
+            }
+        }
+        Ok(step.opcode)
+    }
+
+    /// Answers where one instruction of a selection begins, in bytes.
+    ///
+    /// Summed from the schemas rather than read from a table, which is what
+    /// lets [`Machine::finish`] resolve a transfer without keeping a map
+    /// beside the emits it is handed.
+    fn offset_of(emits: &[Selected], upto: usize) -> Result<u32> {
+        let Some(before) = emits.get(..upto) else {
+            bail!(
+                InvalidData,
+                "a transfer reaches instruction {upto}, and the selection \
+                 holds {}",
+                emits.len()
+            )
+        };
+        let mut offset = 0_u32;
+        for emit in before {
+            let opcode = emit.opcode()?;
+            let Some(operands) = select::operand_bytes(opcode) else {
+                bail!(
+                    Unsupported,
+                    "{opcode:?} carries an operand this machine does not \
+                     spell yet"
+                )
+            };
+            let taken =
+                operands.saturating_add(usize::from(Self::operand_offset()));
+            let Some(taken) = u32::try_from_usize(taken) else {
+                bail!(InvalidData, "one instruction is wider than a record")
+            };
+            offset = offset.saturating_add(taken);
+        }
+        Ok(offset)
+    }
+
+    /// Answers how far one transfer reaches, in bytes.
+    ///
+    /// Measured from the first byte of the transfer to the first byte of the
+    /// step it names, which is the distance PolyASM spells and the one
+    /// [`Self::offset_of`] is walked twice to learn.
+    fn distance(emits: &[Selected], from: usize, target: u32) -> Result<i32> {
+        let here = Self::offset_of(emits, from)?;
+        let there = Self::offset_of(emits, target.to_usize())?;
+        let Ok(distance) = i32::try_from(i64::from(there) - i64::from(here))
+        else {
+            bail!(
+                InvalidData,
+                "a transfer reaches further than PolyASM spells"
+            )
+        };
+        Ok(distance)
     }
 
     fn write(&mut self, opcode: Opcode, operands: &[u8]) -> Result<usize> {
@@ -336,7 +438,12 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
             bail!(OutOfMemory, "this machine holds no further operand byte")
         };
         room.copy_from_slice(operands);
-        let advance = Self::operand_offset() + operands.len() as u16;
+        let Some(advance) = u16::try_from(operands.len())
+            .ok()
+            .and_then(|written| written.checked_add(Self::operand_offset()))
+        else {
+            bail!(OutOfMemory, "an instruction outgrew what an advance names")
+        };
         let Some(slot) = self.frames.get_mut(self.frame_count) else {
             bail!(OutOfMemory, "this machine holds no further instruction")
         };
@@ -344,8 +451,8 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
             opcode,
             advance,
             operand_offset: Self::operand_offset(),
-            operands: start as u32,
-            operand_len: operands.len() as u16,
+            operands: operand_position(start)?,
+            operand_len: advance.saturating_sub(Self::operand_offset()),
             pc: self.pc,
         };
         self.frame_count += 1;
@@ -369,7 +476,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
             bail!(OutOfMemory, "this machine holds no further transfer")
         };
         *slot = Fixup {
-            at: at as u32,
+            at: operand_position(at)?,
             origin,
             step,
         };
@@ -384,8 +491,12 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         if self.relocation_count == STEPS {
             bail!(OutOfMemory, "this machine holds no further call")
         }
-        self.relocations[self.relocation_count] = Called {
-            at: at as u32,
+        let at = operand_position(at)?;
+        let Some(slot) = self.relocations.get_mut(self.relocation_count) else {
+            bail!(OutOfMemory, "this machine holds no further call")
+        };
+        *slot = Called {
+            at,
             origin,
             record,
             within,
@@ -398,18 +509,17 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     ///
     /// The packed form is the only place a register operand is narrower than
     /// the byte it arrived in, so it is the only place one can fail to fit.
-    /// Rather than restate how many registers PolyASM carries -- that number
-    /// is the format's -- this reads each field back out of what it packed
-    /// and refuses the three that do not survive the round trip.
+    /// Rather than restate how many registers PolyASM carries (that number is
+    /// the format's) this reads each field back out of what it packed and
+    /// refuses the three that do not survive the round trip.
     fn packed(&self, registers: [u8; 3]) -> Result<u16> {
         let packed = u16::from(registers[0])
             | (u16::from(registers[1]) << PACKED_REGISTER_BITS)
             | (u16::from(registers[2]) << (2 * PACKED_REGISTER_BITS));
         let read = [
-            (packed & PACKED_REGISTER_MASK) as u8,
-            ((packed >> PACKED_REGISTER_BITS) & PACKED_REGISTER_MASK) as u8,
-            ((packed >> (2 * PACKED_REGISTER_BITS)) & PACKED_REGISTER_MASK)
-                as u8,
+            unpacked_register(packed, 0)?,
+            unpacked_register(packed, PACKED_REGISTER_BITS)?,
+            unpacked_register(packed, PACKED_REGISTER_BITS * 2)?,
         ];
         if read != registers {
             bail!(
@@ -445,7 +555,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
 
     /// Writes one constant in the narrowest instruction that holds it.
     fn constant(&mut self, register: u8, value: u64) -> Result<()> {
-        let signed = value as i64;
+        let signed = value.cast_signed();
         if self.options.special_constants && value == 0 {
             self.write(Opcode::Xzero, &[register])?;
             return Ok(());
@@ -458,7 +568,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         scratch[0] = register;
         if self.options.narrow_constants {
             if let Ok(narrow) = i8::try_from(signed) {
-                scratch[1] = narrow as u8;
+                scratch[1] = narrow.cast_unsigned();
                 self.write(Opcode::Xconst8, &scratch[..2])?;
                 return Ok(());
             }
@@ -479,8 +589,8 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     }
 }
 
-impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
-    Environment for PolyasmMachine<REGISTERS, CODE, STEPS>
+impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Environment
+    for PolyasmMachine<REGISTERS, CODE, STEPS>
 {
     /// Answers what PolyASM can be spelled, not what a host can do.
     ///
@@ -495,11 +605,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             inline_copy_bytes: 0,
-            instructions: Instructions {
-                bulk_memory: false,
-                fold_immediate: true,
-                ..Capabilities::POLYASM64.instructions
-            },
+            instructions: Capabilities::POLYASM64
+                .instructions
+                .difference(Instructions::BULK_MEMORY)
+                .union(Instructions::FOLD_IMMEDIATE),
             ..Capabilities::POLYASM64
         }
     }
@@ -543,9 +652,17 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     }
 }
 
-impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
-    Machine for PolyasmMachine<REGISTERS, CODE, STEPS>
+impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
+    for PolyasmMachine<REGISTERS, CODE, STEPS>
 {
+    /// One PolyASM instruction, named rather than encoded.
+    ///
+    /// This machine's target is PolyASM, so a selected instruction carries
+    /// what a step carries. It is not the step itself: which opcode spells a
+    /// constant is this machine's decision, and [`Selected`] is what that
+    /// decision is.
+    type Emit = Selected;
+
     /// The width of the register file this machine holds.
     ///
     /// The machine's own parameter, so the file it hands out through
@@ -553,15 +670,91 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     /// and cannot drift apart.
     const REGISTERS: usize = REGISTERS;
 
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    /// Selects the instruction one step becomes.
+    ///
+    /// The identity, except where this machine has a cheaper spelling for the
+    /// same meaning: a constant of zero or one becomes `Xzero` or `Xone`, and
+    /// one that fits in fewer bytes becomes the narrower `Xconst`. That is
+    /// the whole of what selection means for a machine whose target is the
+    /// source language, and it is why the identity path carries meaning
+    /// through rather than bytes.
+    ///
+    /// Only the opcode is weighed here. Whether the operands fit the encoding
+    /// is [`Machine::finish`]'s question, because that is where the encoding
+    /// happens.
+    fn select(&self, step: Step, into: &mut [Self::Emit]) -> Result<usize> {
+        let opcode = self.chosen(step)?;
+        let Some(slot) = into.first_mut() else {
+            bail!(
+                OutOfMemory,
+                "a selection is lent no room for the instruction the step \
+                 at {} becomes",
+                step.pc
+            )
+        };
+        *slot = Selected {
+            operation: u32::from(opcode.tag()),
+            registers: numbers(step.registers),
+            immediate: step.immediate,
+            auxiliary: step.auxiliary,
+            target: step.target,
+            pc: step.pc,
+        };
+        Ok(1)
+    }
+
+    /// Writes the bytes one selection becomes.
+    ///
+    /// An instruction is its opcode tag, little end first, followed by the
+    /// operand bytes its schema names; a transfer's tail is the signed
+    /// distance from its own first byte to the first byte of the step it
+    /// reaches. That distance is why this walks the selection more than once:
+    /// what lies between two instructions is not known while either of them
+    /// is being encoded. It keeps no map beside the emits, because an
+    /// instruction's length is decided by its opcode and its operands alone,
+    /// so walking again reproduces the same offsets.
+    fn finish(&self, emits: &[Self::Emit], into: &mut [u8]) -> Result<usize> {
+        let mut written = 0_usize;
+        for (index, emit) in emits.iter().enumerate() {
+            let opcode = emit.opcode()?;
+            let distance = match emit.target {
+                Some(target) => Some(Self::distance(emits, index, target)?),
+                None => None,
+            };
+            let mut operands = [0_u8; SCRATCH];
+            let length = select::encode(emit, distance, &mut operands)?;
+            let tag = opcode.tag().to_le_bytes();
+            let end = written.saturating_add(tag.len()).saturating_add(length);
+            let Some(room) = into.get_mut(written..end) else {
+                bail!(
+                    OutOfMemory,
+                    "a record needs more bytes than the {} it is lent",
+                    into.len()
+                )
+            };
+            let Some((head, body)) = room.split_at_mut_checked(tag.len())
+            else {
+                bail!(InvalidData, "an instruction has no room for its opcode")
+            };
+            head.copy_from_slice(&tag);
+            let Some(carried) = operands.get(..length) else {
+                bail!(InvalidData, "an instruction spelled more than it holds")
+            };
+            body.copy_from_slice(carried);
+            written = end;
+        }
+        Ok(written)
+    }
+
+    #[::tracing::instrument(
         name = "polyasm_open",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    ))]
+    )]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
-            bail!(InvalidInput, "a record opened while one was already open")
+            bail!(InvalidInput, "a record opened while one is already open")
         }
         if self.opened_count == STEPS {
             bail!(OutOfMemory, "this machine holds no further record")
@@ -578,28 +771,31 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
 
     /// Writes every distance the record now knows and answers its length.
     ///
-    /// A transfer wrote four zero bytes and a note of where they were, so
+    /// A transfer wrote four zero bytes and a note of where they are, so
     /// this is where a forward landing stops being a promise.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::tracing::instrument(
         name = "polyasm_close",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    ))]
+    )]
     fn close(&mut self) -> Result<usize> {
         let Some(record) = self.open.take() else {
             bail!(InvalidInput, "a record closed with none open")
         };
         for index in 0..self.fixup_count {
             let Some(fixup) = self.fixups.get(index).copied() else {
-                bail!(InvalidData, "a transfer was noted at no slot at all")
+                bail!(InvalidData, "a transfer is noted at no slot at all")
             };
-            let Some(landing) =
-                self.labels.get(fixup.step as usize).copied().flatten()
+            let Some(landing) = usize::try_from(fixup.step)
+                .ok()
+                .and_then(|step| self.labels.get(step))
+                .copied()
+                .flatten()
             else {
                 bail!(
                     InvalidData,
-                    "a transfer reaches step {}, which was never marked",
+                    "a transfer reaches step {}, which is never marked",
                     fixup.step
                 )
             };
@@ -610,7 +806,9 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
                     "a transfer reaches further than PolyASM spells"
                 )
             };
-            let at = fixup.at as usize;
+            let Ok(at) = usize::try_from(fixup.at) else {
+                bail!(InvalidData, "a transfer names bytes outside the record")
+            };
             let distance = distance.to_le_bytes();
             let end = at.saturating_add(distance.len());
             let Some(room) = self.code.get_mut(at..end) else {
@@ -627,8 +825,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         };
         *slot = Opened {
             record,
-            first: self.record_frame as u32,
-            count: (self.frame_count - self.record_frame) as u32,
+            first: operand_position(self.record_frame)?,
+            count: self
+                .frame_count
+                .checked_sub(self.record_frame)
+                .and_then(|count| u32::try_from(count).ok())
+                .ok_or_else(|| {
+                    error!(InvalidData, "a record closed before it opened")
+                })?,
             bytes,
             code_size: self.pc,
         };
@@ -637,15 +841,66 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         Ok(bytes)
     }
 
+    /// Writes the constant the tag names, which decides the register file.
+    ///
+    /// `FConst32` and `FConst64` place the same bits as `Xconst64` but in
+    /// the floating file, so narrowing them the way an integer constant
+    /// narrows would place a shorter integer spelling and leave the emitted
+    /// bytes looking well formed. `Vconst128` names more bits than this
+    /// directive carries and is refused here rather than truncated.
     #[inline]
-    fn emit_const(&mut self, register: u8, value: u64) -> Result<()> {
-        self.constant(register, value)?;
+    fn emit_const(
+        &mut self,
+        operation: u32,
+        register: u8,
+        value: u128,
+    ) -> Result<()> {
+        let tag =
+            <u32 as Primitive>::try_to_u16(operation).ok_or_else(|| {
+                error!(Unsupported, "no PolyASM opcode names this constant")
+            })?;
+        let opcode = Opcode::from_tag(tag).ok_or_else(|| {
+            error!(Unsupported, "no PolyASM opcode names this constant")
+        })?;
+        match opcode {
+            Opcode::FConst32 | Opcode::FConst64 => {
+                let narrow = u64::try_from(value).map_err(|_| {
+                    error!(
+                        Unsupported,
+                        "no PolyASM float constant is that wide"
+                    )
+                })?;
+                let mut scratch = [0_u8; SCRATCH];
+                scratch[0] = register;
+                scratch[1..9].copy_from_slice(&narrow.to_le_bytes());
+                self.write(opcode, &scratch[..9])?;
+            }
+            _ => {
+                let narrow = u64::try_from(value).map_err(|_| {
+                    error!(Unsupported, "no PolyASM constant is that wide")
+                })?;
+                self.constant(register, narrow)?;
+            }
+        }
         self.stepped()
     }
 
+    /// Writes the move the tag names, which decides the register file.
+    ///
+    /// `Fmov` and `Vmov` move the same two registers as `Xmov` but in the
+    /// floating and vector files, so answering `Xmov` for all three would
+    /// move the wrong eight bytes and leave the emitted bytes looking well
+    /// formed. The tag is the only thing that separates them.
     #[inline]
-    fn emit_move(&mut self, into: u8, from: u8) -> Result<()> {
-        self.write(Opcode::Xmov, &[into, from])?;
+    fn emit_move(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
+        let tag =
+            <u32 as Primitive>::try_to_u16(operation).ok_or_else(|| {
+                error!(Unsupported, "no PolyASM opcode names this move")
+            })?;
+        let opcode = Opcode::from_tag(tag).ok_or_else(|| {
+            error!(Unsupported, "no PolyASM opcode names this move")
+        })?;
+        self.write(opcode, &[into, from])?;
         self.stepped()
     }
 
@@ -681,9 +936,9 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     /// Folds an immediate into the instruction that carries one.
     ///
     /// PolyASM spells a narrow immediate and a wide one as different
-    /// instructions, so which is written is the opcode's decision and this
-    /// only fills the schema the opcode names. Nothing is declined here --
-    /// [`Machine::capabilities`] already said this machine folds -- so an
+    /// instructions, so which is written is the opcode's decision and this only
+    /// fills the schema the opcode names. Nothing is declined here
+    /// ([`Machine::capabilities`] already said this machine folds), so an
     /// opcode carrying no immediate, or one carrying an immediate too narrow
     /// for the value, is a directive that cannot be spelled and is refused.
     fn emit_binary_constant(
@@ -702,7 +957,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
                 let Ok(narrow) = u8::try_from(immediate) else {
                     bail!(
                         InvalidInput,
-                        "{opcode:?} carries one unsigned byte and was given \
+                        "{opcode:?} carries one unsigned byte and is given \
                          {immediate}"
                     )
                 };
@@ -713,18 +968,18 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
                 let Ok(narrow) = i8::try_from(immediate) else {
                     bail!(
                         InvalidInput,
-                        "{opcode:?} carries one signed byte and was given \
+                        "{opcode:?} carries one signed byte and is given \
                          {immediate}"
                     )
                 };
-                scratch[2] = narrow as u8;
+                scratch[2] = narrow.cast_unsigned();
                 3
             }
             OperandLayout::TwoRegistersU32 => {
                 let Ok(narrow) = u32::try_from(immediate) else {
                     bail!(
                         InvalidInput,
-                        "{opcode:?} carries four bytes and was given \
+                        "{opcode:?} carries four bytes and is given \
                          {immediate}"
                     )
                 };
@@ -736,7 +991,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
                 "{opcode:?} carries no immediate this machine can fold"
             ),
         };
-        self.write(opcode, &scratch[..len])?;
+        let Some(operands) = scratch.get(..len) else {
+            bail!(InvalidData, "an immediate wrote past its own operands")
+        };
+        self.write(opcode, operands)?;
         self.stepped()
     }
 
@@ -831,19 +1089,19 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
                 let Ok(narrow) = i8::try_from(immediate) else {
                     bail!(
                         InvalidInput,
-                        "{opcode:?} compares against one byte and was given \
+                        "{opcode:?} compares against one byte and is given \
                          {immediate}"
                     )
                 };
                 scratch[0] = left;
-                scratch[1] = narrow as u8;
+                scratch[1] = narrow.cast_unsigned();
                 6
             }
             OperandLayout::RegisterImmediate32Target => {
                 let Ok(narrow) = i32::try_from(immediate) else {
                     bail!(
                         InvalidInput,
-                        "{opcode:?} compares against four bytes and was \
+                        "{opcode:?} compares against four bytes and is \
                          given {immediate}"
                     )
                 };
@@ -856,7 +1114,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
                 "{opcode:?} is not a branch this machine writes"
             ),
         };
-        let at = self.write(opcode, &scratch[..len])?;
+        let Some(operands) = scratch.get(..len) else {
+            bail!(InvalidData, "a transfer wrote past its own operands")
+        };
+        let at = self.write(opcode, operands)?;
         self.note(at + len - 4, origin, target)?;
         self.stepped()
     }
@@ -878,7 +1139,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
                 self.steps
             )
         }
-        let Some(slot) = self.labels.get_mut(step as usize) else {
+        let Some(slot) = usize::try_from(step)
+            .ok()
+            .and_then(|step| self.labels.get_mut(step))
+        else {
             bail!(OutOfMemory, "this machine holds no further landing")
         };
         *slot = Some(self.pc);
@@ -910,7 +1174,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         let Ok(ordinal) = u8::try_from(ordinal) else {
             bail!(
                 InvalidInput,
-                "PolyASM names a host call in one byte and was given \
+                "PolyASM names a host call in one byte and is given \
                  {ordinal}"
             )
         };
@@ -926,7 +1190,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     /// opcode registry states. A machine writes what it can read back and
     /// nothing it has to guess at.
     #[inline]
-    fn emit_frame_open(&mut self, bytes: u32) -> Result<()> {
+    fn emit_frame_open(&mut self, bytes: u32, _saved: u32) -> Result<()> {
         self.write(Opcode::PushFrame, &[])?;
         if bytes != 0 || !self.options.elide_empty_reservations {
             self.write(Opcode::StackAlloc32, &bytes.to_le_bytes())?;
@@ -936,7 +1200,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
 
     /// Writes the closing of a frame, mirroring what opened it.
     #[inline]
-    fn emit_frame_close(&mut self, bytes: u32) -> Result<()> {
+    fn emit_frame_close(&mut self, bytes: u32, _saved: u32) -> Result<()> {
         if bytes != 0 || !self.options.elide_empty_reservations {
             self.write(Opcode::StackFree32, &bytes.to_le_bytes())?;
         }
@@ -1019,10 +1283,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
 
     /// Writes an atomic step in the schema its operation names.
     ///
-    /// Which operands an atomic carries is the operation's own answer --
-    /// a fence names none, a load names no source, a store names no
-    /// destination -- so it is read off
-    /// [`::polyasm_format::executable::AtomicOperation`] rather than assumed.
+    /// Which operands an atomic carries is the operation's own answer (a fence
+    /// names none, a load names no source, a store names no destination), so it
+    /// is read off [`::polyasm_format::executable::AtomicOperation`] rather
+    /// than assumed.
     fn emit_atomic(
         &mut self,
         operation: u32,
@@ -1090,4 +1354,54 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         self.write(Opcode::Ret, &[])?;
         self.stepped()
     }
+}
+
+/// This machine walks the program it is handed, and nothing else here reads
+/// one.
+impl<
+    P: Program + ?Sized,
+    const REGISTERS: usize,
+    const CODE: usize,
+    const STEPS: usize,
+> Machine<P> for PolyasmMachine<REGISTERS, CODE, STEPS>
+{
+    /// One instruction per step, because this machine spells PolyASM.
+    ///
+    /// Exact rather than generous: every selection below answers one
+    /// instruction, so a caller that lends this lends neither too little nor
+    /// room that goes unwritten. A machine that expanded one step into
+    /// several would answer the widest expansion here instead.
+    #[inline]
+    fn upper_bound(&self, program: &P, record: u32) -> usize {
+        program.steps(record).to_usize()
+    }
+}
+
+/// Answers one position in this machine's arenas as the index a frame keeps.
+///
+/// Every arena index this machine records is a `u32`, so a position past that
+/// numbering is refused here rather than wrapping into one that names some
+/// other instruction.
+#[inline]
+fn operand_position(at: usize) -> Result<u32> {
+    u32::try_from(at).map_err(|_| {
+        error!(OutOfMemory, "this machine outgrew what an index can name")
+    })
+}
+
+/// Answers one register out of a packed-register halfword.
+///
+/// The mask is applied before the narrowing so the narrowing cannot lose
+/// anything, and it refuses rather than truncating: a field wider than a
+/// register number means the halfword is packed from registers PolyASM
+/// cannot name.
+#[inline]
+fn unpacked_register(packed: u16, shift: u16) -> Result<u8> {
+    u8::try_from((packed >> shift) & PACKED_REGISTER_MASK).map_err(|_| {
+        error!(
+            InvalidInput,
+            "a packed step names a register the halfword \
+               cannot hold"
+        )
+    })
 }

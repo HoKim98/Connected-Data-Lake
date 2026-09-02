@@ -1,10 +1,9 @@
 //! What taking a whole image at once costs, as the record count rises.
 //!
-//! The backend underneath is the one that reaches nothing, so what is
-//! measured is the ahead-of-time layer itself: decoding the image once and
-//! handing every record over on its own. Nothing is emitted, which is the
-//! point -- what a directive becomes is the machine's and is measured where
-//! the machine lives.
+//! The backend underneath is the one that reaches nothing, so what is measured
+//! is the ahead-of-time layer itself: decoding the image once and handing every
+//! record over on its own. Nothing is emitted, which is the point, what a
+//! directive becomes is the machine's and is measured where the machine lives.
 
 use ::criterion::{Criterion, criterion_group, criterion_main};
 use ::polyasm_format::{
@@ -16,7 +15,7 @@ use ::polyasm_format::{
     },
 };
 use ::polytime_backend_aot::{
-    AotBackend, Backend, Reach, options::AotBackendOptions,
+    AotBackend, Backend, Reach, Reacher, options::AotBackendOptions,
 };
 
 /// The register file width every record here is walked against.
@@ -83,7 +82,7 @@ fn scenarios(criterion: &mut Criterion) {
         let program = chain(*records);
         group.bench_function(format!("records-{records}"), |bencher| {
             bencher.iter(|| {
-                let _ = Backend::<REGISTERS>::reach::<(), (), _>(
+                let _ = Reacher::reach::<(), _>(
                     &backend,
                     &program,
                     Reach::Loaded,

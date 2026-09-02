@@ -14,12 +14,12 @@
 //!
 //! What the mid-end did is observable without running anything: [`shape`]
 //! reports the properties of the emitted PolyASM, so a test can insist that a
-//! frame was never taken, that a repeat stayed a loop, that a call stayed
-//! direct and that a forwarded load was never emitted.
+//! frame is never taken, that a repeat stayed a loop, that a call stayed
+//! direct and that a forwarded load is never emitted.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
-//! Nothing here prints, and every tuning choice is an [`Options`] field
-//! rather than a literal.
+//! Nothing here prints, and every tuning choice is an [`Options`] field,
+//! with no literal standing in for one.
 
 #![feature(const_trait_impl)]
 #![no_std]

@@ -234,7 +234,7 @@ where
 
         // Return
         if read == count {
-            // SAFETY: The data was received.
+            // SAFETY: The data is received.
             Ok(unsafe { data.assume_init() })
         } else if read == 0 {
             Err(crate::error::error!(ConnectionReset))

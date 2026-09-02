@@ -36,8 +36,8 @@ pub struct FileSink {
 impl StaticElement for FileSink {
     type Template = FileSinkTemplate;
 
-    const NUM_SRCS: usize = 1;
     const NUM_SINKS: usize = 0;
+    const NUM_SRCS: usize = 1;
 
     #[inline]
     async fn init(
@@ -90,7 +90,7 @@ impl StaticElement for FileSink {
         // get sinks
         let [] = sinks;
 
-        // do nothing if the file was already closed
+        // do nothing if the file is already closed
         let f = match file.take() {
             Some(file) => file,
             None => return Ok(ElementResult::Terminate),

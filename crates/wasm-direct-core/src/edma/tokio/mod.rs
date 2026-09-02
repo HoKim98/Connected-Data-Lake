@@ -183,13 +183,13 @@ impl Future for LocalTokio {
 
 impl Drop for LocalTokio {
     fn drop(&mut self) {
-        // Do nothing if the module was not registered.
+        // Do nothing if the module is not registered.
         if !self.is_started {
             return;
         }
 
         // Unregister
-        // SAFETY: The module was registered.
+        // SAFETY: The module is registered.
         unsafe {
             let id = ID.as_mut_unchecked();
             debug_assert!(!id.is_nil());

@@ -16,8 +16,8 @@ pub struct Noop {}
 impl StaticElement for Noop {
     type Template = NoopTemplate;
 
-    const NUM_SRCS: usize = 0;
     const NUM_SINKS: usize = 0;
+    const NUM_SRCS: usize = 0;
 
     #[inline]
     async fn init(

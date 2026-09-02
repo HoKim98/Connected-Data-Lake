@@ -1,26 +1,28 @@
 //! LLVM frontend for the PolyASM lowering.
 //!
 //! It is reached through [`::polytime_core::frontend::Frontend`] and never by
-//! name, so nothing above it carries a dependency on LLVM. It exists beside
-//! the Cranelift frontend so that the boundary is written against two
+//! name, so nothing above it carries a dependency on LLVM. It exists beside the
+//! Cranelift frontend so that the boundary is written against two
 //! implementations rather than one: everything LLVM needs that the trait does
-//! not offer -- a context, a target machine, a pass pipeline, a data layout
-//! -- is built and dropped inside one [`Frontend::translate`] call, and the
-//! answer is bytes in the caller's buffer.
+//! not offer (a context, a target machine, a pass pipeline, a data layout) is
+//! built and dropped inside one [`Frontend::translate`] call, and the answer is
+//! bytes in the caller's buffer.
 //!
 //! What it accepts is one LLVM module, in text or bitcode, whose bodies are
 //! scalar integer and pointer work: arithmetic and comparison, loads and
-//! stores, address arithmetic, widening and narrowing, selection, branches
-//! and switches, phis, and calls. A callee is either a body the same module
-//! defines -- which becomes a record, reached directly -- or a declaration
-//! naming a registered host operation, which becomes one import however many
-//! call sites name it. Anything else is refused rather than approximated,
-//! because a frontend that guesses is worse than one that says no.
+//! stores, address arithmetic, widening and narrowing, selection, branches and
+//! switches, phis, and calls. A callee is either a body the same module defines
+//! (which becomes a record, reached directly), or a declaration naming a
+//! registered host operation, which becomes one import however many call sites
+//! name it. Anything else is refused, because a
+//! frontend that guesses is worse than one that says no.
 //!
 //! Errors are `wasm_direct_core`'s, and every tuning choice is a flag on
-//! [`LlvmFrontendOptions`] rather than a literal in the lowering. Nothing
+//! [`LlvmFrontendOptions`], with no literal in the lowering. Nothing
 //! here prints; anything said would be said through `tracing`, behind the
 //! `tracing` and `tracing-debug` features.
+
+#![feature(const_trait_impl)]
 
 pub mod analysis;
 mod consts;
@@ -55,17 +57,19 @@ use ::polyasm_format::{
     },
     syscall,
 };
+use ::polytime_core::portable::abi::INTEGER_ARGUMENT_REGISTERS;
 pub use ::polytime_core::{Result, frontend::Frontend};
-use ::polytime_machine_polyasm::Body;
-use ::polytime_portable::portable::abi::INTEGER_ARGUMENT_REGISTERS;
-use ::wasm_direct_core::error::bail;
+use ::polytime_machine_polyasm::{Body, Emitted};
+use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
 use self::{
     helper::Helper,
     lower::{Callee, Environment, Lowering, Placed},
     options::LlvmFrontendOptions,
 };
-use crate::consts::{ANONYMOUS_GLOBAL_PREFIX, FIRST_RECORD};
+use crate::consts::{
+    ANONYMOUS_FUNCTION_PREFIX, ANONYMOUS_GLOBAL_PREFIX, FIRST_RECORD,
+};
 
 /// The LLVM implementation of the source-to-PolyASM boundary.
 #[derive(Clone, Debug, Default)]
@@ -90,12 +94,12 @@ impl LlvmFrontend {
     ///
     /// [`Frontend::translate`] is this, copied into a caller's buffer; a
     /// caller that wants to size its own buffer asks here first.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::tracing::instrument(
         name = "llvm_image",
         level = tracing::Level::INFO,
         skip(self, source),
         err(Display),
-    ))]
+    )]
     pub fn image(&self, source: &[u8]) -> Result<Vec<u8>> {
         let context = Context::create();
         let buffer = MemoryBuffer::create_from_memory_range_copy(
@@ -127,16 +131,16 @@ impl LlvmFrontend {
     /// Builds the machine one module is optimized against.
     ///
     /// The triple is the module's own whenever it names one. A module that
-    /// says what it was compiled for is not retargeted here: doing so would
+    /// says what it is compiled for is not retargeted here: doing so would
     /// change how wide a pointer is and would let a cost model that knows
     /// about vector units rewrite scalar work into shapes this frontend has
     /// no spelling for.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::tracing::instrument(
         name = "llvm_machine",
         level = tracing::Level::INFO,
         skip(self, triple),
         err(Display),
-    ))]
+    )]
     fn machine(&self, triple: &TargetTriple) -> Result<TargetMachine> {
         Target::initialize_x86(&InitializationConfig::default());
         Target::initialize_webassembly(&InitializationConfig::default());
@@ -163,13 +167,13 @@ impl LlvmFrontend {
         }
     }
 
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::tracing::instrument(
         name = "llvm_optimize",
         level = tracing::Level::INFO,
         skip(self, module, machine),
         err(Display),
-    ))]
-    /// Runs the LLVM pipeline this frontend was tuned for.
+    )]
+    /// Runs the LLVM pipeline this frontend is tuned for.
     ///
     /// The pipeline is named by the options rather than fixed, because which
     /// optimizations ran is the whole subject of this lane and has to be
@@ -198,24 +202,34 @@ impl LlvmFrontend {
         Ok(())
     }
 
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::tracing::instrument(
         name = "llvm_assemble",
         level = tracing::Level::INFO,
         skip(self, module, machine),
         err(Display),
-    ))]
+    )]
     /// Turns one optimized module into a finished PolyASM container.
     ///
-    /// Everything that must agree across the whole image is decided here --
-    /// which names become records, which declarations are host operations,
-    /// where data sits and what the lifecycle table points at -- because a
-    /// record cannot be selected until its neighbours' indices are settled.
+    /// Everything that must agree across the whole image is decided here (which
+    /// names become records, which declarations are host operations, where data
+    /// sits and what the lifecycle table points at), because a record cannot be
+    /// selected until its neighbours' indices are settled.
+    ///
+    /// An alias carries no body of its own, so it is entered as another name
+    /// for the one it stands for. The record loop below then lowers that body
+    /// once under each name, which is what makes both answerable.
+    ///
+    /// The record is kept so every call to it still resolves, and its body is
+    /// a refusal so that entering it stops, and never answers wrongly. The
+    /// name is said here and the count below, because a trap nobody counted is
+    /// the one thing that makes this worse than not building.
     fn assemble(
         &self,
         module: &Module<'_>,
         machine: &TargetMachine,
     ) -> Result<Vec<u8>> {
         let layout = machine.get_target_data();
+        let aliased = resolve_aliases(module);
         name_anonymous(module);
         let mut globals = HashMap::new();
         let mut names = Vec::new();
@@ -232,12 +246,13 @@ impl LlvmFrontend {
         names.sort();
         names.dedup();
         for (index, name) in names.iter().enumerate() {
-            globals.insert(
-                name.clone(),
-                Placed {
-                    index: index as u32,
-                },
-            );
+            let Some(index) = u32::try_from_usize(index) else {
+                bail!(
+                    InvalidData,
+                    "the image carries more data than it can name"
+                );
+            };
+            globals.insert(name.clone(), Placed { index });
         }
 
         let mut defined = Vec::new();
@@ -262,6 +277,20 @@ impl LlvmFrontend {
             }
             bodies.insert(record.clone(), llvm);
             imported.push(record);
+        }
+        for (alias, aliasee) in &aliased {
+            let record = called_symbol(alias.clone());
+            if bodies.contains_key(&record) {
+                continue;
+            }
+            let Some(function) = module.get_function(aliasee.as_str()) else {
+                continue;
+            };
+            if function.count_basic_blocks() == 0 {
+                continue;
+            }
+            bodies.insert(record.clone(), aliasee.clone());
+            defined.push(record);
         }
         defined.sort();
         defined.dedup();
@@ -289,7 +318,13 @@ impl LlvmFrontend {
         records.dedup();
         let mut index_of = HashMap::new();
         for (index, name) in records.iter().enumerate() {
-            index_of.insert(name.clone(), index as u32);
+            let Some(index) = u32::try_from_usize(index) else {
+                bail!(
+                    InvalidData,
+                    "the image carries more records than it can name"
+                );
+            };
+            index_of.insert(name.clone(), index);
         }
 
         let mut callees = HashMap::new();
@@ -313,7 +348,7 @@ impl LlvmFrontend {
             };
             callees.insert(
                 name.clone(),
-                (Callee::Host(descriptor.id() as u8), host.clone()),
+                (Callee::Host(descriptor.id().to_byte()), host.clone()),
             );
             hosts.insert(name.clone(), host);
         }
@@ -326,6 +361,7 @@ impl LlvmFrontend {
         };
 
         let mut image = Image::new(self.entry(&index_of));
+        let mut stubbed: Vec<&str> = Vec::new();
         for name in &records {
             let carries_body = bodies
                 .get(name)
@@ -378,20 +414,20 @@ impl LlvmFrontend {
                             CallingConvention::SystemV,
                             descriptor.params().to_vec(),
                             descriptor.returns().to_vec(),
-                            descriptor.id() as u8,
+                            descriptor.id().to_byte(),
                         ),
                     );
                 }
                 Some(function) => {
-                    let selected = Lowering::new(function, &environment)
-                        .build()
-                        .and_then(|(body, _)| body.finish());
+                    let selected = select(function, &environment);
                     let emitted = match selected {
                         Ok(emitted) => emitted,
                         Err(error) if self.options.stub_unlowerable => {
-                            #[cfg(feature = "tracing")]
-                            ::tracing::warn!("stubbed {name}");
-                            let _ = error;
+                            ::tracing::warn!(
+                                "stubbed {name}, which this cannot spell: \
+                                 {error}"
+                            );
+                            stubbed.push(name.as_str());
                             let mut stub =
                                 Body::new(self.options.operand_offset);
                             stub.nullary(
@@ -425,6 +461,11 @@ impl LlvmFrontend {
                 }
             }
         }
+        ::tracing::info!(
+            "stubbed {} of {} records: {stubbed:?}",
+            stubbed.len(),
+            records.len()
+        );
         for name in &names {
             let Some(global) = module.get_global(name) else {
                 continue;
@@ -475,12 +516,15 @@ impl LlvmFrontend {
             }
             Ok(section) => section,
         };
-        let header = Header::new(
-            self.options.memory_pages,
-            image.entry(),
-            image.functions().len() as u32,
-            0,
-        );
+        let Some(functions) = u32::try_from_usize(image.functions().len())
+        else {
+            bail!(
+                InvalidData,
+                "the image carries more records than it can count"
+            );
+        };
+        let header =
+            Header::new(self.options.memory_bytes, image.entry(), functions, 0);
         let mut sections = vec![section];
         if let Some(lifecycle) = work::section(&index_of, &self.options)? {
             sections.push(lifecycle);
@@ -496,8 +540,8 @@ impl LlvmFrontend {
     /// Answers the record index the image is entered through.
     ///
     /// An image whose entry names nothing is emitted without one, which is what
-    /// a library of records is rather than an error, so the answer is absent
-    /// rather than a reserved ordinal a reader could index the table by.
+    /// a library of records is, so the answer is absent, with no
+    /// reserved ordinal a reader could index the table by.
     fn entry(&self, index_of: &HashMap<String, u32>) -> Option<u32> {
         if let Some(named) = index_of.get(&self.options.entry).copied() {
             return Some(named);
@@ -523,12 +567,12 @@ impl Frontend for LlvmFrontend {
         Some("llvm-ir")
     }
 
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::tracing::instrument(
         name = "llvm_translate",
         level = tracing::Level::INFO,
         skip(self, source),
         err(Display),
-    ))]
+    )]
     /// Translates one module into the caller's buffer.
     ///
     /// The buffer is the caller's so that a frontend can run where nothing
@@ -537,6 +581,42 @@ impl Frontend for LlvmFrontend {
     #[inline]
     fn translate(&self, source: &[u8]) -> Result<Self::Output> {
         ir::Image::new(self.image(source)?)
+    }
+}
+
+/// Selects one body, narrowing the register plan until the file holds it.
+///
+/// The plan decides what lives in a register before the first instruction is
+/// emitted, and it cannot see how many working registers one selection will
+/// want at once. Where it promised too many the file runs out somewhere no
+/// eviction can help, because everything still holding a register is a phi
+/// an edge writes and taking one back would leave the edges and the reads
+/// disagreeing about where the value is.
+///
+/// So the body is selected again with fewer registers promised and more left
+/// free, and the last attempt promises none at all, which is the frame doing
+/// all of the holding. The first attempt is the fast one and is what nearly
+/// every body answers on; a body that needs the last one is slow rather than
+/// refused, which is the trade this exists to make.
+fn select<'ctx>(
+    function: FunctionValue<'ctx>,
+    environment: &Environment<'_>,
+) -> Result<Emitted> {
+    let step = usize::from(environment.options.scratch_registers);
+    let mut refused = None;
+    for attempt in 0..consts::PLAN_ATTEMPTS {
+        let selected = Lowering::new(function, environment)
+            .narrowing(attempt.saturating_mul(step))
+            .build()
+            .and_then(|(body, _)| body.finish());
+        match selected {
+            Ok(emitted) => return Ok(emitted),
+            Err(error) => refused = Some(error),
+        }
+    }
+    match refused {
+        None => bail!(InvalidInput, "no plan is ever tried for a body"),
+        Some(error) => Err(error),
     }
 }
 
@@ -569,7 +649,7 @@ fn is_named(module: &Module<'_>, name: &str) -> bool {
 
 /// Whether one declaration names something the selection can simply drop.
 ///
-/// LLVM leaves markers behind -- lifetimes, assumptions, no-ops -- that say
+/// LLVM leaves markers behind (lifetimes, assumptions, no-ops) that say
 /// something about the module and nothing about the machine. They are not
 /// records and they are not host operations; they are gone by the time the
 /// image exists.
@@ -586,7 +666,7 @@ pub fn is_transparent(name: &str) -> bool {
 /// LLVM spells a bulk memory move as an intrinsic and PolyASM spells it as a
 /// record the loader recognizes by name and may accelerate. The two are the
 /// same operation under different names, so the name is translated here, at
-/// the one place a callee is resolved, rather than at every call site.
+/// the one place a callee is resolved, and never at every call site.
 pub fn called_symbol(name: String) -> String {
     let head = name.trim_start_matches("llvm.");
     let stem = head.split('.').next().unwrap_or(head);
@@ -603,13 +683,86 @@ pub fn called_symbol(name: String) -> String {
     }
 }
 
-/// Gives every unnamed global a name so a relocation can name it.
+/// Answers every alias as the name of the body it stands for.
+///
+/// LLVM answers two things that lowered alike with one definition and an alias
+/// to it, and a vtable, a call or an exported symbol then carries the alias
+/// rather than the definition. An alias is neither a function nor a global
+/// variable, so nothing collected below sees one on its own.
+///
+/// A function's alias is answered by making it a record of its own that carries
+/// the same body, because the alias is a name the image is expected to answer
+/// to, a guest's lifecycle table is read by name, and a merged `alloc` reached
+/// only through its alias would leave the work naming fewer records than it
+/// has. Anything else's alias is pointed at what it names instead, the way a
+/// linker does, since there is no second name to keep.
+///
+/// The chase is bounded because an alias may name another alias, and a cycle
+/// LLVM should never build must not become a hang.
+fn resolve_aliases(module: &Module<'_>) -> HashMap<String, String> {
+    use ::llvm_sys::LLVMValueKind;
+    use ::llvm_sys::core::{
+        LLVMAliasGetAliasee, LLVMGetFirstGlobalAlias, LLVMGetNextGlobalAlias,
+        LLVMGetValueKind, LLVMIsAFunction, LLVMReplaceAllUsesWith,
+    };
+
+    let mut named = HashMap::new();
+    // SAFETY: every value walked here comes from this module's own alias list
+    // and lives as long as the module this holds a reference to.
+    unsafe {
+        let mut alias = LLVMGetFirstGlobalAlias(module.as_mut_ptr());
+        while !alias.is_null() {
+            let next = LLVMGetNextGlobalAlias(alias);
+            let mut held = LLVMAliasGetAliasee(alias);
+            for _ in 0..crate::consts::LINK_DEPTH {
+                if held.is_null()
+                    || LLVMGetValueKind(held)
+                        != LLVMValueKind::LLVMGlobalAliasValueKind
+                {
+                    break;
+                }
+                held = LLVMAliasGetAliasee(held);
+            }
+            if held.is_null() || held == alias {
+                alias = next;
+                continue;
+            }
+            if LLVMIsAFunction(held).is_null() {
+                LLVMReplaceAllUsesWith(alias, held);
+            } else {
+                named.insert(printed_name(alias), printed_name(held));
+            }
+            alias = next;
+        }
+    }
+    named
+}
+
+/// Answers one value's own symbol.
+fn printed_name(value: ::llvm_sys::prelude::LLVMValueRef) -> String {
+    use ::llvm_sys::core::LLVMGetValueName2;
+
+    let mut len = 0;
+    // SAFETY: LLVM answers a pointer into the value's own name, which lives as
+    // long as the module the value belongs to, and the length beside it.
+    let held = unsafe { LLVMGetValueName2(value, &raw mut len) };
+    if held.is_null() {
+        return String::new();
+    }
+    // SAFETY: the pointer and length came together from LLVM.
+    let bytes = unsafe { ::core::slice::from_raw_parts(held.cast(), len) };
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Gives every unnamed global and function a name so the image can name it.
 ///
 /// LLVM numbers a private global rather than naming it, and link-time
 /// optimization leaves many. A relocation names its target by symbol, so an
 /// unnamed global is one no data object can point at and no address can be
-/// folded to. Naming them here, once, before anything is collected, is what
-/// lets the rest of this treat every global alike.
+/// folded to. A function is the same case one step further: a record is
+/// reached by its name, so an unnamed function is one the record loop below
+/// looks up and does not find. Naming both here, once, before anything is
+/// collected, is what lets the rest of this treat every symbol alike.
 fn name_anonymous(module: &Module<'_>) {
     let mut ordinal = 0_usize;
     for global in module.get_globals() {
@@ -617,6 +770,16 @@ fn name_anonymous(module: &Module<'_>) {
             continue;
         }
         global.set_name(&format!("{ANONYMOUS_GLOBAL_PREFIX}{ordinal}"));
+        ordinal += 1;
+    }
+    let mut ordinal = 0_usize;
+    for function in module.get_functions() {
+        if !function.get_name().to_bytes().is_empty() {
+            continue;
+        }
+        function
+            .as_global_value()
+            .set_name(&format!("{ANONYMOUS_FUNCTION_PREFIX}{ordinal}"));
         ordinal += 1;
     }
 }
@@ -677,6 +840,9 @@ pub fn is_open_coded(name: &str) -> bool {
     if head.starts_with("uadd.with.overflow")
         || head.starts_with("usub.with.overflow")
         || head.starts_with("umul.with.overflow")
+        || head.starts_with("sadd.with.overflow")
+        || head.starts_with("ssub.with.overflow")
+        || head.starts_with("smul.with.overflow")
     {
         return true;
     }
@@ -689,6 +855,7 @@ pub fn is_open_coded(name: &str) -> bool {
             | "ctpop"
             | "cttz"
             | "debugtrap"
+            | "fabs"
             | "fshl"
             | "fshr"
             | "scmp"
@@ -723,7 +890,7 @@ fn signature(
         };
         flatten(param, layout, &mut params)?;
     }
-    let window = usize::from(INTEGER_ARGUMENT_REGISTERS as u8);
+    let window = INTEGER_ARGUMENT_REGISTERS;
     let (carried, spilled) = lower::split(params.len(), window);
     if spilled != 0 {
         params.truncate(carried);
@@ -746,11 +913,41 @@ fn signature(
 /// A Rust function that answers a pair answers it in registers, so the ABI a
 /// record declares has to name each half. Naming the struct instead would be
 /// a value no PolyASM register is wide enough to carry.
+///
+/// A wide integer is not a scalar and is not a struct either: the ABI carries
+/// it in two sixty-four bit halves, little end first, which is the shape the
+/// register file already holds it in and the shape the Cranelift lane's
+/// convention already assumes. Naming it as one value would name a register
+/// nothing is wide enough to be.
 fn flatten(
     ty: BasicTypeEnum<'_>,
     layout: &::inkwell::targets::TargetData,
     out: &mut Vec<AbiParam>,
 ) -> Result<()> {
+    let halves = match ty {
+        BasicTypeEnum::IntType(integer)
+            if integer.get_bit_width() > crate::consts::WIDE_HALF_BITS =>
+        {
+            let halves = integer
+                .get_bit_width()
+                .div_ceil(crate::consts::WIDE_HALF_BITS);
+            if halves != crate::consts::WIDE_HALVES {
+                let width = integer.get_bit_width();
+                bail!(Unsupported, "no PolyASM signature carries {width} bits");
+            }
+            Some(halves)
+        }
+        BasicTypeEnum::FloatType(float) if is_wide_float(&float) => {
+            Some(crate::consts::WIDE_HALVES)
+        }
+        _ => None,
+    };
+    if let Some(halves) = halves {
+        for _ in 0..halves {
+            out.push(AbiParam::normal(ScalarType::I64));
+        }
+        return Ok(());
+    }
     let BasicTypeEnum::StructType(structure) = ty else {
         out.push(AbiParam::normal(scalar(Some(ty), layout)?));
         return Ok(());
@@ -764,10 +961,78 @@ fn flatten(
     Ok(())
 }
 
+/// Answers one element of a constant aggregate.
+///
+/// LLVM keeps a constant array in more than one shape (a data array, a general
+/// array, a zeroed one), and this is the one getter that reads all of them, so
+/// nothing here has to ask which shape it is handed.
+fn aggregate_element<'ctx>(
+    array: ::inkwell::values::ArrayValue<'ctx>,
+    index: u32,
+) -> Option<::inkwell::values::BasicValueEnum<'ctx>> {
+    use ::inkwell::values::AsValueRef;
+    use ::llvm_sys::core::LLVMGetAggregateElement;
+
+    // SAFETY: the aggregate is this module's own and the getter answers null
+    // for an index it does not hold rather than reading past the end.
+    let held = unsafe { LLVMGetAggregateElement(array.as_value_ref(), index) };
+    if held.is_null() {
+        return None;
+    }
+    // SAFETY: the value came from the aggregate this borrows and lives as
+    // long as it does.
+    Some(unsafe { ::inkwell::values::BasicValueEnum::new(held) })
+}
+
+/// Whether one float is narrower than any PolyASM floating register.
+///
+/// PolyASM publishes single and double precision and nothing below them, so a
+/// half or a brain float has no register of its own to live in. It is still a
+/// value with a width, and the sixteen bits it is stay sixteen bits: the
+/// softfloat bodies `compiler_builtins` supplies for such a width take their
+/// argument apart into bits before doing anything with it, so carrying it in
+/// the integer bank hands them exactly what they read. What this does not claim
+/// is arithmetic, no PolyASM instruction adds two of these, and one that tried
+/// would be refused where the instruction is selected, not here.
+pub(crate) fn is_narrow_float(float: &::inkwell::types::FloatType<'_>) -> bool {
+    use ::inkwell::types::AsTypeRef;
+    use ::llvm_sys::LLVMTypeKind;
+    use ::llvm_sys::core::LLVMGetTypeKind;
+
+    // SAFETY: the type reference comes from a type this borrows, and reading
+    // its kind neither keeps nor changes anything.
+    let kind = unsafe { LLVMGetTypeKind(float.as_type_ref()) };
+    matches!(
+        kind,
+        LLVMTypeKind::LLVMHalfTypeKind | LLVMTypeKind::LLVMBFloatTypeKind
+    )
+}
+
+/// Whether one float is wider than any PolyASM floating register.
+///
+/// The other end of [`is_narrow_float`]: quadruple precision has no register
+/// either, and it is a hundred and twenty-eight bits, which is exactly the
+/// two-half shape the integer bank already carries. The softfloat bodies for
+/// it take the value apart into bits before doing anything, so the halves are
+/// what they read. As with a half, this claims storage and not arithmetic.
+pub(crate) fn is_wide_float(float: &::inkwell::types::FloatType<'_>) -> bool {
+    use ::inkwell::types::AsTypeRef;
+    use ::llvm_sys::LLVMTypeKind;
+    use ::llvm_sys::core::LLVMGetTypeKind;
+
+    // SAFETY: the type reference comes from a type this borrows, and reading
+    // its kind neither keeps nor changes anything.
+    let kind = unsafe { LLVMGetTypeKind(float.as_type_ref()) };
+    matches!(
+        kind,
+        LLVMTypeKind::LLVMFP128TypeKind | LLVMTypeKind::LLVMPPC_FP128TypeKind
+    )
+}
+
 /// Answers the PolyASM scalar one LLVM type is carried in.
 ///
-/// Pointer width follows the module's own layout rather than a guess: the
-/// same assumption written three times as sixty-four bits was wrong on a
+/// Pointer width follows the module's own layout, with no guess: the
+/// same assumption written three times as sixty-four bits is wrong on a
 /// thirty-two bit target each time.
 fn scalar(
     ty: Option<BasicTypeEnum<'_>>,
@@ -791,7 +1056,13 @@ fn scalar(
                 _ => Ok(ScalarType::I64),
             }
         }
-        Some(BasicTypeEnum::FloatType(_)) => Ok(ScalarType::F64),
+        Some(BasicTypeEnum::FloatType(float)) => {
+            if is_narrow_float(&float) {
+                Ok(ScalarType::I16)
+            } else {
+                Ok(ScalarType::F64)
+            }
+        }
         Some(other) => bail!(Unsupported, "no PolyASM scalar for {other:?}"),
         None => Ok(ScalarType::I64),
     }
@@ -801,9 +1072,15 @@ fn scalar(
 ///
 /// A struct's fields are written where the layout puts them, so the padding
 /// between them is the target's and not zero by luck. What this cannot spell
-/// -- an address, a vector, an array of anything wider than a byte -- is
-/// refused rather than filled in with zeros, because a data object that is
-/// quietly the wrong bytes is worse than an image that does not build.
+/// (an address, a vector, an array of anything wider than a byte) is refused
+/// rather than filled in with zeros, because a data object that is quietly the
+/// wrong bytes is worse than an image that does not build.
+///
+/// A four-byte float initializer is narrowed with `as` because Rust spells a
+/// double-to-single conversion no other way: it is a rounding, not a cast
+/// between integer widths, so none of the three conversion spellings this
+/// tree otherwise converts through applies. LLVM already holds the value at
+/// single precision; this only asks for it back.
 fn constant_bytes(
     value: Option<::inkwell::values::BasicValueEnum<'_>>,
     layout: &::inkwell::targets::TargetData,
@@ -822,6 +1099,21 @@ fn constant_bytes(
 /// Padding is the target's rather than zero by luck, and anything this
 /// cannot spell is refused rather than filled in, because a data object that
 /// is quietly the wrong bytes is worse than an image that does not build.
+///
+/// A byte array has a shorter spelling and is taken whole. Any other array is
+/// its elements one after another at the stride the layout gives them, and each
+/// element goes through this same function, which is what lets a table of
+/// addresses carry its relocations rather than be refused for not being text.
+///
+/// A named pointer is the symbol itself. An unnamed one is a constant
+/// expression LLVM folded (a field's address, or one past a table), and what it
+/// folded to is a symbol and a displacement, which is the pair a relocation
+/// already carries. Reading only the name would refuse every initializer that
+/// points into something at a displacement.
+///
+/// A fold that reached no symbol is a literal address and is written as one,
+/// which is the same rule the selection keeps for a fold in instruction
+/// position. A null pointer arrives here and is the commonest of them.
 fn write_constant(
     value: ::inkwell::values::BasicValueEnum<'_>,
     layout: &::inkwell::targets::TargetData,
@@ -860,7 +1152,9 @@ fn write_constant(
                 bail!(Unsupported, "a floating initializer is not constant");
             };
             match size {
-                4 => out.extend_from_slice(&(held as f32).to_le_bytes()),
+                4 => out.extend_from_slice(
+                    &crate::lower::narrowed_to_single(held).to_le_bytes(),
+                ),
                 8 => out.extend_from_slice(&held.to_le_bytes()),
                 other => bail!(
                     Unsupported,
@@ -869,15 +1163,37 @@ fn write_constant(
             }
         }
         BasicValueEnum::ArrayValue(array) => {
-            let Some(text) = array.as_const_string() else {
-                bail!(
-                    Unsupported,
-                    "no PolyASM data spells an array of {:?}",
-                    array.get_type().get_element_type()
-                );
-            };
-            out.extend_from_slice(text);
-            out.resize(start + size, 0);
+            if let Some(text) = array.as_const_string() {
+                out.extend_from_slice(text);
+                out.resize(start + size, 0);
+            } else {
+                let ty = array.get_type();
+                let stride = span(ty.get_element_type(), layout)?;
+                for index in 0..ty.len() {
+                    let Some(held) = aggregate_element(array, index) else {
+                        bail!(
+                            Unsupported,
+                            "an array carries no element {index}"
+                        );
+                    };
+                    let Some(place) = index
+                        .try_to_usize()
+                        .and_then(|held| held.checked_mul(stride))
+                        .and_then(|held| held.checked_add(start))
+                    else {
+                        bail!(
+                            OutOfMemory,
+                            "an array reaches past the end of an image"
+                        );
+                    };
+                    if out.len() > place {
+                        bail!(InvalidData, "an array's own elements overlap");
+                    }
+                    out.resize(place, 0);
+                    write_constant(held, layout, out, fixups)?;
+                }
+                out.resize(start + size, 0);
+            }
         }
         BasicValueEnum::StructValue(structure) => {
             let ty = structure.get_type();
@@ -900,17 +1216,33 @@ fn write_constant(
             out.resize(start + size, 0);
         }
         BasicValueEnum::PointerValue(pointer) => {
-            let symbol = pointer.get_name().to_string_lossy().into_owned();
-            if symbol.is_empty() {
-                bail!(
-                    Unsupported,
-                    "a global initializer names an address no symbol spells"
-                );
-            }
+            let named = pointer.get_name().to_string_lossy().into_owned();
+            let (symbol, addend) = if named.is_empty() {
+                let held =
+                    ::inkwell::values::AsValueRef::as_value_ref(&pointer);
+                let (folded, displacement) = lower::folded_constant(held)?;
+                let Some(folded) = folded else {
+                    let bytes = displacement.cast_unsigned().to_le_bytes();
+                    let Some(taken) = bytes.get(..size) else {
+                        bail!(
+                            Unsupported,
+                            "a literal address is wider than the {size} bytes \
+                             that hold it"
+                        );
+                    };
+                    out.resize(start, 0);
+                    out.extend_from_slice(taken);
+                    out.resize(start + size, 0);
+                    return Ok(());
+                };
+                (folded, displacement)
+            } else {
+                (named, 0)
+            };
             let Ok(offset) = u32::try_from(start) else {
                 bail!(OutOfMemory, "a data object is larger than an image");
             };
-            fixups.push((offset, symbol, 0, size));
+            fixups.push((offset, symbol, addend, size));
             out.resize(start + size, 0);
         }
         other => bail!(Unsupported, "no PolyASM data spells {other:?}"),

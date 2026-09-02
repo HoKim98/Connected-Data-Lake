@@ -44,7 +44,7 @@ impl NativeWorkModule {
     ///
     /// Additionally, the callers of this function must also ensure that
     /// execution of the termination routines contained within the library
-    /// is safe as well. These routines may be executed when the library is
+    /// is safe as well. These routines can run when the library is
     /// unloaded.
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         level = tracing::Level::INFO,
@@ -225,24 +225,38 @@ impl NativeWorkTemplate {
     }
 
     /// Creates a new [`NativeWork`].
-    pub fn instantiate(&self) -> NativeWork {
+    ///
+    /// Answers a `Result` because the guest's allocator answers a null
+    /// pointer where it has nothing to lend, and a null that is stored
+    /// rather than read here reaches the host as an ordinary pointer and
+    /// faults inside `dealloc`. The sibling engines already answer a
+    /// `Result` here for the same reason.
+    ///
+    /// The layout is read only after the pointer is known to be real. A
+    /// refusing allocator writes nothing into it, so reading it first would
+    /// be reading what is never written.
+    pub fn instantiate(&self) -> Result<NativeWork> {
         let vtable = self.0.vtable;
 
         // Allocate
         let mut layout = mem::MaybeUninit::uninit();
         let ptr = (vtable.alloc)(&mut layout);
+        if ptr.is_null() {
+            bail!(OutOfMemory, "the guest allocator lent no work state")
+        }
 
-        // SAFETY: The layout must be valid.
+        // SAFETY: the allocator wrote the layout on the path that answers a
+        // pointer that is not null, and the null path returned above.
         let layout = unsafe { layout.assume_init() };
 
         // Complete
-        NativeWork {
+        Ok(NativeWork {
             ptr,
             state: GuestPoll::Ready,
             layout,
             vtable,
             module: self.0.module.clone(),
-        }
+        })
     }
 }
 
@@ -259,21 +273,24 @@ pub struct NativeWorkPool {
 
 impl NativeWorkPool {
     /// Creates a new thread-local [`NativeWorkInstance`].
-    pub fn instantiate(&mut self) -> NativeWorkInstance {
+    ///
+    /// Answers a `Result` because a pool that has nothing queued reaches the
+    /// guest's allocator, and that allocator has a refusal to answer.
+    pub fn instantiate(&mut self) -> Result<NativeWorkInstance> {
         // SAFETY: The store is thread-local.
         let store = unsafe { self.store.as_mut_unchecked() };
         let work = match store.works.pop() {
             // Dequeue
             Some(work) => work,
             // Generate
-            None => self.template.instantiate(),
+            None => self.template.instantiate()?,
         };
 
         // Complete
-        NativeWorkInstance {
+        Ok(NativeWorkInstance {
             work: mem::MaybeUninit::new(work),
             store: self.store.clone(),
-        }
+        })
     }
 }
 
@@ -321,7 +338,7 @@ impl GuestWorkHandle for NativeWork {
 
     #[inline]
     fn poll(&mut self) -> GuestPoll {
-        // Do nothing if the work was already completed.
+        // Do nothing if the work is already completed.
         if matches!(self.state, GuestPoll::Ready) {
             return GuestPoll::Ready;
         }
@@ -396,14 +413,14 @@ impl GuestWorkHandle for NativeWorkInstance {
 
     #[inline]
     fn poll(&mut self) -> GuestPoll {
-        // Do nothing if the work was already completed.
+        // Do nothing if the work is already completed.
         let work = unsafe { self.work.assume_init_mut() };
         work.poll()
     }
 
     #[inline]
     fn manifest_ptr(&mut self) -> *const u8 {
-        // Do nothing if the work was already completed.
+        // Do nothing if the work is already completed.
         let work = unsafe { self.work.assume_init_mut() };
         work.manifest_ptr()
     }

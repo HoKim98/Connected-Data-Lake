@@ -2,15 +2,15 @@
 //!
 //! A record is one module: a register file, a program counter, a stack
 //! pointer and one sequential always-block whose `case (pc)` carries one arm
-//! per directive. The position of a directive in the record it was opened
+//! per directive. The position of a directive in the record it is opened
 //! for is its state, so a transfer names a position and the case selector is
 //! the whole of the control flow.
 //!
-//! Nothing here walks PolyASM -- a backend does that and directs each step --
-//! and nothing here allocates: every arm is written straight into the buffer
-//! the machine was lent, in one pass, which is why the memory port is
-//! registered and read a cycle later rather than decoded by a second block
-//! that a single pass could not reach back into.
+//! Nothing here walks PolyASM (a backend does that and directs each step), and
+//! nothing here allocates: every arm is written straight into the buffer the
+//! machine is lent, in one pass, which is why the memory port is registered
+//! and read a cycle later rather than decoded by a second block that a single
+//! pass could not reach back into.
 
 use ::polyasm_format::executable::Opcode;
 use ::polytime_core::Result;
@@ -18,7 +18,7 @@ use ::wasm_direct_core::error::{bail, error};
 
 use crate::{
     consts::{ARM, PORTS, SELECTED},
-    decode::{Relation, access, comparison},
+    decode::{Relation, Right, access, comparison},
     options::VerilogMachineOptions,
     sink::Sink,
 };
@@ -179,7 +179,7 @@ fn compared_constant(
     if signed {
         sink.text("$signed(")?;
     }
-    sink.sized_hexadecimal(width, masked(value as u64, width))?;
+    sink.sized_hexadecimal(width, masked(value.cast_unsigned(), width))?;
     if signed {
         sink.text(")")?;
     }
@@ -497,7 +497,7 @@ fn address(
         sink.sized_decimal(options.address_bits, offset.unsigned_abs())?;
     } else {
         sink.text(" + ")?;
-        sink.sized_decimal(options.address_bits, offset as u64)?;
+        sink.sized_decimal(options.address_bits, offset.unsigned_abs())?;
     }
     sink.text(";")?;
     sink.newline()
@@ -506,7 +506,7 @@ fn address(
 /// Writes the arm one load becomes.
 ///
 /// The tag names the width and the signedness together, so a signed narrow
-/// load is one arm here rather than a load and a widening step after it.
+/// load is one arm here, with no widening step after it.
 /// The port is registered, so the address is driven in the first phase and
 /// the answer is taken in the second. That is one arm and two clocks, which
 /// is what a block RAM costs.
@@ -662,7 +662,7 @@ pub fn branch(
         )
     };
     admits(registers, left)?;
-    if shape.second {
+    if matches!(shape.right, Right::Second) {
         admits(registers, right)?;
     }
     arm(sink, options, position)?;
@@ -670,11 +670,22 @@ pub fn branch(
     sink.text("pc <= (")?;
     compared(sink, options, left, shape.bits, shape.signed)?;
     sink.text(relational(shape.relation))?;
-    if shape.second {
-        compared(sink, options, right, shape.bits, shape.signed)?;
-    } else {
-        let value = if shape.immediate { immediate } else { 0 };
-        compared_constant(sink, options, value, shape.bits, shape.signed)?;
+    match shape.right {
+        Right::Second => {
+            compared(sink, options, right, shape.bits, shape.signed)?;
+        }
+        Right::Immediate => {
+            compared_constant(
+                sink,
+                options,
+                immediate,
+                shape.bits,
+                shape.signed,
+            )?;
+        }
+        Right::Zero => {
+            compared_constant(sink, options, 0, shape.bits, shape.signed)?;
+        }
     }
     sink.text(") ? ")?;
     sink.sized_decimal(options.address_bits, u64::from(target))?;
@@ -687,9 +698,9 @@ pub fn branch(
 
 /// Writes the arm one arithmetic step with a folded constant becomes.
 ///
-/// A constant is a literal in the expression the arm assigns, so folding
-/// costs this design nothing at all -- which is why its capabilities answer
-/// that it folds and this is not declinable.
+/// A constant is a literal in the expression the arm assigns, so folding costs
+/// this design nothing at all, which is why its capabilities answer that it
+/// folds and this is not declinable.
 pub fn binary_constant(
     sink: &mut Sink<'_>,
     options: &VerilogMachineOptions,
@@ -716,7 +727,7 @@ pub fn binary_constant(
     sink.text(" <= ")?;
     sink.register(left)?;
     sink.text(operator)?;
-    sink.sized_hexadecimal(width, masked(immediate as u64, width))?;
+    sink.sized_hexadecimal(width, masked(immediate.cast_unsigned(), width))?;
     sink.text(";")?;
     sink.newline()?;
     transfer(sink, options, ARM + 1, position + 1)?;
@@ -799,8 +810,8 @@ pub fn frame(
 
 /// Writes the arm one refusal becomes.
 ///
-/// A guard is a signal here rather than a transfer to a fault block: the
-/// design raises `trapped` beside the kind that decided it, and stops.
+/// A guard is a signal here: the design raises `trapped` beside the kind
+/// that decided it, and stops, with no transfer to a fault block.
 pub fn trap(
     sink: &mut Sink<'_>,
     options: &VerilogMachineOptions,
@@ -822,6 +833,23 @@ pub fn trap(
     sink.indent(ARM + 1)?;
     sink.text("done <= 1'b1;")?;
     sink.newline()?;
+    arm_end(sink)
+}
+
+/// Writes the arm one step that does nothing becomes.
+///
+/// An arm that only advances the program counter. The directive family names no
+/// such directive (a backend walking PolyASM drops a `Nop` before it reaches a
+/// machine), but a selection is one emit per step and the arm numbers are those
+/// step indices, so a step written as nothing at all would leave a hole in the
+/// `case` and every transfer past it would land on the default arm.
+pub fn nop(
+    sink: &mut Sink<'_>,
+    options: &VerilogMachineOptions,
+    position: u32,
+) -> Result<()> {
+    arm(sink, options, position)?;
+    transfer(sink, options, ARM + 1, position + 1)?;
     arm_end(sink)
 }
 
@@ -891,7 +919,7 @@ pub fn top(
     stack_top: u64,
 ) -> Result<()> {
     if records == 0 {
-        bail!(InvalidInput, "no record has been emitted")
+        bail!(InvalidInput, "no record is emitted")
     }
     sink.text("module ")?;
     sink.text(&options.module_prefix)?;

@@ -106,7 +106,7 @@ markers, 12 virtual `Architecture` types and the boards from the shared board ma
 
 ## 5. `polytime-host` — the numeric core host ABI
 
-Bridges `polytime-runtime`'s `Host`/`PortableHost` onto the linked `wasm-direct-core` runtime,
+Bridges `polytime`'s `Host`/`PortableHost` onto the linked `wasm-direct-core` runtime,
 owning no engine, placement or format knowledge beyond the syscall descriptors and ABI types;
 `map_result` is its only error translation, an unmapped category becoming `InvalidData`. `lib.rs` declares the two repetitions once: `portable_host_override!`, `fixed_test_memory!`.
 
@@ -165,7 +165,7 @@ build --target polyasm-unknown-unknown` produces: no runner, target JSON, adapte
 
 ## 8. Boundaries and rules
 
-- Only the gateway runs a program; the compiler, `polytime-runtime` and `polytime-cli` are what
+- Only the gateway runs a program; the compiler, `polytime` and `polytime-cli` are what
   select a target and plan placement.
 - No digest or checksum: only `work::compiler_id` folds.
 - Portability and performance are one property, never traded. One compiled unit emits every

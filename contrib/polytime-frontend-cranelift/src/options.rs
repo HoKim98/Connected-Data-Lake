@@ -54,17 +54,17 @@ pub struct Options {
     )]
     pub entry_record: u32,
 
-    /// How many guest pages the emitted container declares.
+    /// How many bytes of linear memory the emitted container declares.
     ///
     /// The header carries this and a loader reads it before any record runs,
     /// so it is a translation-time choice rather than something the runtime
     /// can settle afterwards.
     #[arg(
-        long = "cranelift-memory-pages",
-        env = "POLYTIME_CRANELIFT_MEMORY_PAGES",
-        default_value_t = crate::consts::MEMORY_PAGES
+        long = "cranelift-memory-bytes",
+        env = "POLYTIME_CRANELIFT_MEMORY_BYTES",
+        default_value_t = crate::consts::MEMORY_BYTES
     )]
-    pub memory_pages: u32,
+    pub memory_bytes: u64,
 
     /// The alignment every emitted record declares.
     #[arg(

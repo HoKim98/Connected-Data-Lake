@@ -4,7 +4,7 @@
 //! becomes here is one entry of the flat step table an interpreting machine
 //! fetches from. `polytime-portable` builds that table on a heap; this one
 //! writes it into the caller's slice, sixteen bytes at a time, because a
-//! machine may be hardware and hardware has no heap.
+//! machine can be hardware and hardware has no heap.
 //!
 //! The encoding is this machine's own and nothing else reads it as
 //! authority: the PolyASM a record came from stays the only wire format,
@@ -16,12 +16,28 @@ use ::wasm_direct_core::error::{bail, error};
 pub use crate::consts::STEP_BYTES;
 
 /// Which step one entry of the table is.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+///
+/// `#[repr(u8)]` because a step kind is written into the table's first byte,
+/// and the two ways across come from `num_enum` rather than from matches
+/// written here: [`Into`] leaves the enum and [`TryFrom`] enters it, answering
+/// the byte that names no step. Two hand-written tables stood beside these
+/// twenty discriminants and said the same thing three times over, so a step
+/// added to one of them would be missing from the others without a
+/// word.
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    ::num_enum::IntoPrimitive,
+    ::num_enum::TryFromPrimitive,
+)]
 #[repr(u8)]
 pub enum StepKind {
-    /// A constant was placed in a register.
+    /// A constant is placed in a register.
     Const = 1,
-    /// One register's value was placed in another.
+    /// One register's value is placed in another.
     Move = 2,
     /// An arithmetic or logical step, `aux` naming the PolyASM opcode.
     Binary = 3,
@@ -56,70 +72,11 @@ pub enum StepKind {
     Atomic = 17,
     /// The refusal a guard decided on, `aux` naming its kind.
     Trap = 18,
-    /// The frame pointer was placed in a register.
+    /// The frame pointer is placed in a register.
     FramePointer = 19,
     /// An arithmetic step whose right operand is the `immediate`, `aux`
     /// naming the PolyASM opcode.
     BinaryConstant = 20,
-}
-
-impl StepKind {
-    /// Reads one step kind.
-    pub const fn from_byte(value: u8) -> Option<Self> {
-        Some(match value {
-            1 => Self::Const,
-            2 => Self::Move,
-            3 => Self::Binary,
-            4 => Self::Load,
-            5 => Self::Store,
-            6 => Self::Jump,
-            7 => Self::Branch,
-            8 => Self::Call,
-            9 => Self::CallIndirect,
-            10 => Self::HostCall,
-            11 => Self::FrameOpen,
-            12 => Self::FrameClose,
-            13 => Self::Return,
-            14 => Self::Unary,
-            15 => Self::Memory,
-            16 => Self::Vector,
-            17 => Self::Atomic,
-            18 => Self::Trap,
-            19 => Self::FramePointer,
-            20 => Self::BinaryConstant,
-            _ => return None,
-        })
-    }
-
-    /// Spells one step kind, which is the inverse of [`StepKind::from_byte`].
-    ///
-    /// Written as a match rather than a discriminant cast, so the two
-    /// directions of the spelling sit beside each other and neither can drift
-    /// without the other.
-    pub const fn to_byte(self) -> u8 {
-        match self {
-            Self::Const => 1,
-            Self::Move => 2,
-            Self::Binary => 3,
-            Self::Load => 4,
-            Self::Store => 5,
-            Self::Jump => 6,
-            Self::Branch => 7,
-            Self::Call => 8,
-            Self::CallIndirect => 9,
-            Self::HostCall => 10,
-            Self::FrameOpen => 11,
-            Self::FrameClose => 12,
-            Self::Return => 13,
-            Self::Unary => 14,
-            Self::Memory => 15,
-            Self::Vector => 16,
-            Self::Atomic => 17,
-            Self::Trap => 18,
-            Self::FramePointer => 19,
-            Self::BinaryConstant => 20,
-        }
-    }
 }
 
 /// One entry of the emitted step table.
@@ -178,7 +135,7 @@ impl Step {
             immediate_7,
         ] = self.immediate.to_le_bytes();
         let entry: [u8; STEP_BYTES] = [
-            self.kind.to_byte(),
+            self.kind.into(),
             self.into,
             self.left,
             self.right,
@@ -228,7 +185,7 @@ impl Step {
             immediate_6,
             immediate_7,
         ] = entry;
-        let Some(kind) = StepKind::from_byte(spelling) else {
+        let Ok(kind) = StepKind::try_from(spelling) else {
             bail!(InvalidData, "no step is spelled {spelling}")
         };
         Ok(Self {

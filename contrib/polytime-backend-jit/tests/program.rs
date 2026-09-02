@@ -1,32 +1,30 @@
-//! That a program which was never encoded is directed exactly like one that
-//! was.
+//! That a program which is never encoded is directed exactly like one that
+//! is.
 //!
 //! The pipeline claims `source -> Program -> target`, and the test of that
 //! claim is whether the two beginnings meet. One fixture walks container
 //! bytes, the other walks an [`::polyasm_format::ir::Program`] that answers
 //! `None` when asked for bytes, and the directives that come out have to be
-//! the same. If they were not, a frontend holding its own representation
+//! the same. If they are not, a frontend holding its own representation
 //! would have to encode a `.poly` before anything downstream would look at
 //! it, which is the round trip the trait exists to remove.
 
 use ::polyasm_format::ir::Program;
-use ::polytime_analysis::{
+use ::polytime_backend_jit::analysis::{
     Bodies,
     scenarios::{Body, Guest},
 };
-use ::polytime_backend_jit::{Backend, Counting, JitBackend, Reach};
+use ::polytime_backend_jit::{Backend, Counting, JitBackend, Reach, Reacher};
 use ::polytime_core::capability::Capabilities;
 
 /// How many jump-table arms one read of a step holds.
 ///
 /// Wide enough for every table these fixtures build, so a comparison that
 /// came up equal did so because the arms matched and not because both reads
-/// were truncated at the same place.
+/// are truncated at the same place.
 const ARMS: usize = 32;
 
 /// The guest register file every fixture directs against.
-const REGISTERS: usize = 8;
-
 /// Answers one guest of a shape with a call, a loop and an access.
 fn guest() -> Vec<u8> {
     let mut guest = Guest::default();
@@ -44,7 +42,7 @@ fn guest() -> Vec<u8> {
     root.branch_if_below_constant(
         1,
         4,
-        ::polytime_analysis::scenarios::Reach::Step(top),
+        ::polytime_backend_jit::analysis::scenarios::Reach::Step(top),
     );
     root.ret();
     let root = guest.record("program/root", root);
@@ -54,12 +52,12 @@ fn guest() -> Vec<u8> {
 
 /// Answers what one walk asked a machine for.
 fn counted(bytes: Option<&[u8]>, ir: Option<&Bodies>) -> (u32, u32, u32) {
-    let backend = JitBackend::default();
+    let backend: JitBackend = JitBackend::default();
     let mut counting = Counting::new(Capabilities::NATIVE);
     let plugin = &();
     match (bytes, ir) {
         (Some(bytes), None) => {
-            Backend::reach::<_, _>(
+            Reacher::reach::<_, _>(
                 &backend,
                 bytes,
                 Reach::Loaded,
@@ -69,7 +67,7 @@ fn counted(bytes: Option<&[u8]>, ir: Option<&Bodies>) -> (u32, u32, u32) {
             .expect("a walk that will not fail");
         }
         (None, Some(bodies)) => {
-            Backend::reach_ir(
+            Backend::<Bodies>::reach_ir(
                 &backend,
                 bodies,
                 Reach::Loaded,
@@ -83,7 +81,7 @@ fn counted(bytes: Option<&[u8]>, ir: Option<&Bodies>) -> (u32, u32, u32) {
     (counting.records(), counting.directives(), counting.widest())
 }
 
-/// A program that was never encoded is directed like one that was.
+/// A program that is never encoded is directed like one that is.
 #[test]
 fn a_program_that_was_never_encoded_is_directed_the_same() {
     let program = guest();
@@ -123,6 +121,13 @@ fn what_the_trait_answers_survives_being_read_back() {
                 Program::callee(&bodies, ordinal, index),
                 "the callee of step {index} of record {ordinal} did not \
                  survive"
+            );
+            assert_eq!(
+                Program::step(&bodies, ordinal, index)
+                    .and_then(|step| step.callee),
+                Program::callee(&bodies, ordinal, index),
+                "the step and the accessor disagreed about what step {index} \
+                 of record {ordinal} enters"
             );
             let mut opened = [None; ARMS];
             let mut read = [None; ARMS];

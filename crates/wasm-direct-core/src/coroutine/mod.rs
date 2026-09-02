@@ -86,7 +86,7 @@ impl Future for Coroutine {
 
     #[inline]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        // SAFETY: The context's lifetime was bound into the closure.
+        // SAFETY: The context's lifetime is bound into the closure.
         let cx =
             unsafe { mem::transmute::<&mut Context<'_>, &mut Context<'_>>(cx) };
         let signal = Signal::Continue(cx);

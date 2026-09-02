@@ -1,22 +1,24 @@
 //! Representative body shapes, lowered and then read back.
 //!
-//! Every assertion here is about the bytes this frontend emitted -- how many
-//! loads a copy became, whether a repetition stayed a loop, whether a body
-//! that needs no frame moved the stack pointer, whether a call was bound to a
-//! record or left to a host trampoline. None of it is a measurement, so none
-//! of it can pass because the machine was quiet.
+//! Every assertion here is about the bytes this frontend emitted, how many
+//! loads a copy becomes, whether a repetition stayed a loop, whether a body
+//! that needs no frame moved the stack pointer, whether a call is bound to a
+//! record or left to a host trampoline. None of it is a measurement, so none of
+//! it can pass because the machine is quiet.
+
+use ::wasm_direct_core::primitive::ShortPrimitive;
 
 use ::polyasm_format::{
     decode_container, decode_sections,
     executable::{Opcode, decode as decode_executable, instructions},
     ir::Program,
 };
+use ::polytime_core::portable::{decode::decode, link::link};
 use ::polytime_frontend_llvm::{
     Frontend, LlvmFrontend,
     analysis::{ImageShape, RecordShape, shape},
     options::LlvmFrontendOptions,
 };
-use ::polytime_portable::portable::{decode::decode, link::link};
 
 const EMPTY_BODY: &str = include_str!("fixtures/empty-body.ll");
 
@@ -49,13 +51,15 @@ const GEP_STRUCT: &str = include_str!("fixtures/gep-struct.ll");
 
 const DATA_STRUCT: &str = include_str!("fixtures/data-struct.ll");
 
+const DATA_STRUCT_TAIL: &str = include_str!("fixtures/data-struct-tail.ll");
+
 const POISON_PHI: &str = include_str!("fixtures/poison-phi.ll");
 
 const IMMEDIATES: &str = include_str!("fixtures/immediates.ll");
 
 const LIFECYCLE: &str = include_str!("fixtures/lifecycle.ll");
 
-/// Lowers one scenario and answers the container it became.
+/// Lowers one scenario and answers the container it becomes.
 ///
 /// The frontend answers a program rather than bytes, and the bytes are that
 /// program's own encoding, so a test asking about emitted code asks the
@@ -68,7 +72,7 @@ fn translated(source: &str, options: LlvmFrontendOptions) -> Vec<u8> {
     let bytes = Program::encoded(&program)
         .expect("the program carries its own encoding")
         .to_vec();
-    assert!(!bytes.is_empty(), "an image was written");
+    assert!(!bytes.is_empty(), "an image is written");
     bytes
 }
 
@@ -93,7 +97,7 @@ fn emitted(source: &str, entry: &str) -> Vec<u8> {
 fn record<'a>(image: &'a ImageShape, name: &str) -> &'a RecordShape {
     image
         .record(name)
-        .unwrap_or_else(|| panic!("{name} was emitted"))
+        .unwrap_or_else(|| panic!("{name} is emitted"))
 }
 
 #[test]
@@ -132,7 +136,7 @@ fn a_sixty_four_byte_copy_is_unrolled_into_eight_pairs() {
     let image = lowered(COPY_ONE_CACHE_LINE);
     let copy = record(&image, "copy_one_cache_line");
 
-    assert_eq!(copy.loops, 0, "{copy:?} was flattened");
+    assert_eq!(copy.loops, 0, "{copy:?} is flattened");
     assert_eq!(copy.stores, 8, "{copy:?} wrote eight words");
     assert!(copy.loads >= 8, "{copy:?} read at least as many");
     assert!(copy.is_leaf_frame(), "{copy:?} needs no frame");
@@ -174,7 +178,7 @@ fn a_thousand_copies_are_a_loop_and_not_a_thousand_copies() {
     assert!(copy.is_rolled(), "{copy:?} stayed a loop");
     assert!(
         copy.stores < 64,
-        "{copy:?} was not replicated a thousand times"
+        "{copy:?} is not replicated a thousand times"
     );
     assert_eq!(copy.loads, copy.stores, "{copy:?} pairs its accesses");
     assert!(copy.instructions < 256, "{copy:?} stayed small");
@@ -204,7 +208,7 @@ fn a_thousand_allocations_keep_one_call_site() {
     assert!(caller.bound_calls >= 1, "{caller:?} still calls");
     assert!(
         caller.bound_calls <= 16,
-        "{caller:?} was not written out a thousand times"
+        "{caller:?} is not written out a thousand times"
     );
     assert_eq!(image.trampolines(), 0, "{image:?} carries no trampoline");
 }
@@ -216,7 +220,7 @@ fn a_short_scan_is_flattened_and_a_long_one_is_not() {
     let long = lowered(PATTERN_MATCH);
     let long = record(&long, "pattern_search");
 
-    assert_eq!(short.loops, 0, "{short:?} was flattened");
+    assert_eq!(short.loops, 0, "{short:?} is flattened");
     assert!(short.loads != 0, "{short:?} reads");
     assert_eq!(short.stores, 0, "{short:?} writes nothing");
     assert!(short.is_leaf_frame(), "{short:?} needs no frame");
@@ -280,10 +284,10 @@ fn an_emitted_image_links_and_decodes_the_way_a_loader_reads_it() {
         Some(0),
         "the named record is the entry"
     );
-    assert!(linked.entry.is_some(), "the entry was placed");
+    assert!(linked.entry.is_some(), "the entry is placed");
     assert!(
         program.function_by_record(0).is_some(),
-        "the record was decoded"
+        "the record is decoded"
     );
 }
 
@@ -296,7 +300,7 @@ fn an_emitted_call_resolves_to_the_record_it_names() {
     let program = decode(&linked.functions).expect("the image decodes");
     let caller = program
         .function_by_record(0)
-        .expect("the caller was decoded");
+        .expect("the caller is decoded");
     let mut bound = 0;
     for index in caller.first..caller.first + caller.count {
         let step = program.at(index).expect("every step is decoded");
@@ -309,7 +313,7 @@ fn an_emitted_call_resolves_to_the_record_it_names() {
         );
         bound += 1;
     }
-    assert_eq!(bound, 1, "one call was bound");
+    assert_eq!(bound, 1, "one call is bound");
 }
 
 #[test]
@@ -449,6 +453,19 @@ fn a_struct_initializer_keeps_its_fields_and_its_padding() {
 }
 
 #[test]
+fn a_struct_initializer_keeps_the_padding_that_follows_its_last_field() {
+    let image = emitted_at(DATA_STRUCT_TAIL, "tail", 0);
+    assert_eq!(
+        object(&image, "padded"),
+        vec![
+            255, 255, 255, 255, 255, 255, 255, 255, 7, 0, 0, 0, 0, 0, 0, 0
+        ],
+        "{{ i64, i8 }} is sixteen bytes, and seven of them follow the last \
+         field rather than being dropped for sitting after it"
+    );
+}
+
+#[test]
 fn a_phi_that_names_poison_lowers_rather_than_being_refused() {
     let image = emitted_at(POISON_PHI, "choose", 0);
     let shape = shape(&image).expect("the image reads back");
@@ -548,7 +565,7 @@ fn an_exported_work_becomes_a_lifecycle_the_runtime_can_drive() {
             let Ok(decoded) = decode_executable(section) else {
                 continue;
             };
-            if let Some(function) = decoded.functions().get(record as usize) {
+            if let Some(function) = decoded.functions().get(record.to_usize()) {
                 return function.name().into();
             }
         }
@@ -580,8 +597,8 @@ fn an_exported_work_becomes_a_lifecycle_the_runtime_can_drive() {
 #[test]
 fn the_memory_helpers_are_named_what_the_loader_looks_for() {
     use ::polyasm_format::work::Work;
+    use ::polytime_core::portable::decode::MemoryHelper;
     use ::polytime_frontend_llvm::helper::Helper;
-    use ::polytime_portable::portable::decode::MemoryHelper;
 
     for helper in Helper::all() {
         assert!(

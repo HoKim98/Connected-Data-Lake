@@ -5,15 +5,15 @@
 //! A frontend that already produces a container is the common case, not a
 //! special one: selection lays out the frame, allocates the register set and
 //! emits through `polyasm-format`'s own encoders, so by the time a translation
-//! finishes the bytes exist. The design names exactly that case -- such a
-//! frontend answers a type that wraps the bytes -- and every frontend in that
+//! finishes the bytes exist. The design names exactly that case (such a
+//! frontend answers a type that wraps the bytes), and every frontend in that
 //! position needs the same type. It lives here rather than in any one of them
-//! because a second copy would be a second reading of the container format,
-//! and the two would drift.
+//! because a second copy would be a second reading of the container format, and
+//! the two would drift.
 //!
 //! This crate is where it costs nothing to put: it already depends on
-//! `polyasm-format` for the container and on `polytime-portable` for the
-//! loader, and every frontend already depends on this crate, so no frontend
+//! `polyasm-format` for the container and on this crate's own `portable` for
+//! the loader, and every frontend already depends on this crate, so no frontend
 //! takes a new dependency to reach it.
 //!
 //! # Why it links
@@ -21,18 +21,18 @@
 //! A transfer's target is a relocation until it is linked, so an unlinked
 //! record carrying a call decodes to nothing a reader can follow. Linking is
 //! therefore part of answering a program rather than something a loader adds
-//! afterwards, and it is why an image that names no entry is refused here --
-//! the same refusal a loader would raise later and further from the cause.
+//! afterwards, and it is why an image that names no entry is refused here, the
+//! same refusal a loader would raise later and further from the cause.
 //!
 //! The link and the decode are the loader's own, so what this answers is what
-//! the runtime would see rather than a second opinion about it. That is the
+//! the runtime would see, and no second opinion about it. That is the
 //! whole reason the type belongs beside the loader's crate graph and not
 //! inside a frontend.
 //!
 //! # Why it also holds the decoded form
 //!
 //! A plugin reads steps and a placement reads records, and neither should pay
-//! to decode a container that was decoded once already. So the bytes are kept
+//! to decode a container that is decoded once already. So the bytes are kept
 //! for the identity path and the linked, decoded form is kept beside them for
 //! everyone else. Decoding happens once, when the image is built, rather than
 //! on every query.
@@ -40,29 +40,29 @@
 //! # Why it refuses to be rewritten
 //!
 //! The steps here are a reading of bytes that are already laid out: a record's
-//! program counters, its `code_size` and every relocation in it were settled
-//! when the container was encoded. Inserting a step would invalidate all
-//! three, and this type has no way to re-encode. The design provides for that
-//! -- a fixed-arena implementation refuses at [`Program::stage`] -- so a
-//! rewriting plugin meets a refusal rather than an image that is half
-//! rewritten.
+//! program counters, its `code_size` and every relocation in it are settled
+//! when the container is encoded. Inserting a step would invalidate all three,
+//! and this type has no way to re-encode. The design provides for that (a
+//! fixed-arena implementation refuses at [`Program::stage`]), so a rewriting
+//! plugin meets a refusal, and never an image that is half rewritten.
 
+use crate::portable::{decode::decode, link::link};
 use ::alloc::{string::String, vec::Vec};
 use ::polyasm_format::{
     Header, decode_container, decode_sections,
     error::{Error, ErrorKind},
     ir::{Program, Record, STEP_REGISTERS, Step},
+    register::Register,
     result::Result as WireResult,
 };
-use ::polytime_portable::portable::{decode::decode, link::link};
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
 use crate::Result;
 
 /// One finished PolyASM image, as bytes and as the program they spell.
 #[derive(Clone, Debug, Default)]
 pub struct Image {
-    /// The container exactly as it was encoded.
+    /// The container exactly as it is encoded.
     ///
     /// Kept whole rather than rebuilt on demand because this is the identity
     /// path: a PolyASM machine takes these bytes unchanged.
@@ -78,7 +78,7 @@ pub struct Image {
     /// Where each record's steps begin in [`Image::steps`].
     ///
     /// Held beside the records because [`Record`] carries a program counter
-    /// rather than an index, and a reader asking for one step should not have
+    /// and no index, and a reader asking for one step should not have
     /// to search for the record that holds it.
     firsts: Vec<u32>,
 
@@ -136,7 +136,7 @@ impl Image {
     /// Reads one finished container back into the program it spells.
     ///
     /// The linking and decoding are the loader's own, so what this answers is
-    /// what the runtime would see rather than a second opinion about it.
+    /// what the runtime would see, and no second opinion about it.
     pub fn new(bytes: Vec<u8>) -> Result<Self> {
         let view = match decode_container(&bytes) {
             Err(error) => bail!(InvalidData, "not a container: {error}"),
@@ -187,12 +187,13 @@ impl Image {
                 else {
                     bail!(InvalidData, "a record names a step it has not got");
                 };
-                let mut registers = [0_u8; STEP_REGISTERS];
+                let mut registers = [Register::ZERO; STEP_REGISTERS];
                 for (slot, value) in
                     registers.iter_mut().zip(decoded.regs.iter())
                 {
-                    *slot = *value;
+                    *slot = Register::new(*value);
                 }
+                let callee = program.callee(ordinal, step);
                 image.steps.push(Step {
                     opcode: decoded.opcode,
                     registers,
@@ -203,6 +204,7 @@ impl Image {
                         function.first,
                         function.count,
                     ),
+                    callee,
                     pc: decoded.pc,
                 });
                 image.tables.push(
@@ -218,7 +220,7 @@ impl Image {
                         })
                         .collect(),
                 );
-                image.callees.push(program.callee(ordinal, step));
+                image.callees.push(callee);
             }
             image.records.push(Record {
                 ordinal,
@@ -253,7 +255,7 @@ impl Program for Image {
     /// Answers how many records the image defines.
     #[inline]
     fn records(&self) -> u32 {
-        u32::try_from(self.records.len()).unwrap_or(u32::MAX)
+        u32::from_usize_or_max(self.records.len())
     }
 
     /// Answers one record by ordinal.
@@ -300,7 +302,7 @@ impl Program for Image {
 
     /// Answers the record one call step enters.
     ///
-    /// Read off the table the decode filled when this image was built, so it
+    /// Read off the table the decode filled when this image is built, so it
     /// costs one index and agrees with every other answer here by
     /// construction. A step that is not a call, and an index naming no step,
     /// both answer `None`.
@@ -312,7 +314,10 @@ impl Program for Image {
             return None;
         }
         let index = usize::try_from(index).ok()?;
-        self.callees.get(first.checked_add(index)?).copied().flatten()
+        self.callees
+            .get(first.checked_add(index)?)
+            .copied()
+            .flatten()
     }
 
     /// Refuses to replace a step.
@@ -343,7 +348,7 @@ impl Program for Image {
         Err(Error::module(ErrorKind::LimitExceeded))
     }
 
-    /// Answers `Ok`, because nothing was ever staged.
+    /// Answers `Ok`, because nothing is ever staged.
     #[inline]
     fn commit(&mut self) -> WireResult<()> {
         Ok(())
@@ -379,6 +384,16 @@ impl Program for Image {
         held.len()
     }
 
+    /// Answers no wide immediate, because this program carries none.
+    ///
+    /// Nothing that builds one emits a byte shuffle, so no step here is ever
+    /// asked for a mask. A program that gains one has to gain somewhere to
+    /// keep it, and this is the accessor that would read it.
+    #[inline]
+    fn mask(&self, _record: u32, _index: u32) -> u128 {
+        0
+    }
+
     /// Answers the read-only data the image carries.
     #[inline]
     fn constants(&self) -> &[u8] {
@@ -389,7 +404,7 @@ impl Program for Image {
     ///
     /// This is the identity path: a PolyASM machine takes these bytes without
     /// walking a single step, and that the path exists is what shows the trait
-    /// carries the whole program rather than a summary of it.
+    /// carries the whole program, and no summary of it.
     #[inline]
     fn encoded(&self) -> Option<&[u8]> {
         Some(&self.bytes)

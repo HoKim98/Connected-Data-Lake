@@ -30,8 +30,8 @@ const PANIC_RECORD_BYTES_RAW: u32 = 512;
 /// returns. They are recorded here, in the fixed guest allocation the host
 /// still owns after the abort, and not written to a sink: every sink a guest
 /// can reach is a host call the eDMA may complete asynchronously, and a panic
-/// handler cannot await one -- `block_on` spins on a child work only the host
-/// can drive -- so writing would replace the panic with a trap on the write.
+/// handler cannot await one (`block_on` spins on a child work only the host can
+/// drive), so writing would replace the panic with a trap on the write.
 ///
 /// The record is fixed-size and written without allocating, so it survives the
 /// panic an exhausted heap raises, which is the panic most worth reading.
@@ -44,7 +44,7 @@ pub static mut __polyasm_panic_record: PanicRecord = PanicRecord {
 /// One truncating panic record.
 #[repr(C)]
 pub struct PanicRecord {
-    /// Bytes of `message` that were written.
+    /// Bytes of `message` that are written.
     pub len: u32,
     /// The formatted `panicked at <file>:<line>:<column>: <message>` text.
     pub message: [u8; PANIC_RECORD_BYTES],

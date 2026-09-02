@@ -544,7 +544,7 @@ pub(super) struct Builder {
     timeout_ms: u64,
 
     /// Writes every payload chunk as its own transfer, so the request body
-    /// reaches the gateway with S3's chunked transfer encoding rather than as
+    /// reaches the gateway with S3's chunked transfer encoding, and never as
     /// one buffered payload.
     #[arg(long)]
     transfer_encoding_chunked: bool,
@@ -553,7 +553,7 @@ pub(super) struct Builder {
     ///
     /// The default is none, because a request that changes what the gateway
     /// holds cannot be replayed: one `PUT` or `DELETE` warmup would make the
-    /// measured request meet a state its expectation was written against.
+    /// measured request meet a state its expectation is written against.
     /// Idempotent routes ask for a warmup explicitly.
     #[arg(long, default_value_t = 0)]
     warmup: usize,

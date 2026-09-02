@@ -1,0 +1,370 @@
+//! What one PolyASM step is selected as, and how a selection becomes bytes.
+//!
+//! [`Selected`] carries names and not positions. An operation tag, the guest
+//! registers, the two immediates, the step a transfer names and the guest's own
+//! program counter; no offset, no length, no global index. What a step costs in
+//! bytes is not knowable while it is being looked at on its own, and on this
+//! target it never has to be: WebAssembly has no transfer that names a distance
+//! at all. A transfer here writes a segment number into a local and re-enters
+//! the dispatch, and the segment is patched once the record is whole, which is
+//! what [`crate::emit::Assembler::close`] already does for the directive road.
+//!
+//! The lowering lives on that assembler and nowhere else. Both roads into this
+//! machine (the directive family a backend walks, and the selection the design
+//! names) run the same bodies over the same instruction vocabulary, so a
+//! spelling this target forced is chosen once. The two differ only in what they
+//! write into: a directive writes into the machine's own arena, and a selection
+//! writes into the caller's bytes.
+//!
+//! Nothing here owns a second classification of the instruction set. Which
+//! register file a slot names is [`Opcode::banks`], what an opcode does to
+//! memory is [`::polyasm_format::access::access`], whether it transfers is
+//! [`::polyasm_format::transfer`], and what shape its operands have is
+//! [`Opcode::operand_layout`].
+
+use ::polyasm_format::{
+    access::{Direction, access},
+    bank::Bank,
+    executable::{Opcode, OperandLayout},
+    immediate::Immediate,
+    ir::STEP_REGISTERS,
+    transfer::{branches, calls_direct},
+};
+use ::polytime_core::Result;
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{Primitive, ShortPrimitive, SignedPrimitive},
+};
+
+use crate::{
+    consts::{REFUSED_KIND, SAVES_NOTHING},
+    emit::Assembler,
+};
+
+/// One PolyASM step this machine has decided to write.
+///
+/// `Default` is required of every [`::polytime_core::machine::Machine::Emit`]
+/// because the caller has to create the buffer it lends before anything is
+/// selected into it. The default value is that empty buffer slot and never an
+/// instruction: every element up to the length `select` answers is written
+/// before it is read.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Selected {
+    /// The operation this step performs, as the opcode tag it came from.
+    ///
+    /// The tag and not a decoded enum, so this crate never owns a second
+    /// spelling of the instruction set: an opcode added to `polyasm-format`
+    /// needs no change here.
+    pub operation: u32,
+
+    /// The guest registers the step's schema named, in schema order.
+    ///
+    /// As wide as [`STEP_REGISTERS`], so a schema naming six is carried
+    /// whole. A schema naming fewer leaves the rest zero, and the opcode's
+    /// own banks say which of them are live.
+    pub registers: [u8; STEP_REGISTERS],
+
+    /// The signed immediate the step's schema named.
+    pub immediate: i64,
+
+    /// The unsigned immediate the step's schema named.
+    pub auxiliary: u32,
+
+    /// The step index a transfer reaches, absent where this is no transfer.
+    ///
+    /// An index into the selection and not a byte offset, because a
+    /// WebAssembly transfer names a segment of the dispatch, with no distance
+    /// in it, and which segment that is is known only once every landing
+    /// in the record is marked.
+    pub target: Option<u32>,
+
+    /// The program counter the guest's own image gave the step.
+    ///
+    /// Carried so a refusal can name where in the guest's own body it
+    /// happened rather than in this machine's numbering, and so a trap can
+    /// show the guest the site it refused at.
+    pub pc: u32,
+}
+
+impl Selected {
+    /// Answers the opcode this step is selected as.
+    ///
+    /// A `Result` and not an `Option`, because a tag that names no opcode is
+    /// a selection this machine cannot have made and the caller has to hear
+    /// which one it is.
+    #[inline]
+    pub fn opcode(&self) -> Result<Opcode> {
+        let Some(tag) = u16::try_from_usize(self.operation.to_usize()) else {
+            bail!(
+                InvalidData,
+                "{} is wider than a PolyASM opcode tag",
+                self.operation
+            )
+        };
+        let Some(opcode) = Opcode::from_tag(tag) else {
+            bail!(InvalidData, "{tag} names no PolyASM opcode")
+        };
+        Ok(opcode)
+    }
+}
+
+/// Refuses a step whose operands name a register file this module has none of.
+///
+/// One of the two refusals made from the opcode alone, and part of the reason
+/// [`::polytime_core::machine::Emitter::select`] weighs anything at all. This
+/// machine holds two banks of `i64` globals, integer and float, and no third:
+/// `simd128` is a proposal and a module naming a `v128` instruction is refused
+/// whole by an engine without it, which is why the capabilities answer
+/// `vector128: false`. Read off [`Opcode::banks`], where the registry declares
+/// it, so a machine never reads the file off the opcode's name.
+pub fn banked(opcode: Opcode) -> Result<()> {
+    for bank in opcode.banks().slots().iter().flatten() {
+        match bank {
+            Bank::Float | Bank::Integer => {}
+            Bank::Vector => bail!(
+                Unsupported,
+                "{opcode:?} names the vector file, and a module naming a \
+                 v128 instruction is refused whole by an engine without the \
+                 simd proposal"
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a step this module reaches through something it has not got.
+///
+/// A direct call names the record it enters through
+/// [`::polyasm_format::ir::Program::callee`] and never through the step, so a
+/// selection (which sees one step and no program) has no function index to
+/// write after `call`. The indirect call and the host call are both spelled,
+/// because both name what they reach out of the step's own operands. And the
+/// transfer that names a register as its landing has no spelling at all:
+/// WebAssembly's branches leave structured blocks and reach nothing a value
+/// chose.
+pub fn reached(opcode: Opcode) -> Result<()> {
+    if calls_direct(opcode) {
+        bail!(
+            Unsupported,
+            "{opcode:?} enters the record `Program::callee` answers, which a \
+             step does not carry; this machine spells a direct call from the \
+             directive that names the record"
+        )
+    }
+    if opcode == Opcode::XJump {
+        bail!(
+            Unsupported,
+            "{opcode:?} transfers to whatever a register holds, and \
+             WebAssembly's branches only leave the block they stand in"
+        )
+    }
+    Ok(())
+}
+
+/// Answers the value one constant-placing step names.
+///
+/// `Xzero` and `Xone` carry theirs in the opcode and nowhere else (their schema
+/// is one register and no immediate), so reading the immediate field answers
+/// zero for both and turns every `Xone` into an `Xzero`.
+#[inline]
+fn constant_of(selected: &Selected, opcode: Opcode) -> u128 {
+    match opcode {
+        Opcode::Xzero => 0,
+        Opcode::Xone => 1,
+        _ => u128::from(selected.immediate.to_unsigned()),
+    }
+}
+
+/// Answers the constant one immediate-carrying step combines.
+///
+/// Read off the schema the way `polytime-machine-polyasm` writes it, so a
+/// record this machine lowers and the same record encoded back into `.poly`
+/// read the same field: a byte-wide signed operand is the step's `immediate`,
+/// and every word-wide schema is its `auxiliary`.
+///
+/// How the word-wide field reaches sixty-four bits is the opcode's own
+/// answer. `Xadd64U32` and `Xband64S32` are one schema, one field width and
+/// two readings, and the registry declares which reading each row takes, so
+/// this widens by the declaration and refuses nothing.
+fn folded(selected: &Selected, opcode: Opcode) -> Result<i64> {
+    let answer = match opcode.operand_layout() {
+        OperandLayout::TwoRegistersI8 => selected.immediate,
+        OperandLayout::TwoRegistersU8 => i64::from(selected.auxiliary),
+        OperandLayout::TwoRegistersU32 => match opcode.immediate() {
+            Some(Immediate::Signed) => {
+                i64::from(selected.auxiliary.cast_signed())
+            }
+            Some(Immediate::Unsigned) => i64::from(selected.auxiliary),
+            None => bail!(
+                InvalidData,
+                "{opcode:?} folds a constant its row declares none of"
+            ),
+        },
+        layout => bail!(
+            InvalidData,
+            "{opcode:?} carries a {layout:?} operand and folds no constant"
+        ),
+    };
+    Ok(answer)
+}
+
+/// Answers the constant one branch compares against.
+///
+/// A branch whose schema carries no constant compares against none, which is
+/// an ordinary zero and not an absence: the comparison against a register
+/// reads no immediate at all.
+#[inline]
+fn compared(selected: &Selected, opcode: Opcode) -> i64 {
+    match opcode.operand_layout() {
+        OperandLayout::RegisterImmediate8Target
+        | OperandLayout::RegisterImmediate32Target => selected.immediate,
+        _ => 0,
+    }
+}
+
+/// The frame width one frame step reserves or releases.
+///
+/// `PushFrameSave` and `PopFrameRestore` pack their one word operand as two
+/// halves, the width below and the callee-saved bank above; every other frame
+/// opcode carries its width where the schema says. A guest register here is a
+/// module global that no call disturbs, so there is no bank to save and only
+/// the width is read.
+fn framed(selected: &Selected, opcode: Opcode) -> u32 {
+    match opcode {
+        Opcode::PushFrame | Opcode::PopFrame => 0,
+        Opcode::PushFrameSave | Opcode::PopFrameRestore => {
+            let [low, high, ..] = selected.auxiliary.to_le_bytes();
+            u32::from(u16::from_le_bytes([low, high]))
+        }
+        _ => selected.auxiliary,
+    }
+}
+
+/// Answers whether some transfer in the selection lands on one index.
+///
+/// What decides where a landing is marked. Read off the targets the selection
+/// already carries rather than out of a second list beside it, so a segment
+/// of the dispatch opens exactly where a transfer names one and the record
+/// never holds a segment nothing reaches or a transfer to none.
+pub fn landed(emits: &[Selected], index: u32) -> bool {
+    emits.iter().any(|emit| emit.target == Some(index))
+}
+
+/// Writes the instructions one selected step becomes.
+///
+/// The dispatch a directive stream does above this machine, done here instead,
+/// because a selection is one step and not one directive: what kind of step an
+/// opcode is is read off `polyasm-format`'s own registry (its bank table, its
+/// access table, its transfer table and its operand schema), and never off a
+/// second classification this crate would have to keep agreeing with it.
+pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
+    let opcode = selected.opcode()?;
+    let operation = selected.operation;
+    banked(opcode)?;
+    reached(opcode)?;
+    let held = selected.registers;
+    let (Some(first), Some(second), Some(third)) =
+        (held.first(), held.get(1), held.get(2))
+    else {
+        bail!(
+            InvalidData,
+            "a selection carries fewer registers than a step names"
+        )
+    };
+    if let Some(shape) = access(opcode) {
+        return match shape.direction {
+            Direction::Read => assembler.emit_load(
+                operation,
+                *first,
+                *second,
+                selected.immediate,
+            ),
+            Direction::Write => assembler.emit_store(
+                operation,
+                *first,
+                *second,
+                selected.immediate,
+            ),
+            Direction::ReadModifyWrite => {
+                assembler.emit_atomic(operation, *first, *second, *third)
+            }
+        };
+    }
+    if branches(opcode) {
+        let Some(target) = selected.target else {
+            bail!(
+                InvalidData,
+                "a branch at pc {} names no step to reach",
+                selected.pc
+            )
+        };
+        return assembler.emit_branch(
+            operation,
+            *first,
+            *second,
+            compared(selected, opcode),
+            target,
+        );
+    }
+    match opcode {
+        Opcode::Nop => Ok(()),
+        Opcode::CallIndirect => assembler.emit_call_indirect(*first),
+        Opcode::CallIndirectHost => {
+            assembler.emit_host_call(selected.auxiliary)
+        }
+        Opcode::Jump => {
+            let Some(target) = selected.target else {
+                bail!(
+                    InvalidData,
+                    "a jump at pc {} names no step to reach",
+                    selected.pc
+                )
+            };
+            assembler.emit_jump(target)
+        }
+        Opcode::Ret => assembler.emit_return(),
+        Opcode::Trap => assembler.emit_trap(REFUSED_KIND, selected.pc),
+        Opcode::XmovFp => assembler.emit_frame_pointer(*first),
+        Opcode::Xmov => assembler.emit_move(operation, *first, *second),
+        Opcode::PushFrame | Opcode::PushFrameSave | Opcode::StackAlloc32 => {
+            assembler.emit_frame_open(framed(selected, opcode), SAVES_NOTHING)
+        }
+        Opcode::PopFrame | Opcode::PopFrameRestore | Opcode::StackFree32 => {
+            assembler.emit_frame_close(framed(selected, opcode), SAVES_NOTHING)
+        }
+        Opcode::Xzero
+        | Opcode::Xone
+        | Opcode::Xconst8
+        | Opcode::Xconst16
+        | Opcode::Xconst32
+        | Opcode::Xconst64 => assembler.emit_const(
+            operation,
+            *first,
+            constant_of(selected, opcode),
+        ),
+        _ => match opcode.operand_layout() {
+            OperandLayout::TwoRegisters => {
+                assembler.emit_unary(operation, *first, *second)
+            }
+            OperandLayout::PackedRegisters | OperandLayout::ThreeRegisters => {
+                assembler.emit_binary(operation, *first, *second, *third)
+            }
+            OperandLayout::Atomic => {
+                assembler.emit_atomic(operation, *first, *second, *third)
+            }
+            OperandLayout::TwoRegistersI8
+            | OperandLayout::TwoRegistersU8
+            | OperandLayout::TwoRegistersU32 => assembler.emit_binary_constant(
+                operation,
+                *first,
+                *second,
+                folded(selected, opcode)?,
+            ),
+            layout => bail!(
+                Unsupported,
+                "{opcode:?} carries a {layout:?} operand, which this machine \
+                 does not spell yet"
+            ),
+        },
+    }
+}

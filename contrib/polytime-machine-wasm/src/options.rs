@@ -21,7 +21,7 @@ use ::clap::Parser;
 use ::std::string::String;
 
 use crate::consts::{
-    ADDRESS_BITS, LINEAR_BYTES, PAGE_BYTES, STACK_BASE, STACK_BYTES,
+    ADDRESS_BITS, LINEAR_BYTES, PAGE_BYTES_WIDE, STACK_BASE, STACK_BYTES,
     WIDE_ADDRESS_BITS,
 };
 
@@ -97,11 +97,11 @@ impl Default for WasmMachineOptions {
 impl WasmMachineOptions {
     /// Reads every option from the environment alone.
     #[inline]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::tracing::instrument(
         name = "wasm_machine_from_env",
         level = tracing::Level::INFO,
         skip(),
-    ))]
+    )]
     pub fn from_env() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }
@@ -136,6 +136,6 @@ impl WasmMachineOptions {
     /// How many pages the declared memory holds.
     #[inline]
     pub const fn pages(&self) -> u64 {
-        self.linear_bytes.div_ceil(PAGE_BYTES as u64)
+        self.linear_bytes.div_ceil(PAGE_BYTES_WIDE)
     }
 }

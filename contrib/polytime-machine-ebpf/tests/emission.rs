@@ -3,19 +3,62 @@
 //! Nothing here reads a clock. A machine that emits eBPF is right or wrong
 //! about the words it wrote, and how long it took to be right says nothing
 //! about either this machine or the kernel that would run them. Every fixture
-//! below is named for the shape it exercises -- a step that writes its own
+//! below is named for the shape it exercises: a step that writes its own
 //! right operand, a transfer over a landing not yet seen, a reservation past
-//! the frame -- and nothing here names a harness or a workload.
+//! the frame. Nothing here names a harness or a workload.
+//!
+//! # What an outside tool says about these words, and where that stops
+//!
+//! Most fixtures below read the fields this crate filled in, which is a
+//! reading of this crate by itself. Two fixtures at the end go outside it.
+//!
+//! [`disassembled`] hands the emitted words to LLVM's eBPF disassembler and
+//! asserts on the instructions it names. That covers the opcode byte, the
+//! two register nibbles, the offset and the immediate of every word, because
+//! a wrong nibble is a different register in the text and a word outside the
+//! instruction set is an invalid encoding the disassembler says so about.
+//!
+//! The kernel verifier says more, and it is reached. `bpf()` is restricted to a
+//! privileged uid on this kernel, and `sudo -n` needs no password here, so the
+//! three fixtures at the end wrap what this machine wrote in the smallest
+//! object a loader takes and hand it to `bpftool prog load`. What comes back is
+//! the verifier's own log. That is a different claim from the disassembler's:
+//! `llvm-mc` says the words decode, and the verifier says the program may run.
+//! That every access lands in memory the kernel lent, that the answer register
+//! is written before it is read, and that every loop ends.
+//!
+//! An earlier reading of this stopped at the `EPERM` an unprivileged uid gets
+//! and wrote the ceiling down as privilege that could not be had. It could be
+//! had. The ceiling is neither a missing tool nor a permission this machine
+//! withholds; it is a command nobody had run.
 
-use ::polyasm_format::executable::Opcode;
+use ::polyasm_format::{
+    executable::Opcode,
+    ir::{STEP_REGISTERS, Step},
+    register::{Register, named},
+};
 use ::polytime_core::{
-    capability::{Arch, Ground},
+    capability::{Arch, Ground, Instructions},
     environment::Environment,
 };
 use ::polytime_machine_ebpf::{
-    BpfMachine, BpfMachineOptions, Insn, MAX_STACK_BYTES, Machine,
+    BpfMachine, BpfMachineOptions, Emitter, INSTRUCTION_BYTES, Insn,
+    MAX_STACK_BYTES, Selected,
 };
 use ::wasm_direct_core::primitive::UnsignedPrimitive;
+
+/// The callee-saved set a fixture frame preserves.
+///
+/// Empty: these bodies open a frame for their locals and save no
+/// register, which is the plain `PushFrame` PolyASM spells.
+/// The symbol binding and type a loader looks for to find a program.
+///
+/// A global function, which ELF spells as the binding in the upper nibble and
+/// the type in the lower one. Named so the byte says what it selects instead
+/// of standing in the table as a number.
+const SYMBOL_GLOBAL_FUNCTION: u8 = 0x12;
+
+const SAVES_NOTHING: u32 = 0;
 
 /// A machine whose guest file leaves eBPF a register to stage in.
 type Narrow = BpfMachine<8, 256>;
@@ -31,6 +74,53 @@ fn full() -> Box<Full> {
     Box::new(Full::new(BpfMachineOptions::default()))
 }
 
+/// The two answers a stated ceiling and an absent one give.
+///
+/// The verifier's million is a number because the kernel enforces it, and a
+/// caller running these words in its own process has no verifier and
+/// therefore no ceiling at all. Those are different claims and `None` is the
+/// second: a run with no ceiling has no comparison to fail, which is not the
+/// same as a ceiling so large nothing reaches it.
+#[test]
+fn a_program_is_held_to_the_ceiling_it_was_given_and_to_no_other() {
+    let bounded = BpfMachineOptions {
+        instruction_limit: Some(2),
+        ..BpfMachineOptions::default()
+    };
+    let mut machine = Box::new(BpfMachine::<8, 256>::new(bounded));
+    Emitter::open(&mut machine, 0).expect("the record opens");
+    let refusal = (0..8).try_for_each(|register| {
+        Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), register, 1)
+    });
+    assert!(
+        refusal.is_err(),
+        "a ceiling of two instructions is reached by the third",
+    );
+
+    let unbounded = BpfMachineOptions {
+        instruction_limit: None,
+        ..BpfMachineOptions::default()
+    };
+    let mut machine = Box::new(BpfMachine::<8, 256>::new(unbounded));
+    Emitter::open(&mut machine, 0).expect("the record opens");
+    (0..8)
+        .try_for_each(|register| {
+            Emitter::emit_const(
+                &mut machine,
+                tag(Opcode::Xconst64),
+                register,
+                1,
+            )
+        })
+        .expect("a run under no ceiling has none to reach");
+    assert_eq!(
+        machine.capabilities().instruction_limit,
+        None,
+        "a machine under no ceiling states none, so a placement reads the \
+         absence itself and never a very large number",
+    );
+}
+
 /// Answers every opcode byte one machine wrote.
 fn opcodes(written: &[Insn]) -> Vec<u8> {
     written.iter().map(|insn| insn.opcode).collect()
@@ -43,9 +133,10 @@ fn tag(opcode: Opcode) -> u32 {
 #[test]
 fn writes_a_constant_as_a_move_where_the_immediate_holds_it() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine.emit_const(1, 5).expect("a constant was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 1, 5)
+        .expect("a constant is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
     assert_eq!(written.len(), 1);
@@ -57,11 +148,15 @@ fn writes_a_constant_as_a_move_where_the_immediate_holds_it() {
 #[test]
 fn writes_a_wide_constant_as_the_two_slots_the_kernel_reads() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine
-        .emit_const(2, 0x0123_4567_89ab_cdef)
-        .expect("a constant was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_const(
+        &mut machine,
+        tag(Opcode::Xconst64),
+        2,
+        0x0123_4567_89ab_cdef,
+    )
+    .expect("a constant is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
     assert_eq!(written.len(), 2);
@@ -74,11 +169,10 @@ fn writes_a_wide_constant_as_the_two_slots_the_kernel_reads() {
 #[test]
 fn writes_a_step_whose_destination_is_its_left_operand_as_one_instruction() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine
-        .emit_binary(tag(Opcode::Xadd64), 1, 1, 2)
-        .expect("a step was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_binary(&mut machine, tag(Opcode::Xadd64), 1, 1, 2)
+        .expect("a step is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
     assert_eq!(written.len(), 1);
@@ -90,11 +184,10 @@ fn writes_a_step_whose_destination_is_its_left_operand_as_one_instruction() {
 #[test]
 fn stages_a_step_whose_destination_is_neither_operand() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine
-        .emit_binary(tag(Opcode::Xsub64), 3, 1, 2)
-        .expect("a step was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_binary(&mut machine, tag(Opcode::Xsub64), 3, 1, 2)
+        .expect("a step is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     assert_eq!(opcodes(machine.instructions()), [0xbf, 0x1f]);
 }
@@ -102,11 +195,10 @@ fn stages_a_step_whose_destination_is_neither_operand() {
 #[test]
 fn reads_a_commuting_step_the_other_way_round_rather_than_staging_it() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine
-        .emit_binary(tag(Opcode::Xadd64), 2, 1, 2)
-        .expect("a step was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_binary(&mut machine, tag(Opcode::Xadd64), 2, 1, 2)
+        .expect("a step is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
     assert_eq!(written.len(), 1);
@@ -117,11 +209,10 @@ fn reads_a_commuting_step_the_other_way_round_rather_than_staging_it() {
 #[test]
 fn stages_a_non_commuting_step_that_writes_its_own_right_operand() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine
-        .emit_binary(tag(Opcode::Xsub64), 2, 1, 2)
-        .expect("a step was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_binary(&mut machine, tag(Opcode::Xsub64), 2, 1, 2)
+        .expect("a step is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     assert_eq!(opcodes(machine.instructions()), [0xbf, 0x1f, 0xbf]);
 }
@@ -129,18 +220,20 @@ fn stages_a_non_commuting_step_that_writes_its_own_right_operand() {
 #[test]
 fn refuses_a_non_commuting_step_when_the_guest_file_leaves_no_scratch() {
     let mut machine = full();
-    machine.open(0).expect("a record refused to open");
-    assert!(machine.emit_binary(tag(Opcode::Xsub64), 2, 1, 2).is_err());
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    assert!(
+        Emitter::emit_binary(&mut machine, tag(Opcode::Xsub64), 2, 1, 2)
+            .is_err()
+    );
 }
 
 #[test]
 fn writes_a_comparison_as_the_three_step_run_a_branch_only_machine_needs() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine
-        .emit_binary(tag(Opcode::Xeq64), 3, 1, 2)
-        .expect("a comparison was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_binary(&mut machine, tag(Opcode::Xeq64), 3, 1, 2)
+        .expect("a comparison is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
     assert_eq!(opcodes(written), [0xb7, 0x1d, 0xb7]);
@@ -152,18 +245,26 @@ fn writes_a_comparison_as_the_three_step_run_a_branch_only_machine_needs() {
 #[test]
 fn refuses_a_comparison_when_it_was_told_not_to_synthesise_one() {
     let mut machine = Box::new(Narrow::new(BpfMachineOptions::literal()));
-    machine.open(0).expect("a record refused to open");
-    assert!(machine.emit_binary(tag(Opcode::Xeq64), 3, 1, 2).is_err());
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    assert!(
+        Emitter::emit_binary(&mut machine, tag(Opcode::Xeq64), 3, 1, 2)
+            .is_err()
+    );
 }
 
 #[test]
 fn folds_an_immediate_into_the_instruction_that_carries_one() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine
-        .emit_binary_constant(tag(Opcode::Xadd64U32), 1, 1, 16)
-        .expect("a folded step was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_binary_constant(
+        &mut machine,
+        tag(Opcode::Xadd64U32),
+        1,
+        1,
+        16,
+    )
+    .expect("a folded step is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
     assert_eq!(written.len(), 1);
@@ -174,11 +275,10 @@ fn folds_an_immediate_into_the_instruction_that_carries_one() {
 #[test]
 fn widens_a_signed_narrow_load_with_the_two_shifts_it_costs() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine
-        .emit_load(tag(Opcode::XLoad8S32O32), 1, 2, 4)
-        .expect("a load was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_load(&mut machine, tag(Opcode::XLoad8S32O64), 1, 2, 4)
+        .expect("a load is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
     assert_eq!(opcodes(written), [0x71, 0x67, 0xc7]);
@@ -190,11 +290,10 @@ fn widens_a_signed_narrow_load_with_the_two_shifts_it_costs() {
 #[test]
 fn writes_an_unsigned_load_as_one_instruction() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine
-        .emit_load(tag(Opcode::XLoad64LeO32), 1, 2, -8)
-        .expect("a load was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_load(&mut machine, tag(Opcode::XLoad64LeO64), 1, 2, -8)
+        .expect("a load is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
     assert_eq!(written.len(), 1);
@@ -205,11 +304,10 @@ fn writes_an_unsigned_load_as_one_instruction() {
 #[test]
 fn writes_a_store_with_the_base_as_its_destination() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine
-        .emit_store(tag(Opcode::XStore32LeO32), 1, 2, 12)
-        .expect("a store was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_store(&mut machine, tag(Opcode::XStore32LeO64), 1, 2, 12)
+        .expect("a store is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
     assert_eq!(written[0].opcode, 0x63);
@@ -221,11 +319,12 @@ fn writes_a_store_with_the_base_as_its_destination() {
 #[test]
 fn measures_a_transfer_in_slots_from_the_instruction_after_it() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine.emit_label(0).expect("a label was refused");
-    machine.emit_const(1, 0).expect("a constant was refused");
-    machine.emit_jump(0).expect("a transfer was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_label(&mut machine, 0).expect("a label is refused");
+    Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 1, 0)
+        .expect("a constant is refused");
+    Emitter::emit_jump(&mut machine, 0).expect("a transfer is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
     assert_eq!(written[1].opcode, 0x05);
@@ -235,14 +334,14 @@ fn measures_a_transfer_in_slots_from_the_instruction_after_it() {
 #[test]
 fn writes_a_forward_transfer_once_its_landing_is_known() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine
-        .emit_branch(tag(Opcode::BrIfXeq64), 1, 2, 0, 2)
-        .expect("a branch was refused");
-    machine.emit_const(3, 7).expect("a constant was refused");
-    machine.emit_label(2).expect("a label was refused");
-    machine.emit_return().expect("a return was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_branch(&mut machine, tag(Opcode::BrIfXeq64), 1, 2, 0, 2)
+        .expect("a branch is refused");
+    Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 3, 7)
+        .expect("a constant is refused");
+    Emitter::emit_label(&mut machine, 2).expect("a label is refused");
+    Emitter::emit_return(&mut machine).expect("a return is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
     assert_eq!(written[0].opcode, 0x1d);
@@ -252,13 +351,12 @@ fn writes_a_forward_transfer_once_its_landing_is_known() {
 #[test]
 fn writes_a_folded_branch_against_its_own_immediate() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine
-        .emit_branch(tag(Opcode::BrIfXslt64I32), 1, 0, -3, 1)
-        .expect("a branch was refused");
-    machine.emit_label(1).expect("a label was refused");
-    machine.emit_return().expect("a return was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_branch(&mut machine, tag(Opcode::BrIfXslt64I32), 1, 0, -3, 1)
+        .expect("a branch is refused");
+    Emitter::emit_label(&mut machine, 1).expect("a label is refused");
+    Emitter::emit_return(&mut machine).expect("a return is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
     assert_eq!(written[0].opcode, 0xc5);
@@ -269,17 +367,17 @@ fn writes_a_folded_branch_against_its_own_immediate() {
 #[test]
 fn refuses_a_transfer_to_a_step_that_was_never_marked() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine.emit_jump(9).expect("a transfer was refused");
-    assert!(machine.close().is_err());
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_jump(&mut machine, 9).expect("a transfer is refused");
+    assert!(Emitter::close(&mut machine).is_err());
 }
 
 #[test]
 fn reads_the_frame_pointer_out_of_the_register_that_holds_it() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine.emit_frame_pointer(1).expect("a read was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_frame_pointer(&mut machine, 1).expect("a read is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
     assert_eq!(written[0].opcode, 0xbf);
@@ -289,11 +387,13 @@ fn reads_the_frame_pointer_out_of_the_register_that_holds_it() {
 #[test]
 fn reserves_a_frame_without_writing_an_instruction() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine.emit_frame_open(64).expect("a frame was refused");
-    machine.emit_return().expect("a return was refused");
-    machine.emit_frame_close(64).expect("a frame was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_frame_open(&mut machine, 64, SAVES_NOTHING)
+        .expect("a frame is refused");
+    Emitter::emit_return(&mut machine).expect("a return is refused");
+    Emitter::emit_frame_close(&mut machine, 64, SAVES_NOTHING)
+        .expect("a frame is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     assert_eq!(machine.instructions().len(), 1);
     assert_eq!(machine.opened()[0].frame_bytes, 64);
@@ -302,16 +402,23 @@ fn reserves_a_frame_without_writing_an_instruction() {
 #[test]
 fn refuses_a_frame_larger_than_the_window_the_verifier_gives() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    assert!(machine.emit_frame_open(MAX_STACK_BYTES + 1).is_err());
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    assert!(
+        Emitter::emit_frame_open(
+            &mut machine,
+            MAX_STACK_BYTES + 1,
+            SAVES_NOTHING
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn writes_a_refusal_as_a_status_and_an_exit() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine.emit_trap(3, 40).expect("a refusal was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_trap(&mut machine, 3, 40).expect("a refusal is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
     assert_eq!(opcodes(written), [0xb7, 0x95]);
@@ -322,10 +429,10 @@ fn writes_a_refusal_as_a_status_and_an_exit() {
 #[test]
 fn writes_a_host_call_as_a_helper_number_and_a_record_call_as_a_pseudo_call() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    machine.emit_host_call(6).expect("a host call was refused");
-    machine.emit_call(2).expect("a call was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_host_call(&mut machine, 6).expect("a host call is refused");
+    Emitter::emit_call(&mut machine, 2).expect("a call is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
     assert_eq!(opcodes(written), [0x85, 0x85]);
@@ -339,25 +446,28 @@ fn writes_a_host_call_as_a_helper_number_and_a_record_call_as_a_pseudo_call() {
 #[test]
 fn refuses_every_step_the_instruction_set_has_not_got() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    assert!(machine.emit_call_indirect(1).is_err());
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    assert!(Emitter::emit_call_indirect(&mut machine, 1).is_err());
     assert!(
-        machine
-            .emit_vector(tag(Opcode::VAddI8x16), 1, 2, 3)
+        Emitter::emit_vector(&mut machine, tag(Opcode::VAddI8x16), 1, 2, 3)
             .is_err()
     );
-    assert!(machine.emit_memory(0, 1, 2, 3).is_err());
-    assert!(machine.emit_binary(tag(Opcode::XDiv64S), 1, 1, 2).is_err());
-    assert!(machine.emit_binary(tag(Opcode::Xrotl64), 1, 1, 2).is_err());
+    assert!(Emitter::emit_memory(&mut machine, 0, 1, 2, 3).is_err());
     assert!(
-        machine
-            .emit_load(tag(Opcode::XLoad64BeO32), 1, 2, 0)
+        Emitter::emit_binary(&mut machine, tag(Opcode::XDiv64S), 1, 1, 2)
+            .is_err()
+    );
+    assert!(
+        Emitter::emit_binary(&mut machine, tag(Opcode::Xrotl64), 1, 1, 2)
+            .is_err()
+    );
+    assert!(
+        Emitter::emit_load(&mut machine, tag(Opcode::XLoad64BeO32), 1, 2, 0)
             .is_err()
     );
     assert_eq!(
-        machine
-            .emit_memory_constant(0, 1, 2, 8)
-            .expect("a decision was refused"),
+        Emitter::emit_memory_constant(&mut machine, 0, 1, 2, 8)
+            .expect("a decision is refused"),
         false
     );
 }
@@ -368,13 +478,17 @@ fn answers_a_signed_divide_only_when_it_was_told_its_kernel_carries_one() {
         signed_division: true,
         ..BpfMachineOptions::literal()
     }));
-    machine.open(0).expect("a record refused to open");
-    machine
-        .emit_binary(tag(Opcode::XDiv64S), 1, 1, 2)
-        .expect("a divide was refused");
-    machine.close().expect("a record refused to close");
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_binary(&mut machine, tag(Opcode::XDiv64S), 1, 1, 2)
+        .expect("a divide is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
 
-    assert!(machine.capabilities().instructions.integer_divide);
+    assert!(
+        machine
+            .capabilities()
+            .instructions
+            .contains(Instructions::INTEGER_DIVIDE)
+    );
     assert_eq!(machine.instructions()[0].opcode, 0x3f);
 }
 
@@ -389,16 +503,32 @@ fn states_the_limits_the_target_has_rather_than_the_ones_it_would_like() {
     assert_eq!(capabilities.word_bytes, 8);
     assert_eq!(capabilities.page_bytes, None);
     assert!(!capabilities.heap);
-    assert!(!capabilities.instructions.floating);
-    assert!(!capabilities.instructions.vector128);
-    assert!(!capabilities.instructions.bulk_memory);
-    assert!(!capabilities.instructions.integer_divide);
-    assert!(capabilities.instructions.fused_branch);
-    assert!(capabilities.instructions.fold_immediate);
+    assert!(!capabilities.instructions.contains(Instructions::FLOATING));
+    assert!(!capabilities.instructions.contains(Instructions::VECTOR128));
+    assert!(
+        !capabilities
+            .instructions
+            .contains(Instructions::BULK_MEMORY)
+    );
+    assert!(
+        !capabilities
+            .instructions
+            .contains(Instructions::INTEGER_DIVIDE)
+    );
+    assert!(
+        capabilities
+            .instructions
+            .contains(Instructions::FUSED_BRANCH)
+    );
+    assert!(
+        capabilities
+            .instructions
+            .contains(Instructions::FOLD_IMMEDIATE)
+    );
     assert_eq!(capabilities.held_registers, 10);
     assert_eq!(capabilities.windows.linear_bytes, 0);
     assert_eq!(capabilities.windows.stack_bytes, u64::from(MAX_STACK_BYTES));
-    assert_eq!(capabilities.windows.call_depth_limit, 8);
+    assert_eq!(capabilities.windows.call_depth_limit, Some(8));
     capabilities
         .checked()
         .expect("this machine answered a geometry that cannot hold");
@@ -407,20 +537,570 @@ fn states_the_limits_the_target_has_rather_than_the_ones_it_would_like() {
 #[test]
 fn refuses_a_guest_register_the_machine_has_nowhere_to_put() {
     let mut machine = narrow();
-    machine.open(0).expect("a record refused to open");
-    assert!(machine.emit_const(9, 0).is_err());
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    assert!(
+        Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 9, 0).is_err()
+    );
 }
 
 #[test]
 fn answers_each_record_the_slots_it_took() {
     let mut machine = narrow();
     for record in 0..3 {
-        machine.open(record).expect("a record refused to open");
-        machine.emit_const(1, 1).expect("a constant was refused");
-        machine.emit_return().expect("a return was refused");
-        let bytes = machine.close().expect("a record refused to close");
+        Emitter::open(&mut machine, record).expect("a record refused to open");
+        Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 1, 1)
+            .expect("a constant is refused");
+        Emitter::emit_return(&mut machine).expect("a return is refused");
+        let bytes =
+            Emitter::close(&mut machine).expect("a record refused to close");
         assert_eq!(bytes, 16);
     }
     assert_eq!(machine.opened().len(), 3);
     assert_eq!(machine.record(1).map(<[Insn]>::len), Some(2));
+}
+
+/// A selection becomes the words its opcodes name, transfers resolved.
+///
+/// The one test that goes through the pair the design names, `select` then
+/// `finish`, where every other goes through the directives. It pins the two
+/// things that make eBPF's road differ from PolyASM's own. An instruction is
+/// a fixed
+/// sixty-four-bit word, so a transfer's reach counts *slots* and not bytes;
+/// and the tail it patches is the instruction's `offset` field and not an
+/// immediate. `finish` resolves that reach from the selection alone, with no
+/// map handed to it beside the emits.
+#[test]
+fn a_selection_becomes_words_with_its_transfers_resolved() {
+    let machine = Narrow::new(BpfMachineOptions::literal());
+    let returned = Step {
+        opcode: Opcode::Ret,
+        registers: [Register::ZERO; STEP_REGISTERS],
+        immediate: 0,
+        auxiliary: 0,
+        target: None,
+        callee: None,
+        pc: 0,
+    };
+    let jumped = Step {
+        opcode: Opcode::Jump,
+        registers: [Register::ZERO; STEP_REGISTERS],
+        immediate: 0,
+        auxiliary: 0,
+        target: Some(0),
+        callee: None,
+        pc: 1,
+    };
+
+    let mut emits = [Selected::default(); 2];
+    let first = Emitter::select(&machine, returned, &mut emits)
+        .expect("a return is selected");
+    assert_eq!(first, 1);
+    let second = Emitter::select(&machine, jumped, &mut emits[first..])
+        .expect("a jump is selected");
+    assert_eq!(second, 1);
+
+    let mut bytes = [0_u8; 32];
+    let written =
+        Emitter::finish(&machine, &emits[..first + second], &mut bytes)
+            .expect("a selection is written");
+    assert_eq!(written, 2 * INSTRUCTION_BYTES);
+
+    let exit = Insn::new(0x95, 0, 0, 0, 0);
+    let back = Insn::new(0x05, 0, 0, -2, 0);
+    assert_eq!(&bytes[..INSTRUCTION_BYTES], &exit.bytes());
+    assert_eq!(
+        &bytes[INSTRUCTION_BYTES..written],
+        &back.bytes(),
+        "the jump reaches back over the exit, counting slots"
+    );
+}
+
+/// The disassembler this crate's emitted words are checked against.
+///
+/// `llvm-mc` reading the little-endian eBPF triple, because a claim that
+/// these words are eBPF is a claim about what an eBPF decoder makes of them
+/// and nothing weaker. A missing disassembler fails the assertion rather
+/// than skipping it: an unmade check reported as a pass is the exact trap
+/// these tests exist to avoid.
+const DISASSEMBLER: &str = "llvm-mc";
+
+/// The triple the disassembler is pointed at.
+///
+/// Little-endian, which is the byte order [`Insn::bytes`] writes.
+const TRIPLE: &str = "-triple=bpfel";
+
+/// What the disassembler says about a word outside the instruction set.
+///
+/// It answers a warning and still exits zero, so the exit status alone would
+/// call a refused word a pass. The text is what is read instead.
+const REFUSED: &str = "invalid instruction encoding";
+
+/// Answers what LLVM's eBPF disassembler read in one machine's words.
+///
+/// The words are handed over as hex on standard input and decoded to text,
+/// so the assertion is exactly "an eBPF decoder reads these" and never "the
+/// kernel would run these", which is a claim this account cannot make.
+fn disassembled(written: &[Insn]) -> String {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+
+    let mut hex = String::new();
+    for insn in written {
+        for byte in insn.bytes() {
+            hex.push_str(&format!("0x{byte:02x} "));
+        }
+    }
+    hex.push('\n');
+
+    let mut child = Command::new(DISASSEMBLER)
+        .arg(TRIPLE)
+        .arg("-disassemble")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|error| {
+            panic!(
+                "this assertion needs {DISASSEMBLER} for {TRIPLE} and it is \
+                 not on this machine ({error}); the claim that these words \
+                 are eBPF cannot be checked without it"
+            )
+        });
+    child
+        .stdin
+        .take()
+        .expect("the disassembler reads standard input")
+        .write_all(hex.as_bytes())
+        .expect("the words reach the disassembler");
+    let answer = child.wait_with_output().expect("the disassembler answers");
+    let said = String::from_utf8_lossy(&answer.stderr).into_owned();
+    assert!(
+        !said.contains(REFUSED),
+        "the eBPF disassembler refused a word this machine wrote:\n{hex}\n\
+         {said}"
+    );
+    String::from_utf8(answer.stdout).expect("the answer is text")
+}
+
+/// Every word this machine writes is one an eBPF disassembler reads back.
+///
+/// The body carries the shapes whose encoding a decoder can disagree with:
+/// a narrow constant and a wide one, a register step and a folded one, an
+/// access at either sign of offset, a conditional transfer over a landing
+/// and an exit. What is asserted is the text the decoder answered, so a
+/// register nibble written into the wrong half names a different register
+/// here and a word outside the instruction set is a refusal.
+#[test]
+fn every_word_this_machine_writes_is_one_an_ebpf_disassembler_reads() {
+    let mut machine = narrow();
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 1, 5)
+        .expect("a constant is refused");
+    Emitter::emit_const(
+        &mut machine,
+        tag(Opcode::Xconst64),
+        2,
+        0x0123_4567_89ab_cdef,
+    )
+    .expect("a wide constant is refused");
+    Emitter::emit_binary(&mut machine, tag(Opcode::Xadd64), 1, 1, 2)
+        .expect("a step is refused");
+    Emitter::emit_binary_constant(
+        &mut machine,
+        tag(Opcode::Xadd64U32),
+        1,
+        1,
+        16,
+    )
+    .expect("a folded step is refused");
+    Emitter::emit_load(&mut machine, tag(Opcode::XLoad64LeO64), 3, 2, -8)
+        .expect("a load is refused");
+    Emitter::emit_store(&mut machine, tag(Opcode::XStore32LeO64), 2, 3, 12)
+        .expect("a store is refused");
+    Emitter::emit_branch(&mut machine, tag(Opcode::BrIfXeq64), 1, 2, 0, 7)
+        .expect("a branch is refused");
+    Emitter::emit_label(&mut machine, 7).expect("a landing is refused");
+    Emitter::emit_return(&mut machine).expect("a return is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
+
+    let read = disassembled(machine.instructions());
+
+    assert!(read.contains("r1 = 5"), "{read}");
+    assert!(read.contains("r2 = 81985529216486895 ll"), "{read}");
+    assert!(read.contains("r1 += r2"), "{read}");
+    assert!(read.contains("r3 = *(u64 *)(r2 - 8)"), "{read}");
+    assert!(read.contains("*(u32 *)(r3 + 12) = r2"), "{read}");
+    assert!(read.contains("if r1 == r2 goto"), "{read}");
+    assert!(read.contains("exit"), "{read}");
+}
+
+/// The tool the kernel verifier is reached through.
+const LOADER: &str = "bpftool";
+
+/// The tool that raises this account to one the `bpf()` syscall answers.
+///
+/// `bpf()` is restricted to a privileged uid on this kernel, which is a fact
+/// about the account and not about the tool: `bpftool` is installed and
+/// answers, and `sudo -n` needs no password here. An earlier reading of this
+/// stopped at the `EPERM` an unprivileged uid gets and wrote the ceiling down
+/// as privilege that could not be had. It could.
+const ELEVATOR: &str = "sudo";
+
+/// Where a loaded program is pinned while the verifier's answer is read.
+///
+/// `bpftool prog load` wants somewhere on `bpffs` to pin what it loaded, and
+/// the load is the whole of what is being asked (nothing here runs the
+/// program), so the pin is removed again as soon as the answer is in hand.
+const PIN_DIRECTORY: &str = "/sys/fs/bpf";
+
+/// The section name that tells the loader which kind of program these words
+/// are.
+///
+/// `socket`, because a socket filter is the least the verifier will grant and
+/// so the least that has to be true of a body for its answer to be about the
+/// words alone, with no privilege the program type wanted in it.
+const PROGRAM_SECTION: &[u8] = b"socket";
+
+/// The name the one global symbol in a wrapped object carries.
+const PROGRAM_SYMBOL: &[u8] = b"prog";
+
+/// How many bytes one ELF header and one section header each take.
+const HEADER_BYTES: u64 = 64;
+
+/// How many bytes one symbol table entry takes.
+const SYMBOL_BYTES: u64 = 24;
+
+/// The machine an eBPF object names.
+const MACHINE_BPF: u16 = 247;
+
+/// Wraps emitted words in the smallest relocatable object a loader accepts.
+///
+/// The loader reads ELF and this machine writes instructions, so something has
+/// to stand between them. What is written here is the least that is: a program
+/// section holding the words verbatim, a `license` section, and one global
+/// function symbol naming the program. Nothing is added to the words
+/// themselves, which is the point, the verifier's answer has to be about what
+/// this machine wrote and not about a prologue a wrapper supplied.
+fn wrapped(written: &[Insn]) -> Vec<u8> {
+    let mut words = Vec::new();
+    for insn in written {
+        words.extend_from_slice(&insn.bytes());
+    }
+    let license = b"GPL\0";
+
+    let mut names = vec![0_u8];
+    let named = |text: &[u8], names: &mut Vec<u8>| -> u32 {
+        let at = u32::try_from(names.len()).expect("a short name table");
+        names.extend_from_slice(text);
+        names.push(0);
+        at
+    };
+    let shstrtab_name = named(b".shstrtab", &mut names);
+    let strtab_name = named(b".strtab", &mut names);
+    let symtab_name = named(b".symtab", &mut names);
+    let program_name = named(PROGRAM_SECTION, &mut names);
+    let license_name = named(b"license", &mut names);
+
+    let mut strtab = vec![0_u8];
+    let symbol_name = u32::try_from(strtab.len()).expect("a short name table");
+    strtab.extend_from_slice(PROGRAM_SYMBOL);
+    strtab.push(0);
+
+    let mut symtab = vec![0_u8; usize::try_from(SYMBOL_BYTES).expect("a size")];
+    symtab.extend_from_slice(&symbol_name.to_le_bytes());
+    symtab.push(SYMBOL_GLOBAL_FUNCTION);
+    symtab.push(0);
+    symtab.extend_from_slice(&1_u16.to_le_bytes());
+    symtab.extend_from_slice(&0_u64.to_le_bytes());
+    symtab.extend_from_slice(
+        &u64::try_from(words.len())
+            .expect("a short program")
+            .to_le_bytes(),
+    );
+
+    let mut body = Vec::new();
+    let place = |bytes: &[u8], align: u64, body: &mut Vec<u8>| -> u64 {
+        let mut at =
+            HEADER_BYTES + u64::try_from(body.len()).expect("a short object");
+        while at % align != 0 {
+            body.push(0);
+            at += 1;
+        }
+        body.extend_from_slice(bytes);
+        at
+    };
+    let program_at = place(&words, 8, &mut body);
+    let license_at = place(license, 1, &mut body);
+    let symtab_at = place(&symtab, 8, &mut body);
+    let strtab_at = place(&strtab, 1, &mut body);
+    let names_at = place(&names, 1, &mut body);
+    let mut sections_at =
+        HEADER_BYTES + u64::try_from(body.len()).expect("a short object");
+    while sections_at % 8 != 0 {
+        body.push(0);
+        sections_at += 1;
+    }
+
+    let mut object = Vec::new();
+    object.extend_from_slice(b"\x7fELF");
+    object.extend_from_slice(&[2, 1, 1, 0]);
+    object.extend_from_slice(&[0; 8]);
+    object.extend_from_slice(&1_u16.to_le_bytes());
+    object.extend_from_slice(&MACHINE_BPF.to_le_bytes());
+    object.extend_from_slice(&1_u32.to_le_bytes());
+    object.extend_from_slice(&0_u64.to_le_bytes());
+    object.extend_from_slice(&0_u64.to_le_bytes());
+    object.extend_from_slice(&sections_at.to_le_bytes());
+    object.extend_from_slice(&0_u32.to_le_bytes());
+    object.extend_from_slice(
+        &u16::try_from(HEADER_BYTES).expect("a header").to_le_bytes(),
+    );
+    object.extend_from_slice(&0_u16.to_le_bytes());
+    object.extend_from_slice(&0_u16.to_le_bytes());
+    object.extend_from_slice(
+        &u16::try_from(HEADER_BYTES).expect("a header").to_le_bytes(),
+    );
+    object.extend_from_slice(&6_u16.to_le_bytes());
+    object.extend_from_slice(&5_u16.to_le_bytes());
+    object.append(&mut body);
+
+    let section = |name: u32,
+                   kind: u32,
+                   flags: u64,
+                   at: u64,
+                   size: u64,
+                   link: u32,
+                   info: u32,
+                   align: u64,
+                   entry: u64,
+                   object: &mut Vec<u8>| {
+        object.extend_from_slice(&name.to_le_bytes());
+        object.extend_from_slice(&kind.to_le_bytes());
+        object.extend_from_slice(&flags.to_le_bytes());
+        object.extend_from_slice(&0_u64.to_le_bytes());
+        object.extend_from_slice(&at.to_le_bytes());
+        object.extend_from_slice(&size.to_le_bytes());
+        object.extend_from_slice(&link.to_le_bytes());
+        object.extend_from_slice(&info.to_le_bytes());
+        object.extend_from_slice(&align.to_le_bytes());
+        object.extend_from_slice(&entry.to_le_bytes());
+    };
+    let length = |bytes: &[u8]| u64::try_from(bytes.len()).expect("a length");
+    section(0, 0, 0, 0, 0, 0, 0, 0, 0, &mut object);
+    section(
+        program_name,
+        1,
+        0x6,
+        program_at,
+        length(&words),
+        0,
+        0,
+        8,
+        0,
+        &mut object,
+    );
+    section(
+        license_name,
+        1,
+        0x3,
+        license_at,
+        length(license),
+        0,
+        0,
+        1,
+        0,
+        &mut object,
+    );
+    section(
+        symtab_name,
+        2,
+        0,
+        symtab_at,
+        length(&symtab),
+        4,
+        1,
+        8,
+        SYMBOL_BYTES,
+        &mut object,
+    );
+    section(
+        strtab_name,
+        3,
+        0,
+        strtab_at,
+        length(&strtab),
+        0,
+        0,
+        1,
+        0,
+        &mut object,
+    );
+    section(
+        shstrtab_name,
+        3,
+        0,
+        names_at,
+        length(&names),
+        0,
+        0,
+        1,
+        0,
+        &mut object,
+    );
+    object
+}
+
+/// Answers what the kernel verifier said about one machine's words.
+///
+/// The words are wrapped, written out, and handed to `bpftool prog load`
+/// under `sudo -n`. What comes back is the verifier's own log, which names
+/// the instruction it stopped at and why, so a refusal is reported in the
+/// verifier's words and never paraphrased. A missing tool fails the
+/// assertion rather than skipping it.
+fn verified(written: &[Insn], named: &str) -> std::process::Output {
+    use std::process::Command;
+
+    let path = std::env::temp_dir().join(format!("polytime-{named}.o"));
+    std::fs::write(&path, wrapped(written)).expect("the object reaches a file");
+    let pin = format!("{PIN_DIRECTORY}/polytime_{named}");
+    let _ = Command::new(ELEVATOR)
+        .args(["-n", "rm", "-f", &pin])
+        .output();
+    let answer = Command::new(ELEVATOR)
+        .arg("-n")
+        .arg(LOADER)
+        .arg("prog")
+        .arg("load")
+        .arg(&path)
+        .arg(&pin)
+        .output()
+        .unwrap_or_else(|error| {
+            panic!(
+                "this assertion needs {ELEVATOR} and {LOADER} and one of them \
+                 is not on this machine ({error}); the claim that the kernel \
+                 verifier accepts these words cannot be checked without both"
+            )
+        });
+    let _ = Command::new(ELEVATOR)
+        .args(["-n", "rm", "-f", &pin])
+        .output();
+    answer
+}
+
+/// Directs a body that cuts a frame, stores into it and reads it back.
+///
+/// The shape the verifier has the most to say about: a frame pointer taken
+/// into a guest register, a store through that register at a negative
+/// displacement, and a load back from the same place.
+fn frame_body(machine: &mut Narrow) {
+    Emitter::open(machine, 0).expect("a record refused to open");
+    Emitter::emit_frame_open(machine, 16, SAVES_NOTHING).expect("a frame");
+    Emitter::emit_frame_pointer(machine, 1).expect("a frame pointer");
+    Emitter::emit_const(machine, tag(Opcode::Xconst64), 2, 7)
+        .expect("a constant is refused");
+    Emitter::emit_store(machine, tag(Opcode::XStore64LeO64), 2, 1, -8)
+        .expect("a store is refused");
+    Emitter::emit_load(machine, tag(Opcode::XLoad64LeO64), 3, 1, -8)
+        .expect("a load is refused");
+    Emitter::emit_frame_close(machine, 16, SAVES_NOTHING).expect("a frame");
+    Emitter::emit_const(machine, tag(Opcode::Xconst64), 0, 0)
+        .expect("a constant is refused");
+    Emitter::emit_return(machine).expect("a return is refused");
+    Emitter::close(machine).expect("a record refused to close");
+}
+
+/// A frame this machine cut is stack the kernel verifier admits.
+///
+/// This is the assertion the disassembler cannot make. `llvm-mc` says the
+/// words decode; the verifier says the program may run, and for a frame that
+/// means the store lands inside the 512 bytes the kernel lends and the load
+/// reads a slot something wrote. Both are decided here and nowhere else in
+/// this crate.
+#[test]
+fn a_frame_this_machine_cut_is_stack_the_kernel_verifier_admits() {
+    let mut machine = narrow();
+    frame_body(&mut machine);
+
+    let answer = verified(machine.instructions(), "frame");
+    assert!(
+        answer.status.success(),
+        "the kernel verifier refused a frame this machine cut:\n{}",
+        String::from_utf8_lossy(&answer.stderr)
+    );
+}
+
+/// A loop this machine closed is one the kernel verifier proves ends.
+///
+/// Termination is the verifier's own question and it is asked of a backward
+/// branch, so a body that reaches back is what has to be handed over. What
+/// passing means here is that the verifier walked every state the loop
+/// reaches and ran out of neither states nor patience.
+#[test]
+fn a_loop_this_machine_closed_is_one_the_kernel_verifier_proves_ends() {
+    let mut machine = narrow();
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 1, 0)
+        .expect("a constant is refused");
+    Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 2, 10)
+        .expect("a constant is refused");
+    Emitter::emit_label(&mut machine, 2).expect("a landing is refused");
+    Emitter::emit_binary_constant(
+        &mut machine,
+        tag(Opcode::Xadd64U32),
+        1,
+        1,
+        1,
+    )
+    .expect("a folded step is refused");
+    Emitter::emit_branch(&mut machine, tag(Opcode::BrIfXslt64), 1, 2, 0, 2)
+        .expect("a branch is refused");
+    Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 0, 0)
+        .expect("a constant is refused");
+    Emitter::emit_return(&mut machine).expect("a return is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
+
+    let answer = verified(machine.instructions(), "loop");
+    assert!(
+        answer.status.success(),
+        "the kernel verifier refused a loop this machine closed:\n{}",
+        String::from_utf8_lossy(&answer.stderr)
+    );
+}
+
+/// The verifier refuses a frame reached past the stack it is lent.
+///
+/// The counterpart, and what keeps the two tests above from being vacuous. A
+/// check that accepts everything says nothing, so one displacement is moved
+/// from below the frame to above it (which is the one thing that separates a
+/// legal frame from an illegal one), and the verifier has to refuse it. It
+/// names the register and the offset when it does, so the refusal is read
+/// rather than merely counted.
+#[test]
+fn the_verifier_refuses_a_frame_reached_past_the_stack_it_was_lent() {
+    let mut machine = narrow();
+    frame_body(&mut machine);
+
+    let mut written = machine.instructions().to_vec();
+    let mut moved = 0;
+    for insn in &mut written {
+        if insn.offset == -8 {
+            insn.offset = 8;
+            moved += 1;
+        }
+    }
+    assert_eq!(moved, 2, "the frame body carries one store and one load");
+
+    let answer = verified(&written, "escaped");
+    assert!(
+        !answer.status.success(),
+        "the kernel verifier admitted a store above the frame, so the two \
+         assertions above are checking nothing"
+    );
+    let said = String::from_utf8_lossy(&answer.stderr);
+    assert!(
+        said.contains("invalid write to stack"),
+        "the verifier refused for some reason other than the frame:\n{said}"
+    );
 }

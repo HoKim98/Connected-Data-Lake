@@ -1,61 +1,63 @@
-//! Lowering real `rustc --emit=llvm-ir` output rather than a hand-written
+//! Lowering real `rustc --emit=llvm-ir` output, with no hand-written
 //! fixture.
 //!
-//! A fixture says what the selection does with the shapes someone chose for
-//! it. This says what it does with the shapes a compiler chose, which is the
-//! only question that decides whether the frontend can stand where cg_clif
-//! stands. It reads whatever modules `POLYTIME_LLVM_IR` names, lowers each,
-//! and leaves the answer -- the refusal and the reason it was given, or a
-//! record-by-record instruction count -- in the file `POLYTIME_LLVM_REPORT`
-//! names, so that nothing has to be said on a stream.
+//! A fixture says what the selection does with the shapes someone chose for it.
+//! This says what it does with the shapes a compiler chose, which is the only
+//! question that decides whether the frontend can stand where cg_clif stands.
+//! It reads whatever modules `POLYTIME_LLVM_IR` names, lowers each, and leaves
+//! the answer (the refusal and the reason it is given, or a record-by-record
+//! instruction count) in the file `POLYTIME_LLVM_REPORT` names, so that nothing
+//! has to be said on a stream.
 
 use std::{
+    cell::RefCell,
     fmt::{Debug, Write as _},
     fs,
     path::PathBuf,
-    sync::{Mutex, OnceLock},
 };
 
+use ::polyasm_format::ir::Program;
+use ::polytime_core::portable::{decode::decode, link::link};
 use ::polytime_frontend_llvm::{
-    LlvmFrontend, analysis::shape, options::LlvmFrontendOptions,
+    Frontend, LlvmFrontend, analysis::shape, options::LlvmFrontendOptions,
 };
-use ::polytime_portable::portable::{decode::decode, link::link};
 use ::tracing::{
     Event, Metadata, Subscriber,
     field::{Field, Visit},
     span::{Attributes, Id, Record},
 };
 
-/// Whatever the first refusal said about itself.
+/// What the listener hears, kept apart per thread.
 ///
-/// `wasm_direct_core` carries a refusal's reason in a `tracing` event rather
-/// than in the error, so the reason is only reachable by listening. The first
-/// event after a reset is the innermost refusal; everything after it is the
-/// same failure being reported again by whoever the error passed through, so
-/// this keeps the first and drops the rest.
-static REASON: OnceLock<Mutex<Vec<(String, usize)>>> = OnceLock::new();
-
-fn reason() -> &'static Mutex<Vec<(String, usize)>> {
-    REASON.get_or_init(Mutex::default)
-}
-
-/// Whatever has been said since the last record was stubbed.
+/// Thread local because the subscriber runs on whichever thread emitted the
+/// event and `cargo test` gives more than one. One collection shared across
+/// threads interleaves two runs into one sequence, and "the first event after
+/// a reset" then names whatever another thread happened to say.
 ///
-/// A refusal is wrapped as it travels outward, and each layer that carries it
-/// says so, so the last thing said before a stub is the outermost report and
-/// not the reason. The first thing said after the previous stub is the
-/// innermost refusal, which is the one that names what is missing.
-static PENDING: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+/// One block, because the three are one collection split by what each holds
+/// and a reader looking for the listener's state finds all of it in one place.
+thread_local! {
+    /// Whatever the first refusal says about itself.
+    ///
+    /// `wasm_direct_core` carries a refusal's reason in a `tracing` event and
+    /// keeps it out of the error, so listening is the way to it. The first
+    /// event after a reset is the innermost refusal, and everything after it
+    /// is the same failure reported again by whoever the error passed
+    /// through, so this keeps the first and drops the rest.
+    static REASON: RefCell<Vec<(String, usize)>> =
+        const { RefCell::new(Vec::new()) };
 
-fn pending() -> &'static Mutex<Vec<String>> {
-    PENDING.get_or_init(Mutex::default)
-}
+    /// Whatever is said since the last record is stubbed.
+    ///
+    /// A refusal is wrapped as it travels outward and each layer that carries
+    /// it says so, so the last thing said before a stub is the outermost
+    /// report. The first thing said after the previous stub is the innermost
+    /// refusal, which is the one that names what is missing.
+    static PENDING: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 
-/// Every stubbed record paired with the refusal that stubbed it.
-static PAIRS: OnceLock<Mutex<Vec<(String, String)>>> = OnceLock::new();
-
-fn pairs() -> &'static Mutex<Vec<(String, String)>> {
-    PAIRS.get_or_init(Mutex::default)
+    /// Every stubbed record paired with the refusal that stubbed it.
+    static PAIRS: RefCell<Vec<(String, String)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 struct Listener;
@@ -85,33 +87,29 @@ impl Subscriber for Listener {
         let mut capture = Capture(String::new());
         event.record(&mut capture);
         if capture.0.starts_with("stubbed ") {
-            let cause = pending()
-                .lock()
-                .ok()
-                .and_then(|mut seen| {
-                    let first = seen.first().cloned();
-                    seen.clear();
-                    first
-                })
-                .unwrap_or_default();
-            if let Ok(mut held) = pairs().lock() {
+            let cause = PENDING.with_borrow_mut(|seen| {
+                let first = seen.first().cloned();
+                seen.clear();
+                first.unwrap_or_default()
+            });
+            PAIRS.with_borrow_mut(|held| {
                 held.push((capture.0.clone(), cause));
-            }
+            });
             return;
         }
-        if let Ok(mut seen) = pending().lock()
-            && seen.len() < 8
-        {
-            seen.push(capture.0.clone());
-        }
-        if let Ok(mut held) = reason().lock() {
+        PENDING.with_borrow_mut(|seen| {
+            if seen.len() < 8 {
+                seen.push(capture.0.clone());
+            }
+        });
+        REASON.with_borrow_mut(|held| {
             let room = held.len() < 512;
             match held.iter_mut().find(|(text, _)| *text == capture.0) {
                 Some((_, count)) => *count += 1,
                 None if room => held.push((capture.0, 1)),
                 None => {}
             }
-        }
+        });
     }
 
     fn enter(&self, _: &Id) {}
@@ -120,24 +118,110 @@ impl Subscriber for Listener {
 }
 
 fn taken() -> String {
-    match reason().lock() {
-        Err(_) => String::new(),
-        Ok(mut held) => {
-            let mut seen = std::mem::take(&mut *held);
-            seen.sort_by(|left, right| right.1.cmp(&left.1));
-            seen.iter()
-                .map(|(text, count)| format!("{count}\t{text}"))
-                .collect::<Vec<_>>()
-                .join("\n")
+    REASON.with_borrow_mut(|held| {
+        let mut seen = std::mem::take(held);
+        seen.sort_by(|left, right| right.1.cmp(&left.1));
+        seen.iter()
+            .map(|(text, count)| format!("{count}\t{text}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+/// The module `rustc` is asked to compile.
+///
+/// A loop, a call it cannot see through, and an addition that carries an
+/// overflow check: the shape every scalar gap measured in this tree comes out
+/// of. Small enough that a refusal names one missing thing rather than many.
+const SUBJECT: &str = "\
+#![no_std]\n\
+#[unsafe(no_mangle)]\n\
+pub extern \"C\" fn total(count: u32) -> u32 {\n\
+    let mut sum = 0_u32;\n\
+    for step in 0..count {\n\
+        sum = sum.wrapping_add(step);\n\
+    }\n\
+    sum\n\
+}\n\
+#[panic_handler]\n\
+fn panicked(_: &core::panic::PanicInfo) -> ! {\n\
+    loop {}\n\
+}\n";
+
+/// Asks `rustc` for the LLVM IR of [`SUBJECT`] and answers its bytes.
+///
+/// Everything is written into cargo's own scratch directory under the target
+/// directory, so nothing lands in the source tree. A machine without `rustc`
+/// fails here, which is the honest answer for a test whose whole subject is a
+/// compiler's output.
+fn rustc_llvm_ir() -> Vec<u8> {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    fs::create_dir_all(&dir).expect("cargo's scratch directory is writable");
+    let source = dir.join("rustc_ir_subject.rs");
+    fs::write(&source, SUBJECT).expect("the subject is writable");
+    let status = std::process::Command::new("rustc")
+        .arg("--crate-type=lib")
+        .arg("--crate-name=subject")
+        .arg("--emit=llvm-ir")
+        .arg("-Copt-level=3")
+        .arg("--out-dir")
+        .arg(&dir)
+        .arg(&source)
+        .status()
+        .expect("rustc runs on this machine");
+    assert!(status.success(), "rustc refused the subject module");
+    fs::read(dir.join("subject.ll")).expect("rustc wrote the IR")
+}
+
+/// Lowers LLVM IR this test asked `rustc` for, and reads back which half
+/// answered.
+///
+/// The input is produced here, so the test needs nothing set in the
+/// environment to do its work: an absent variable answering "passed" is how a
+/// green result gets reported for a lowering nobody ran.
+///
+/// Both halves of the name are assertions. A lowering answers records, and a
+/// refusal says what is missing through `tracing`, which is where
+/// `wasm_direct_core` carries a reason. An answer that is neither is the one
+/// outcome this refuses.
+#[test]
+fn real_compiler_output_lowers_or_says_why() {
+    let _ = ::tracing::subscriber::set_global_default(Listener);
+    let _ = taken();
+    let ir = rustc_llvm_ir();
+    let frontend = LlvmFrontend::new(LlvmFrontendOptions::default());
+    match frontend.translate(&ir) {
+        Ok(program) => {
+            let bytes = Program::encoded(&program)
+                .expect("the program carries its own encoding")
+                .to_vec();
+            let shaped = shape(&bytes).expect("the lowered image reads back");
+            assert!(
+                !shaped.records.is_empty(),
+                "the frontend answered an image holding no record at all",
+            );
         }
+        Err(error) => {
+            let said = taken();
+            assert!(
+                !said.is_empty(),
+                "the frontend refused real compiler output without saying \
+                 why: {error:?}",
+            );
+        }
+    }
+    if let Ok(report) = std::env::var("POLYTIME_LLVM_REPORT") {
+        write_report(report);
     }
 }
 
-#[test]
-fn real_compiler_output_lowers_or_says_why() {
-    let Ok(report) = std::env::var("POLYTIME_LLVM_REPORT") else {
-        return;
-    };
+/// Writes what every module named by `POLYTIME_POLY` and `POLYTIME_LLVM_IR`
+/// answers into the file `report` names.
+///
+/// A reporting tool the test above reaches when a caller asks for it by naming
+/// the file. It asserts nothing: what it produces is a table for a reader, and
+/// the assertions are the ones above it.
+fn write_report(report: String) {
     let source = std::env::var("POLYTIME_LLVM_IR").unwrap_or_default();
     let _ = ::tracing::subscriber::set_global_default(Listener);
     let mut answer = String::new();
@@ -277,7 +361,7 @@ fn real_compiler_output_lowers_or_says_why() {
                             shape.imports.len()
                         );
                         let _ = taken();
-                        if let Ok(held) = pairs().lock() {
+                        PAIRS.with_borrow(|held| {
                             let mut counted: Vec<(String, usize)> = Vec::new();
                             for (record, cause) in held.iter() {
                                 let _ =
@@ -297,7 +381,7 @@ fn real_compiler_output_lowers_or_says_why() {
                                     "REASON\t{count}\t{cause}"
                                 );
                             }
-                        }
+                        });
                         for record in &shape.records {
                             let _ = writeln!(
                                 answer,

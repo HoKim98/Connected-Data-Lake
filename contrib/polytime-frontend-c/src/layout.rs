@@ -13,10 +13,9 @@
 //! four bits by its own signedness**: an `int` holding `-1` is all ones and an
 //! `unsigned` holding the same bit pattern is `0x0000_0000_ffff_ffff`. One
 //! invariant, stated once, is what makes widening a conversion that emits
-//! nothing and makes every arithmetic spelling in the lowering the
-//! sixty-four bit one -- a narrower result is brought back to the invariant
-//! by a single extension rather than by a differently-shaped instruction per
-//! width.
+//! nothing and makes every arithmetic spelling in the lowering the sixty-four
+//! bit one, a narrower result is brought back to the invariant by a single
+//! extension rather than by a differently-shaped instruction per width.
 
 use ::wasm_direct_core::{error::bail, result::Result};
 
@@ -160,8 +159,8 @@ impl Shape {
 ///
 /// # Errors
 ///
-/// Answers `Err` for a type PolyASM has no register or memory shape for --
-/// a `long double`, a vector, a variable-length array, a member pointer, or
+/// Answers `Err` for a type PolyASM has no register or memory shape for, a
+/// `long double`, a vector, a variable-length array, a member pointer, or
 /// anything clang could not lay out.
 pub fn shape_of(unit: &Unit, ty: Type) -> Result<Shape> {
     let kind = unit.type_kind(ty);

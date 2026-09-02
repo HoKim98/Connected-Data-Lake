@@ -1,26 +1,25 @@
 //! Every constant this crate defines.
 //!
-//! All of it is the WebAssembly binary format: the section identifiers a
-//! module is laid out in, the value types a signature and a global are spelled
-//! with, and the one-byte instruction opcodes a body is written in. An opcode
-//! here is one byte and not a set of fields, which is the whole difference
-//! between this encoding and a register machine's -- there is no destination
-//! to place and no addressing mode to select, because every operand arrived on
-//! the stack.
+//! All of it is the WebAssembly binary format: the section identifiers a module
+//! is laid out in, the value types a signature and a global are spelled with,
+//! and the one-byte instruction opcodes a body is written in. An opcode here is
+//! one byte and not a set of fields, which is the whole difference between this
+//! encoding and a register machine's. There is no destination to place and no
+//! addressing mode to select, because every operand arrived on the stack.
 //!
 //! Nothing here restates a PolyASM number. Every PolyASM constant this machine
 //! reads comes from `polyasm-format`, which is where the bytecode
 //! specification lives.
 
-/// How the interpreted placement is spelled in a foreign-call handshake.
+/// The address width the directive this machine is handed can express.
 ///
-/// The seam import takes two `i32`s, so the machine the callee was placed on
-/// has to be a number by the time it is written, and a record the placement
-/// left to the runtime has no machine index to carry. `u32::MAX` is that
-/// spelling. It is the **encoding's** and stops here: the trait carries a
-/// [`::polytime_core::placement::Placed`], and this is the one line that
-/// turns the interpreted variant into the number the import reads.
-pub const FOREIGN_INTERPRETED: u32 = u32::MAX;
+/// Four. A wasm memory argument names a thirty-two-bit offset, so an
+/// eight-byte address is refused at this module's access classification
+/// rather than emitted as an argument that would drop the upper half.
+///
+/// It is named here so the restriction reads as a decision about this
+/// machine and not as a number sitting in a filter.
+pub const ADDRESSED_BYTES: u8 = 4;
 
 /// How wide an address a module is written against by default.
 ///
@@ -29,12 +28,22 @@ pub const FOREIGN_INTERPRETED: u32 = u32::MAX;
 /// [`WIDE_ADDRESS_BITS`] and asks for the memory64 proposal.
 pub const ADDRESS_BITS: u32 = 32;
 
+/// How the interpreted placement is spelled in a foreign-call handshake.
+///
+/// The seam import takes two `i32`s, so the machine the callee is placed on
+/// has to be a number by the time it is written, and a record the placement
+/// left to the runtime has no machine index to carry. `u32::MAX` is that
+/// spelling. It is the **encoding's** and stops here: the trait carries a
+/// [`::polytime_core::placement::Placed`], and this is the one line that
+/// turns the interpreted variant into the number the import reads.
+pub const FOREIGN_INTERPRETED: u32 = u32::MAX;
+
 /// Bytes of linear memory a module declares by default.
 ///
 /// One mebibyte, as sixteen pages. It is a default and not a limit: a guest
 /// that needs more says so, and the number is here rather than in the option
 /// so that the option states where it came from.
-pub const LINEAR_BYTES: u64 = 16 * PAGE_BYTES as u64;
+pub const LINEAR_BYTES: u64 = DEFAULT_LINEAR_PAGES * PAGE_BYTES_WIDE;
 
 /// The bytes one patchable unsigned LEB128 field occupies.
 ///
@@ -43,8 +52,8 @@ pub const LINEAR_BYTES: u64 = 16 * PAGE_BYTES as u64;
 /// before its length is, so both are written at full width with the
 /// continuation bit set on every byte but the last. WebAssembly accepts a
 /// LEB128 that is padded up to the width of its type, which is what makes a
-/// patch a write of the same five bytes rather than a shift of everything
-/// after them.
+/// patch a write of the same five bytes, leaving everything
+/// after them in place.
 pub const PADDED_LEB_BYTES: usize = 5;
 
 /// The bytes one WebAssembly page holds.
@@ -53,7 +62,16 @@ pub const PADDED_LEB_BYTES: usize = 5;
 /// granularity a linear memory is declared in. It is stated in
 /// [`::polytime_core::capability::Capabilities::page_bytes`] so that a backend
 /// learns it before it walks.
-pub const PAGE_BYTES: u32 = 64 << 10;
+pub const PAGE_BYTES: u32 = 1 << PAGE_BYTES_SHIFT;
+
+/// The kind a refused body reports before it stops.
+///
+/// One, because PolyASM's `Trap` carries no operand (its schema names none), so
+/// the number a refusal is reported with is this machine's to state, and one
+/// rather than zero because zero is what a body that ran to its end reports. A
+/// directive stream is handed a kind by the guard that decided on the refusal;
+/// a selection sees only the step, so this is what it names.
+pub const REFUSED_KIND: u32 = 1;
 
 /// The lowest address the guest stack pointer may name by default.
 ///
@@ -66,7 +84,7 @@ pub const STACK_BASE: u64 = 0;
 ///
 /// One page, which is the smallest a memory can grow by and enough for the
 /// frames a body opens.
-pub const STACK_BYTES: u64 = PAGE_BYTES as u64;
+pub const STACK_BYTES: u64 = PAGE_BYTES_WIDE;
 
 /// How wide an address a `wasm64` module is written against.
 ///
@@ -75,11 +93,29 @@ pub const STACK_BYTES: u64 = PAGE_BYTES as u64;
 /// `i64`, and every offset in a memory argument is a sixty-four-bit LEB128.
 pub const WIDE_ADDRESS_BITS: u32 = 64;
 
+/// The first ASCII decimal digit.
+///
+/// A record's export name is its ordinal spelled in decimal, and a digit's
+/// byte is this plus its value.
+pub(crate) const ASCII_DIGIT_ZERO: u8 = b'0';
+
 /// The block type of a structure that answers nothing.
 ///
 /// Every block, loop and `if` this machine writes leaves the operand stack
 /// as it found it, so this is the only block type it spells.
 pub(crate) const BLOCK_TYPE_EMPTY: u8 = 0x40;
+
+/// The radix a record ordinal is spelled in.
+///
+/// Ten, by the definition of the notation rather than by any choice here.
+pub(crate) const DECIMAL_RADIX: u32 = 10;
+
+/// How many pages of linear memory a module declares by default.
+///
+/// Sixteen, which is one mebibyte at [`PAGE_BYTES`]. Named so that
+/// [`LINEAR_BYTES`] reads as a page count times a page size, with no bare
+/// factor in the product.
+pub(crate) const DEFAULT_LINEAR_PAGES: u64 = 16;
 
 /// The export kind that names a function.
 pub(crate) const EXPORT_FUNC: u8 = 0x00;
@@ -87,11 +123,32 @@ pub(crate) const EXPORT_FUNC: u8 = 0x00;
 /// The export kind that names a memory.
 pub(crate) const EXPORT_MEMORY: u8 = 0x02;
 
+/// The export kind that names a global.
+pub(crate) const EXPORT_GLOBAL: u8 = 0x03;
+
 /// The name the linear memory is exported under.
 ///
 /// PolyASM names no export of its own, so this is the runtime's handle on the
 /// guest's memory and not something the guest asked for.
 pub(crate) const EXPORT_MEMORY_NAME: &str = "memory";
+
+/// The name the register a record answers through is exported under.
+///
+/// A record is written as a function taking nothing and answering nothing,
+/// because PolyASM answers through its register file and not through a
+/// value: `Ret` leaves the answer in [`ANSWER_REGISTER`] and stops. A guest
+/// register is a module global, and a global nobody exports is one no
+/// embedder can read, so without this export a record could be called and
+/// its answer could not be collected at all.
+pub(crate) const EXPORT_ANSWER_NAME: &str = "answer";
+
+/// The register a record leaves its answer in.
+///
+/// Register zero, which is the PolyASM calling contract and not this machine's
+/// choice, the same register `polytime-machine-gpu` stores out of when it
+/// lowers a `Ret`. Two machines that disagreed about it would hand the same
+/// body different answers.
+pub(crate) const ANSWER_REGISTER: u64 = 0;
 
 /// The byte every exported record's name opens with.
 ///
@@ -111,14 +168,14 @@ pub(crate) const FUNCTION_TRAP: u32 = 1;
 /// How many functions this module imports before its own begin.
 ///
 /// Every defined record's function index is this plus the record's ordinal,
-/// which is what lets a call be written before the callee has been opened.
+/// which is what lets a call be written before the callee is opened.
 pub(crate) const IMPORTED_FUNCTIONS: u32 = 3;
 
 /// The name of the import a call to a record on another machine goes through.
 ///
 /// WebAssembly cannot enter an eBPF program or a synthesised design, so a
 /// record the placement put elsewhere is reached by handing the runtime the
-/// record and the machine it was placed on. This is the seam, and it is an
+/// record and the machine it is placed on. This is the seam, and it is an
 /// import because it is the only shape the seam can have here.
 pub(crate) const IMPORT_FOREIGN: &str = "foreign";
 
@@ -133,6 +190,39 @@ pub(crate) const IMPORT_MODULE: &str = "polytime";
 
 /// The name of the import a refusal goes through.
 pub(crate) const IMPORT_TRAP: &str = "trap";
+
+/// The value every register global is initialised to.
+///
+/// Zero, because a record begins with its file cleared. It is the value the
+/// file truthfully holds at entry, and nothing stands in for an unknown
+/// one.
+pub(crate) const INITIAL_REGISTER: i64 = 0;
+
+/// How many value bits one LEB128 byte carries.
+///
+/// Seven, because the eighth is [`LEB_MORE_BIT`]. It is the definition of the
+/// encoding itself, and naming it keeps the shift and the mask
+/// derived from one number.
+pub(crate) const LEB_GROUP_BITS: u32 = 7;
+
+/// The bits of one LEB128 byte that carry value.
+///
+/// Declared at the width the values being encoded are held in, because it is
+/// applied to a `u64` before the byte is taken. Derived from
+/// [`LEB_GROUP_BITS`] so that the mask and the shift cannot disagree.
+pub(crate) const LEB_GROUP_MASK: u64 = (1 << LEB_GROUP_BITS) - 1;
+
+/// The bit one LEB128 byte sets to say another follows.
+///
+/// The top bit of the byte, which is what [`LEB_GROUP_MASK`] leaves free.
+pub(crate) const LEB_MORE_BIT: u8 = 1 << LEB_GROUP_BITS;
+
+/// The bit a signed LEB128 byte's sign is read from.
+///
+/// The highest value bit of the group, so a signed encoding stops once the
+/// remaining value agrees with it. Derived from [`LEB_GROUP_BITS`] for the
+/// same reason [`LEB_GROUP_MASK`] is.
+pub(crate) const LEB_SIGN_BIT: u8 = 1 << (LEB_GROUP_BITS - 1);
 
 /// The limits flag of a thirty-two-bit memory with no ceiling.
 pub(crate) const LIMITS_MIN: u8 = 0x00;
@@ -151,11 +241,19 @@ pub(crate) const LIMITS_MIN_64: u8 = 0x04;
 /// that table reads. It is zero-initialised, which is the entry segment.
 pub(crate) const LOCAL_DISPATCH: u32 = 0;
 
+/// How many groups of locals every record's body declares.
+///
+/// Two: one `i32` for the dispatch, and one `i64` for the single step that
+/// needs a scratch, which is a byte-order reversal. They cost nothing where
+/// they are unread, a local an engine sees no use of is not a register it
+/// allocates.
+pub(crate) const LOCAL_GROUPS: u32 = 2;
+
 /// The local a step stages its first operand in.
 ///
 /// A stack machine needs no scratch for an ordinary step: both operands are
-/// pushed and consumed. A byte-order reversal is the exception -- it reads one
-/// value many times -- so two locals exist for it and nothing else uses them.
+/// pushed and consumed. A byte-order reversal is the exception (it reads one
+/// value many times), so two locals exist for it and nothing else uses them.
 pub(crate) const LOCAL_SCRATCH_LEFT: u32 = 1;
 
 /// The prefixed selector answering a thirty-two-bit float as a signed
@@ -695,6 +793,57 @@ pub(crate) const OP_SELECT: u8 = 0x1b;
 /// The instruction that refuses to go on.
 pub(crate) const OP_UNREACHABLE: u8 = 0x00;
 
+/// How many digits an ordinal's decimal spelling may take.
+///
+/// Ten, which is what the widest ordinal needs. It is a bound and not a
+/// length: an export name is written from the digits that are used and no
+/// others.
+pub(crate) const ORDINAL_DIGITS: usize = 10;
+
+/// The power of two WebAssembly's page size is.
+///
+/// Sixteen, which is sixty-four kibibytes. It is the specification's page and
+/// not the host's, so it is a fact of the format; it is
+/// written as a shift so that [`PAGE_BYTES`] and [`PAGE_BYTES_WIDE`] are the
+/// same number in two widths without either converting to the other.
+pub(crate) const PAGE_BYTES_SHIFT: u32 = 16;
+
+/// [`PAGE_BYTES`] in the width a memory size is measured in.
+///
+/// A page size is a `u32` because that is what the format's limits field
+/// carries, and a byte count is a `u64` because a sixty-four-bit memory
+/// outgrows it. Both are shifted from [`PAGE_BYTES_SHIFT`] rather than
+/// converted from each other, so the two spellings cannot drift and neither
+/// needs a narrowing to reach the other.
+pub(crate) const PAGE_BYTES_WIDE: u64 = 1 << PAGE_BYTES_SHIFT;
+
+/// How many banks of registers a module declares globals for.
+///
+/// Two: the integer bank and the float bank above it. A float register holds
+/// bits until an instruction reads them, so both banks are `i64` and only
+/// their position tells them apart.
+pub(crate) const REGISTER_BANKS: u64 = 2;
+
+/// [`REGISTER_BANKS`] as an index into the module's globals.
+///
+/// The same count in the width a global index carries, declared once in each
+/// width rather than converted where the stack pointer is looked up.
+pub(crate) const REGISTER_BANKS_NARROW: u32 = 2;
+
+/// How many bytes one guest register holds.
+///
+/// Eight. Every global this module declares is `i64` because a PolyASM
+/// register is sixty-four bits wide, and the widest access a directive can
+/// ask for is one whole register.
+pub(crate) const REGISTER_BYTES: u32 = 8;
+
+/// The callee-saved bank one frame step preserves.
+///
+/// Always empty. It is a parameter of the directive and of this target: a
+/// guest register here is a module global, and nothing a call does disturbs
+/// one, so there is no bank to write to memory and read back.
+pub(crate) const SAVES_NOTHING: u32 = 0;
+
 /// The section that carries every function body.
 pub(crate) const SECTION_CODE: u8 = 0x0a;
 
@@ -734,6 +883,13 @@ pub(crate) const SIGNATURE_HOST: u32 = 1;
 /// answer in registers, and a register here is a module global, so a call
 /// carries no operand at all.
 pub(crate) const SIGNATURE_RECORD: u32 = 0;
+
+/// How many globals the guest stack pointer takes.
+///
+/// One, sitting above both register banks. Named so that
+/// [`crate::module::register_globals`] reads as a sum of what it declares
+/// with no bare one in an arithmetic expression.
+pub(crate) const STACK_POINTER_GLOBALS: u64 = 1;
 
 /// The element type of a table an indirect call reads.
 pub(crate) const TABLE_FUNCREF: u8 = 0x70;

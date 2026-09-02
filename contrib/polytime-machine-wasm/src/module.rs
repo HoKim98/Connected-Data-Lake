@@ -1,9 +1,9 @@
 //! What every opened record becomes together: one WebAssembly module.
 //!
 //! A [`crate::emit::WasmMachine`] writes one record's instructions at a time,
-//! because that is what a [`::polytime_core::machine::Machine`] is asked for.
-//! A module is the other half: the sections that say what those instructions
-//! stand on -- the register file as globals, the linear memory, the table an
+//! because that is what a [`::polytime_core::machine::Machine`] is asked for. A
+//! module is the other half: the sections that say what those instructions
+//! stand on, the register file as globals, the linear memory, the table an
 //! indirect call reads, and the three imports that are the only ways out of a
 //! module.
 //!
@@ -17,43 +17,31 @@
 //! A call names a record by ordinal and a WebAssembly call names a function by
 //! index, so the mapping has to hold for records this machine never saw: an
 //! index that is not there is a module that does not load. Every ordinal up to
-//! the highest anything named therefore gets a function, and one that was
-//! never opened is a body of `unreachable`. That is the honest answer -- the
-//! record exists and this module cannot run it -- and it is what makes a
-//! partially placed program a module rather than an error.
+//! the highest anything named therefore gets a function, and one that is never
+//! opened is a body of `unreachable`. That is the honest answer (the record
+//! exists and this module cannot run it), and it is what makes a partially
+//! placed program a module the engine loads.
 
 use ::polytime_core::Result;
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::error::{bail, error};
 
 use crate::{
     consts::{
-        EXPORT_FUNC, EXPORT_MEMORY, EXPORT_MEMORY_NAME, EXPORT_RECORD_PREFIX,
-        IMPORT_FOREIGN, IMPORT_FUNC, IMPORT_HOST, IMPORT_MODULE, IMPORT_TRAP,
-        IMPORTED_FUNCTIONS, LIMITS_MIN, LIMITS_MIN_64, MUTABLE, OP_END,
-        OP_I32_CONST, OP_I64_CONST, OP_UNREACHABLE, PADDED_LEB_BYTES,
-        SECTION_CODE, SECTION_ELEMENT, SECTION_EXPORT, SECTION_FUNCTION,
-        SECTION_GLOBAL, SECTION_IMPORT, SECTION_MEMORY, SECTION_TABLE,
-        SECTION_TYPE, SIGNATURE_FOREIGN, SIGNATURE_HOST, SIGNATURE_RECORD,
-        TABLE_FUNCREF, TYPE_FUNCTION, TYPE_I32, TYPE_I64, WASM_MAGIC,
-        WASM_VERSION,
+        ANSWER_REGISTER, ASCII_DIGIT_ZERO, DECIMAL_RADIX, EXPORT_ANSWER_NAME,
+        EXPORT_FUNC, EXPORT_GLOBAL, EXPORT_MEMORY, EXPORT_MEMORY_NAME,
+        EXPORT_RECORD_PREFIX, IMPORT_FOREIGN, IMPORT_FUNC, IMPORT_HOST,
+        IMPORT_MODULE, IMPORT_TRAP, IMPORTED_FUNCTIONS, INITIAL_REGISTER,
+        LIMITS_MIN, LIMITS_MIN_64, LOCAL_GROUPS, MUTABLE, OP_END, OP_I32_CONST,
+        OP_I64_CONST, OP_UNREACHABLE, ORDINAL_DIGITS, PADDED_LEB_BYTES,
+        REGISTER_BANKS, SECTION_CODE, SECTION_ELEMENT, SECTION_EXPORT,
+        SECTION_FUNCTION, SECTION_GLOBAL, SECTION_IMPORT, SECTION_MEMORY,
+        SECTION_TABLE, SECTION_TYPE, SIGNATURE_FOREIGN, SIGNATURE_HOST,
+        SIGNATURE_RECORD, STACK_POINTER_GLOBALS, TABLE_FUNCREF, TYPE_FUNCTION,
+        TYPE_I32, TYPE_I64, WASM_MAGIC, WASM_VERSION,
     },
     emit::WasmMachine,
     leb,
 };
-
-/// How many digits an ordinal's decimal spelling may take.
-///
-/// Ten, which is what `u32::MAX` needs. It is a bound and not a length: an
-/// export name is written from the digits that were used and no others.
-const DIGITS: usize = 10;
-
-/// How many groups of locals every record's body declares.
-///
-/// Two: one `i32` for the dispatch, and one `i64` for the single step that
-/// needs a scratch, which is a byte-order reversal. They cost nothing where
-/// they are unread -- a local an engine sees no use of is not a register it
-/// allocates.
-const LOCAL_GROUPS: u32 = 2;
 
 impl<
     const REGISTERS: usize,
@@ -63,12 +51,12 @@ impl<
 > WasmMachine<REGISTERS, CODE, RECORDS, STEPS>
 {
     /// Writes every opened record as one module and answers its bytes.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::tracing::instrument(
         name = "wasm_module",
         level = tracing::Level::INFO,
         skip(self, into),
         err(Display),
-    ))]
+    )]
     pub fn module(&self, into: &mut [u8]) -> Result<usize> {
         let mut at = leb::bytes(into, 0, &WASM_MAGIC)?;
         at = leb::bytes(into, at, &WASM_VERSION)?;
@@ -114,7 +102,10 @@ impl<
     /// Writes one name the way an import and an export both carry one.
     #[inline]
     fn name(&self, into: &mut [u8], at: usize, name: &str) -> Result<usize> {
-        let at = leb::unsigned(into, at, name.len() as u64)?;
+        let Ok(length) = u64::try_from(name.len()) else {
+            bail!(OutOfMemory, "a name outgrew what a module can carry")
+        };
+        let at = leb::unsigned(into, at, length)?;
         leb::bytes(into, at, name.as_bytes())
     }
 
@@ -206,7 +197,7 @@ impl<
     /// instruction reads them.
     fn globals(&self, into: &mut [u8], at: usize) -> Result<usize> {
         let (mut at, length) = self.section(into, at, SECTION_GLOBAL)?;
-        let count = 2 * REGISTERS as u64 + 1;
+        let count = register_globals::<REGISTERS>()?;
         at = leb::unsigned(into, at, count)?;
         let top = self
             .options()
@@ -219,7 +210,11 @@ impl<
             at = leb::signed(
                 into,
                 at,
-                if index + 1 == count { top as i64 } else { 0 },
+                if index + 1 == count {
+                    top.cast_signed()
+                } else {
+                    INITIAL_REGISTER
+                },
             )?;
             at = leb::byte(into, at, OP_END)?;
         }
@@ -227,6 +222,12 @@ impl<
     }
 
     /// Names what an embedder may reach.
+    ///
+    /// Three kinds: the linear memory, the register a record answers through,
+    /// and the records themselves. The answer is there because a record answers
+    /// into its register file and a caller that could not read the file could
+    /// not collect anything a record computed, and a result nothing can read is
+    /// one an engine is entitled to stop computing.
     fn exports(&self, into: &mut [u8], at: usize) -> Result<usize> {
         let (mut at, length) = self.section(into, at, SECTION_EXPORT)?;
         let records = if self.options().export_records {
@@ -234,15 +235,24 @@ impl<
         } else {
             0
         };
-        at = leb::unsigned(into, at, u64::from(records) + 1)?;
+        at = leb::unsigned(into, at, u64::from(records) + 2)?;
         at = self.name(into, at, EXPORT_MEMORY_NAME)?;
         at = leb::byte(into, at, EXPORT_MEMORY)?;
         at = leb::unsigned(into, at, 0)?;
+        at = self.name(into, at, EXPORT_ANSWER_NAME)?;
+        at = leb::byte(into, at, EXPORT_GLOBAL)?;
+        at = leb::unsigned(into, at, ANSWER_REGISTER)?;
         for record in 0..records {
-            let mut digits = [0_u8; DIGITS + 1];
+            let mut digits = [0_u8; ORDINAL_DIGITS + 1];
             let written = ordinal(record, &mut digits);
-            at = leb::unsigned(into, at, written as u64)?;
-            at = leb::bytes(into, at, &digits[..written])?;
+            let Ok(written_bytes) = u64::try_from(written) else {
+                bail!(OutOfMemory, "an export name outgrew the module")
+            };
+            at = leb::unsigned(into, at, written_bytes)?;
+            let Some(name) = digits.get(..written) else {
+                bail!(OutOfMemory, "an export name outgrew the module")
+            };
+            at = leb::bytes(into, at, name)?;
             at = leb::byte(into, at, EXPORT_FUNC)?;
             at = leb::unsigned(
                 into,
@@ -305,21 +315,56 @@ impl<
 }
 
 /// Writes one ordinal's export name and answers how many bytes it took.
-fn ordinal(record: u32, into: &mut [u8; DIGITS + 1]) -> usize {
-    into[0] = EXPORT_RECORD_PREFIX;
-    let mut digits = [0_u8; DIGITS];
+fn ordinal(record: u32, into: &mut [u8; ORDINAL_DIGITS + 1]) -> usize {
+    let [prefix, ..] = into;
+    *prefix = EXPORT_RECORD_PREFIX;
+    let mut digits = [0_u8; ORDINAL_DIGITS];
     let mut value = record;
     let mut count = 0;
     loop {
-        digits[count] = b'0' + (value % 10) as u8;
-        value /= 10;
+        let Some(slot) = digits.get_mut(count) else {
+            break;
+        };
+        *slot = ASCII_DIGIT_ZERO + lowest_decimal_digit(value);
+        value /= DECIMAL_RADIX;
         count += 1;
         if value == 0 {
             break;
         }
     }
-    for index in 0..count {
-        into[1 + index] = digits[count - 1 - index];
+    let written = digits.get(..count).unwrap_or_default();
+    for (place, digit) in into.iter_mut().skip(1).zip(written.iter().rev()) {
+        *place = *digit;
     }
     count + 1
+}
+
+/// Answers the lowest decimal digit of one ordinal.
+///
+/// A remainder below ten is one byte's worth by construction, so reading it
+/// out of the little-endian bytes is lossless where a cast would only
+/// truncate.
+#[inline]
+const fn lowest_decimal_digit(value: u32) -> u8 {
+    let [first, ..] = (value % DECIMAL_RADIX).to_le_bytes();
+    first
+}
+
+/// Answers how many globals a module of this register width declares.
+///
+/// Twice the guest file (the integer bank and the float bank), and one more for
+/// the stack pointer. It refuses rather than wrapping: a count that wrapped
+/// would declare fewer globals than the body indexes into.
+#[inline]
+fn register_globals<const REGISTERS: usize>() -> Result<u64> {
+    u64::try_from(REGISTERS)
+        .ok()
+        .and_then(|registers| registers.checked_mul(REGISTER_BANKS))
+        .and_then(|globals| globals.checked_add(STACK_POINTER_GLOBALS))
+        .ok_or_else(|| {
+            error!(
+                OutOfMemory,
+                "a register file wider than a module can declare globals for"
+            )
+        })
 }

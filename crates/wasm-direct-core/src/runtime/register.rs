@@ -11,6 +11,11 @@ mod sealed {
     #[repr(transparent)]
     pub struct ContextRegister(u8);
 
+    #[derive(Copy, Debug, KnownLayout, Immutable)]
+    #[derive_const(Clone, Default)]
+    #[repr(transparent)]
+    pub struct StateRegister(u8);
+
     bitflags! {
         impl ContextRegister: u8 {
             #[cfg(feature = "alloc")]
@@ -20,14 +25,7 @@ mod sealed {
             const Spawned = 1 << 2;
             const Terminated = 1 << 3;
         }
-    }
 
-    #[derive(Copy, Debug, KnownLayout, Immutable)]
-    #[derive_const(Clone, Default)]
-    #[repr(transparent)]
-    pub struct StateRegister(u8);
-
-    bitflags! {
         impl StateRegister: u8 {
             const WillAbort = 1 << 0;
             const WillWake = 1 << 1;

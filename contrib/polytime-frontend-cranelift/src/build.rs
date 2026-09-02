@@ -1,11 +1,11 @@
 //! Raising one source unit into Cranelift IR, and handing it to the mid-end.
 //!
-//! Every local is a `Variable`, so `cranelift-frontend` constructs the SSA
-//! form and no local is ever given a frame cell. What the mid-end then does
-//! to that form — forwarding a load from the store that reached it, numbering
-//! two equal addresses as one, lifting an invariant out of a loop — is
-//! Cranelift's decision and not this module's, which is exactly why the
-//! emitted code is worth asserting on.
+//! Every local is a `Variable`, so `cranelift-frontend` constructs the SSA form
+//! and no local is ever given a frame cell. What the mid-end then does to that
+//! form (forwarding a load from the store that reached it, numbering two equal
+//! addresses as one, lifting an invariant out of a loop) is Cranelift's
+//! decision and not this module's, which is exactly why the emitted code is
+//! worth asserting on.
 
 use ::alloc::vec::Vec;
 use ::cranelift_codegen::{
@@ -41,7 +41,7 @@ fn alias_region(
         "heap" => Ok(Some(AliasRegion::Heap)),
         "table" => Ok(Some(AliasRegion::Table)),
         "vmctx" => Ok(Some(AliasRegion::Vmctx)),
-        _ => bail!(InvalidInput, "an alias region nothing knows was named"),
+        _ => bail!(InvalidInput, "an alias region nothing knows is named"),
     }
 }
 
@@ -65,13 +65,13 @@ pub fn flags(options: &Options) -> Result<MemFlags> {
 ))]
 pub fn target(options: &Options) -> Result<OwnedTargetIsa> {
     if !isa::ALL_ARCHITECTURES.contains(&options.isa.as_str()) {
-        bail!(InvalidInput, "an ISA this build cannot name was asked for")
+        bail!(InvalidInput, "an ISA this build cannot name is asked for")
     }
     let mut shared = settings::builder();
     let mut set = |name: &str, value: &str| -> Result<()> {
         match shared.set(name, value) {
             Ok(()) => Ok(()),
-            Err(_) => bail!(InvalidInput, "a Cranelift setting was refused"),
+            Err(_) => bail!(InvalidInput, "a Cranelift setting is refused"),
         }
     };
     set("opt_level", &options.opt_level)?;
@@ -90,7 +90,7 @@ pub fn target(options: &Options) -> Result<OwnedTargetIsa> {
     match builder.finish(settings::Flags::new(shared)) {
         Ok(isa) => Ok(isa),
         Err(_) => {
-            bail!(Unsupported, "an ISA refused the settings it was given")
+            bail!(Unsupported, "an ISA refused the settings it is given")
         }
     }
 }
@@ -396,7 +396,7 @@ impl<'a> Raiser<'a> {
 /// Raises one record into Cranelift IR and hands it to Cranelift's mid-end.
 ///
 /// The answer is the optimized function, so everything a test reads from the
-/// lowered code was decided by the mid-end rather than by the raising.
+/// lowered code is decided by the mid-end rather than by the raising.
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "clif_raise",
     level = tracing::Level::INFO,

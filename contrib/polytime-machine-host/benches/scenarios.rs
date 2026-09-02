@@ -4,8 +4,9 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use polytime_machine_host::{
-    Environment, HostMachine, HostMachineOptions, Machine, scenario::Program,
+    Environment, HostMachine, HostMachineOptions, scenario::Program,
 };
+use wasm_direct_core::primitive::Primitive;
 
 /// How wide a register file the benchmarked machine carries.
 const REGISTERS: usize = 8;
@@ -33,7 +34,8 @@ fn scenarios(criterion: &mut Criterion) {
 
     let mut group = criterion.benchmark_group("host-machine");
     for (record, named) in program.named().iter().enumerate() {
-        let record = record as u32;
+        let record =
+            u32::try_from_usize(record).expect("the record numbers fit");
         group.bench_function(named.name, |bencher| {
             bencher.iter(|| black_box(machine.enter(black_box(record))))
         });

@@ -4,7 +4,7 @@
 //! instruction set rather than compiled into it: a record that does nothing,
 //! records that copy one word, one cache line and one page once and inside a
 //! loop, and records that take an allocation of each of those sizes, once and
-//! inside a loop, leaving it as it was found or zeroing it first.
+//! inside a loop, leaving it as it is found or zeroing it first.
 //!
 //! Each is named for the shape it exercises. Nothing here is named for what
 //! any harness measures: what a machine has to get right is the shape, and
@@ -32,11 +32,17 @@ use ::polyasm_format::{
     syscall::Id,
 };
 use ::polytime_core::Result;
-use ::wasm_direct_core::{error::error, page::PAGE_SIZE};
+use ::wasm_direct_core::{
+    error::error,
+    page::PAGE_SIZE,
+    primitive::{BigPrimitive, Primitive, U64Primitive, UnsignedPrimitive},
+};
 
 pub use crate::consts::SCENARIOS;
 use crate::{
-    consts::{COUNTER, DESTINATION, EXTENT, LIMIT, OFFSET, SOURCE, VALUE},
+    consts::{
+        COUNTER, DESTINATION, EXTENT, LIMIT, OFFSET, SOURCE, VALUE, WORD_BYTES,
+    },
     machine::Body,
 };
 
@@ -72,9 +78,9 @@ impl Scenario {
     pub const fn footprint(&self) -> u64 {
         match self {
             Self::Noop | Self::YieldNowByHost => 0,
-            Self::Copy { bytes, .. } => 2 * *bytes as u64,
+            Self::Copy { bytes, .. } => 2 * bytes.to_u64(),
             Self::Malloc { bytes, repeats, .. } => {
-                *bytes as u64 * *repeats as u64
+                bytes.to_u64() * repeats.to_u64()
             }
         }
     }
@@ -89,7 +95,7 @@ impl Scenario {
     #[inline]
     pub const fn destination(&self) -> u64 {
         match self {
-            Self::Copy { bytes, .. } => *bytes as u64,
+            Self::Copy { bytes, .. } => bytes.to_u64(),
             _ => 0,
         }
     }
@@ -137,7 +143,9 @@ impl Assembler {
     /// publishes, so the virtual encoding this assembler describes is the
     /// tag followed by its operands and nothing else.
     fn push(&mut self, opcode: Opcode, operands: Vec<u8>) -> Result<u32> {
-        let offset = size_of_val(&opcode.tag()) as u16;
+        let offset = size_of_val(&opcode.tag())
+            .try_to_u16()
+            .ok_or_else(|| error!(InvalidInput, "an opcode tag is too wide"))?;
         let advance = u16::try_from(operands.len())
             .ok()
             .and_then(|len| len.checked_add(offset))
@@ -161,7 +169,9 @@ impl Assembler {
         second: u8,
         target: u32,
     ) -> Result<u32> {
-        let offset = (i64::from(target) - i64::from(self.pc)) as i32;
+        let offset = (i64::from(target) - i64::from(self.pc))
+            .try_to_i32()
+            .ok_or_else(|| error!(InvalidInput, "a branch reaches too far"))?;
         let mut operands = vec![first, second];
         operands.extend_from_slice(&offset.to_le_bytes());
         self.push(opcode, operands)
@@ -177,12 +187,12 @@ fn wire<T>(answer: ::polyasm_format::result::Result<T>) -> Result<T> {
 /// Lays out the operands of a wide constant: the register, then eight signed
 /// little-endian bytes.
 ///
-/// The value is cast through `i64` because that is the encoding's own type; the
-/// bits are the same either way, and spelling the cast keeps the encoding
-/// visible rather than implied.
+/// The value is carried through `i64` because that is the encoding's own type;
+/// the bits are the same either way, and naming the reinterpretation keeps the
+/// encoding visible rather than implied.
 fn constant(register: u8, value: u64) -> Vec<u8> {
     let mut operands = vec![register];
-    operands.extend_from_slice(&(value as i64).to_le_bytes());
+    operands.extend_from_slice(&value.to_signed().to_le_bytes());
     operands
 }
 
@@ -198,8 +208,8 @@ fn add(destination: u8, source: u8, addend: u32) -> Vec<u8> {
 /// Lays out a load's operands with a zero displacement.
 ///
 /// The displacement is written even though it is zero, because the encoding is
-/// fixed-width -- the scenarios stride by advancing the base register rather
-/// than by varying the offset.
+/// fixed-width, the scenarios stride by advancing the base register rather than
+/// by varying the offset.
 fn load(destination: u8, base: u8) -> Vec<u8> {
     let mut operands = vec![destination, base];
     operands.extend_from_slice(&0_i32.to_le_bytes());
@@ -208,8 +218,8 @@ fn load(destination: u8, base: u8) -> Vec<u8> {
 
 /// Lays out a store's operands: base, displacement, then the value register.
 ///
-/// Note the order differs from the load, where the destination comes first --
-/// this is the format's layout for the store opcode, not a choice made here.
+/// Note the order differs from the load, where the destination comes first.
+/// This is the format's layout for the store opcode, not a choice made here.
 fn store(base: u8, source: u8) -> Vec<u8> {
     let mut operands = vec![base];
     operands.extend_from_slice(&0_i32.to_le_bytes());
@@ -232,7 +242,7 @@ fn store(base: u8, source: u8) -> Vec<u8> {
 /// rematerialised, which is what keeps each loop's tail to a compare and a
 /// branch.
 fn emit_copy(bytes: u32, repeats: u32) -> Result<Vec<InstructionRecord>> {
-    let word = size_of::<u64>() as u32;
+    let word = u32::from(WORD_BYTES);
     let mut assembler = Assembler::new();
     assembler.push(Opcode::Xconst64, constant(LIMIT, u64::from(repeats)))?;
     assembler.push(Opcode::Xzero, vec![COUNTER])?;
@@ -258,9 +268,9 @@ fn emit_copy(bytes: u32, repeats: u32) -> Result<Vec<InstructionRecord>> {
 /// Builds the allocation scenario: take a frame, optionally zero it, repeat,
 /// then release everything at once.
 ///
-/// The zeroing loop is emitted only when it was asked for and the request is at
+/// The zeroing loop is emitted only when it is asked for and the request is at
 /// least one word wide, so the unzeroed and the sub-word cases measure
-/// allocation alone rather than allocation plus a loop that does nothing.
+/// allocation alone, with no loop that does nothing added to it.
 ///
 /// Every allocation is released in a single `StackFree32` after the loop rather
 /// than per iteration, because releasing inside would let each iteration reuse
@@ -272,7 +282,7 @@ fn emit_malloc(
     repeats: u32,
     zeroed: bool,
 ) -> Result<Vec<InstructionRecord>> {
-    let word = size_of::<u64>() as u32;
+    let word = u32::from(WORD_BYTES);
     let mut assembler = Assembler::new();
     assembler.push(Opcode::Xconst64, constant(LIMIT, u64::from(repeats)))?;
     assembler.push(Opcode::Xzero, vec![COUNTER])?;
@@ -315,8 +325,10 @@ fn emit(scenario: Scenario) -> Result<Vec<InstructionRecord>> {
         }
         Scenario::YieldNowByHost => {
             let mut assembler = Assembler::new();
-            assembler
-                .push(Opcode::CallIndirectHost, vec![Id::TimeSleepRaw as u8])?;
+            assembler.push(
+                Opcode::CallIndirectHost,
+                vec![Id::TimeSleepRaw.to_byte()],
+            )?;
             assembler.push(Opcode::Xzero, vec![COUNTER])?;
             assembler.push(Opcode::Ret, Vec::new())?;
             Ok(assembler.records)
@@ -370,18 +382,14 @@ impl Program {
                 Vec::new(),
             ));
         }
-        let pages = reach / PAGE_SIZE as u64 + 2;
-        let linear_bytes = usize::try_from(pages * PAGE_SIZE as u64)
-            .map_err(|_| error!(OutOfMemory, "the program wants too much"))?;
+        let page_bytes = u64::from_usize(PAGE_SIZE);
+        let memory_bytes = (reach / page_bytes + 2) * page_bytes;
+        let linear_bytes = memory_bytes
+            .try_to_usize()
+            .ok_or_else(|| error!(OutOfMemory, "the program wants too much"))?;
         let functions = u32::try_from(scenarios.len())
             .map_err(|_| error!(InvalidInput, "too many records"))?;
-        let header = Header::new(
-            u32::try_from(pages)
-                .map_err(|_| error!(OutOfMemory, "too many pages"))?,
-            Some(0),
-            functions,
-            0,
-        );
+        let header = Header::new(memory_bytes, Some(0), functions, 0);
         let container =
             wire(encode_container(header, &[], &[wire(encode(&image))?]))?;
         Ok(Self {
@@ -423,13 +431,13 @@ impl Program {
         self.linear_bytes
     }
 
-    /// Answers the bodies this program was built from.
+    /// Answers the bodies this program is built from.
     #[inline]
     pub fn named(&self) -> &[Named] {
         &self.named
     }
 
-    /// Answers which record one shape name was written into.
+    /// Answers which record one shape name is written into.
     #[inline]
     pub fn record(&self, name: &str) -> Result<u32> {
         self.named

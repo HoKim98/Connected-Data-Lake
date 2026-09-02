@@ -1,7 +1,7 @@
-//! What one body is charged, and how much it may be charged.
+//! What one body is charged, and how much it can be charged.
 //!
 //! Every price is a tuning choice, so every price is an option: nothing in
-//! this crate reads a number that was not named here first. The defaults are
+//! this crate reads a number that is not named here first. The defaults are
 //! named once, so the value a flag falls back to and the value
 //! [`Default`] answers cannot drift apart.
 
@@ -11,11 +11,11 @@ use ::wasm_direct_core::primitive::U64Primitive;
 
 use crate::class::CostClass;
 pub use crate::consts::{
-    DEFAULT_ACCESS_BYTE_PRICE, DEFAULT_ATOMIC_PRICE, DEFAULT_BUDGET,
-    DEFAULT_CALL_PRICE, DEFAULT_CONTROL_PRICE, DEFAULT_DEPTH_PRICE,
-    DEFAULT_DIVISION_PRICE, DEFAULT_ENTRY_PRICE, DEFAULT_FLOAT_PRICE,
-    DEFAULT_MEMORY_PRICE, DEFAULT_SCALAR_PRICE, DEFAULT_UNMETERED,
-    DEFAULT_VECTOR_PRICE, DEFAULT_WRITE_PRICE,
+    DEFAULT_ACCESS_BYTE_PRICE, DEFAULT_ATOMIC_PRICE, DEFAULT_CALL_PRICE,
+    DEFAULT_CONTROL_PRICE, DEFAULT_DEPTH_PRICE, DEFAULT_DIVISION_PRICE,
+    DEFAULT_ENTRY_PRICE, DEFAULT_FLOAT_PRICE, DEFAULT_MEMORY_PRICE,
+    DEFAULT_SCALAR_PRICE, DEFAULT_UNMETERED, DEFAULT_VECTOR_PRICE,
+    DEFAULT_WRITE_PRICE,
 };
 
 /// Every price one body can be charged, and the budget it is charged
@@ -119,13 +119,22 @@ pub struct CostOptions {
     )]
     pub depth_price: u64,
 
-    /// The price one body may accrue before it is refused.
-    #[arg(
-        long = "cost-budget",
-        env = "POLYTIME_COST_BUDGET",
-        default_value_t = DEFAULT_BUDGET,
-    )]
-    pub budget: u64,
+    /// The price one body may accrue before it is refused, where a caller
+    /// names a ceiling.
+    ///
+    /// Absent by default. 2^20 units stood here, which is a magnitude this
+    /// crate picked and not a threshold anything measured, and a body priced
+    /// under it and a body priced under no ceiling at all are different runs:
+    /// one is refused at a number nobody chose for this body, and the other
+    /// is priced and never refused for the price. Assembling this plugin says
+    /// the caller wants a body priced; it does not say what the caller will
+    /// do with the price, so the ceiling is its own answer and starts unsaid.
+    ///
+    /// Every other option here is a price and not a ceiling, and a price is a
+    /// number by nature: what one instruction costs is the answer itself, so
+    /// those stay plain and carry their defaults.
+    #[arg(long = "cost-budget", env = "POLYTIME_COST_BUDGET")]
+    pub budget: Option<u64>,
 
     /// Whether a body may run without being charged for its turn.
     #[arg(
@@ -157,7 +166,7 @@ impl Default for CostOptions {
             access_byte_price: DEFAULT_ACCESS_BYTE_PRICE,
             write_price: DEFAULT_WRITE_PRICE,
             depth_price: DEFAULT_DEPTH_PRICE,
-            budget: DEFAULT_BUDGET,
+            budget: None,
             unmetered: DEFAULT_UNMETERED,
         }
     }

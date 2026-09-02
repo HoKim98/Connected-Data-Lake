@@ -67,7 +67,7 @@ impl WorkTree {
         work_id: WorkId,
     ) -> Option<Pin<&'a Work>> {
         match self.entries.get(work_id.0.to_usize()) {
-            // SAFETY: The work was pinned.
+            // SAFETY: The work is pinned.
             Some(entry) => Some(unsafe {
                 Pin::new_unchecked(super::utils::erase_lifetime_ref(
                     &entry.value,

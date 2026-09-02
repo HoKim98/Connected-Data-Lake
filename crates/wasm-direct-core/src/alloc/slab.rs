@@ -173,7 +173,7 @@ impl<T, const MODE: AccessMode> Drop for SlabGuard<T, MODE> {
 /// Metadata and data space do not need to be filled with zeros when initialized
 /// and dropped. In other words, internal values is **never trusted**. That is,
 /// all exposed methods of [`SlabAlloc`] must assume that all values ​​in the
-/// metadata and data space have been maliciously corrupted.
+/// metadata and data space are maliciously corrupted.
 ///
 /// Therefore, when accessing [`RawSlabAlloc`], an implementation must store a
 /// separate **copy of immutable data** during the initialization phase and
@@ -555,7 +555,7 @@ impl<T, const MODE: AccessMode> Drop for AllocInner<T, MODE> {
 /// Duplicate declarations for the same [`RawSlabAlloc`] can be made within the
 /// same thread. This can improve performance by allowing isolated tasks to
 /// interact directly with the buffer and task scheduler. However, this is
-/// clearly intended, as it may lead to unexpected buffer references due to data
+/// plainly intended, as it can lead to unexpected buffer references due to data
 /// and pointer tampering. The role of [`SlabAlloc`] is to prevent the system
 /// from panicking due to such tampering. In other words, procedures utilizing
 /// this allocator may behave unexpectedly due to external contamination.
@@ -687,7 +687,7 @@ impl<T, const MODE: AccessMode> SlabAlloc<T, MODE> {
     /// atomics. Its immutable `chunk_size` and `chunk_total` must exactly match
     /// the geometry bounded by `local_pool`. For this constructor, `base` is a
     /// byte offset from the start of `local_pool`, as formatted by
-    /// `EPipeBufQueue::create_in`, rather than an absolute address.
+    /// `EPipeBufQueue::create_in`, and never an absolute address.
     ///
     /// # Safety
     ///
@@ -789,7 +789,7 @@ impl<T, const MODE: AccessMode> SlabAlloc<T, MODE> {
         }
 
         let is_owned = false;
-        // SAFETY: the shared geometry and its locally rebased extent were
+        // SAFETY: the shared geometry and its locally rebased extent are
         // validated above.
         let inner = unsafe {
             AllocInner::new_with_geometry(
@@ -844,7 +844,7 @@ impl<T, const MODE: AccessMode> SlabAlloc<T, MODE> {
     /// This is the formatting step that [`SlabAlloc::new`] runs implicitly; it
     /// is exposed for callers that attach to an existing [`RawSlabAlloc`] via
     /// [`SlabAlloc::from_raw`] and want to format a *freshly created* shared
-    /// pool. Do **not** call it on a pool another process is already using — it
+    /// pool. Do **not** call it on a pool another process is already using. It
     /// would clear live refcounts.
     #[cfg_attr(not(feature = "epipe"), allow(dead_code))]
     #[inline]
@@ -921,7 +921,7 @@ impl<T, const MODE: AccessMode> SlabAlloc<T, MODE> {
     /// parameter (a compile-time value stores nothing and the counters stay
     /// `u64`): `SlabAlloc<T, MODE>` and `SlabAlloc<T, M2>` are therefore the
     /// same `#[repr(C)]` single-`Rc` layout, so this is a `const`, zero-copy,
-    /// ownership-preserving retype — a plain pointer (`transmute`) cast that
+    /// ownership-preserving retype, a plain pointer (`transmute`) cast that
     /// moves the sole `Rc` and preserves its strong count.
     ///
     /// # Safety
@@ -937,10 +937,10 @@ impl<T, const MODE: AccessMode> SlabAlloc<T, MODE> {
 
     /// Switches this pool to the single-threaded discipline
     /// ([`AccessMode::LocalThread`]), collapsing every counter access to a
-    /// plain load/store — valid once the pool has become single-threaded.
-    /// The inverse of [`to_atomic_acqrel`](Self::to_atomic_acqrel);
-    /// likewise zero-copy and layout-preserving, and the plain accesses
-    /// carry no atomic cost after monomorphization.
+    /// plain load/store, valid once the pool has become single-threaded. The
+    /// inverse of [`to_atomic_acqrel`](Self::to_atomic_acqrel); likewise
+    /// zero-copy and layout-preserving, and the plain accesses carry no atomic
+    /// cost after monomorphization.
     ///
     /// # Safety
     ///

@@ -32,7 +32,7 @@ pub enum ElementResult {
 
 /// An enumeration of `ePipe` element feed result.
 pub enum ElementFeedResult {
-    /// The buffer has been successfully enqueued.
+    /// The buffer is successfully enqueued.
     Continue,
     /// Retry submitting the buffer later.
     Retry(EPipeBuf),

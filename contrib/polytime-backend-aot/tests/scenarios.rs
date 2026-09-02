@@ -1,12 +1,12 @@
 //! What taking every record at once produces.
 //!
 //! The composition under test is the one the pipeline is made of: an
-//! ahead-of-time backend over a lazy one, walking a PolyASM image and
-//! directing a machine that emits for this host. Every assertion here is
-//! about what the ahead-of-time layer itself decided -- that every record was
-//! opened rather than only the one that would be entered, that a record
-//! entered afterwards has nothing left to open, and that a call naming a
-//! record present in the image lost its trampoline.
+//! ahead-of-time backend over a lazy one, walking a PolyASM image and directing
+//! a machine that emits for this host. Every assertion here is about what the
+//! ahead-of-time layer itself decided. That every record is opened rather than
+//! only the one that would be entered, that a record entered afterwards has
+//! nothing left to open, and that a call naming a record present in the image
+//! lost its trampoline.
 //!
 //! Nothing here times anything, and nothing asserts on a byte: what a
 //! directive becomes is the machine's and is tested where the machine lives.
@@ -21,7 +21,7 @@ use ::polyasm_format::{
     syscall,
 };
 use ::polytime_backend_aot::{
-    AheadOfTime, Backend, Capabilities, JitBackend, Reach, decode_image,
+    AheadOfTime, Capabilities, JitBackend, Reach, Reacher, decode_image,
     object::{self, Edge, Placed as PlacedBody},
     options::AotBackendOptions,
 };
@@ -186,20 +186,15 @@ fn program() -> Vec<u8> {
     encode_container(header, &[], &sections).expect("the container encodes")
 }
 
-/// Walks one program eagerly and answers what the machine was left holding.
+/// Walks one program eagerly and answers what the machine is left holding.
 fn opened(options: AotBackendOptions, reach: Reach) -> (usize, Vec<u32>) {
     let backend = AheadOfTime::new(JitBackend::default(), options);
     let program = program();
     let mut room = Room::new();
     let mut machine = room.machine();
-    let count = Backend::<REGISTERS>::reach::<(), (), _>(
-        &backend,
-        &program,
-        reach,
-        &(),
-        &mut machine,
-    )
-    .expect("the program is walked");
+    let count = backend
+        .reach(&program, reach, &(), &mut machine)
+        .expect("the program is walked");
     let records = machine
         .placed()
         .iter()
@@ -212,7 +207,7 @@ fn opened(options: AotBackendOptions, reach: Reach) -> (usize, Vec<u32>) {
 fn the_backend_names_its_policy_and_not_a_target() {
     let backend = AheadOfTime::default();
 
-    assert_eq!(Backend::<REGISTERS>::name(&backend), "eager");
+    assert_eq!(backend.name(), "eager");
     assert_eq!(backend.triple(), backend.options().triple.as_str());
 }
 
@@ -245,7 +240,7 @@ fn an_image_with_more_records_than_allowed_is_refused() {
     let mut machine = room.machine();
 
     assert!(
-        Backend::<REGISTERS>::reach::<(), (), _>(
+        Reacher::reach::<_, _>(
             &backend,
             &program,
             Reach::Loaded,
@@ -264,7 +259,7 @@ fn bytes_that_are_not_a_program_are_refused() {
     let mut machine = room.machine();
 
     assert!(
-        Backend::<REGISTERS>::reach::<(), (), _>(
+        Reacher::reach::<_, _>(
             &backend,
             b"not a container",
             Reach::Loaded,

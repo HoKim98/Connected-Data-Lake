@@ -1,13 +1,12 @@
 //! The one interface every stage after a frontend is written against.
 //!
-//! `.poly -> Frontend -> Plugins -> Backend -> Machine -> emit`. Only the
-//! first arrow knows a concrete type. A frontend brings whatever
-//! representation suits the language it reads -- Rust, C, C++ or PolyASM --
-//! and the only thing asked of that representation is that it implements
-//! [`Program`]. Everything downstream reads this trait and never a struct,
-//! which is what makes every frontend and machine pairing compile: a
-//! `.poly` frontend against a wasm machine, a Rust frontend against an eBPF
-//! machine, and the ones not written yet.
+//! `.poly -> Frontend -> Plugins -> Backend -> Machine -> emit`. Only the first
+//! arrow knows a concrete type. A frontend brings whatever representation suits
+//! the language it reads (Rust, C, C++ or PolyASM), and the only thing asked of
+//! that representation is that it implements [`Program`]. Everything downstream
+//! reads this trait and never a struct, which is what makes every frontend and
+//! machine pairing compile: a `.poly` frontend against a wasm machine, a Rust
+//! frontend against an eBPF machine, and the ones not written yet.
 //!
 //! It lives here because the shape of a PolyASM program is part of the PolyASM
 //! specification, and the specification is defined in this crate and nowhere
@@ -35,141 +34,123 @@
 //!
 //! Handing out `&mut Step` would be the shorter spelling and it is the wrong
 //! one. A reference to the specification's own struct can only be answered by
-//! an implementor that stores exactly that struct, which would make the trait
-//! a claim about memory layout and would forbid the one thing it exists to
-//! allow -- a frontend keeping its own representation. Read-out and write-back
-//! over a `Copy` value costs the same (a [`Step`] is a handful of machine
-//! words, no heap, no drop) and can be served by an implementor that stores
-//! its instructions packed, columnar, or still encoded.
+//! an implementor that stores exactly that struct, which would make the trait a
+//! claim about memory layout and would forbid the one thing it exists to allow,
+//! a frontend keeping its own representation. Read-out and write-back over a
+//! `Copy` value costs the same (a [`Step`] is a handful of machine words, no
+//! heap, no drop) and can be served by an implementor that stores its
+//! instructions packed, columnar, or still encoded.
 //!
 //! # Why [`Program::encoded`] exists
 //!
 //! The identity path is the test of whether this trait carries the right
 //! information: a PolyASM frontend reading `.poly` and a PolyASM machine
-//! writing `.poly` sit at the two ends of one pipeline, and if the trait
-//! forced that pair to destructure every instruction and rebuild it, the
-//! trait would be losing something it was handed. [`Program::encoded`]
-//! answers the canonical container bytes when the implementor still has them,
-//! so the identity pairing is a copy rather than a decode-and-re-encode, and
-//! any machine that can consume `.poly` directly may take that road. An
-//! implementor that has no bytes -- a frontend that built its IR from an AST,
-//! or any IR a plugin has since rewritten -- answers `None`, and the machine
-//! spells it step by step. The method is the whole of the escape hatch, and it
-//! is an `Option` rather than a `Result` because having no bytes is an
-//! ordinary state and not a failure.
+//! writing `.poly` sit at the two ends of one pipeline, and if the trait forced
+//! that pair to destructure every instruction and rebuild it, the trait would
+//! be losing something it is handed. [`Program::encoded`] answers the
+//! canonical container bytes when the implementor still has them, so the
+//! identity pairing is a copy, with no decode-and-re-encode, and any
+//! machine that can consume `.poly` directly may take that road. An implementor
+//! that has no bytes (a frontend that built its IR from an AST, or any IR a
+//! plugin has since rewritten) answers `None`, and the machine spells it step
+//! by step. The method is the whole of the escape hatch, and it is an `Option`
+//! because having no bytes is an ordinary state and not
+//! a failure.
 
 pub use crate::consts::STEP_REGISTERS;
 use crate::{
     error::{Error, ErrorKind},
     executable::Opcode,
+    register::Register,
     result::Result,
 };
 
-/// What one record claims of itself, as a set of bits.
-///
-/// One bit per `Always<T>` condition a frontend may have proved on the source
-/// it read, carried into the image so the condition survives compilation. It
-/// is a `u32` newtype rather than an enum because a record satisfies several
-/// conditions at once and a set is what a reader has to be able to intersect.
-///
-/// **Nothing here is trusted.** The bits were written by whoever produced the
-/// image, and once the image is a file they are bytes anyone may forge, so
-/// this value is an *offload request* and never a proof. What decides whether
-/// a record really satisfies a condition is a walk over the record's own
-/// steps, and where the walk disagrees with the request the request loses.
-/// The empty set is what a frontend that proved nothing answers, which is why
-/// "not proved" and "cannot" have one spelling here: a reader that treats the
-/// empty set as a refusal is right in both cases.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Attributes(u32);
+::bitflags::bitflags! {
+    /// What one record claims of itself, as a set of bits.
+    ///
+    /// One bit per `Always<T>` condition a frontend may have proved on the
+    /// source it read, carried into the image so the condition survives
+    /// compilation. A set and never an enum: a record satisfies several
+    /// conditions at once, and what a reader does with the answer is
+    /// intersect it. The
+    /// shifts, the mask of what this build admits, and every set operation
+    /// come from `bitflags`, so overlap and omission are answered by a
+    /// library that answers them for every set alike. A hand-written shift
+    /// beside a hand-written mask is two statements of one layout.
+    ///
+    /// **Nothing here is trusted.** The bits are written by whoever produced
+    /// the image, and once the image is a file they are bytes anyone may
+    /// forge, so this value is an *offload request* and never a proof. What
+    /// decides whether a record really satisfies a condition is a walk over
+    /// the record's own steps, and where the walk disagrees with the request
+    /// the request loses. The empty set is what a frontend that proved
+    /// nothing answers, which is why "not proved" and "cannot" have one
+    /// spelling here: a reader that treats the empty set as a refusal is
+    /// right in both cases.
+    #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct Attributes: u32 {
+        /// Every loop in the record is claimed to have a bound a walk can
+        /// find.
+        ///
+        /// The counterpart of a machine that will not take a body whose run
+        /// it cannot show ends, kernel eBPF is that machine. It is a claim
+        /// about the shape of the whole control flow, which is why no opcode
+        /// implies it and why only something that has seen the whole record
+        /// can answer it.
+        const BOUNDED_LOOPS = 1 << 0;
+
+        /// The record is claimed to be spellable in the eBPF instruction set.
+        const EBPF = 1 << 1;
+
+        /// The record is claimed to be safe to run in Linux kernel space.
+        const LINUX_SAFE = 1 << 2;
+
+        /// The record's timing is claimed to be fixed at compile time.
+        const STATIC_CLOCK = 1 << 3;
+
+        /// The record is claimed to address only memory fixed before it runs.
+        const STATIC_MEMORY = 1 << 4;
+
+        /// The record is claimed to address only memory below a fixed bound.
+        const STATIC_MEMORY_UPPER = 1 << 5;
+
+        /// Every branch in the record is claimed to be taken alike by every
+        /// lane.
+        ///
+        /// What a wide machine reads before it puts a body on lanes that step
+        /// together, since a branch the lanes disagree on costs both sides.
+        const UNIFORM_BRANCH = 1 << 6;
+    }
+}
 
 impl Attributes {
-    /// Every loop in the record is claimed to have a bound a walk can find.
+    /// Every bit this build gives a meaning.
     ///
-    /// The counterpart of a machine that will not take a body whose run it
-    /// cannot show ends -- kernel eBPF is that machine. It is a claim about
-    /// the shape of the control flow rather than about one step, which is why
-    /// no opcode implies it and why only something that has seen the whole
-    /// record can answer it.
-    pub const BOUNDED_LOOPS: Self = Self(1 << 0);
-    /// The record is claimed to be spellable in the eBPF instruction set.
-    pub const EBPF: Self = Self(1 << 1);
-    /// The record is claimed to be safe to run in Linux kernel space.
-    pub const LINUX_SAFE: Self = Self(1 << 2);
+    /// What [`Attributes::from_bits`] admits. A bit outside it is a claim
+    /// from a producer this build does not know, and there is no reading of
+    /// an unknown claim that is safe to carry: kept and never read it is a
+    /// value nothing can act on, and kept and read it is authority granted to
+    /// something nothing checks. The format has no compatibility to keep, so
+    /// the answer is a refusal. It is `Attributes::all` under the name the
+    /// refusal is documented by, and it grows with the flags above rather
+    /// than being listed a second time.
+    pub const DECLARED: Self = Self::all();
     /// The record claims nothing.
     ///
     /// What a frontend that proved nothing answers, and what a reader gets
     /// where an image carries no claims at all. Placing on it is placing on
-    /// no claim, so a machine that requires any condition declines.
-    pub const NONE: Self = Self(0);
-    /// The record's timing is claimed to be fixed at compile time.
-    pub const STATIC_CLOCK: Self = Self(1 << 3);
-    /// The record is claimed to address only memory fixed before it runs.
-    pub const STATIC_MEMORY: Self = Self(1 << 4);
-    /// The record is claimed to address only memory below a fixed bound.
-    pub const STATIC_MEMORY_UPPER: Self = Self(1 << 5);
-    /// Every branch in the record is claimed to be taken alike by every lane.
-    ///
-    /// What a wide machine reads before it puts a body on lanes that step
-    /// together, since a branch the lanes disagree on costs both sides.
-    pub const UNIFORM_BRANCH: Self = Self(1 << 6);
-
-    /// Reads a set out of the bits an image carried.
-    ///
-    /// Total rather than checked: a bit this build does not name is a claim
-    /// from a newer producer, and dropping it would turn an unknown claim into
-    /// a different one. It is kept and never read, which is safe precisely
-    /// because a claim is not a proof.
-    #[inline]
-    pub const fn from_bits(bits: u32) -> Self {
-        Self(bits)
-    }
-
-    /// Answers the bits this set is, for an image to carry.
-    #[inline]
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-
-    /// Whether every bit of `other` is in this set.
-    ///
-    /// The one question a reader asks. `Self::NONE` is contained in every
-    /// set, so a machine that requires nothing takes everything.
-    #[inline]
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    /// The set holding only what both hold.
-    ///
-    /// This is how a claim and a verdict are reconciled: intersecting them
-    /// keeps exactly the conditions that were both asked for and proved, so
-    /// the request can only ever narrow what the proof already allows.
-    #[inline]
-    pub const fn intersection(self, other: Self) -> Self {
-        Self(self.0 & other.0)
-    }
-
-    /// Whether this set claims nothing at all.
-    #[inline]
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// The set holding what either holds.
-    ///
-    /// Union rather than intersection is right for joining two verdicts,
-    /// because a condition one walk proved stays proved when a second walk
-    /// that does not look for it runs beside it.
-    #[inline]
-    pub const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
+    /// no claim, so a machine that requires any condition declines. Named
+    /// beside `Attributes::empty` because a reader asking "what does a record
+    /// that proved nothing answer" reads a name and not a constructor.
+    pub const NONE: Self = Self::empty();
 
     /// The set holding what this one holds and `other` does not.
+    ///
+    /// `bitflags` names this `difference`. The name here is the one the
+    /// callers in this tree read, and it delegates so the two never differ.
     #[inline]
     pub const fn without(self, other: Self) -> Self {
-        Self(self.0 & !other.0)
+        self.difference(other)
     }
 }
 
@@ -186,12 +167,23 @@ pub struct Step {
 
     /// The registers this step's operand schema named, in schema order.
     ///
+    /// [`Register`] and never a bare `u8`, so a number that came out of a
+    /// step can be seen to have come from one. A bare integer says nothing
+    /// about which file it indexes and nothing about being a register at all,
+    /// and both silences are paid for here: a `PackedU6` shift amount
+    /// is read out of this array as register sixty-three, and a load took
+    /// the number of a floating-point register and read the integer file with
+    /// it. Which file each slot indexes is [`Opcode::banks`], which is the
+    /// other half of the same answer.
+    ///
+    /// [`Register`]: crate::register::Register
+    /// [`Opcode::banks`]: crate::executable::Opcode::banks
+    ///
     /// Fixed at [`STEP_REGISTERS`] because that is the widest register schema
-    /// the registry carries. A schema naming fewer leaves the rest zero,
-    /// which is a register a spelling may name and never a register this step
-    /// reads -- the opcode's schema, not this array's length, says how many
-    /// are live.
-    pub registers: [u8; STEP_REGISTERS],
+    /// the registry carries. A schema naming fewer leaves the rest zero, which
+    /// is a register a spelling may name and never a register this step reads,
+    /// the opcode's schema, not this array's length, says how many are live.
+    pub registers: [Register; STEP_REGISTERS],
 
     /// The signed immediate this step's operand schema named.
     ///
@@ -202,22 +194,44 @@ pub struct Step {
 
     /// The unsigned immediate this step's operand schema named.
     ///
-    /// Separate from [`Step::immediate`] because several schemas carry both
-    /// at once -- a register, a signed displacement and an unsigned width or
-    /// count -- and folding them would make those schemas unspellable.
+    /// Separate from [`Step::immediate`] because several schemas carry both at
+    /// once (a register, a signed displacement and an unsigned width or
+    /// count), and folding them would make those schemas unspellable.
     pub auxiliary: u32,
 
     /// The index of the step this transfer names, absent where this step
     /// names no transfer.
     ///
-    /// An index into the record rather than a byte address, so a plugin that
+    /// An index into the record, so a plugin that
     /// rewrites the steps around a branch does not have to re-derive what the
-    /// branch reaches. An `Option` rather than a reserved index because this
-    /// value is never encoded -- the wire spells a transfer as a signed
-    /// displacement in the immediate -- so nothing on disk needs the absent
-    /// case to occupy four bytes, and a pass that adds one to a target must
-    /// not be able to turn "no transfer" into step zero.
+    /// branch reaches. An `Option`, because this
+    /// value is never encoded (the wire spells a transfer as a signed
+    /// displacement in the immediate), so nothing on disk needs the absent
+    /// case to occupy four bytes, and a pass that adds one to a target
+    /// must not be able to turn "no transfer" into step zero.
     pub target: Option<u32>,
+
+    /// The record this step enters, by ordinal, absent where it enters none.
+    ///
+    /// A call is the one transfer whose destination leaves the record that
+    /// makes it, so [`Step::target`] is empty for one and the destination
+    /// had nowhere else to travel. A machine reading a step alone learned
+    /// that a call happened and never where it went, and four machines
+    /// refused every direct call for exactly that reason.
+    ///
+    /// A field of its own and never [`Step::target`] or [`Step::immediate`].
+    /// A target is an index **within** the record, which is what lets
+    /// [`Program::commit`] repair every one of them when steps move, and an
+    /// ordinal placed there would be repaired as though it are local. The
+    /// immediate already means a different thing per opcode. **A record
+    /// ordinal survives both**: inserting or dropping steps renumbers the
+    /// steps of a record and leaves the records themselves where they are,
+    /// so this field needs no repair and `commit` walks past it.
+    ///
+    /// [`Program::callee`] answers the same number for a consumer holding a
+    /// program. The two agree by construction, and this is the one a machine
+    /// handed a lone step can reach.
+    pub callee: Option<u32>,
 
     /// The program counter the guest's own image gave this step.
     ///
@@ -268,10 +282,10 @@ pub trait Program {
     /// Answers the record a run of this program begins at, or `None` where
     /// this program names no entry.
     ///
-    /// An `Option` because a program without an entry is an ordinary state --
-    /// a library of records nothing runs, an image still being built -- and
-    /// not a failure. It used to be a reserved ordinal, which meant every
-    /// caller that forgot the comparison would go on to look up record four
+    /// An `Option` because a program without an entry is an ordinary state (a
+    /// library of records nothing runs, an image still being built), and not a
+    /// failure. A reserved ordinal stood here once, which meant every caller
+    /// that forgot the comparison would go on to look up record four
     /// thousand million.
     fn entry(&self) -> Option<u32>;
 
@@ -299,7 +313,7 @@ pub trait Program {
     ///
     /// The default answers [`Attributes::NONE`], which is the whole reason a
     /// frontend that proves nothing still works: not proved and cannot are one
-    /// answer, and the record stays where it was.
+    /// answer, and the record stays where it is.
     #[inline]
     fn attributes(&self, _record: u32) -> Attributes {
         Attributes::NONE
@@ -323,10 +337,9 @@ pub trait Program {
     /// makes it, and [`Step::target`] cannot carry it: a target is an index
     /// **within** the record, which is what lets [`Program::commit`] repair
     /// every target it holds when steps move. Narrowing a program-wide
-    /// destination into that field would either name a step of some other
-    /// body -- which `commit` would then repair as though it were local -- or
-    /// be dropped. It is dropped, so the callee has to be asked for
-    /// separately.
+    /// destination into that field would either name a step of some other body
+    /// (which `commit` would then repair as though it are local), or be
+    /// dropped. It is dropped, so the callee has to be asked for separately.
     ///
     /// Not the immediate either. Several opcodes already give that field
     /// different meanings, and a repair that rewrote one of them would
@@ -334,9 +347,10 @@ pub trait Program {
     /// accessor cannot be reached by any of that.
     ///
     /// `None` where the step is not a call. An implementor that carries calls
-    /// answers every one of them: a machine has no other way to learn what a
-    /// call enters, so an implementor that answered `None` for a real call
-    /// would produce code whose calls reach nothing.
+    /// answers every one of them, and answers the same ordinal
+    /// [`Step::callee`] carries: the step field serves a machine handed one
+    /// step, and this serves a consumer walking a program, and the two are
+    /// one number read two ways.
     fn callee(&self, record: u32, index: u32) -> Option<u32>;
 
     /// Writes one step back over the one at that index.
@@ -344,12 +358,12 @@ pub trait Program {
     /// The other half of a rewrite, and the only method that changes the
     /// program. It replaces rather than inserts or removes: a step count that
     /// could change under a walk would make every index a plugin already holds
-    /// -- and every [`Step::target`] in the record -- wrong at once. A plugin
-    /// that means to delete a step writes [`Opcode::Nop`] over it, which is
-    /// the spelling the registry already has for a step that does nothing.
+    /// (and every [`Step::target`] in the record) wrong at once. A plugin that
+    /// means to delete a step writes [`Opcode::Nop`] over it, which is the
+    /// spelling the registry already has for a step that does nothing.
     ///
     /// Answers an error where the index names no step, or where the
-    /// implementor cannot hold what it was handed.
+    /// implementor cannot hold what it is handed.
     fn replace_step(
         &mut self,
         record: u32,
@@ -358,7 +372,7 @@ pub trait Program {
     ) -> Result<()>;
 
     /// Writes one step's jump-table arms into `arms` and answers how many
-    /// were written.
+    /// are written.
     ///
     /// A table is the one operand a [`Step`] cannot carry by value, because
     /// its length is the program's to decide. The caller owns the buffer and
@@ -366,12 +380,34 @@ pub trait Program {
     /// nothing. A step with no table answers zero.
     ///
     /// An arm is an `Option` for the same reason [`Step::target`] is: an arm
-    /// that reaches nothing -- a switch slot no case claimed and no default
-    /// covers, or one whose destination left the record -- has to be told
-    /// apart from an arm that reaches step zero, and a reserved index in a
-    /// plain `u32` buffer cannot do that.
+    /// that reaches nothing (a switch slot no case claimed and no default
+    /// covers, or one whose destination left the record) has to be told apart
+    /// from an arm that reaches step zero, and a reserved index in a plain
+    /// `u32` buffer cannot do that.
     fn table(&self, record: u32, index: u32, arms: &mut [Option<u32>])
     -> usize;
+
+    /// Answers the wide immediate one step carries.
+    ///
+    /// The second operand a [`Step`] cannot carry by value. A byte shuffle
+    /// names where each output lane reads from, which is one hundred and
+    /// twenty-eight bits, and widening [`Step`] to hold them would cost every
+    /// one of the other six hundred and eighty-two opcodes the space. So the
+    /// wide half is read the way a jump table is: separately, by the stage
+    /// that needs it, and only for the steps that carry one.
+    ///
+    /// This is required and has no default. A default answering zero would be
+    /// wrong rather than empty (an all-zero shuffle mask is a mask, one that
+    /// makes every output lane read the first source's first lane), so an
+    /// implementor that carries masks and never overrode it would emit a
+    /// shuffle that silently does something else. Requiring it makes the
+    /// compiler name every implementor instead.
+    ///
+    /// `VectorShuffle8X128`, `VectorShuffle8X256` and `VectorShuffle8X512`
+    /// are the three rows that carry one today. An implementor whose program
+    /// holds none of them still has to say what it answers, and zero is the
+    /// honest answer there, because a step that names no mask is never asked.
+    fn mask(&self, record: u32, index: u32) -> u128;
 
     /// Answers the linked read-only data this program addresses.
     ///
@@ -381,16 +417,16 @@ pub trait Program {
 
     /// Stages one step to be inserted before the step at `index`.
     ///
-    /// A plugin that only replaces cannot express what fuel and cost are for:
+    /// A plugin that only replaces cannot express what accounting is for:
     /// charging a body costs instructions the body did not have. Insertion is
-    /// staged rather than applied so that a walk in progress stays valid --
-    /// every index the plugin holds, and every [`Step::target`] in the
-    /// program, still names what it named when the walk began.
+    /// staged, so that a walk in progress stays valid, every
+    /// index the plugin holds, and every [`Step::target`] in the program, still
+    /// names what it named when the walk began.
     ///
-    /// Nothing moves until [`Program::commit`]. An implementor that cannot
-    /// grow -- one backed by a fixed arena rather than a heap -- answers an
-    /// error here, at the site that asked, rather than failing later with
-    /// half a rewrite applied.
+    /// Nothing moves until [`Program::commit`]. An implementor that cannot grow
+    /// (one backed by a fixed arena, with no heap) answers an error here,
+    /// at the site that asked, rather than failing later with half a rewrite
+    /// applied.
     ///
     /// The caller allocates nothing: the step arrives by value.
     fn stage(&mut self, record: u32, index: u32, step: Step) -> Result<()>;
@@ -413,7 +449,7 @@ pub trait Program {
     ///
     /// `Some` means this program is byte-for-byte what a `.poly` file holds
     /// and a stage that speaks `.poly` may copy it through rather than walk
-    /// it. `None` means it was built or rewritten and has no canonical form
+    /// it. `None` means it is built or rewritten and has no canonical form
     /// until something encodes one. An implementor that answers `Some` is
     /// promising the bytes agree with every other method here; one that has
     /// rewritten a step and not re-encoded must answer `None`.
@@ -498,6 +534,12 @@ impl Program for () {
         _index: u32,
         _arms: &mut [Option<u32>],
     ) -> usize {
+        0
+    }
+
+    /// Answers no mask, because `()` holds no step to carry one.
+    #[inline]
+    fn mask(&self, _record: u32, _index: u32) -> u128 {
         0
     }
 

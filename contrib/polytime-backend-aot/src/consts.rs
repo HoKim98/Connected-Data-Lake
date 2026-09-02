@@ -8,11 +8,50 @@
 /// Whether a call naming a record in this image is bound directly.
 ///
 /// True, because binding is the one thing an ahead-of-time image knows that a
-/// just-in-time one cannot -- every callee is already compiled, so the
-/// trampoline a lazy backend has to leave behind is unnecessary. It is a flag
-/// rather than a fact so that the just-in-time shape can be produced from the
-/// same walk and the two compared.
+/// just-in-time one cannot, every callee is already compiled, so the trampoline
+/// a lazy backend has to leave behind is unnecessary. It is a flag rather than
+/// a fact so that the just-in-time shape can be produced from the same walk and
+/// the two compared.
 pub const BIND_DIRECT_CALLS: bool = true;
+
+/// Fixed byte size of one call-graph edge.
+///
+/// Twelve, because an edge is three four-byte numbers: the record the call
+/// sits in, the step it sits at, and the callee it reached. The width is
+/// fixed so a reader reaches the nth edge by multiplying rather than by
+/// walking the ones before it.
+pub const EDGE_BYTES: usize = 12;
+
+/// Fixed byte size of the object header.
+///
+/// Twenty-four, which is what the magic, the version, and the four counts
+/// and offsets that follow it occupy. A reader checks the length against this
+/// before it reads any of them, so the number is stated once.
+pub const HEADER_BYTES: usize = 24;
+
+/// The object magic.
+///
+/// The four bytes `PAOT`, which is what a reader compares against before it
+/// trusts anything else in the file. It is the format's own number, not a
+/// choice made here twice.
+pub const MAGIC: [u8; 4] = *b"PAOT";
+
+/// The callee an edge carries on disk where it reached no record.
+///
+/// This one is the object format's, not the program's: an edge occupies a
+/// fixed [`EDGE_BYTES`] on disk and its callee field is four bytes wide
+/// whether or not a record is bound, so the absent case has to have a
+/// spelling in those four bytes. In memory it is
+/// [`crate::object::Edge::callee`], an `Option`, and the sentinel exists only
+/// between the emitting and the reading of those bytes.
+pub const NO_RECORD: u32 = u32::MAX;
+
+/// Fixed byte size of one record index entry.
+///
+/// Twelve, because an entry is three four-byte numbers: the record ordinal,
+/// the offset its body sits at, and how long that body is. Fixed for the
+/// same reason [`EDGE_BYTES`] is.
+pub const RECORD_BYTES: usize = 12;
 
 /// Byte alignment each record's compiled body is placed at.
 ///
@@ -39,10 +78,10 @@ pub const OBJECT_VERSION: u16 = 1;
 ///
 /// Sixty-five thousand five hundred and thirty-six bounds the index a caller
 /// has to size before the first record is opened. Four thousand ninety-six
-/// stood here first and was described as far past what any guest in this tree
+/// stood here first and is described as far past what any guest in this tree
 /// carries, which the guests disprove: `demo-guest-epipe-fs` defines 4217
 /// records of the 4228 its image names, and `demo-guest-yield` defines 5582 of
-/// 5588, so the old ceiling refused both before a single record was opened.
+/// 5588, so the old ceiling refused both before a single record is opened.
 /// This one is above every guest measured here by an order of magnitude while
 /// still being a ceiling, so a malformed image is refused and a real one is
 /// not.
@@ -51,7 +90,7 @@ pub const RECORD_CAPACITY: u32 = 65_536;
 /// Bytes of scratch one record's compilation is given.
 ///
 /// One mebibyte is more than the widest record any guest here lowers to, and
-/// it is a bound rather than an allocation: what is not written is not
+/// it bounds without allocating: what is not written is not
 /// occupied.
 pub const RECORD_SCRATCH: usize = 1_048_576;
 
@@ -64,7 +103,7 @@ pub const STUB_ADVANCE: u16 = 2;
 
 /// Target triple the records are compiled for.
 ///
-/// The host this tree is measured on. It is a string rather than a type
-/// because it is carried into an object header for a reader to check, and a
+/// The host this tree is measured on. A string, because it is carried into
+/// an object header for a reader to check, and a
 /// reader that disagrees has to be able to say which triple it wanted.
 pub const TRIPLE: &str = "x86_64-unknown-linux-gnu";

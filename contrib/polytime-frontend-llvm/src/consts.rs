@@ -3,7 +3,9 @@
 //! A tuning value is a constant, so it lives here rather than beside the flag
 //! that exposes it: a reader asking what this frontend assumes reads one file,
 //! and a value that came from the PolyASM specification sits next to one that
-//! was chosen, where the difference between them is visible.
+//! is chosen, where the difference between them is visible.
+
+use ::wasm_direct_core::primitive::Primitive;
 
 /// The name given to a global LLVM left unnamed.
 ///
@@ -12,13 +14,54 @@
 /// invents cannot collide with one the guest chose.
 pub(crate) const ANONYMOUS_GLOBAL_PREFIX: &str = "polytime.anonymous.";
 
+/// Where a thirty-two bit value's sign bit sits.
+///
+/// A signed overflow shows itself in one bit, so the test that finds it ends
+/// by moving that bit down to the ones place rather than by comparing against
+/// a zero it would first have to name.
+pub(crate) const NARROW_SIGN_SHIFT: u8 = 31;
+
+/// Where a sixty-four bit value's sign bit sits.
+///
+/// The wide counterpart of [`NARROW_SIGN_SHIFT`], and also the amount that
+/// spreads a wide product's sign across every bit so that a narrow product
+/// can be asked whether it still sign-extends.
+pub(crate) const WIDE_SIGN_SHIFT: u8 = 63;
+
+/// The bit a PolyASM comparison leaves its answer in.
+///
+/// A comparison answers one or zero, so negating one is flipping this bit
+/// rather than comparing it against something.
+pub(crate) const FLAG_BIT: i8 = 1;
+
+/// The name given to a function LLVM left unnamed.
+///
+/// A record is reached by its name, so a function LLVM numbered rather than
+/// named is one no record can be built from and no call can name. The prefix
+/// is separate from the global one so that the two orderings cannot collide,
+/// and it is this crate's own so that neither can collide with a name the
+/// guest chose.
+pub(crate) const ANONYMOUS_FUNCTION_PREFIX: &str =
+    "polytime.anonymous.function.";
+
 /// Registers a call passes its leading arguments in.
 ///
 /// This is the count the portable ABI names, imported rather than chosen: a
 /// smaller one does not make a call cheaper, it makes a call with more
 /// arguments than that impossible.
+///
+/// The narrowing is [`Primitive::try_to_u8`], which answers in a `const`
+/// context, so the ABI's count is imported at its own width and narrowed
+/// here rather than restated. A count past a byte would name more argument
+/// registers than an operand byte can spell, so the unreachable arm answers
+/// zero: a call passing every argument on the stack, which is slower than
+/// the ABI intends but never names a register that cannot be spelled.
 pub(crate) const ARGUMENT_REGISTERS: u8 =
-    ::polytime_portable::portable::abi::INTEGER_ARGUMENT_REGISTERS as u8;
+    match ::polytime_core::portable::abi::INTEGER_ARGUMENT_REGISTERS.try_to_u8()
+    {
+        Some(count) => count,
+        None => 0,
+    };
 
 /// Registers one body keeps for constants it reads more than once.
 ///
@@ -30,8 +73,8 @@ pub(crate) const CONSTANT_REGISTERS: u8 = 4;
 /// The import module a host operation names when it names no other.
 ///
 /// This is the WebAssembly convention the producer compiled under, not
-/// something the PolyASM format defines, so it is a default rather than a
-/// rule.
+/// something the PolyASM format defines, so it is a default a caller may
+/// change.
 pub(crate) const DEFAULT_HOST_MODULE: &str = "env";
 
 /// Bytes one evicted value occupies in the frame.
@@ -62,7 +105,7 @@ pub(crate) const FRAME_ALIGNMENT: u32 = 16;
 /// The symbol prefix an embedder puts its generated lifecycle records under.
 ///
 /// Which prefix that is belongs to the embedder, not to the bytecode format,
-/// so a different harness is a flag rather than a fork.
+/// so a different harness is a flag, with no fork behind it.
 pub(crate) const GUEST_PREFIX: &str = "wasm-direct::guest::";
 
 /// The symbol the guest heap is allocated through.
@@ -82,7 +125,7 @@ pub(crate) const LICM_OPT_CAP: u32 = 100;
 /// LLVM's own default, for the same reason as [`LICM_OPT_CAP`].
 pub(crate) const LICM_PROMOTION_CAP: u32 = 250;
 
-/// Casts and displacements one folded address may be built from.
+/// Casts and displacements one folded address can be built from.
 ///
 /// A constant expression is a short chain in practice; this bounds the walk so
 /// a cycle LLVM should never build cannot become a hang.
@@ -103,14 +146,14 @@ pub(crate) const LOOP_UNROLLING: bool = true;
 /// Whether the pipeline may vectorize a loop.
 ///
 /// The selection below is scalar, so a vectorized loop is one it must refuse.
-/// It is off, and named, rather than absent.
+/// It is off, and named.
 pub(crate) const LOOP_VECTORIZATION: bool = false;
 
 /// Guest memory pages the emitted container declares.
 ///
 /// One page is what a body that allocates nothing needs; anything larger is
 /// the guest's to ask for.
-pub(crate) const MEMORY_PAGES: u32 = 1;
+pub(crate) const MEMORY_BYTES: u64 = 64 << 10;
 
 /// Whether two identical bodies are merged into one record.
 ///
@@ -128,7 +171,7 @@ pub(crate) const OPERAND_OFFSET: u16 = 2;
 /// The LLVM pipeline level a module is optimized at before selection.
 ///
 /// The whole reason this lane exists is what LLVM does at full optimization,
-/// so anything lower is an experiment rather than a default.
+/// so anything lower is an experiment a caller asks for.
 pub(crate) const OPTIMIZATION_LEVEL: u8 = 3;
 
 /// Bytes one overflow argument occupies in the caller's frame.
@@ -136,6 +179,16 @@ pub(crate) const OPTIMIZATION_LEVEL: u8 = 3;
 /// Every slot is the same width so that the two sides of a call agree on
 /// where the next one starts without either re-deriving the types.
 pub(crate) const OVERFLOW_STRIDE: u32 = 8;
+
+/// Plans one body can be selected under before it is refused.
+///
+/// The plan decides what lives in a register before an instruction is
+/// emitted, so it cannot see how many working registers one selection will
+/// need at once. When it promises too many, the file runs out somewhere no
+/// eviction can help, and the answer is a narrower plan, with no
+/// refusal. Six attempts, each withholding one more scratch file's worth,
+/// reaches a plan that promises nothing on a file this wide.
+pub(crate) const PLAN_ATTEMPTS: usize = 6;
 
 /// Byte alignment every emitted record is given.
 ///
@@ -147,8 +200,18 @@ pub(crate) const RECORD_ALIGNMENT: u32 = 1;
 ///
 /// PolyASM spells a register set as one machine word of bits, so the file is
 /// exactly that word wide; the width is imported rather than restated.
+///
+/// The narrowing is [`Primitive::try_to_u8`], which answers in a `const`
+/// context, so the ABI's width is imported at its own width and narrowed
+/// here rather than restated. A file wider than a byte could name is one no
+/// operand byte could address, so the unreachable arm answers [`u8::MAX`]:
+/// every name an operand byte can spell stays inside the limit, and the
+/// widening the spelling cannot reach is refused where a name is checked.
 pub(crate) const REGISTER_LIMIT: u8 =
-    ::polytime_portable::portable::abi::REGISTER_SET_WIDTH as u8;
+    match ::polytime_core::portable::abi::REGISTER_SET_WIDTH.try_to_u8() {
+        Some(width) => width,
+        None => u8::MAX,
+    };
 
 /// Registers held back from the plan for one instruction's working values.
 ///
@@ -157,7 +220,7 @@ pub(crate) const REGISTER_LIMIT: u8 =
 /// funnel shift.
 pub(crate) const SCRATCH_REGISTERS: u8 = 6;
 
-/// Whether straight-line code may be vectorized.
+/// Whether straight-line code can be vectorized.
 ///
 /// Off for the same reason as [`LOOP_VECTORIZATION`].
 pub(crate) const SLP_VECTORIZATION: bool = false;
@@ -169,11 +232,31 @@ pub(crate) const SLP_VECTORIZATION: bool = false;
 /// rather than given an enormous frame.
 pub(crate) const SPILL_SLOTS: u32 = 4096;
 
+/// Bits one field of a framed aggregate is given a slot for.
+///
+/// A spread value is read back and written whole, one machine word per field,
+/// by the same code that evicts one; the slot is therefore a word wide
+/// whatever the field's own width is, because a narrower slot beside a word
+/// wide access is how one field becomes its neighbour's.
+pub(crate) const SPREAD_SLOT_BITS: u32 = 64;
+
 /// Whether a body this selection cannot spell becomes a trapping record.
 ///
-/// Off, because an image full of traps that nobody counted is worse than one
-/// that did not build.
-pub(crate) const STUB_UNLOWERABLE: bool = false;
+/// On, for three reasons. A record that is not made is a record nothing can
+/// call, and a compiled body calling an absent one leaves the image unlinked;
+/// an image that does not finish is worse than one that finishes with a body
+/// nobody reaches. Most of what cannot be spelled is unreachable to begin with,
+/// the sysroot's `compiler_builtins` carries softfloat bodies for widths no
+/// PolyASM instruction produces, so nothing a guest can write makes a value to
+/// pass them. And every entry in a `.poly` is trusted with nothing and may end
+/// in a refusal, which is what a trapping body is: it stops rather than
+/// answering wrongly.
+///
+/// What made this dangerous is traps nobody counted, so they are counted:
+/// the assembly reports how many records it stubbed and names each one as it
+/// stubs it. A count drifting from zero means the range this cannot express
+/// has widened, and that is the next thing to work on.
+pub(crate) const STUB_UNLOWERABLE: bool = true;
 
 /// The target triple a module is optimized for when it names none itself.
 ///
@@ -190,7 +273,7 @@ pub(crate) const TARGET_TRIPLE: &str = "x86_64-unknown-linux-gnu";
 /// Whether every pass is asked to verify what it produced.
 ///
 /// Verification is a debugging aid that multiplies pipeline time, so it is a
-/// flag rather than a default.
+/// flag a caller turns on.
 pub(crate) const VERIFY_EACH: bool = false;
 
 /// Bytes between the two halves of a wide integer.
@@ -198,3 +281,48 @@ pub(crate) const VERIFY_EACH: bool = false;
 /// A wide integer is two machine words, little end first, which is the shape
 /// `Xadd128` already takes its operands in.
 pub(crate) const WIDE_HALF_BYTES: i32 = 8;
+
+/// Bits one half of a wide integer holds.
+///
+/// The same quantity as [`WIDE_HALF_BYTES`] counted the way a type's width is
+/// counted, so that a signature asking whether a value needs two registers
+/// asks it in the units the type answers in.
+pub(crate) const WIDE_HALF_BITS: u32 = 64;
+
+/// Halves one wide integer is carried in.
+///
+/// Two. A width needing more is one no signature carries: the convention
+/// names each half, so a third would be a register nothing promised.
+pub(crate) const WIDE_HALVES: u32 = 2;
+
+/// Bits one wide value holds.
+///
+/// Two halves of [`WIDE_HALF_BITS`]. A funnel shift turns a value through this
+/// many places, so what one of its two shifts takes is this less what the
+/// other takes.
+pub(crate) const WIDE_BITS: i32 = 128;
+
+/// Every place a wide value can be turned through.
+///
+/// A funnel shift is taken modulo the width and the width is a power of two,
+/// so the modulus is this mask: one less than [`WIDE_BITS`].
+pub(crate) const WIDE_TURN_MASK: i8 = 127;
+
+/// Bits a float narrower than any PolyASM floating register occupies.
+///
+/// Sixteen, which is what both a half and a brain float are. The value is
+/// carried in the integer bank at that width rather than widened, because
+/// widening it would change the bits the softfloat body reading it expects.
+pub(crate) const NARROW_FLOAT_BITS: u32 = 16;
+
+/// Every bit of a narrow float but its sign.
+///
+/// Magnitude is what remains when the sign bit goes, so an absolute value of
+/// a float carried as bits is this mask and nothing else.
+pub(crate) const NARROW_FLOAT_MAGNITUDE: i32 = 0x7fff;
+
+/// Every bit of a wide float's high half but its sign.
+///
+/// A quadruple float carried as two halves keeps its sign in the high one, so
+/// magnitude clears exactly that bit and leaves the low half alone.
+pub(crate) const WIDE_FLOAT_MAGNITUDE: i64 = 0x7fff_ffff_ffff_ffff;

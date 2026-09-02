@@ -16,17 +16,17 @@
 //! own schema has no room for. That check is not decoration: it is the check
 //! that has caught operand-layout mistakes in this tree twice, and running it
 //! at the boundary where the bytes are produced means every `.poly` this
-//! crate emits has been validated against the instruction set, instruction by
+//! crate emits is validated against the instruction set, instruction by
 //! instruction, before anything is asked to decode it.
 //!
 //! # Every ordinal gets a function, opened or not
 //!
 //! A call names a record by ordinal, a relocation resolves by index, and the
 //! linker refuses a relocation naming an index with no defined body. So every
-//! ordinal up to the highest anything named gets a function, and one that was
-//! never opened is a body of [`Opcode::Trap`]. That is the honest answer --
-//! the record exists and this image cannot run it -- and it is what makes a
-//! partially placed program a file rather than an error.
+//! ordinal up to the highest anything named gets a function, and one that is
+//! never opened is a body of [`Opcode::Trap`]. That is the honest answer (the
+//! record exists and this image cannot run it), and it is what makes a
+//! partially placed program a file the linker accepts.
 //!
 //! # Every host call the image reaches is imported
 //!
@@ -64,8 +64,9 @@ use ::wasm_direct_core::error::bail;
 
 use crate::{
     consts::{
-        OPERAND_OFFSET, RECORD_NAME_BYTES, RECORD_NAME_DIGITS,
-        RECORD_NAME_PREFIX,
+        ASCII_DIGIT_ZERO, DECIMAL_RADIX, NO_SOURCES, OPERAND_OFFSET,
+        RECORD_NAME_BYTES, RECORD_NAME_DIGITS, RECORD_NAME_PREFIX,
+        RECORD_NAME_PREFIX_BYTES,
     },
     emit::PolyasmMachine,
     options::PolyasmMachineOptions,
@@ -74,11 +75,11 @@ use crate::{
 /// Writes one record's linker name and answers it.
 ///
 /// Fixed width and zero padded, because the format refuses an image whose
-/// function names do not ascend strictly and only a fixed width makes
-/// decimal order and lexicographic order the same order. The caller lends the
-/// buffer so that naming a record allocates nothing, which is what lets the
-/// name be read at the two places that must agree on it -- the function that
-/// defines a record and the relocation that calls one.
+/// function names do not ascend strictly and only a fixed width makes decimal
+/// order and lexicographic order the same order. The caller lends the buffer so
+/// that naming a record allocates nothing, which is what lets the name be read
+/// at the two places that must agree on it, the function that defines a record
+/// and the relocation that calls one.
 pub fn record_name(
     ordinal: u32,
     into: &mut [u8; RECORD_NAME_BYTES],
@@ -86,8 +87,11 @@ pub fn record_name(
     into[0] = RECORD_NAME_PREFIX;
     let mut value = ordinal;
     for index in (0..RECORD_NAME_DIGITS).rev() {
-        into[1 + index] = b'0' + (value % 10) as u8;
-        value /= 10;
+        let Some(slot) = into.get_mut(RECORD_NAME_PREFIX_BYTES + index) else {
+            break;
+        };
+        *slot = ASCII_DIGIT_ZERO + lowest_decimal_digit(value);
+        value /= DECIMAL_RADIX;
     }
     match ::core::str::from_utf8(into) {
         Err(_) => bail!(InvalidData, "a record name is not one the wire holds"),
@@ -97,17 +101,17 @@ pub fn record_name(
 
 /// Writes every opened record as one `.poly` container into a lent slice.
 ///
-/// The slice rather than an answer by value, because this is what a caller
-/// with a fixed output buffer needs and it is the shape every other machine
-/// in this tree answers bytes in. The container is built once and copied,
-/// which costs one pass and keeps `polyasm-format`'s own encoders -- the only
-/// correct writers of this format -- as the things that produce it.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+/// The slice, because this is what a caller with
+/// a fixed output buffer needs and it is the shape every other machine in this
+/// tree answers bytes in. The container is built once and copied, which costs
+/// one pass and keeps `polyasm-format`'s own encoders (the only correct writers
+/// of this format) as the things that produce it.
+#[::tracing::instrument(
     name = "polyasm_container",
     level = tracing::Level::INFO,
     skip(machine, into),
     err(Display),
-))]
+)]
 pub fn container<
     const REGISTERS: usize,
     const CODE: usize,
@@ -120,7 +124,7 @@ pub fn container<
     let Some(slot) = into.get_mut(..bytes.len()) else {
         bail!(
             OutOfMemory,
-            "a container of {} bytes was written into {}",
+            "a container of {} bytes is written into {}",
             bytes.len(),
             into.len()
         )
@@ -137,7 +141,7 @@ pub fn container<
 pub fn encode<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     machine: &PolyasmMachine<REGISTERS, CODE, STEPS>,
 ) -> Result<Vec<u8>> {
-    envelope(&image(machine)?, machine.options().memory_pages)
+    envelope(&image(machine)?, machine.options().memory_bytes)
 }
 
 /// Wraps one built executable image in the container a `.poly` file is.
@@ -152,7 +156,7 @@ pub fn encode<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
 /// arguments. The linker refuses a header that disagrees with the section it
 /// wraps, and the way to be unable to write a disagreement is to have nowhere
 /// to write one.
-pub fn envelope(built: &Image, memory_pages: u32) -> Result<Vec<u8>> {
+pub fn envelope(built: &Image, memory_bytes: u64) -> Result<Vec<u8>> {
     let section = match executable::encode(built) {
         Err(error) => {
             bail!(InvalidData, "the emitted image does not verify: {error}")
@@ -165,7 +169,8 @@ pub fn envelope(built: &Image, memory_pages: u32) -> Result<Vec<u8>> {
             "an image carries more records than a container"
         )
     };
-    let header = Header::new(memory_pages, built.entry(), functions, 0);
+    let header =
+        Header::new(memory_bytes, built.entry(), functions, NO_SOURCES);
     match encode_container(header, &[], ::core::slice::from_ref(&section)) {
         Err(error) => {
             bail!(InvalidData, "the container does not encode: {error}")
@@ -177,9 +182,9 @@ pub fn envelope(built: &Image, memory_pages: u32) -> Result<Vec<u8>> {
 /// Answers the executable image every opened record spells.
 ///
 /// Exposed rather than kept private because it is what a caller assembling a
-/// container with sections of its own -- a work lifecycle table, say -- has
-/// to have: the section this crate produces is one of several such a
-/// container may carry, and only the caller knows the rest.
+/// container with sections of its own (a work lifecycle table, say) has to
+/// have: the section this crate produces is one of several such a container may
+/// carry, and only the caller knows the rest.
 pub fn image<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     machine: &PolyasmMachine<REGISTERS, CODE, STEPS>,
 ) -> Result<Image> {
@@ -188,7 +193,7 @@ pub fn image<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     if options.entry >= declared {
         bail!(
             InvalidInput,
-            "record {} is entered and only {declared} were written",
+            "record {} is entered and only {declared} are written",
             options.entry
         )
     }
@@ -202,7 +207,7 @@ pub fn image<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
             CallingConvention::Fast,
             descriptor.params().to_vec(),
             descriptor.returns().to_vec(),
-            descriptor.id() as u8,
+            descriptor.id().to_byte(),
         ));
     }
     Ok(built)
@@ -211,7 +216,7 @@ pub fn image<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
 /// Answers how many records the image has to define.
 ///
 /// One past the highest ordinal anything named, which is not the same as how
-/// many were opened: a call may name a record this machine never wrote, and
+/// many are opened: a call may name a record this machine never wrote, and
 /// the image still has to carry a defined body at that index for the
 /// relocation to resolve.
 fn declared<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
@@ -316,16 +321,16 @@ fn refusal() -> Result<InstructionStream> {
 /// Answers every relocation one record's instructions leave to the linker.
 ///
 /// Derived by walking the record's own frames rather than by collecting notes
-/// as they were made, because the format demands that a function's
+/// as they are made, because the format demands that a function's
 /// relocations ascend by offset and never overlap: a walk in instruction
 /// order gives that ordering for free, where a note list would have to be
 /// sorted and then checked.
 ///
-/// A relocation is placed against the instruction it belongs to and not
-/// against the byte its operand occupies, because that is what a pc-relative
-/// distance is resolved against -- the decoder adds what the linker wrote to
-/// the instruction's own program counter, so naming the operand would land
-/// every call short by the width of a tag.
+/// A relocation is placed against the instruction it belongs to and not against
+/// the byte its operand occupies, because that is what a pc-relative distance
+/// is resolved against, the decoder adds what the linker wrote to the
+/// instruction's own program counter, so naming the operand would land every
+/// call short by the width of a tag.
 fn relocations<
     const REGISTERS: usize,
     const CODE: usize,
@@ -352,7 +357,7 @@ fn relocations<
                 else {
                     bail!(
                         InvalidData,
-                        "a call was written with no record noted against it"
+                        "a call is written with no record noted against it"
                     )
                 };
                 let mut spelling = [0_u8; RECORD_NAME_BYTES];
@@ -377,7 +382,7 @@ fn relocations<
                     RelocationTarget::Syscall,
                     descriptor.name(),
                     0,
-                    u32::from(descriptor.id() as u8),
+                    u32::from(descriptor.id().to_byte()),
                     0,
                 ));
             }
@@ -401,10 +406,7 @@ fn hosts<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
             continue;
         }
         let descriptor = host(machine.operands(frame))?;
-        if !reached
-            .iter()
-            .any(|held| held.id() as u8 == descriptor.id() as u8)
-        {
+        if !reached.iter().any(|held| held.id() == descriptor.id()) {
             reached.push(descriptor);
         }
     }
@@ -415,10 +417,21 @@ fn hosts<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
 /// Answers the descriptor one host-call instruction's operand names.
 fn host(operands: &[u8]) -> Result<&'static Descriptor> {
     let Some(id) = operands.first().copied() else {
-        bail!(InvalidData, "a host call was written with no ordinal")
+        bail!(InvalidData, "a host call is written with no ordinal")
     };
     let Some(descriptor) = syscall::by_id(id) else {
         bail!(Unsupported, "no host call is registered as {id}")
     };
     Ok(descriptor)
+}
+
+/// Answers the lowest decimal digit of one ordinal.
+///
+/// A remainder below ten is one byte's worth by construction, so reading it
+/// out of the little-endian bytes is lossless where a cast would only
+/// truncate.
+#[inline]
+const fn lowest_decimal_digit(value: u32) -> u8 {
+    let [first, ..] = (value % DECIMAL_RADIX).to_le_bytes();
+    first
 }

@@ -3,29 +3,29 @@
 //! Emission works: one record becomes one PTX function, every directive
 //! becomes one or two instructions, and the image assembles. What does not
 //! work is everything about a GPU that is not "one instruction at a time",
-//! and it is worth naming precisely because the emission working hides it.
+//! and it needs naming precisely because the emission working hides it.
 //!
 //! * **There is one register file in the trait and one per lane in the
 //!   hardware.** [`Machine::registers`] answers `&mut [u64; REGISTERS]`, which
 //!   is a thread's file. A GPU running this body has as many of them as it has
 //!   resident threads, and there is no answer to "which one". This machine
-//!   refuses to run rather than answering for an arbitrary one.
+//!   refuses to run, and answers for no arbitrary one.
 //! * **There is one linear window in the trait and five address spaces in the
 //!   hardware.** A PolyASM load names a width and an addressing family and
-//!   never a space, so every access here becomes `ld.global`. Shared memory --
-//!   the thing that makes a GPU worth using for a body that reads its
-//!   neighbours -- is unreachable, not because PTX cannot spell it but because
-//!   no directive can ask for it.
+//!   never a space, so every access here becomes `ld.global`. Shared memory
+//!   (the thing that makes a GPU worth using for a body that reads its
+//!   neighbours) is unreachable, not because PTX cannot spell it but because no
+//!   directive can ask for it.
 //! * **A branch is a property of a warp and a directive is a property of a
 //!   thread.** [`Machine::emit_branch`] hands one comparison for one thread.
 //!   Whether the lanes agree decides between one instruction and a
-//!   reconvergence, and it is knowable -- a value uniform across a warp is
-//!   exactly what a graph optimisation proves -- but there is nowhere in a
+//!   reconvergence, and it is knowable (a value uniform across a warp is
+//!   exactly what a graph optimisation proves), but there is nowhere in a
 //!   [`::polyasm_format::ir::Step`] to carry the proof, so it arrives here as
 //!   an option a caller sets.
 //! * **A host call cannot happen inside a launch.** A kernel that is running
 //!   cannot ask the launching process for anything. Serving one means ending
-//!   the kernel, serving the call and launching what is left -- a record that
+//!   the kernel, serving the call and launching what is left, a record that
 //!   ends and resumes, which PolyASM already fixes as a work's `poll`
 //!   ([`::polyasm_format::work::Role::Poll`]). So the directive is refused and
 //!   a record that must reach the host is written as a `poll` instead, which a
@@ -43,18 +43,29 @@
 //! Nothing here allocates: the object buffer is a slice the caller lends and
 //! the record table is a const-generic array.
 
+use ::polyasm_format::{
+    ir::{Program, Step},
+    transfer::calls,
+};
 use ::polytime_core::{
     Result,
     capability::{
         Arch, Cache, Capabilities, Ground, Instructions, Ordering, Windows,
     },
     environment::Environment,
-    machine::Machine,
+    machine::{Emitter, Machine},
 };
-use ::wasm_direct_core::{error::bail, primitive::Primitive};
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{Primitive, ShortPrimitive},
+};
 
 use crate::{
-    consts::REGISTER_BYTES, emit, options::GpuMachineOptions, sink::Sink,
+    consts::REGISTER_BYTES,
+    emit,
+    options::GpuMachineOptions,
+    select::{self, Selected},
+    sink::Sink,
 };
 
 /// Where one record's text sits in the object buffer.
@@ -66,7 +77,7 @@ pub struct Emitted {
     /// The byte its function starts at.
     pub first: u32,
 
-    /// The record that was emitted.
+    /// The record that is emitted.
     pub record: u32,
 }
 
@@ -75,7 +86,7 @@ pub struct Emitted {
 /// `REGISTERS` is the guest file, which becomes the virtual register file of
 /// every emitted function. `RECORDS` is how many records the table holds,
 /// because the entry that dispatches between them is written once they have
-/// all been closed and has to know what they were.
+/// all been closed and has to know what they are.
 pub struct GpuMachine<'a, const REGISTERS: usize, const RECORDS: usize> {
     emitted: usize,
     frame_bytes: u32,
@@ -95,7 +106,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
     /// `REGISTERS` in the width every directive and capability states it in.
     ///
     /// A register number is thirty-two bits wherever this machine writes or
-    /// answers one, so the narrowing is spelled once here rather than at each
+    /// answers one, so the narrowing is spelled once here, and never at each
     /// place that needs the file's width.
     #[inline]
     fn held_registers() -> u32 {
@@ -138,7 +149,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         self.object.get(..self.emitted).unwrap_or_default()
     }
 
-    /// Answers every record that was emitted, in the order it was emitted.
+    /// Answers every record that is emitted, in the order it is emitted.
     #[inline]
     pub fn records(&self) -> &[Emitted] {
         self.opened.get(..self.opened_count).unwrap_or_default()
@@ -162,7 +173,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         let Some(records) = u32::try_from_usize(self.opened_count) else {
             bail!(
                 InvalidInput,
-                "more records were emitted than an entry can name"
+                "more records are emitted than an entry can name"
             )
         };
         let Self {
@@ -219,7 +230,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
     ///
     /// The refusals are properties of the target. There is no bulk memory
     /// instruction, so `bulk_memory` is false and `inline_copy_bytes` is a
-    /// coalesced access rather than a copy. There is no fused compare and
+    /// coalesced access, with no copy behind it. There is no fused compare and
     /// branch: PTX compares into a predicate and branches on it, which is
     /// two instructions, so `fused_branch` is false and a backend that reads
     /// it will not expect one. `vector128` is false and that is the answer
@@ -240,17 +251,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
             ground: Ground::Bare,
             heap: false,
             held_registers: Self::held_registers(),
-            instructions: Instructions {
-                bulk_memory: false,
-                floating: true,
-                fold_immediate: true,
-                fused_branch: false,
-                integer_divide: true,
-                vector128: false,
-                vector256: false,
-                vector512: false,
-                vector_bitmask: false,
-            },
+            instructions: Instructions::FLOATING
+                .union(Instructions::FOLD_IMMEDIATE)
+                .union(Instructions::INTEGER_DIVIDE),
             cache: Cache {
                 coherent: false,
                 ..Capabilities::GPU.cache
@@ -263,7 +266,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
                 stack_bytes: u64::from(self.options.frame_bytes),
                 read_only_bytes: 0,
                 max_access_bytes: REGISTER_BYTES,
-                call_depth_limit: 0,
+                call_depth_limit: None,
             },
             ..Capabilities::GPU
         }
@@ -297,7 +300,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
         bail!(
             Unsupported,
             "this machine emits PTX; running it is a launch, which needs a \
-             driver and a geometry rather than a record ordinal"
+             driver and a geometry, which no record ordinal names"
         )
     }
 
@@ -316,9 +319,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
     }
 }
 
-impl<const REGISTERS: usize, const RECORDS: usize> Machine
+impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     for GpuMachine<'_, REGISTERS, RECORDS>
 {
+    /// One PolyASM step, named rather than spelled.
+    ///
+    /// A selection carries what a step carries: an operation tag, the guest
+    /// registers, the two immediates, the step a transfer names and the guest's
+    /// own program counter. Nothing positional is in it (this machine writes
+    /// text and the assembler measures the distances), so a selection made one
+    /// step at a time is complete without ever being revisited.
+    type Emit = Selected;
+
     /// The width of the register file this machine holds.
     ///
     /// The machine's own parameter, so the file it hands out through
@@ -326,15 +338,93 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
     /// and cannot drift apart.
     const REGISTERS: usize = REGISTERS;
 
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    /// Selects the instruction one step becomes, weighing only its opcode.
+    ///
+    /// Two questions are asked and both are answered by the opcode alone.
+    /// [`select::banked`] refuses a step naming a register file this machine
+    /// writes none of, which is the difference between a machine that cannot
+    /// spell `FConst32` and one that spells it as `mov.u64` and says nothing;
+    /// [`select::reached`] refuses the transfers this device reaches through
+    /// something other than an instruction. Whether the operands fit is
+    /// [`Emitter::finish`]'s question, because that is where the text is
+    /// written.
+    ///
+    /// A call is the one step whose transfer is dropped. `target` here is an
+    /// index into this record's own selection, and what a call reaches is a
+    /// whole other record; carrying it would let a landing be written for an
+    /// index nothing in the selection names.
+    fn select(&self, step: Step, into: &mut [Self::Emit]) -> Result<usize> {
+        select::banked(step.opcode)?;
+        select::reached(step.opcode)?;
+        let Some(slot) = into.first_mut() else {
+            bail!(
+                OutOfMemory,
+                "a selection is lent no room for the instruction the step \
+                 at {} becomes",
+                step.pc
+            )
+        };
+        *slot = Selected {
+            operation: u32::from(step.opcode.tag()),
+            registers: ::polyasm_format::register::numbers(step.registers),
+            immediate: step.immediate,
+            auxiliary: step.auxiliary,
+            target: if calls(step.opcode) {
+                None
+            } else {
+                step.target
+            },
+            pc: step.pc,
+        };
+        Ok(1)
+    }
+
+    /// Writes the PTX one selection becomes.
+    ///
+    /// One pass and no second walk. A machine whose target is a byte encoding
+    /// resolves a transfer by measuring what lies between it and its landing;
+    /// this one does not have to, because the text it writes names a landing
+    /// and `ptxas` is what turns a name into a distance. So a label is written
+    /// wherever some transfer in the selection names that index, and the
+    /// transfer is written with the same name, the two are derived from the
+    /// same [`Selected::target`] and cannot disagree.
+    ///
+    /// What comes out is a record's body and not a whole function: the
+    /// signature, the register declarations and the frame array belong to the
+    /// record, and a selection is handed no record ordinal to name one with.
+    /// That is what [`Emitter::open`] and [`Emitter::close`] write on the
+    /// other road.
+    fn finish(&self, emits: &[Self::Emit], into: &mut [u8]) -> Result<usize> {
+        let mut sink = Sink::new(into);
+        for (index, emit) in emits.iter().enumerate() {
+            let Some(at) = u32::try_from_usize(index) else {
+                bail!(
+                    InvalidData,
+                    "a selection holds more steps than an index counts"
+                )
+            };
+            if select::landed(emits, at) {
+                emit::landing(&mut sink, at)?;
+            }
+            select::lower(
+                &mut sink,
+                &self.options,
+                Self::held_registers(),
+                emit,
+            )?;
+        }
+        Ok(sink.written())
+    }
+
+    #[::tracing::instrument(
         name = "gpu_open",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    ))]
+    )]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
-            bail!(InvalidInput, "a record opened while one was already open")
+            bail!(InvalidInput, "a record opened while one is already open")
         }
         if self.opened_count == RECORDS {
             bail!(OutOfMemory, "this machine holds no further record")
@@ -378,7 +468,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
         };
         *emitted = after;
         let Some(bytes) = self.emitted.checked_sub(self.opened_at) else {
-            bail!(InvalidInput, "a record closed before it was opened")
+            bail!(InvalidInput, "a record closed before it is opened")
         };
         let (Some(bytes_emitted), Some(first)) = (
             u32::try_from_usize(bytes),
@@ -386,7 +476,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
         ) else {
             bail!(
                 InvalidInput,
-                "a record was emitted past what its table can name"
+                "a record is emitted past what its table can name"
             )
         };
         let Some(slot) = self.opened.get_mut(self.opened_count) else {
@@ -404,13 +494,31 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
         Ok(bytes)
     }
 
-    #[inline]
-    fn emit_const(&mut self, register: u8, value: u64) -> Result<()> {
-        self.write(|sink, _| emit::constant(sink, register, value))
+    /// Directs a constant into a register, refusing one wider than the file.
+    ///
+    /// The directive carries a hundred and twenty-eight bits because the
+    /// registry has a constant that wide; this machine's registers are not,
+    /// so a value past what one holds is refused here rather than written
+    /// with its top silently gone.
+    fn emit_const(
+        &mut self,
+        _operation: u32,
+        register: u8,
+        value: u128,
+    ) -> Result<()> {
+        emit::admits(Self::held_registers(), register)?;
+        let Ok(held) = u64::try_from(value) else {
+            bail!(
+                Unsupported,
+                "a register of the emitted file holds sixty-four bits and \
+                 {value} does not fit one"
+            )
+        };
+        self.write(|sink, _| emit::constant(sink, register, held))
     }
 
     #[inline]
-    fn emit_move(&mut self, into: u8, from: u8) -> Result<()> {
+    fn emit_move(&mut self, _operation: u32, into: u8, from: u8) -> Result<()> {
         self.write(|sink, _| emit::moved(sink, into, from))
     }
 
@@ -524,16 +632,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
     ///
     /// A kernel that is running cannot ask its launcher for anything. Serving
     /// one means ending this kernel, serving the call and launching what is
-    /// left of the record -- which is a record that ends and resumes, and
-    /// PolyASM already fixes what one of those is:
-    /// [`::polyasm_format::work::Role::Poll`]. A work's `poll` returns when
-    /// it cannot make progress, carries its own state in its own allocation
-    /// rather than in registers, and is entered again; a launch is exactly
-    /// that entry. So a record placed here asks the host by storing the
-    /// request into its own state and returning -- ordinary stores and an
-    /// ordinary return, both of which this machine writes -- and this
-    /// directive stays refused rather than growing a second convention beside
-    /// the one the format already has.
+    /// left of the record, which is a record that ends and resumes, and PolyASM
+    /// already fixes what one of those is:
+    /// [`::polyasm_format::work::Role::Poll`]. A work's `poll` returns when it
+    /// cannot make progress, carries its own state in its own allocation rather
+    /// than in registers, and is entered again; a launch is exactly that entry.
+    /// So a record placed here asks the host by storing the request into its
+    /// own state and returning (ordinary stores and an ordinary return, both of
+    /// which this machine writes), and this directive stays refused rather than
+    /// growing a second convention beside the one the format already has.
     fn emit_host_call(&mut self, ordinal: u32) -> Result<()> {
         bail!(
             Unsupported,
@@ -543,7 +650,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
         )
     }
 
-    fn emit_frame_open(&mut self, bytes: u32) -> Result<()> {
+    fn emit_frame_open(&mut self, bytes: u32, _saved: u32) -> Result<()> {
         let Some(reserved) = self.frame_bytes.checked_add(bytes) else {
             bail!(InvalidInput, "a frame reservation outran its own counter")
         };
@@ -559,7 +666,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
         self.write(|sink, _| emit::frame(sink, bytes, true))
     }
 
-    fn emit_frame_close(&mut self, bytes: u32) -> Result<()> {
+    fn emit_frame_close(&mut self, bytes: u32, _saved: u32) -> Result<()> {
         let Some(reserved) = self.frame_bytes.checked_sub(bytes) else {
             bail!(
                 InvalidInput,
@@ -639,9 +746,25 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
 
     #[inline]
     fn emit_return(&mut self) -> Result<()> {
-        let Some(record) = self.open else {
-            bail!(InvalidInput, "a return arrived with no record open")
-        };
-        self.write(|sink, options| emit::ret(sink, options, record))
+        self.write(|sink, _| emit::ret(sink))
+    }
+}
+
+/// This machine walks the program it is handed, and nothing else here reads
+/// one.
+impl<P: Program + ?Sized, const REGISTERS: usize, const RECORDS: usize>
+    Machine<P> for GpuMachine<'_, REGISTERS, RECORDS>
+{
+    /// One selected step per step, because a selection carries names.
+    ///
+    /// Exact rather than generous: [`Emitter::select`] answers one emit for
+    /// one step whatever PTX then spells it as, so a caller that lends this
+    /// lends neither too little nor room that goes unwritten. How many
+    /// *instructions* those emits become is a different number entirely, and
+    /// it is [`Emitter::finish`] that answers it, in bytes of text, once the
+    /// whole selection is in hand.
+    #[inline]
+    fn upper_bound(&self, program: &P, record: u32) -> usize {
+        program.steps(record).to_usize()
     }
 }

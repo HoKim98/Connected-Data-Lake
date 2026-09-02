@@ -50,8 +50,8 @@ pub struct NvmeCmd {
 impl StaticElement for NvmeCmd {
     type Template = NvmeCmdTemplate;
 
-    const NUM_SRCS: usize = 1;
     const NUM_SINKS: usize = 1;
+    const NUM_SRCS: usize = 1;
 
     async fn init(
         template: &Self::Template,

@@ -222,7 +222,7 @@ impl Element<EPipeSize> for CallElement {
     ) -> ElementFeedResult {
         let this = self.project();
 
-        // do nothing if another buffer was already queued
+        // do nothing if another buffer is already queued
         if this.entry.is_some() {
             return ElementFeedResult::Retry(src);
         }

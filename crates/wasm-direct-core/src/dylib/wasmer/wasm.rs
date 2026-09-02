@@ -397,7 +397,7 @@ where
 
     #[inline]
     fn poll(&mut self) -> GuestPoll {
-        // Do nothing if the work was already completed.
+        // Do nothing if the work is already completed.
         if matches!(self.state, GuestPoll::Ready) {
             return GuestPoll::Ready;
         }

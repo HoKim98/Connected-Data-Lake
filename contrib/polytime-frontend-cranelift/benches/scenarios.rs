@@ -1,15 +1,24 @@
 //! How long it takes to translate each guest body.
 //!
 //! A benchmark times; a test asserts. The properties this frontend claims are
-//! asserted in `tests/emission.rs` against the emitted opcodes, so nothing
-//! here decides whether an optimization happened — it only reports what the
-//! whole pipeline costs per scenario, and what each stage of it costs.
+//! asserted in `tests/emission.rs` against the emitted opcodes, so nothing here
+//! decides whether an optimization happened. It only reports what the whole
+//! pipeline costs per scenario, and what each stage of it costs.
 
 use ::criterion::{Criterion, criterion_group, criterion_main};
 use ::polytime_frontend_cranelift::{
-    CraneliftFrontend, Frontend, Options, Shape, scenario::SCENARIOS, shape,
-    source,
+    CraneliftFrontend, Frontend, Options, Shape, shape, source,
 };
+
+use self::fixtures::SCENARIOS;
+
+/// The source units this benchmark times, read from where they live.
+///
+/// A frontend ships a translator and not a table of bodies to translate, so
+/// the fixtures are the emission suite's and this includes that file rather
+/// than keeping a second copy that would drift from it.
+#[path = "../tests/fixtures.rs"]
+mod fixtures;
 
 const SHAPE_CAPACITY: usize = 8;
 

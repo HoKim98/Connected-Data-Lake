@@ -9,6 +9,15 @@
 //! specification lives, and [`HOST_CALL_WIDTH`] is computed from that crate's
 //! own table rather than written down.
 
+/// The address width this design's memory port drives.
+///
+/// Four. The port a load or a store is compiled into carries a four-byte
+/// address and nothing widens it, so an eight-byte access is refused at
+/// [`crate::decode::access`] rather than emitted as an arm that would drop
+/// the upper half. It is named here so the restriction reads as a decision
+/// about the design and not as a number in a filter.
+pub const DRIVEN_ADDRESS_BYTES: u8 = 4;
+
 /// The widest argument or answer list any registered host call names.
 ///
 /// Read from the closed syscall table, so the fixed array the handshake
@@ -43,6 +52,20 @@ pub(crate) const ADDRESS_BITS: u32 = 32;
 /// and changes only if that shape does.
 pub(crate) const ARM: u32 = 4;
 
+/// The first ASCII decimal digit.
+///
+/// A digit's byte is this plus its value, which is how the sink spells a
+/// number without a formatter. Named because a bare `b'0'` in an addition
+/// reads as a character where it means an origin.
+pub(crate) const ASCII_DIGIT_ZERO: u8 = b'0';
+
+/// The first ASCII lowercase letter.
+///
+/// A hexadecimal digit above nine is this plus its value less
+/// [`DECIMAL_DIGIT_COUNT`]. Verilog literals are spelled in lower case, which
+/// is why it is the lowercase letter and not the uppercase one.
+pub(crate) const ASCII_LOWER_A: u8 = b'a';
+
 /// How many cycles a taken transfer costs beyond the instruction itself.
 ///
 /// Zero. The emitted arm writes the next program counter in the same clock it
@@ -55,7 +78,18 @@ pub(crate) const BRANCH_CYCLES: u64 = 0;
 /// Sixteen billion, which is `1 << 34`. Nothing proves an emitted design
 /// halts, so a run that does not has to be stopped; the number is high enough
 /// that no body meant to finish reaches it.
-pub(crate) const CYCLE_LIMIT: u64 = 1 << 34;
+
+/// How many digits the decimal notation has.
+///
+/// A hexadecimal letter's value is its distance from [`ASCII_LOWER_A`] plus
+/// this, because the letters continue where the digits stop.
+pub(crate) const DECIMAL_DIGIT_COUNT: u8 = 10;
+
+/// The radix a decimal number is spelled in.
+///
+/// Ten, by the definition of the notation rather than by any choice this
+/// crate makes.
+pub(crate) const DECIMAL_RADIX: u64 = 10;
 
 /// How many characters the widest number the sink spells takes.
 ///
@@ -63,6 +97,13 @@ pub(crate) const CYCLE_LIMIT: u64 = 1 << 34;
 /// into a stack buffer of this size, which is what keeps the writer free of a
 /// heap.
 pub(crate) const DIGITS: usize = 20;
+
+/// The radix a hexadecimal number is spelled in.
+///
+/// Sixteen, by the definition of the notation. Verilog sized literals in this
+/// emitter are written in hexadecimal, so every constant the design carries
+/// goes through it.
+pub(crate) const HEXADECIMAL_RADIX: u64 = 16;
 
 /// How many cycles the handshake with the host costs.
 ///
@@ -73,20 +114,20 @@ pub(crate) const HOST_CALL_CYCLES: u64 = 1;
 
 /// The number this machine answers when a guest asks which one it is.
 ///
-/// Zero, because a design that was never told is the first one.
+/// Zero, because a design that is never told is the first one.
 pub(crate) const IDENTITY: u32 = 0;
 
 /// How many cycles one instruction takes when nothing stalls it.
 ///
 /// One. Every arm of the emitted `case` settles in a single clock unless it
-/// drives a port, so this is the floor rather than an estimate.
+/// drives a port, so this is the floor the design meets.
 pub(crate) const INSTRUCTION_CYCLES: u64 = 1;
 
 /// How many cycles a memory port access stalls the state machine.
 ///
-/// One. The emitted port is registered -- the address is driven on one clock
-/// and the answer taken on the next -- so one stall cycle is what the emitted
-/// arm actually costs.
+/// One. The emitted port is registered (the address is driven on one clock and
+/// the answer taken on the next), so one stall cycle is what the emitted arm
+/// actually costs.
 pub(crate) const MEMORY_CYCLES: u64 = 1;
 
 /// What every emitted module name begins with.
@@ -95,17 +136,29 @@ pub(crate) const MEMORY_CYCLES: u64 = 1;
 /// Verilog does not collide with it.
 pub(crate) const MODULE_PREFIX: &str = "polytime";
 
+/// How many bits one register number takes in a packed operand.
+///
+/// Five, which names the thirty-two registers PolyASM's file has, so three of
+/// them fit one sixteen-bit operand with a bit to spare.
+pub(crate) const PACKED_REGISTER_BITS: u32 = 5;
+
+/// The mask that isolates one register out of a packed operand.
+///
+/// Derived from [`PACKED_REGISTER_BITS`] rather than written out, so widening
+/// the register file changes one number and not two.
+pub(crate) const PACKED_REGISTER_MASK: u16 = (1 << PACKED_REGISTER_BITS) - 1;
+
 /// The port list every emitted record module declares, in header order.
 ///
-/// Raw Verilog lines rather than a structured description, because they are
-/// written verbatim into the module header and nothing here reads them back.
+/// Raw Verilog lines, because they are written verbatim into the module
+/// header and nothing here reads them back.
 /// The order is the header's own, so it is the list's order too.
 ///
 /// The widths are the module's `XLEN` and `ALEN` parameters rather than
-/// literals, so one port list serves every register and address width a
-/// caller asks for; `[7:0]` is written out where the field is a byte by
-/// definition -- a trap kind, a memory strobe, a host ordinal -- and does not
-/// follow either parameter.
+/// literals, so one port list serves every register and address width a caller
+/// asks for; `[7:0]` is written out where the field is a byte by definition (a
+/// trap kind, a memory strobe, a host ordinal), and does not follow either
+/// parameter.
 ///
 /// Three of these are inputs the design is driven by (`clk`, `rst`, `start`)
 /// and three more are answers driven back into it (`mem_rdata`, `host_ready`,
@@ -141,9 +194,16 @@ pub(crate) const REGISTER_BITS: u32 = 64;
 /// Whether the emitted reset is asserted high.
 ///
 /// True. Both conventions are in use and neither is more correct, so the one
-/// that reads as written -- `if (rst)` -- is the default and the other is a
+/// that reads as written (`if (rst)`) is the default and the other is a
 /// caller's word.
 pub(crate) const RESET_ACTIVE_HIGH: bool = true;
+
+/// The register a record's answer is read out of.
+///
+/// Register zero, which is where PolyASM's calling convention leaves a
+/// return value. Named so that the one place this design reads an answer says
+/// which register it means rather than carrying a bare zero.
+pub(crate) const RESULT_REGISTER: u8 = 0;
 
 /// The outputs the top level multiplexes across records, with their widths.
 ///
@@ -153,8 +213,8 @@ pub(crate) const RESET_ACTIVE_HIGH: bool = true;
 /// which record's copy to answer with.
 ///
 /// Each entry is a name and a width because three separate emissions read the
-/// same list -- the per-record wire arrays, the port connections on each
-/// instance, and the top-level `assign` that selects one -- and all three need
+/// same list (the per-record wire arrays, the port connections on each
+/// instance, and the top-level `assign` that selects one), and all three need
 /// both halves. A signal missing here is a signal the top level leaves
 /// floating, which no later check would catch.
 pub(crate) const SELECTED: &[(&str, &str)] = &[
@@ -175,5 +235,12 @@ pub(crate) const SELECTED: &[(&str, &str)] = &[
 ///
 /// Eight mebibytes, which is what a hosted process gives a thread. A design
 /// with less block RAM than that is held to what it has by the length of the
-/// memory it was lent, so this is a ceiling rather than a reservation.
+/// memory it is lent, so this is a ceiling and nothing is reserved.
 pub(crate) const STACK_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The kind a refused body reports on its trap port.
+///
+/// One, because PolyASM's `Trap` carries no operand (its schema names none), so
+/// the number a refusal is reported with is this design's to state. One rather
+/// than zero because zero is what the port holds while nothing has gone wrong.
+pub(crate) const REFUSED_KIND: u32 = 1;

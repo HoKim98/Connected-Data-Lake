@@ -3,6 +3,8 @@ mod function;
 
 use core::{cmp::Ordering, marker::PhantomData};
 
+use crate::consts::NANOSECONDS_PER_SECOND;
+
 pub use self::{
     callable::{
         RuntimeCallable, StaticCallable, TickSample,
@@ -59,10 +61,10 @@ pub mod arch {
             $(
                 /// One type-level architecture, generated once per name.
                 ///
-                /// A unit struct rather than an enum variant because it is a
+                /// A unit struct, because it is a
                 /// *type* argument to `Always<T, Arch>`: the same function can
                 /// prove a property on one architecture and fail on another,
-                /// and that difference has to be a compile error rather than a
+                /// and that difference has to be a compile error, with no
                 /// runtime comparison. The diagnostic item is what lets the
                 /// compiler name the architecture in its own rejection message.
                 #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = $diagnostic)]
@@ -106,9 +108,9 @@ pub mod arch {
                 /// Distinct from the plain architectures above because a board
                 /// additionally carries a clock, which is what makes
                 /// `StaticClock` provable on it at all. The board list is not
-                /// written here -- it comes from
-                /// `polyasm_for_each_fpga_board!`, so `polyasm-format` stays
-                /// the one place a board and its frequency are declared.
+                /// written here. It comes from `polyasm_for_each_fpga_board!`,
+                /// so `polyasm-format` stays the one place a board and its
+                /// frequency are declared.
                 #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = $diagnostic)]
                 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
                 pub struct $name;
@@ -120,7 +122,7 @@ pub mod arch {
                     /// Binds this architecture to its board record in `polyasm-
                     /// format`.
                     ///
-                    /// A reference to the shared constant rather than a copy of
+                    /// A reference to the shared constant, and no copy of
                     /// its fields, so the clock a schedule is proven against is
                     /// the same value the emitter and the runtime read.
                     /// Duplicating the frequency here would let a design be
@@ -210,15 +212,15 @@ pub unsafe trait CompilerNegativeEvidence<T: Property, Arch: Architecture> {}
 
 /// Exact compiler-issued cycle and clock evidence for one callable body.
 ///
-/// `CYCLES` is a const parameter rather than an associated constant so that
+/// `CYCLES` is a const parameter, so that
 /// two different counts are two different bounds: a callable proven at three
 /// cycles does not satisfy a requirement for four, and the mismatch is a
-/// compile error rather than a comparison someone has to remember to write.
+/// compile error, with no comparison someone has to remember to write.
 ///
 /// # Safety
 ///
 /// Implementors must be the exact callable whose complete normalized graph
-/// was proven to take `CYCLES` at the immutable clock registered for `Arch`.
+/// is proven to take `CYCLES` at the immutable clock registered for `Arch`.
 #[doc(hidden)]
 #[cfg_attr(
     target_abi = "polyasm",
@@ -262,7 +264,7 @@ cfg_select! {
         #[diagnostic::on_unimplemented(
             message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
             label = "this code does not satisfy the requested PolyASM property",
-            note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection instead of adding a manual implementation"
+            note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection, and repair the operation it names"
         )]
         pub trait Always<T: Property, Arch: Architecture = Current>:
             CompilerEvidence<T, Arch>
@@ -286,7 +288,7 @@ cfg_select! {
         #[diagnostic::on_unimplemented(
             message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
             label = "this code does not satisfy the requested PolyASM property",
-            note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection instead of adding a manual implementation"
+            note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection, and repair the operation it names"
         )]
         #[lang = "polyasm_always"]
         pub auto trait Always<T: Property, Arch: Architecture = Current> {}
@@ -321,7 +323,7 @@ macro_rules! properties {
             /// A unit struct so it can be a type argument to `Always<T, Arch>`.
             /// The attributes are forwarded from the invocation rather than
             /// written here, because each property carries its own doc comment
-            /// and its own diagnostic item -- the macro supplies the shape, not
+            /// and its own diagnostic item, the macro supplies the shape, not
             /// the meaning.
             #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
             pub struct $name;
@@ -450,11 +452,12 @@ impl ClockSchedule {
     /// integer-nanosecond cost interfaces.
     #[inline]
     pub const fn nanoseconds_ceil(&self) -> Option<u128> {
-        let Some(numerator) = (self.cycles as u128).checked_mul(1_000_000_000)
+        let Some(numerator) =
+            u128::from(self.cycles).checked_mul(NANOSECONDS_PER_SECOND)
         else {
             return None;
         };
-        checked_ceil_div(numerator, self.clock_hz as u128)
+        checked_ceil_div(numerator, u128::from(self.clock_hz))
     }
 }
 
@@ -637,10 +640,10 @@ where
     LhsArch: Architecture,
     RhsArch: Architecture,
 {
-    /// The architecture the left schedule was proven on, carried so a caller
+    /// The architecture the left schedule is proven on, carried so a caller
     /// can name which side of a comparison came from where.
     type LhsArch = LhsArch;
-    /// The architecture the right schedule was proven on.
+    /// The architecture the right schedule is proven on.
     type RhsArch = RhsArch;
 
     /// Answers `None` where the comparison would overflow, rather than
@@ -674,8 +677,8 @@ where
     /// The ordering half of [`compare_schedules`], with the delta discarded.
     ///
     /// Callers needing both take [`Self::clock_delta`] as well rather than
-    /// having this return a pair, so the common question -- which of two is
-    /// faster -- reads as a comparison.
+    /// having this return a pair, so the common question (which of two is
+    /// faster) reads as a comparison.
     #[inline]
     fn clock_cmp(&self, rhs: &StaticClockProof<RhsArch>) -> Option<Ordering> {
         let Some((ordering, _)) =
@@ -688,7 +691,7 @@ where
 
     /// How far apart two schedules are, as an exact reduced fraction.
     ///
-    /// A fraction rather than a duration because the answer has to be exact in
+    /// A fraction, because the answer has to be exact in
     /// const evaluation: rounding to nanoseconds here would make two schedules
     /// that differ compare as equal at high clock rates, and the ordering
     /// above would then disagree with the delta.
@@ -710,15 +713,15 @@ where
 /// Rounding up rather than to nearest because the only caller converts a cycle
 /// count to nanoseconds: a body that takes any part of a nanosecond takes that
 /// nanosecond, and rounding down would let a schedule claim a deadline it
-/// misses. The zero check makes a clock of zero hertz a `None` instead of a
-/// division fault during const evaluation.
+/// misses. The zero check answers `None` for a clock of zero hertz, keeping a
+/// division fault out of const evaluation.
 const fn checked_ceil_div(numerator: u128, denominator: u128) -> Option<u128> {
     if denominator == 0 {
         return None;
     }
     let quotient = numerator / denominator;
     let remainder = numerator % denominator;
-    quotient.checked_add((remainder != 0) as u128)
+    quotient.checked_add(u128::from(remainder != 0))
 }
 
 /// Compares two schedules exactly, by cross-multiplication rather than by
@@ -732,7 +735,7 @@ const fn checked_ceil_div(numerator: u128, denominator: u128) -> Option<u128> {
 /// backwards and a placement would act on it.
 ///
 /// The delta is reduced by its greatest common divisor, so the same difference
-/// has one spelling however it was reached and two deltas can be compared for
+/// has one spelling however it is reached and two deltas can be compared for
 /// equality.
 #[inline(always)]
 const fn compare_schedules(
@@ -740,17 +743,17 @@ const fn compare_schedules(
     rhs: ClockSchedule,
 ) -> Option<(Ordering, ClockDelta)> {
     let Some(lhs_scaled) =
-        (lhs.cycles as u128).checked_mul(rhs.clock_hz as u128)
+        u128::from(lhs.cycles).checked_mul(u128::from(rhs.clock_hz))
     else {
         return None;
     };
     let Some(rhs_scaled) =
-        (rhs.cycles as u128).checked_mul(lhs.clock_hz as u128)
+        u128::from(rhs.cycles).checked_mul(u128::from(lhs.clock_hz))
     else {
         return None;
     };
     let Some(denominator) =
-        (lhs.clock_hz as u128).checked_mul(rhs.clock_hz as u128)
+        u128::from(lhs.clock_hz).checked_mul(u128::from(rhs.clock_hz))
     else {
         return None;
     };
@@ -804,9 +807,9 @@ mod tests {
     /// A token standing for a body the analyzer concretely rejected.
     ///
     /// Needed because negative evidence cannot be manufactured from the absence
-    /// of positive evidence -- that is the rule `NotAlways` exists to
-    /// enforce -- so a test of the negative bound has to carry a rejection
-    /// the same way real compiler output would.
+    /// of positive evidence (that is the rule `NotAlways` exists to enforce),
+    /// so a test of the negative bound has to carry a rejection the same way
+    /// real compiler output would.
     struct Rejected;
 
     // SAFETY: This test token models a concrete compiler rejection.
@@ -816,7 +819,7 @@ mod tests {
     ///
     /// `const` so the proofs below can be built at compile time, which is what
     /// lets the comparison test run entirely in const evaluation. It panics
-    /// rather than answering `None` on an invalid clock: a fixture that is
+    /// on an invalid clock, with no `None` to answer: a fixture that is
     /// wrong should fail to compile, not quietly produce a proof nobody
     /// checked.
     const fn proof<Arch: super::Architecture>(
@@ -839,7 +842,7 @@ mod tests {
     const FAST: StaticClockProof<arch::Fpga> = proof(3, 300_000_000);
 
     /// One cycle at 100 MHz, also ten nanoseconds, and on a different
-    /// architecture -- so equality has to hold with `LhsArch` and `RhsArch`
+    /// architecture, so equality has to hold with `LhsArch` and `RhsArch`
     /// differing.
     const EQUIVALENT: StaticClockProof<arch::Xdp> = proof(1, 100_000_000);
 
@@ -857,8 +860,8 @@ mod tests {
     const ORDERING: Option<Ordering> = FAST.clock_cmp(&SLOW);
 
     /// The exact difference between [`FAST`] and [`SLOW`], settled at compile
-    /// time and reduced -- five nanoseconds, spelled as one over two
-    /// hundred million.
+    /// time and reduced, five nanoseconds, spelled as one over two hundred
+    /// million.
     const DELTA: Option<super::ClockDelta> = FAST.clock_delta(&SLOW);
 
     /// A selection between two schedules that differ, which must name the left.
@@ -869,8 +872,8 @@ mod tests {
     const TIED: Option<super::ClockSelection> =
         select_clock(&FAST, &EQUIVALENT);
 
-    /// Every value asserted on here was computed at compile time, so the body
-    /// only reads them back: were the comparisons unable to run in const
+    /// Every value asserted on here is computed at compile time, so the body
+    /// only reads them back: are the comparisons unable to run in const
     /// evaluation, this file would not build. The delta is checked as an
     /// exact reduced fraction because that is the property rounding would
     /// destroy.
@@ -892,21 +895,19 @@ mod tests {
     /// Each board type must point at the record `polyasm-format` declares, and
     /// at the target name in the position the shared list gives it. This is
     /// what stops a board being proven against one frequency here and
-    /// synthesised against another there -- both would otherwise still
-    /// compile.
+    /// synthesised against another there, both would otherwise still compile.
     #[test]
     fn public_board_types_are_bound_to_the_shared_abi() {
         /// Shortened locally so each assertion below reads as board against
-        /// record rather than as one long path against another.
+        /// record, with no long path against another.
         type Zynq = arch::XilinxZynq7000At100Mhz;
 
         /// The second registered board, kept in the same order as
         /// `FPGA_TARGET_NAMES` so the index assertions read against it.
         type Alveo = arch::XilinxAlveoU250At250Mhz;
 
-        /// The third registered board, and the one from a different vendor --
-        /// so the list is checked across vendors and not only across
-        /// parts.
+        /// The third registered board, and the one from a different vendor, so
+        /// the list is checked across vendors and not only across parts.
         type Agilex = arch::IntelAgilexAt300Mhz;
 
         assert_eq!(
@@ -932,8 +933,8 @@ mod tests {
         );
     }
 
-    /// A proof satisfies the bound it was issued for. `require` is a bound and
-    /// nothing else, so what is under test is the trait solver rather than any
+    /// A proof satisfies the bound it is issued for. `require` is a bound and
+    /// nothing else, so what is under test is the trait solver, and no
     /// runtime behaviour.
     #[test]
     fn compiler_proof_satisfies_only_its_exact_public_bound() {

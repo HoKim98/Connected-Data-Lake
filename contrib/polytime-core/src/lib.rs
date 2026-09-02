@@ -18,16 +18,19 @@
 //! anything, and only the code that assembles plugins ever names the IR type.
 //!
 //! Two of those boundaries have a second name beside them.
-//! [`environment::Environment`] is the half of [`machine::Machine`] that is a
-//! running guest's state rather than instruction writing, and it exists so
-//! that a backend which interprets can say in its signature that it emits
-//! nothing. [`placement::Placement`] is which machine one record runs on,
+//! [`environment::Environment`] is a running guest's state (its memory, its
+//! registers, entering a body and reaching the host), and [`machine::Machine`]
+//! is that trait plus emission, in that direction, so a backend which
+//! interprets takes the supertrait and says in its signature that it emits
+//! nothing. `capabilities` is declared on the supertrait alone and inherited,
+//! because declaring it on both would leave every call site with two
+//! candidates. [`placement::Placement`] is which machine one record runs on,
 //! because one image is meant to reach every device that is present and the
-//! unit of that choice is a body rather than a program.
+//! unit of that choice is a body.
 //!
 //! Every boundary is answered by a no-op implementation here as well as by a
 //! real one elsewhere, so a runtime that has not turned something on names
-//! the no-op rather than asking with a `cfg` whether it exists. Where that
+//! the no-op, with no `cfg` asking whether it exists. Where that
 //! implementation carries no state it is the unit type itself, because `()`
 //! already means "nothing", and inventing a `Noop*` name beside it would be a
 //! second spelling for the same thing.
@@ -37,16 +40,18 @@
 //! collection of unlike stages is held as trait objects, and each one is
 //! still handed on by generic parameter and monomorphised.
 //!
-//! One concrete type lives here beside the traits. [`ir::Image`] is a
-//! finished `.poly` container read as the [`::polyasm_format::ir::Program`]
-//! it spells, and it is shared because every frontend that ends with a
-//! container needs exactly it -- a copy per frontend would be a second
-//! reading of the container format.
+//! One concrete type lives here beside the traits. [`ir::Image`] is a finished
+//! `.poly` container read as the [`::polyasm_format::ir::Program`] it spells,
+//! and it is shared because every frontend that ends with a container needs
+//! exactly it, a copy per frontend would be a second reading of the container
+//! format.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`,
 //! and anything said is said through `tracing` behind the `tracing` and
 //! `tracing-debug` features. Nothing here prints.
 
+#![feature(const_convert)]
+#![feature(const_trait_impl)]
 #![no_std]
 
 extern crate alloc;
@@ -62,5 +67,6 @@ pub mod ir;
 pub mod machine;
 pub mod placement;
 pub mod plugin;
+pub mod portable;
 
 pub use ::wasm_direct_core::result::Result;

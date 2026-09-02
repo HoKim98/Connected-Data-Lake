@@ -250,7 +250,7 @@ fn polyasm_library(dependencies: &Path) -> PathBuf {
             String::from_utf8_lossy(&result.stderr),
         ));
     }
-    panic!("no compatible PolyASM library was found:\n{attempts}");
+    panic!("no compatible PolyASM library is found:\n{attempts}");
 }
 
 fn rustc(dependencies: &Path, library: &Path) -> Command {
@@ -271,7 +271,7 @@ fn assert_selected_edge(object: &[u8], caller: &str, fast: &str, slow: &str) {
         !targets
             .iter()
             .any(|target| target.contains("bind_static_clock_unchecked")),
-        "{caller}: static-clock binding was not folded: {targets:?}"
+        "{caller}: static-clock binding is not folded: {targets:?}"
     );
     assert!(targets.contains(fast), "{caller}: {targets:?}");
     assert!(!targets.contains(slow), "{caller}: {targets:?}");

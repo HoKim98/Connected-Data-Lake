@@ -117,7 +117,7 @@ removes one and no non-atomic fallback.
 - **One table.** The upstream instruction set carries no atomic and no fence, so PolyASM owns
   the 99 extended opcodes at `323..=421`, stable data in
   `contrib/polyasm-format`, enumerated by the support-crate design and decoded
-  by `polytime-runtime`; the backend keeps none of its own, so emitter and
+  by `polytime`; the backend keeps none of its own, so emitter and
   executor cannot disagree, and it emits the `220` escape byte, a little-endian
   `u16` number, then the operands. Byte order is opcode identity (rule 27) — no
   endian field, no mode register, no native variant — resolved before the opcode

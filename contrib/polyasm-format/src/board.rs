@@ -77,8 +77,16 @@ impl FpgaBoard {
     /// each other by the compiler instead of by a bound test that could fail.
     #[inline]
     pub const fn cycles(&self, class: InstructionClass) -> u16 {
-        let [constant, integer, float, compare, memory, atomic, control, call] =
-            self.cycles;
+        let [
+            constant,
+            integer,
+            float,
+            compare,
+            memory,
+            atomic,
+            control,
+            call,
+        ] = self.cycles;
         match class {
             InstructionClass::Constant => constant,
             InstructionClass::Integer => integer,

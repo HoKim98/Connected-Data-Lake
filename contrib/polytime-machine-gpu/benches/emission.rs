@@ -4,7 +4,7 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use polyasm_format::executable::Opcode;
-use polytime_machine_gpu::{GpuMachine, GpuMachineOptions, Machine};
+use polytime_machine_gpu::{Emitter, GpuMachine, GpuMachineOptions};
 
 /// How wide a register file the emitted body carries.
 const REGISTERS: usize = 16;
@@ -29,21 +29,23 @@ fn emission(criterion: &mut Criterion) {
 
     let mut group = criterion.benchmark_group("gpu-emit");
     group.bench_function("one-directive", |bencher| {
-        let _ = machine.open(0);
+        let _ = Emitter::open(&mut machine, 0);
         bencher.iter(|| {
-            black_box(machine.emit_binary(
+            black_box(Emitter::emit_binary(
+                &mut machine,
                 black_box(u32::from(Opcode::Xadd64.tag())),
                 1,
                 2,
                 3,
             ))
         });
-        let _ = machine.close();
+        let _ = Emitter::close(&mut machine);
     });
     group.bench_function("one-branch", |bencher| {
-        let _ = machine.open(0);
+        let _ = Emitter::open(&mut machine, 0);
         bencher.iter(|| {
-            black_box(machine.emit_branch(
+            black_box(Emitter::emit_branch(
+                &mut machine,
                 black_box(u32::from(Opcode::BrIfXult64.tag())),
                 1,
                 2,
@@ -51,15 +53,20 @@ fn emission(criterion: &mut Criterion) {
                 0,
             ))
         });
-        let _ = machine.close();
+        let _ = Emitter::close(&mut machine);
     });
     group.bench_function("one-record", |bencher| {
         bencher.iter(|| {
-            let _ = black_box(machine.open(0));
+            let _ = black_box(Emitter::open(&mut machine, 0));
             for step in 0..DIRECTIVES {
-                let _ = black_box(machine.emit_const(1, u64::from(step)));
+                let _ = black_box(Emitter::emit_const(
+                    &mut machine,
+                    u32::from(Opcode::Xconst64.tag()),
+                    1,
+                    u128::from(step),
+                ));
             }
-            black_box(machine.close())
+            black_box(Emitter::close(&mut machine))
         })
     });
     group.finish()

@@ -6,10 +6,20 @@
 //! PolyASM constant this machine reads comes from `polyasm-format`, which is
 //! where the bytecode specification lives.
 
+/// The address width this unit's calling convention forms.
+///
+/// Four. A guest address is materialised into a register in a four-byte form,
+/// so an eight-byte access is refused at [`crate::emit::access`] rather than
+/// emitted as arithmetic that would drop the upper half.
+///
+/// It is named here so the restriction reads as a decision about this
+/// machine and not as a number sitting in a filter.
+pub const ADDRESSED_BYTES: u8 = 4;
+
 /// The register the linear window's base address is held in.
 ///
 /// `x19`, the first callee-saved register. A guest address is an offset into
-/// a window the unit was handed, so every access adds this to it, and it has
+/// a window the unit is handed, so every access adds this to it, and it has
 /// to survive a call the way the window does.
 pub const BASE: u8 = 19;
 
@@ -17,7 +27,7 @@ pub const BASE: u8 = 19;
 ///
 /// Four kibibytes. A data-path unit has a small stack per thread and many
 /// threads, so this is spent once for every one of them, which is why it is a
-/// default a caller lowers rather than a number anything here insists on.
+/// default a caller lowers, with nothing here insisting on it.
 pub const FRAME_BYTES: u32 = 4 << 10;
 
 /// The register a guest's frame pointer is held in.
@@ -31,7 +41,7 @@ pub const FRAME_POINTER: u8 = 29;
 ///
 /// Four thousand and ninety-five: an `add` or a `sub` takes twelve unsigned
 /// bits. A constant past it is materialised into a scratch register first,
-/// which costs an instruction rather than a refusal.
+/// which costs an instruction and never a refusal.
 pub const IMMEDIATE_CEILING: i64 = (1 << 12) - 1;
 
 /// What every emitted procedure and the table that reaches them begin with.
@@ -51,9 +61,9 @@ pub const REGISTERED_WINDOW: bool = true;
 
 /// How many guest registers the convention leaves room for.
 ///
-/// Nineteen, `x0` through `x18`. Everything at [`BASE`] and above is spoken
-/// for -- the window, the two scratch registers and the frame pointer -- so a
-/// file wider than this is refused rather than overlapped.
+/// Nineteen, `x0` through `x18`. Everything at [`BASE`] and above is spoken for
+/// (the window, the two scratch registers and the frame pointer), so a file
+/// wider than this is refused rather than overlapped.
 pub const REGISTERS: u8 = 19;
 
 /// The first register a directive may use when it needs one of its own.
@@ -93,3 +103,12 @@ pub(crate) const DECIMAL_RADIX: u64 = 10;
 /// into a stack buffer of this size, which is what keeps the writer free of a
 /// heap.
 pub(crate) const DIGITS: usize = 20;
+
+/// The status a refused body posts before it leaves.
+///
+/// One, because PolyASM's `Trap` carries no operand (its schema names none), so
+/// the number a refusal is reported with is this machine's to state. Stating it
+/// here is what keeps a refusal distinguishable from a completion at whatever
+/// loaded the image, and one rather than zero because zero is what a body that
+/// ran to its end reports.
+pub(crate) const REFUSED_STATUS: u32 = 1;

@@ -9,14 +9,14 @@ is the auto trait `Always<EBPF, arch::Ebpf>`: derived by the compiler like
 This tutorial builds a package from nothing, proves its one function eligible,
 shows how to make the compiler check a function you name, states the rules it
 actually applies, and ends with the stricter Linux-kernel proof. Every example
-here was compiled; the ones lifted from this repository name their file, and
+here is compiled; the ones lifted from this repository name their file, and
 the starter package in section 1 is reproduced whole.
 
 ## Before you start
 
-Complete the toolchain setup in the repository [README](../../../README.md)
-once — it builds the compiler and links it as `polyasm-stage1` — then build
-with ordinary Cargo:
+Complete the toolchain setup in the repository [README](../../../README.md) once
+(it builds the compiler and links it as `polyasm-stage1`), then build with
+ordinary Cargo:
 
 ```bash
 cd contrib/polyasm-cargo-example
@@ -25,7 +25,7 @@ cargo build --target polyasm-unknown-unknown
 
 That command relies on the directory override the README sets. Outside the
 repository, or after releasing the override, name the toolchain on the command
-line instead — `cargo +polyasm-stage1 build --target polyasm-unknown-unknown`.
+line instead, `cargo +polyasm-stage1 build --target polyasm-unknown-unknown`.
 The two forms select the same compiler and this tutorial uses the explicit one.
 
 `polyasm-unknown-unknown` is built into rustc. There is no `rustup target add`
@@ -110,7 +110,7 @@ Build it:
 cargo +polyasm-stage1 build --target polyasm-unknown-unknown
 ```
 
-Cargo prints `Finished` and nothing else — a discharged proof is silent — and
+Cargo prints `Finished` and nothing else (a discharged proof is silent), and
 writes `target/polyasm-unknown-unknown/debug/polyasm_first_proof.poly`.
 
 The scaffolding around `chunk_sum` is not PolyASM ceremony, and none of it is
@@ -121,10 +121,10 @@ stops before any PolyASM analysis runs, with *no global memory allocator found*
 and *`#[panic_handler]` function required, but not found*. The repository's own
 example carries exactly this scaffolding around a much larger body.
 
-Everything specific to PolyASM is in the last three items: an ordinary
-function, a separate call that asks the compiler to prove two properties about
-it, and an entry that reaches that call. Nothing on `chunk_sum` itself marks it
-as an offload candidate — no attribute, no `cfg`, no macro.
+Everything specific to PolyASM is in the last three items: an ordinary function,
+a separate call that asks the compiler to prove two properties about it, and an
+entry that reaches that call. Nothing on `chunk_sum` itself marks it as an
+offload candidate, no attribute, no `cfg`, no macro.
 
 Break it on purpose and the compiler answers in the same shape every time. Give
 `chunk_sum` a parameter and the build stops at the marker with *the current
@@ -158,14 +158,14 @@ fn verify_offload_matrix() {
 }
 ```
 
-Those five lines are the whole mechanism — one line per
-`(property, architecture)` pair the file claims for `universal`, and the file
-holds one such group per function. If `universal` ever grew a float, a loop, or
-a parameter, this package would stop compiling. The matching
-compile-fail case is `wasm_only` in the same file: it returns `f32`, so the
-file asserts `require_not_always::<EBPF, arch::Ebpf, _>(wasm_only)` instead,
-and asking for the positive proof would fail the build with the diagnostic
-taken apart in the [ineligible tutorial](ebpf-ineligible.md).
+Those five lines are the whole mechanism, one line per `(property,
+architecture)` pair the file claims for `universal`, and the file holds one such
+group per function. If `universal` ever grew a float, a loop, or a parameter,
+this package would stop compiling. The matching compile-fail case is `wasm_only`
+in the same file: it returns `f32`, so the file asserts
+`require_not_always::<EBPF, arch::Ebpf, _>(wasm_only)` instead, and asking for
+the positive proof would fail the build with the diagnostic taken apart in the
+[ineligible tutorial](ebpf-ineligible.md).
 
 ## 2. How to check one function you name
 
@@ -201,15 +201,15 @@ which Cargo command tells you:
   reaches it. `require_statement` is decided only at this second stage, which
   is why its compiler test is marked `//@ build-fail`.
 
-That split has one consequence to internalise before it bites you. Type
-checking reads every body in the crate, so a `require_always` or
-`require_not_always` obligation fails even inside a function nothing calls.
-Monomorphization only visits code that is actually generated, so a
-`require_statement` marker in an unreachable function is never reached and the
-build succeeds — the one way a PolyASM proof can quietly stop being a proof.
-Keep every proof on a path from the module entry. That is why the repository
-example calls `verify_offload_matrix()` from `polyasm_entry`, and why the
-starter package in section 1 does the same.
+That split has one consequence to internalise before it bites you. Type checking
+reads every body in the crate, so a `require_always` or `require_not_always`
+obligation fails even inside a function nothing calls. Monomorphization only
+visits code that is actually generated, so a `require_statement` marker in an
+unreachable function is never reached and the build succeeds, the one way a
+PolyASM proof can quietly stop being a proof. Keep every proof on a path from
+the module entry. That is why the repository example calls
+`verify_offload_matrix()` from `polyasm_entry`, and why the starter package in
+section 1 does the same.
 
 Pick the architecture deliberately: `arch::Ebpf` accepts only `EBPF`,
 `LinuxSafe`, `StaticClock`, `StaticMemory`, and `StaticMemoryUpper` (`fn
@@ -241,8 +241,8 @@ and says what it does to the verdict.
 
 A *disproves* row is a hard counterexample: `require_always` fails and
 `require_not_always` succeeds. A *defers* row leaves the property unknown, and
-then **both** markers fail — see *Proven, disproven, or inconclusive*
-in the [ineligible tutorial](ebpf-ineligible.md).
+then **both** markers fail, see *Proven, disproven, or inconclusive* in the
+[ineligible tutorial](ebpf-ineligible.md).
 
 | Requirement | Reason text when broken | Effect |
 | --- | --- | --- |
@@ -317,11 +317,11 @@ The proof survives an ordinary debug build with rustc's UB checks enabled: a
 provenance, so the panic edge never becomes unmodelled. No pass is disabled and
 no target-specific source branch is needed.
 
-This is *not* permission to dereference an arbitrary address. The compiler's
-own counterexample suite,
+This is *not* permission to dereference an arbitrary address. The compiler's own
+counterexample suite,
 `3rd/contrib/rust/tests/ui/polyasm/always-pointer-provenance.rs`, rejects a
 widened pointee, a laundered address, a container projection, and a write
-through an immutable origin — one bad path is enough:
+through an immutable origin, one bad path is enough:
 
 ```rust
 fn one_branch_has_no_provenance(select_valid: bool) -> u32 {
@@ -385,13 +385,13 @@ records that a *narrow* volatile read is not user-space eBPF either: the
 machine needs a native-width 32-bit or 64-bit integer scalar.
 
 Both functions live in one Cargo library and one `.poly` module. `polytime`
-names those two lanes `ExecutionLane::EbpfKernel` — defined as a program proven
-`Always<LinuxSafe>` — and `ExecutionLane::EbpfUser`
+names those two lanes `ExecutionLane::EbpfKernel` (defined as a program proven
+`Always<LinuxSafe>`), and `ExecutionLane::EbpfUser`
 ([`contrib/polytime-compiler/src/placement.rs`](../../polytime-compiler/src/placement.rs)),
 so this one pair of proofs is what separates the two candidates in the plan.
-Neither proof says the region *ran*: a candidate is only
-prepared once its runtime is available and — on the kernel path — the loader
-and the real verifier accept it.
+Neither proof says the region *ran*: a candidate is only prepared once its
+runtime is available and (on the kernel path) the loader and the real verifier
+accept it.
 
 ## 6. Closures and single statements
 
@@ -419,11 +419,11 @@ which the compiler rejects with *the current closed device executor has no
 binder for a runtime closure environment*.
 
 Statements are different in kind. Every normalized statement already gets its
-own automatic scope, so `require_statement` does not manufacture evidence — it
-makes the build fail unless one exact expression range has the property. That
-is how a function that can never prove `EBPF` as a whole can still pin down an
-eligible slice of itself. `verilog_only` takes two parameters and divides, so
-it is ineligible end to end, yet its XOR statement proves `EBPF`:
+own automatic scope, so `require_statement` does not manufacture evidence. It
+makes the build fail unless one exact expression range has the property. That is
+how a function that can never prove `EBPF` as a whole can still pin down an
+eligible slice of itself. `verilog_only` takes two parameters and divides, so it
+is ineligible end to end, yet its XOR statement proves `EBPF`:
 
 ```rust
 #[inline(never)]
@@ -445,8 +445,8 @@ expressions of the same type can have different scopes and different verdicts.
 
 ## Where to go next
 
-- [Read an eBPF rejection and fix it](ebpf-ineligible.md) — the three compiler
+- [Read an eBPF rejection and fix it](ebpf-ineligible.md), the three compiler
   diagnostics, what each rejection reason means, and four worked repairs.
-- [Confirm `Always<EBPF>` at compile time](ebpf-eligibility.md) — the same
-  proof stated as a procedure, the way `Send` is proved: the marker, the
-  command, the two answers, and what each one lets `polytime` do.
+- [Confirm `Always<EBPF>` at compile time](ebpf-eligibility.md), the same proof
+  stated as a procedure, the way `Send` is proved: the marker, the command, the
+  two answers, and what each one lets `polytime` do.

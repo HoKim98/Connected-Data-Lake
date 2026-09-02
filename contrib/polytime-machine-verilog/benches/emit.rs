@@ -6,7 +6,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use polyasm_format::executable::Opcode;
 use polytime_machine_host::scenario::Program;
 use polytime_machine_verilog::{
-    Machine, VerilogMachine, VerilogMachineOptions,
+    Emitter, VerilogMachine, VerilogMachineOptions,
 };
 
 /// How wide a register file the emitted design carries.
@@ -35,24 +35,30 @@ fn emit(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("verilog-emit");
     group.bench_function("one-record", |bencher| {
         bencher.iter(|| {
-            let _ = black_box(design.open(0));
+            let _ = black_box(Emitter::open(&mut design, 0));
             for step in 0..DIRECTIVES {
-                let _ = black_box(design.emit_const(1, u64::from(step)));
+                let _ = black_box(Emitter::emit_const(
+                    &mut design,
+                    u32::from(Opcode::Xconst64.tag()),
+                    1,
+                    u128::from(step),
+                ));
             }
-            black_box(design.close())
+            black_box(Emitter::close(&mut design))
         })
     });
     group.bench_function("one-directive", |bencher| {
-        let _ = design.open(0);
+        let _ = Emitter::open(&mut design, 0);
         bencher.iter(|| {
-            black_box(design.emit_binary(
+            black_box(Emitter::emit_binary(
+                &mut design,
                 black_box(u32::from(Opcode::Xadd64.tag())),
                 1,
                 2,
                 3,
             ))
         });
-        let _ = design.close();
+        let _ = Emitter::close(&mut design);
     });
     group.finish()
 }

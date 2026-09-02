@@ -99,7 +99,7 @@ impl EngineSet {
         let template = unsafe { module.get(namespace, name)? };
 
         // parse the manifest
-        let mut work = template.instantiate();
+        let mut work = template.instantiate()?;
         let route: HttpRoutePatternOwned = work.manifest()?;
 
         // create a handler
@@ -108,7 +108,7 @@ impl EngineSet {
         let handler = move || {
             // cast
             let mut work: TypedGuestWork<(HttpHandle,), (), _> =
-                template.instantiate().typed().ok()?;
+                template.instantiate().ok()?.typed().ok()?;
 
             #[cfg(feature = "tracing")]
             ::tracing::debug!("Created a new handler instance: {key}");
@@ -152,7 +152,7 @@ impl EngineSet {
         //
         // A PolyASM artifact publishes one work per offloadable graph unit, so
         // a served module carries more than one. The work to serve is the one
-        // whose manifest is an HTTP route -- published data the artifact
+        // whose manifest is an HTTP route, published data the artifact
         // carries, not a symbol resolved here.
         let mut served = None;
         for id in module.ids() {

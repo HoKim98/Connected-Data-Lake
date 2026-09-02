@@ -601,7 +601,7 @@ impl<U> EPipeBuilder<U> {
 
     /// Registers an [`ElementBuilder`].
     ///
-    /// A builder with the same identifier that were already registered will be
+    /// A builder with the same identifier that are already registered will be
     /// replaced.
     #[inline]
     pub fn register<T>(&mut self, builder: T)

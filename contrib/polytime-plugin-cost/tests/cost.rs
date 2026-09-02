@@ -10,10 +10,10 @@ use ::polytime_plugin_cost::{
     ChainPlugin, CostClass, CostOptions, CostPlugin, CostRefusal, Guard,
     Refusal,
     options::{
-        DEFAULT_ATOMIC_PRICE, DEFAULT_BUDGET, DEFAULT_CALL_PRICE,
-        DEFAULT_CONTROL_PRICE, DEFAULT_DIVISION_PRICE, DEFAULT_ENTRY_PRICE,
-        DEFAULT_FLOAT_PRICE, DEFAULT_MEMORY_PRICE, DEFAULT_SCALAR_PRICE,
-        DEFAULT_UNMETERED, DEFAULT_VECTOR_PRICE,
+        DEFAULT_ATOMIC_PRICE, DEFAULT_CALL_PRICE, DEFAULT_CONTROL_PRICE,
+        DEFAULT_DIVISION_PRICE, DEFAULT_ENTRY_PRICE, DEFAULT_FLOAT_PRICE,
+        DEFAULT_MEMORY_PRICE, DEFAULT_SCALAR_PRICE, DEFAULT_UNMETERED,
+        DEFAULT_VECTOR_PRICE,
     },
 };
 use ::wasm_direct_core::primitive::Primitive;
@@ -34,7 +34,11 @@ fn every_class_is_priced_by_its_own_option() {
     assert_eq!(options.price(CostClass::Vector), DEFAULT_VECTOR_PRICE);
     assert_eq!(options.price(CostClass::Call), DEFAULT_CALL_PRICE);
     assert_eq!(options.price(CostClass::Control), DEFAULT_CONTROL_PRICE);
-    assert_eq!(options.budget, DEFAULT_BUDGET);
+    assert_eq!(
+        options.budget, None,
+        "assembling this plugin prices a body and states no ceiling for it, \
+         which is not the same claim as a ceiling nothing reaches",
+    );
     assert_eq!(options.unmetered, DEFAULT_UNMETERED);
 }
 
@@ -128,7 +132,7 @@ fn a_record_the_spec_cannot_name_is_refused_rather_than_priced() {
 #[test]
 fn a_body_is_refused_once_it_has_spent_its_budget() {
     let options = CostOptions {
-        budget: DEFAULT_ENTRY_PRICE + DEFAULT_CALL_PRICE,
+        budget: Some(DEFAULT_ENTRY_PRICE + DEFAULT_CALL_PRICE),
         ..Default::default()
     };
     let plugin = CostPlugin::new(options);
@@ -285,7 +289,7 @@ fn a_body_naming_an_unpriced_opcode_is_an_error() {
 fn a_price_saturates_rather_than_wrapping_back_under_budget() {
     let plugin = CostPlugin::new(CostOptions {
         access_byte_price: u64::MAX,
-        budget: u64::MAX - 1,
+        budget: Some(u64::MAX - 1),
         ..Default::default()
     });
 
@@ -299,12 +303,12 @@ fn a_price_saturates_rather_than_wrapping_back_under_budget() {
 #[test]
 fn chaining_with_the_core_no_op_decides_what_the_price_alone_decides() {
     let options = CostOptions {
-        budget: DEFAULT_ENTRY_PRICE,
+        budget: Some(DEFAULT_ENTRY_PRICE),
         ..Default::default()
     };
     let chain = ChainPlugin::new(CostPlugin::new(options), ());
 
-    assert_eq!(chain.name(), "cost");
+    assert_eq!(chain.name(), ::polyasm_format::plugin::Role::Cost);
     assert!(chain.admits_record(0));
     assert!(!chain.admits_opcode(tag(Opcode::Nop)));
     assert!(chain.refuse(0, 0, Refusal::Opcode).is_err());
@@ -343,7 +347,7 @@ fn every_price_is_named_by_a_long_flag() {
     assert_eq!(options.access_byte_price, 10);
     assert_eq!(options.write_price, 11);
     assert_eq!(options.depth_price, 12);
-    assert_eq!(options.budget, 13);
+    assert_eq!(options.budget, Some(13));
     assert!(options.unmetered);
 }
 
@@ -354,7 +358,7 @@ fn a_price_is_named_by_the_environment_or_falls_back_to_its_default() {
     unsafe { ::std::env::set_var(variable, "77") };
     let named = CostOptions::try_parse_from(["cost"])
         .expect("a price the environment names parses");
-    assert_eq!(named.budget, 77);
+    assert_eq!(named.budget, Some(77));
 
     unsafe { ::std::env::remove_var(variable) };
     let unnamed = CostOptions::try_parse_from(["cost"])

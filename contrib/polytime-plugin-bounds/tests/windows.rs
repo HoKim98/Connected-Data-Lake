@@ -8,11 +8,9 @@
 
 use ::clap::Parser;
 use ::polyasm_format::executable::Opcode;
+use ::polytime_core::consts::{PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES};
 use ::polytime_core::plugin::{ChainPlugin, Guard, Refusal};
 use ::polytime_plugin_bounds::BoundsPlugin;
-use ::polytime_portable::portable::memory::{
-    PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES,
-};
 use ::wasm_direct_core::{error::ErrorKind, primitive::BigPrimitive};
 
 /// A geometry small enough that both edges are reachable in a test.
@@ -272,7 +270,10 @@ fn a_refusal_of_another_checks_question_is_not_answered_here() {
 /// The check says its own name so a refusal can say which one refused.
 #[test]
 fn the_check_names_itself() {
-    assert_eq!(Guard::name(&narrow()), "bounds");
+    assert_eq!(
+        Guard::name(&narrow()),
+        ::polyasm_format::plugin::Role::Bounds
+    );
 }
 
 /// A pair reads as one check and the windows still decide the windows.
@@ -281,12 +282,18 @@ fn a_pair_carries_the_windows_through() {
     let chained = ChainPlugin::new(narrow(), ());
     assert!(Guard::admits_access(&chained, 0, 8));
     assert!(!Guard::admits_access(&chained, -1, 8));
-    assert_eq!(Guard::name(&chained), "bounds");
+    assert_eq!(
+        Guard::name(&chained),
+        ::polyasm_format::plugin::Role::Bounds
+    );
 
     let other_way = ChainPlugin::new((), narrow());
     assert!(Guard::admits_access(&other_way, 0, 8));
     assert!(!Guard::admits_access(&other_way, -1, 8));
-    assert_eq!(Guard::name(&other_way), "noop");
+    assert_eq!(
+        Guard::name(&other_way),
+        ::polyasm_format::plugin::Role::Noop
+    );
 }
 
 /// Two geometries in a pair admit only what both windows hold.

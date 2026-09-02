@@ -415,13 +415,13 @@ where
                 mlock(&view, f);
 
                 // Store outputs
-                // NOTE: the linear memory was pinned
+                // NOTE: the linear memory is pinned
                 let types = output.types();
                 let mut results = Vec::with_capacity(types.len());
                 for arg in types {
                     let ty = arg.ty();
                     let offset = arg.offset();
-                    // SAFETY: The output buffer was filled.
+                    // SAFETY: The output buffer is filled.
                     let src = unsafe { bar.as_ptr().byte_add(offset) };
                     let dst = write::<P>(&view, ty, src)?;
                     results.push(dst)
@@ -482,12 +482,12 @@ where
             let output = mem::MaybeUninit::new(mlock(&view, f));
 
             // Store outputs
-            // NOTE: the linear memory was pinned
+            // NOTE: the linear memory is pinned
             let mut results = Vec::with_capacity(OUTPUT);
             for index in 0..OUTPUT {
                 let ty = F::Output::GENERIC[index];
                 let offset = F::Output::OFFSETS[index];
-                // SAFETY: The output buffer was filled.
+                // SAFETY: The output buffer is filled.
                 let src =
                     unsafe { output.as_ptr().cast::<u8>().byte_add(offset) };
                 let dst = write::<P>(&view, ty, src)?;

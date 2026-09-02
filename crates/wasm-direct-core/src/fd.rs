@@ -24,7 +24,7 @@ pub const trait AsRawFd {
     /// Panics if the raw file descriptor has an invalid value.
     fn as_raw_fd(&self) -> RawFd;
 
-    /// Returns `true` if the [`RawFd`] was broken.
+    /// Returns `true` if the [`RawFd`] is broken.
     #[inline]
     fn is_broken(&self) -> bool {
         self.as_raw_fd() == RawFd::MINUS_ONE

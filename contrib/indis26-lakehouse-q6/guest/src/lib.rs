@@ -50,7 +50,7 @@ const BATCH_ROWS: usize = 65_536;
 /// uncompressed.
 ///
 /// `read_ranges` collects one `NeedsData` set whole before pushing it, so the
-/// compressed side of one row group -- 15.4 MiB -- is resident by itself, over
+/// compressed side of one row group, 15.4 MiB, is resident by itself, over
 /// 16 MiB once the metadata and one decoded batch are added. `push_ranges`
 /// then hands those buffers to the decoder, which decompresses into a
 /// `BATCH_ROWS`-row batch of one `Date32` and three `Decimal128` columns, 52
@@ -246,7 +246,7 @@ fn decimal_constant(integer: i128, scale: i8) -> Result<i128> {
         Ok(integer / divisor)
     } else {
         integer
-            .checked_mul(pow10(scale as u32)?)
+            .checked_mul(pow10(scale.unsigned_abs().into())?)
             .ok_or_else(|| invalid_data("decimal constant overflow"))
     }
 }
@@ -255,10 +255,10 @@ fn rescale(value: i128, from_scale: i8, to_scale: i8) -> Result<i128> {
     let delta = i16::from(to_scale) - i16::from(from_scale);
     if delta >= 0 {
         value
-            .checked_mul(pow10(delta as u32)?)
+            .checked_mul(pow10(delta.unsigned_abs().into())?)
             .ok_or_else(|| invalid_data("decimal rescale overflow"))
     } else {
-        Ok(value / pow10((-delta) as u32)?)
+        Ok(value / pow10(delta.unsigned_abs().into())?)
     }
 }
 

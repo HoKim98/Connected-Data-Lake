@@ -11,10 +11,12 @@ use ::inkwell::{
     },
 };
 use ::polyasm_format::executable::Opcode;
-use ::polytime_core::Result;
+use ::polytime_core::{Result, portable::abi::STACK_POINTER};
 use ::polytime_machine_polyasm::Body;
-use ::polytime_portable::portable::abi::STACK_POINTER;
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{Primitive, ShortPrimitive},
+};
 
 use crate::options::LlvmFrontendOptions;
 
@@ -29,6 +31,28 @@ pub enum Callee {
 /// Where one global ended up in the emitted image.
 pub struct Placed {
     pub index: u32,
+}
+
+/// One value the plan is weighing for a register.
+///
+/// It carries where the value is defined as well as what it is, because two
+/// values read the same number of times have to be separated somehow and the
+/// only other thing to hand is the address LLVM happened to allocate them at.
+/// An address is a different number on every run, so ordering by one makes a
+/// body that lowers today refuse tomorrow.
+struct Candidate {
+    /// Whether it lives in the floating bank.
+    float: bool,
+    /// The value, keyed the way every map in this selection keys one.
+    key: usize,
+    /// Where it is defined, counted from the body's first parameter.
+    ordinal: usize,
+    /// How many registers it occupies.
+    spread: usize,
+    /// How many reads the body makes of it.
+    uses: u32,
+    /// How wide one register of it is, in bits.
+    width: u32,
 }
 
 /// Everything one body's selection needs from the image around it.
@@ -78,13 +102,15 @@ impl Registers {
         }
     }
 
-    /// Answers a free register, refusing when the file has none.
+    /// Answers a free register, or nothing when the file has none.
+    ///
+    /// This asks rather than refuses. A caller that runs out here goes on to
+    /// evict something, so a refusal raised at this point would be a refusal
+    /// nobody acted on, and it would still be reported, which is what made
+    /// every later refusal in a crowded body read as an exhausted file.
     #[inline]
-    fn take(&mut self) -> Result<u8> {
-        match self.free.pop() {
-            None => bail!(OutOfMemory, "the guest register file is exhausted"),
-            Some(register) => Ok(register),
-        }
+    fn take(&mut self) -> Option<u8> {
+        self.free.pop()
     }
 
     /// Hands one register back, ignoring a register already free.
@@ -114,6 +140,9 @@ pub struct Lowering<'a, 'ctx> {
     constant_plan: Vec<i64>,
     constants: HashMap<i64, u8>,
     escaping: HashSet<usize>,
+    guarded: Vec<u8>,
+    ordinal: HashMap<usize, usize>,
+    narrowing: usize,
     held: Vec<(usize, usize)>,
     labels: HashMap<usize, usize>,
     last_use: HashMap<usize, usize>,
@@ -151,7 +180,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             constants: HashMap::new(),
             escaping: HashSet::new(),
             function,
+            guarded: Vec::new(),
             held: Vec::new(),
+            narrowing: 0,
+            ordinal: HashMap::new(),
             labels: HashMap::new(),
             last_use: HashMap::new(),
             pending: None,
@@ -174,16 +206,30 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
     }
 
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    /// Promises this many fewer registers than the file could hold.
+    ///
+    /// A caller re-selects a body the file ran out under, and this is what it
+    /// changes between attempts: every register withheld from the plan is one
+    /// the selection has left over for the working values no plan can
+    /// foresee. A narrowed plan also buys the frame room to evict into,
+    /// unasked, because a body that ran out once is a body whose first plan
+    /// is wrong about what it would need.
+    #[inline]
+    pub const fn narrowing(mut self, registers: usize) -> Self {
+        self.narrowing = registers;
+        self
+    }
+
+    #[::tracing::instrument(
         name = "llvm_lower_record",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    ))]
-    /// Selects the whole body and answers the instructions it became.
+    )]
+    /// Selects the whole body and answers the instructions it becomes.
     ///
     /// The order is fixed: what a body needs is surveyed, the register file is
-    /// planned against it, and only then is anything emitted -- because the
+    /// planned against it, and only then is anything emitted, because the
     /// frame's size is written in the prologue and cannot be revised once the
     /// body has begun.
     pub fn build(mut self) -> Result<(Body, Shape)> {
@@ -199,12 +245,36 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok((self.body, self.shape))
     }
 
+    /// Gives every value this body defines a position of its own.
+    ///
+    /// Parameters first, in the order the call passes them, then every
+    /// instruction in block order. It is the one ordering of a body's values
+    /// that is the same on every run, so it is what every tie between two
+    /// otherwise equal values is settled by.
+    fn number(&mut self) {
+        let mut next = 0_usize;
+        for index in 0..self.function.count_params() {
+            let Some(parameter) = self.function.get_nth_param(index) else {
+                continue;
+            };
+            self.ordinal.insert(key_basic(parameter), next);
+            next += 1;
+        }
+        for block in self.function.get_basic_blocks() {
+            for instruction in block.get_instructions() {
+                self.ordinal.insert(key_value(instruction), next);
+                next += 1;
+            }
+        }
+    }
+
     /// Walks the body once to learn what it needs before anything is emitted.
     ///
     /// Frame slots, last uses and which values escape their block are all
     /// decided here, because the prologue is emitted before the first block and
     /// cannot be revisited.
     fn survey(&mut self) -> Result<()> {
+        self.number();
         let align = self.environment.options.frame_align.max(1);
         let mut frame = 0_u32;
         let mut order = 0_usize;
@@ -376,19 +446,19 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
         }
         let ceiling = self.environment.options.first_allocatable();
-        let narrowed = u8::try_from(widest).unwrap_or(u8::MAX).min(ceiling);
+        let narrowed = u8::from_usize_or_max(widest).min(ceiling);
         Ok(narrowed)
     }
 
     /// Decides what the register file holds and what the frame holds.
     ///
-    /// There are more values that outlive their block than there are
-    /// registers, so they compete: a phi is asked first because an edge
-    /// writes it and selection can never take it back, a constant used twice
-    /// earns one because it is never reloaded, and the rest are ranked by how
-    /// often they are read. Losing means a frame slot, not a refusal -- for a
-    /// phi as much as for anything else, because a body whose phis alone
-    /// outnumber the file is otherwise a body that cannot be compiled at all.
+    /// There are more values that outlive their block than there are registers,
+    /// so they compete: a phi is asked first because an edge writes it and
+    /// selection can never take it back, a constant used twice earns one
+    /// because it is never reloaded, and the rest are ranked by how often they
+    /// are read. Losing means a frame slot, not a refusal, for a phi as much as
+    /// for anything else, because a body whose phis alone outnumber the file is
+    /// otherwise a body that cannot be compiled at all.
     fn plan(&mut self) {
         let options = self.environment.options;
         let mut uses = HashMap::new();
@@ -445,22 +515,30 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 {
                     self.shapes.insert(key, fields);
                 }
-                let float = held.is_some_and(is_float);
+                let candidate = Candidate {
+                    float: held.is_some_and(is_float),
+                    key,
+                    ordinal: self
+                        .ordinal
+                        .get(&key)
+                        .copied()
+                        .unwrap_or_default(),
+                    spread,
+                    uses: uses.get(&key).copied().unwrap_or(0),
+                    width,
+                };
                 if phi {
-                    phis.push((key, width, float, spread));
+                    phis.push(candidate);
                 } else {
-                    others.push((
-                        key,
-                        width,
-                        uses.get(&key).copied().unwrap_or(0),
-                        spread,
-                        float,
-                    ));
+                    others.push(candidate);
                 }
             }
         }
         others.sort_by(|left, right| {
-            right.2.cmp(&left.2).then(left.0.cmp(&right.0))
+            right
+                .uses
+                .cmp(&left.uses)
+                .then(left.ordinal.cmp(&right.ordinal))
         });
 
         let mut budget = self
@@ -470,19 +548,22 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .saturating_sub(usize::from(options.scratch_registers));
         if self.shape.calls {
             budget =
-                budget.saturating_sub(self.function.count_params() as usize);
+                budget.saturating_sub(self.function.count_params().to_usize());
         }
+        budget = budget.saturating_sub(self.narrowing);
         let capacity = budget;
         let align = options.frame_align.max(1);
         let mut left = budget;
-        for (key, width, float, spread) in phis {
-            if spread <= left {
-                left -= spread;
-                self.edged.insert(key);
-                self.held.push((key, spread));
+        let mut crowded = false;
+        for candidate in phis {
+            if candidate.spread <= left {
+                left -= candidate.spread;
+                self.edged.insert(candidate.key);
+                self.held.push((candidate.key, candidate.spread));
                 continue;
             }
-            self.frame_phi(key, width, float, spread, align);
+            crowded = true;
+            self.frame_phi(&candidate, align);
         }
 
         let mut wanted: Vec<(i64, u32)> = constant_uses
@@ -497,28 +578,30 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .extend(wanted.into_iter().take(room).map(|(value, _)| value));
         left = left.saturating_sub(self.constant_plan.len());
 
-        for (index, (key, width, _, spread, float)) in
-            others.into_iter().enumerate()
-        {
-            if index < left {
-                self.held.push((key, spread));
+        for candidate in others {
+            if candidate.spread <= left {
+                left -= candidate.spread;
+                self.held.push((candidate.key, candidate.spread));
                 continue;
             }
-            if spread != 1 {
+            crowded = true;
+            if candidate.spread != 1 {
                 continue;
             }
-            let offset = self.reserve_slot(width, align);
-            self.spilled.insert(key, (offset, width, float));
+            let offset = self.reserve_slot(candidate.width, align);
+            self.spilled.insert(
+                candidate.key,
+                (offset, candidate.width, candidate.float),
+            );
         }
         self.arena = self.shape.frame_bytes;
-        let crowded = !self.spilled.is_empty() || self.shape.frame_bytes != 0;
-        let _ = capacity;
+        let crowded =
+            crowded || self.shape.frame_bytes != 0 || self.narrowing != 0;
         self.demand = defines;
         self.capacity = capacity;
         if crowded {
-            let slots = u32::try_from(defines)
-                .unwrap_or(u32::MAX)
-                .min(options.spill_slots);
+            let slots =
+                u32::from_usize_or_max(defines).min(options.spill_slots);
             self.arena_limit =
                 slots.saturating_mul(crate::consts::EVICTION_SLOT_BYTES);
             let arena = self.arena_limit.next_multiple_of(align);
@@ -527,7 +610,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
     }
 
-    /// Gives one phi the frame instead of a register.
+    /// Gives one phi the frame, where a register would otherwise hold it.
     ///
     /// A phi is the one value selection cannot evict once it has begun: an
     /// edge writes it before the block that reads it is reached, so a
@@ -536,28 +619,26 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// or not at all, and this is the deciding: what the budget cannot seat
     /// is given frame slots, an edge stores into them, and a use loads out of
     /// them.
-    fn frame_phi(
-        &mut self,
-        key: usize,
-        width: u32,
-        float: bool,
-        spread: usize,
-        align: u32,
-    ) {
-        if spread == 1 {
-            let offset = self.reserve_slot(width, align);
-            self.spilled.insert(key, (offset, width, float));
+    fn frame_phi(&mut self, candidate: &Candidate, align: u32) {
+        if candidate.spread == 1 {
+            let offset = self.reserve_slot(candidate.width, align);
+            self.spilled.insert(
+                candidate.key,
+                (offset, candidate.width, candidate.float),
+            );
             return;
         }
-        let fields = self.shapes.get(&key).cloned().unwrap_or_default();
+        let fields =
+            self.shapes.get(&candidate.key).cloned().unwrap_or_default();
         let mut placed = Vec::new();
-        for index in 0..spread {
+        for index in 0..candidate.spread {
             let (width, float) =
                 fields.get(index).copied().unwrap_or((64, false));
-            let offset = self.reserve_slot(width, align);
+            let offset =
+                self.reserve_slot(crate::consts::SPREAD_SLOT_BITS, align);
             placed.push((offset, width, float));
         }
-        self.strewn.insert(key, placed);
+        self.strewn.insert(candidate.key, placed);
     }
 
     /// Reserves one frame slot wide enough to hold a value of that width.
@@ -580,13 +661,23 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// its next use, which is what an allocator does when it runs out.
     #[inline]
     fn take(&mut self) -> Result<u8> {
-        if let Ok(register) = self.registers.take() {
-            return Ok(register);
+        match self.registers.take() {
+            Some(register) => Ok(register),
+            None => self.evict(),
         }
-        self.evict()
     }
 
     /// Writes one held value to the frame and answers its register.
+    ///
+    /// A value an edge has already read is passed over however cold it is:
+    /// its register is a source the edge is still owed, and handing that
+    /// register to something else would leave the move reading whatever
+    /// replaced it.
+    ///
+    /// Two values whose last read is the same instruction are separated by
+    /// where they are defined rather than by whichever the map answered
+    /// first, because a body that lowers on one run and is refused on the
+    /// next is a body nobody can measure.
     fn evict(&mut self) -> Result<u8> {
         let mut chosen = None;
         for (key, register) in
@@ -595,12 +686,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             if self.edged.contains(key) || self.spilled.contains_key(key) {
                 continue;
             }
-            if usize::from(*register) < usize::from(self.window) {
+            if usize::from(*register) < usize::from(self.window)
+                || self.guarded.contains(register)
+            {
                 continue;
             }
             let live = self.last_use.get(key).copied().unwrap_or_default();
-            if chosen.is_none_or(|(_, _, held)| live > held) {
-                chosen = Some((*key, *register, live));
+            let place = self.ordinal.get(key).copied().unwrap_or_default();
+            if chosen
+                .is_none_or(|(_, _, reach, held)| (live, place) > (reach, held))
+            {
+                chosen = Some((*key, *register, live, place));
             }
         }
         let mut spread = None;
@@ -608,26 +704,29 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             if self.edged.contains(key) || self.strewn.contains_key(key) {
                 continue;
             }
-            if registers
-                .iter()
-                .any(|held| usize::from(*held) < usize::from(self.window))
-            {
+            if registers.iter().any(|held| {
+                usize::from(*held) < usize::from(self.window)
+                    || self.guarded.contains(held)
+            }) {
                 continue;
             }
             let live = self.last_use.get(key).copied().unwrap_or_default();
-            if spread.is_none_or(|(_, held)| live > held) {
-                spread = Some((*key, live));
+            let place = self.ordinal.get(key).copied().unwrap_or_default();
+            if spread
+                .is_none_or(|(_, reach, held)| (live, place) > (reach, held))
+            {
+                spread = Some((*key, live, place));
             }
         }
         let takes_more = match (chosen, spread) {
             (None, Some(_)) => true,
-            (Some((_, _, one)), Some((_, many))) => many >= one,
+            (Some((_, _, one, _)), Some((_, many, _))) => many >= one,
             _ => false,
         };
-        if takes_more && let Some((key, _)) = spread {
+        if takes_more && let Some((key, _, _)) = spread {
             return self.evict_spread(key);
         }
-        let Some((key, register, _)) = chosen else {
+        let Some((key, register, _, _)) = chosen else {
             bail!(OutOfMemory, "the guest register file is exhausted");
         };
         let (width, float) =
@@ -651,7 +750,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(OutOfMemory, "a frame slot sits past the end of a frame");
         };
         self.body
-            .store(opcode, STACK_POINTER as u8, displacement, register)?;
+            .store(opcode, stack_pointer()?, displacement, register)?;
         self.registers.assigned.remove(&key);
         self.pinned.remove(&key);
         self.spilled.insert(key, (offset, width, float));
@@ -662,7 +761,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// An aggregate occupies one register per field, so evicting one frees as
     /// many as it had. Each field is written to its own slot and read back
-    /// together, which is the same spreading the value was built by.
+    /// together, which is the same spreading the value is built by.
     fn evict_spread(&mut self, key: usize) -> Result<u8> {
         let Some(registers) = self.aggregates.get(&key).cloned() else {
             bail!(OutOfMemory, "the guest register file is exhausted");
@@ -692,7 +791,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             };
             self.body.store(
                 opcode,
-                STACK_POINTER as u8,
+                stack_pointer()?,
                 displacement,
                 *register,
             )?;
@@ -703,7 +802,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         for register in registers {
             self.registers.release(register);
         }
-        self.registers.take()
+        match self.registers.take() {
+            None => bail!(OutOfMemory, "the guest register file is exhausted"),
+            Some(register) => Ok(register),
+        }
     }
 
     /// Answers the next free eviction slot's frame offset.
@@ -770,7 +872,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             None
         } else {
             let register = self.take()?;
-            let slot = u8::try_from(carried).unwrap_or(u8::MAX);
+            let slot = u8::from_usize_or_max(carried);
             self.body.binary(Opcode::Xmov, register, slot)?;
             Some(register)
         };
@@ -779,7 +881,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let mut held = Vec::new();
             for (_, float) in &spread {
                 if incoming < carried {
-                    let slot = u8::try_from(incoming).unwrap_or(u8::MAX);
+                    let slot = u8::from_usize_or_max(incoming);
                     if self.shape.calls {
                         let register = self.take()?;
                         self.shift(register, slot, *float)?;
@@ -792,7 +894,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     let Some(block) = block else {
                         bail!(Unsupported, "an argument reaches no frame");
                     };
-                    let step = (incoming - carried) as u32;
+                    let Some(step) =
+                        u32::try_from_usize(incoming.saturating_sub(carried))
+                    else {
+                        bail!(OutOfMemory, "an argument sits past the frame");
+                    };
                     let Ok(at) = i32::try_from(
                         step.saturating_mul(crate::consts::OVERFLOW_STRIDE),
                     ) else {
@@ -849,7 +955,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         for block in self.function.get_basic_blocks() {
             let Some(label) = self.labels.get(&key_block(block)).copied()
             else {
-                bail!(Unsupported, "a block was never given a label");
+                bail!(Unsupported, "a block is never given a label");
             };
             self.body.bind(label)?;
             for instruction in block.get_instructions() {
@@ -882,10 +988,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Writes one register into the frame slot a value was given.
+    /// Writes one register into the frame slot a value is given.
     ///
     /// The width decides the store, so a value read back through
-    /// [`Lowering::value`] sees the same bytes it was written with: a
+    /// [`Lowering::value`] sees the same bytes it is written with: a
     /// narrower store beside a wider load is how a spilled byte becomes a
     /// neighbour's.
     fn spill(
@@ -908,10 +1014,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Ok(displacement) = i32::try_from(offset) else {
             bail!(OutOfMemory, "a frame slot sits past the end of a frame");
         };
-        let Ok(pointer) = u8::try_from(STACK_POINTER) else {
-            bail!(InvalidInput, "the stack pointer is outside the file");
-        };
-        self.body.store(opcode, pointer, displacement, register)
+        self.body
+            .store(opcode, stack_pointer()?, displacement, register)
     }
 
     /// Selects one instruction by opcode.
@@ -938,11 +1042,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     | InstructionOpcode::InsertValue
                     | InstructionOpcode::Add
                     | InstructionOpcode::Sub
+                    | InstructionOpcode::Mul
                     | InstructionOpcode::And
                     | InstructionOpcode::Or
                     | InstructionOpcode::Xor
                     | InstructionOpcode::Freeze
+                    | InstructionOpcode::Select
                     | InstructionOpcode::Shl
+                    | InstructionOpcode::LShr
+                    | InstructionOpcode::AShr
                     | InstructionOpcode::ZExt
                     | InstructionOpcode::SExt
                     | InstructionOpcode::Trunc
@@ -1045,13 +1153,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ) -> Result<()> {
         let Some(offset) = self.slots.get(&key_value(instruction)).copied()
         else {
-            bail!(Unsupported, "an alloca was never given a frame slot");
+            bail!(Unsupported, "an alloca is never given a frame slot");
         };
         let destination = self.define(instruction, order)?;
         self.body.binary_immediate(
             Opcode::Xadd64U32,
             destination,
-            STACK_POINTER as u8,
+            stack_pointer()?,
             offset,
         )
     }
@@ -1401,7 +1509,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Selects one arithmetic instruction with its constant operand folded in.
     ///
     /// PolyASM spells an immediate inside the instruction that reads it, so a
-    /// constant costs nothing rather than a register and an instruction of its
+    /// constant costs nothing, and never a register and an instruction of its
     /// own. Answering `false` leaves the caller to select the register form.
     fn folded(
         &mut self,
@@ -1629,8 +1737,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Whether one type is held as a pair of sixty-four bit halves.
     #[inline]
     fn is_wide(&self, ty: Option<BasicTypeEnum<'ctx>>) -> bool {
-        matches!(ty, Some(BasicTypeEnum::IntType(integer))
-            if integer.get_bit_width() > 64)
+        match ty {
+            Some(BasicTypeEnum::IntType(integer)) => {
+                integer.get_bit_width() > 64
+            }
+            Some(BasicTypeEnum::FloatType(float)) => {
+                crate::is_wide_float(&float)
+            }
+            _ => false,
+        }
     }
 
     /// Selects one arithmetic instruction over a pair of halves.
@@ -1639,6 +1754,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// carries the carry between halves. The bitwise operations are two, one
     /// per half. Everything else would have to be synthesised, and none of it
     /// is built until a guest is measured needing it.
+    ///
+    /// A wide product is the school multiplication of the halves with
+    /// everything above the hundred and twenty-eighth bit dropped: the low
+    /// halves give the low answer and the carry out of it, and the two cross
+    /// products give the rest. The fourth partial product lands entirely above
+    /// the width and is not computed at all.
+    ///
+    /// Every partial lands in a register of its own and the answer is moved in
+    /// at the end, because the answer's halves are not known to be distinct
+    /// from the operands' and a sequence that wrote them early would read what
+    /// it had already replaced.
     fn wide_arithmetic(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -1689,8 +1815,47 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     [answer_low, answer_high, low, high, other_low, other_high],
                 )?;
             }
+            InstructionOpcode::Mul => {
+                let held_low = self.take()?;
+                let held_high = self.take()?;
+                let cross = self.take()?;
+                self.body.packed(Opcode::XMul64, held_low, low, other_low)?;
+                self.body.packed(
+                    Opcode::XMulHi64U,
+                    held_high,
+                    low,
+                    other_low,
+                )?;
+                self.body.packed(Opcode::XMul64, cross, low, other_high)?;
+                self.body.packed(
+                    Opcode::Xadd64,
+                    held_high,
+                    held_high,
+                    cross,
+                )?;
+                self.body.packed(Opcode::XMul64, cross, high, other_low)?;
+                self.body.packed(
+                    Opcode::Xadd64,
+                    held_high,
+                    held_high,
+                    cross,
+                )?;
+                self.body.binary(Opcode::Xmov, answer_low, held_low)?;
+                self.body.binary(Opcode::Xmov, answer_high, held_high)?;
+                self.registers.release(cross);
+                self.registers.release(held_high);
+                self.registers.release(held_low);
+            }
             InstructionOpcode::Shl => {
                 self.wide_shift(
+                    [low, high],
+                    [other_low, other_high],
+                    [answer_low, answer_high],
+                )?;
+            }
+            InstructionOpcode::LShr | InstructionOpcode::AShr => {
+                self.wide_shift_right(
+                    opcode == InstructionOpcode::AShr,
                     [low, high],
                     [other_low, other_high],
                     [answer_low, answer_high],
@@ -1725,6 +1890,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// branch inside an expression and the select is the cheaper shape.
     /// The carry is chosen too, since a shift of zero would otherwise ask
     /// for a shift of sixty-four to produce it.
+    ///
+    /// The amount is finished with, so what named it names the test for a
+    /// shift past one half, and the carry register is free to be the empty
+    /// half such a shift leaves behind.
     fn wide_shift(
         &mut self,
         value: [u8; 2],
@@ -1734,55 +1903,151 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let [low, high] = value;
         let [places, _] = amount;
         let [answer_low, answer_high] = answer;
-        let zero = self.take()?;
-        let within = self.take()?;
-        let inverse = self.take()?;
+        let held = self.take()?;
+        let aux = self.take()?;
         let carry = self.take()?;
-        let flag = self.take()?;
         let shifted = self.take()?;
         let raised = self.take()?;
 
-        self.body.constant32(zero, 0)?;
         self.body
-            .binary_signed_byte(Opcode::Xband64S8, within, places, 63)?;
-        self.body.constant32(inverse, 64)?;
-        self.body.packed(Opcode::Xsub64, inverse, inverse, within)?;
-        self.body.packed(Opcode::Xshr64U, carry, low, inverse)?;
-        self.body.packed(Opcode::Xeq64, flag, within, zero)?;
+            .binary_signed_byte(Opcode::Xband64S8, held, places, 63)?;
+        self.body.constant32(aux, 64)?;
+        self.body.packed(Opcode::Xsub64, aux, aux, held)?;
+        self.body.packed(Opcode::Xshr64U, carry, low, aux)?;
+        self.body.constant32(aux, 0)?;
+        self.body.packed(Opcode::Xeq64, aux, held, aux)?;
+        self.body.constant32(shifted, 0)?;
         self.body
-            .quaternary(Opcode::XSelect64, carry, zero, carry, flag)?;
-        self.body.packed(Opcode::Xshl64, shifted, low, within)?;
-        self.body.packed(Opcode::Xshl64, raised, high, within)?;
+            .quaternary(Opcode::XSelect64, carry, shifted, carry, aux)?;
+        self.body.packed(Opcode::Xshl64, shifted, low, held)?;
+        self.body.packed(Opcode::Xshl64, raised, high, held)?;
         self.body.packed(Opcode::XBor64, raised, raised, carry)?;
+
         self.body
-            .binary_signed_byte(Opcode::Xband64S8, flag, places, 64)?;
-        self.body.packed(Opcode::Xneq64, flag, flag, zero)?;
+            .binary_signed_byte(Opcode::Xband64S8, held, places, 64)?;
+        self.body.constant32(carry, 0)?;
+        self.body.packed(Opcode::Xneq64, held, held, carry)?;
         self.body.quaternary(
             Opcode::XSelect64,
             answer_high,
             shifted,
             raised,
-            flag,
+            held,
         )?;
         self.body.quaternary(
             Opcode::XSelect64,
             answer_low,
-            zero,
+            carry,
             shifted,
-            flag,
+            held,
         )?;
 
         self.registers.release(raised);
         self.registers.release(shifted);
-        self.registers.release(flag);
         self.registers.release(carry);
-        self.registers.release(inverse);
+        self.registers.release(aux);
+        self.registers.release(held);
+        Ok(())
+    }
+
+    /// Emits a right shift of one pair by another's low half.
+    ///
+    /// The mirror of [`Self::wide_shift`]: a shift of less than sixty-four
+    /// moves the high half down and carries the bits it loses into the low one;
+    /// a shift of sixty-four or more moves the high half into the low one and
+    /// leaves the high one filled. What fills it is the whole difference
+    /// between the two right shifts (nothing for a logical one, the sign for an
+    /// arithmetic one), so both are the same sequence with one operand chosen
+    /// differently.
+    ///
+    /// The amount is finished with, so what named it names the test for a
+    /// shift past one half, and the carry register is free to hold what fills
+    /// the high half.
+    fn wide_shift_right(
+        &mut self,
+        arithmetic: bool,
+        value: [u8; 2],
+        amount: [u8; 2],
+        answer: [u8; 2],
+    ) -> Result<()> {
+        let [low, high] = value;
+        let [places, _] = amount;
+        let [answer_low, answer_high] = answer;
+        let within = self.take()?;
+        let held = self.take()?;
+        let carry = self.take()?;
+        let shifted = self.take()?;
+        let lowered = self.take()?;
+
+        self.body
+            .binary_signed_byte(Opcode::Xband64S8, within, places, 63)?;
+        self.body.constant32(held, 64)?;
+        self.body.packed(Opcode::Xsub64, held, held, within)?;
+        self.body.packed(Opcode::Xshl64, carry, high, held)?;
+        self.body.constant32(held, 0)?;
+        self.body.packed(Opcode::Xeq64, held, within, held)?;
+        self.body.constant32(shifted, 0)?;
+        self.body
+            .quaternary(Opcode::XSelect64, carry, shifted, carry, held)?;
+        self.body.packed(
+            if arithmetic {
+                Opcode::Xshr64S
+            } else {
+                Opcode::Xshr64U
+            },
+            shifted,
+            high,
+            within,
+        )?;
+        self.body.packed(Opcode::Xshr64U, lowered, low, within)?;
+        self.body.packed(Opcode::XBor64, lowered, lowered, carry)?;
+
+        self.body
+            .binary_signed_byte(Opcode::Xband64S8, held, places, 64)?;
+        self.body.constant32(within, 0)?;
+        self.body.packed(Opcode::Xneq64, held, held, within)?;
+        if arithmetic {
+            self.body.packed_shift(
+                Opcode::Xshr64SU6,
+                carry,
+                high,
+                crate::consts::WIDE_SIGN_SHIFT,
+            )?;
+        } else {
+            self.body.constant32(carry, 0)?;
+        }
+        self.body.quaternary(
+            Opcode::XSelect64,
+            answer_low,
+            shifted,
+            lowered,
+            held,
+        )?;
+        self.body.quaternary(
+            Opcode::XSelect64,
+            answer_high,
+            carry,
+            shifted,
+            held,
+        )?;
+
+        self.registers.release(lowered);
+        self.registers.release(shifted);
+        self.registers.release(carry);
+        self.registers.release(held);
         self.registers.release(within);
-        self.registers.release(zero);
         Ok(())
     }
 
     /// Selects one equality over a pair of halves.
+    ///
+    /// An ordering over a pair is one question about the high halves and, where
+    /// those are equal, the same question about the low ones. Eight of the ten
+    /// predicates ask it: the four unsigned and the four signed, which differ
+    /// only in how the high halves compare, a low half carries no sign whatever
+    /// the whole value's is. The other four fall out of that one by taking the
+    /// operands the other way round, by negating the answer, or by both, so
+    /// only "less than" is spelled.
     fn wide_compare(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -1791,12 +2056,31 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(predicate) = instruction.get_icmp_predicate() else {
             bail!(Unsupported, "a comparison names no predicate");
         };
+        let ordered = !matches!(predicate, IntPredicate::EQ | IntPredicate::NE);
+        let signed = matches!(
+            predicate,
+            IntPredicate::SLT
+                | IntPredicate::SLE
+                | IntPredicate::SGT
+                | IntPredicate::SGE
+        );
+        let swapped = matches!(
+            predicate,
+            IntPredicate::UGT
+                | IntPredicate::ULE
+                | IntPredicate::SGT
+                | IntPredicate::SLE
+        );
+        let inverted = matches!(
+            predicate,
+            IntPredicate::UGE
+                | IntPredicate::ULE
+                | IntPredicate::SGE
+                | IntPredicate::SLE
+        );
         let equal = match predicate {
             IntPredicate::EQ => true,
-            IntPredicate::NE => false,
-            other => {
-                bail!(Unsupported, "no PolyASM pair answers {other:?}")
-            }
+            _ => false,
         };
         let (Some(first), Some(second)) = (
             instruction.get_operand(0).and_then(|held| held.value()),
@@ -1807,8 +2091,51 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut temporary = Vec::new();
         let left = self.spread_value(first, &mut temporary)?;
         let right = self.spread_value(second, &mut temporary)?;
+        let (Some(&[left_low, left_high]), Some(&[right_low, right_high])) =
+            (left.first_chunk::<2>(), right.first_chunk::<2>())
+        else {
+            bail!(Unsupported, "a wide value is not two halves");
+        };
         if left.len() != 2 || right.len() != 2 {
             bail!(Unsupported, "a wide value is not two halves");
+        }
+        if ordered {
+            let (low, high, other_low, other_high) = if swapped {
+                (right_low, right_high, left_low, left_high)
+            } else {
+                (left_low, left_high, right_low, right_high)
+            };
+            let held = self.take()?;
+            let other = self.take()?;
+            let destination = self.define(instruction, order)?;
+            self.body.packed(
+                if signed {
+                    Opcode::Xslt64
+                } else {
+                    Opcode::Xult64
+                },
+                destination,
+                high,
+                other_high,
+            )?;
+            self.body.packed(Opcode::Xeq64, held, high, other_high)?;
+            self.body.packed(Opcode::Xult64, other, low, other_low)?;
+            self.body.packed(Opcode::XBand32, held, held, other)?;
+            self.body
+                .packed(Opcode::XBor32, destination, destination, held)?;
+            if inverted {
+                self.body.binary_signed_byte(
+                    Opcode::Xbxor32S8,
+                    destination,
+                    destination,
+                    crate::consts::FLAG_BIT,
+                )?;
+            }
+            self.registers.release(other);
+            self.registers.release(held);
+            self.discard(temporary);
+            self.expire(instruction, order);
+            return Ok(());
         }
         let opcode = if equal { Opcode::Xeq64 } else { Opcode::Xneq64 };
         let join = if equal {
@@ -1818,8 +2145,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         };
         let other = self.take()?;
         let destination = self.define(instruction, order)?;
-        self.body.packed(opcode, destination, left[0], right[0])?;
-        self.body.packed(opcode, other, left[1], right[1])?;
+        self.body.packed(opcode, destination, left_low, right_low)?;
+        self.body.packed(opcode, other, left_high, right_high)?;
         self.body.packed(join, destination, destination, other)?;
         self.registers.release(other);
         self.discard(temporary);
@@ -1828,6 +2155,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     }
 
     /// Selects one conversion into or out of a pair of halves.
+    ///
+    /// Both sides are pairs, so the conversion changes what the bits are called
+    /// and not what they are, a quadruple float read as a wide integer is the
+    /// one case that reaches here. Each half moves to the answer's matching
+    /// half and nothing is widened.
     fn wide_convert(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -1861,6 +2193,25 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 | InstructionOpcode::PtrToInt
         ) {
             bail!(Unsupported, "no PolyASM pair answers {opcode:?}")
+        }
+        if self.is_wide(Some(source.get_type())) {
+            let source = self.spread_value(source, &mut temporary)?;
+            let (Some(&[low, high]), held) = (
+                source.first_chunk::<2>(),
+                self.define_spread(instruction, 2)?,
+            ) else {
+                bail!(Unsupported, "a wide value is not two halves");
+            };
+            let (Some(answer_low), Some(answer_high)) =
+                (held.first().copied(), held.get(1).copied())
+            else {
+                bail!(Unsupported, "a wide value is not two halves");
+            };
+            self.body.binary(Opcode::Xmov, answer_low, low)?;
+            self.body.binary(Opcode::Xmov, answer_high, high)?;
+            self.discard(temporary);
+            self.expire(instruction, order);
+            return Ok(());
         }
         let low = self.value(source, &mut temporary)?;
         let held = self.define_spread(instruction, 2)?;
@@ -1932,6 +2283,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     }
 
     /// Selects one conditional choice, field by field for an aggregate.
+    ///
+    /// A pair is chosen a half at a time, the same way an aggregate is. The
+    /// condition is one register and both halves read it, so the two choices
+    /// cannot disagree about which value is taken.
     fn select(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -1939,6 +2294,50 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ) -> Result<()> {
         let mut temporary = Vec::new();
         let condition = self.operand(instruction, 0, &mut temporary)?;
+        if self.is_wide(instruction.get_type().try_into().ok()) {
+            let Some(first) =
+                instruction.get_operand(1).and_then(|held| held.value())
+            else {
+                bail!(Unsupported, "a selection names no taken value");
+            };
+            let Some(second) =
+                instruction.get_operand(2).and_then(|held| held.value())
+            else {
+                bail!(Unsupported, "a selection names no untaken value");
+            };
+            let taken = self.spread_value(first, &mut temporary)?;
+            let other = self.spread_value(second, &mut temporary)?;
+            let (
+                Some(&[taken_low, taken_high]),
+                Some(&[other_low, other_high]),
+            ) = (taken.first_chunk::<2>(), other.first_chunk::<2>())
+            else {
+                bail!(Unsupported, "a wide value is not two halves");
+            };
+            let held = self.define_spread(instruction, 2)?;
+            let (Some(answer_low), Some(answer_high)) =
+                (held.first().copied(), held.get(1).copied())
+            else {
+                bail!(Unsupported, "a wide value is not two halves");
+            };
+            self.body.quaternary(
+                Opcode::XSelect64,
+                answer_low,
+                taken_low,
+                other_low,
+                condition,
+            )?;
+            self.body.quaternary(
+                Opcode::XSelect64,
+                answer_high,
+                taken_high,
+                other_high,
+                condition,
+            )?;
+            self.discard(temporary);
+            self.expire(instruction, order);
+            return Ok(());
+        }
         if let Ok(BasicTypeEnum::StructType(structure)) =
             BasicTypeEnum::try_from(instruction.get_type())
         {
@@ -1954,7 +2353,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             };
             let taken = self.spread_value(first, &mut temporary)?;
             let other = self.spread_value(second, &mut temporary)?;
-            let count = structure.count_fields() as usize;
+            let count = structure.count_fields().to_usize();
             let held = self.define_spread(instruction, count)?;
             for index in 0..structure.count_fields() {
                 let (field, _) = self.placed_field(structure, index)?;
@@ -1963,7 +2362,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 } else {
                     Opcode::XSelect32
                 };
-                let slot = index as usize;
+                let slot = index.to_usize();
                 let (Some(one), Some(two), Some(destination)) = (
                     taken.get(slot).copied(),
                     other.get(slot).copied(),
@@ -2132,6 +2531,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ]
                 })
             }
+            BasicTypeEnum::FloatType(float) if crate::is_wide_float(&float) => {
+                Some(vec![
+                    (64, false, 0),
+                    (64, false, crate::consts::WIDE_HALF_BYTES),
+                ])
+            }
             other => self
                 .measure(other)
                 .map(|width| vec![(width, is_float(other), 0)]),
@@ -2166,17 +2571,29 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.load(
                     opcode,
                     register,
-                    STACK_POINTER as u8,
+                    stack_pointer()?,
                     displacement,
                 )?;
                 held.push(register);
             }
             return Ok(held);
         }
-        if let BasicValueEnum::IntValue(integer) = value
-            && integer.get_type().get_bit_width() > 64
-        {
-            let Some((low, high)) = wide_constant(integer) else {
+        let wide_bits = match value {
+            BasicValueEnum::IntValue(integer)
+                if integer.get_type().get_bit_width() > 64 =>
+            {
+                Some(wide_constant(integer))
+            }
+            BasicValueEnum::FloatValue(float)
+                if float.is_const()
+                    && crate::is_wide_float(&float.get_type()) =>
+            {
+                Some(wide_float_constant(float))
+            }
+            _ => None,
+        };
+        if let Some(halves) = wide_bits {
+            let Some((low, high)) = halves else {
                 bail!(Unsupported, "no PolyASM pair holds this wide constant");
             };
             let first = self.take()?;
@@ -2247,7 +2664,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let Some(destination) = built.get(index).copied() else {
                 bail!(Unsupported, "an aggregate carries no field {index}");
             };
-            let source = if index == field as usize {
+            let source = if index == field.to_usize() {
                 held
             } else {
                 *register
@@ -2277,7 +2694,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         };
         let mut temporary = Vec::new();
         let fields = self.spread_value(source, &mut temporary)?;
-        let Some(register) = fields.get(field as usize).copied() else {
+        let Some(register) = fields.get(field.to_usize()).copied() else {
             bail!(Unsupported, "an aggregate carries no field {field}");
         };
         let destination = self.define(instruction, order)?;
@@ -2287,17 +2704,19 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Emits one counting loop over the bits of a value.
+    /// Emits the counting loop over one register's bits and answers where it
+    /// left its result.
     ///
     /// The four bit-counting intrinsics differ only in what one pass does and
     /// what ends it, so they share the loop rather than four copies of it.
-    fn counted_bits(
+    /// The caller names the source and the width, because a value too wide for
+    /// one register is this loop run once per half.
+    fn counted_loop(
         &mut self,
-        instruction: InstructionValue<'ctx>,
-        order: usize,
         stem: &str,
-    ) -> Result<bool> {
-        let span = self.width(instruction.get_type().try_into().ok())?;
+        source: u8,
+        span: u32,
+    ) -> Result<u8> {
         let wide = span > 32;
         let (and, or, shift_up, shift_down, add, sub, equal, unequal) = if wide
         {
@@ -2324,10 +2743,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             )
         };
         let Ok(span32) = i32::try_from(span) else {
-            return Ok(false);
+            bail!(Unsupported, "no PolyASM counts {span} bits");
         };
-        let mut temporary = Vec::new();
-        let source = self.operand(instruction, 0, &mut temporary)?;
         let held = self.take()?;
         let count = self.take()?;
         let probe = self.take()?;
@@ -2489,20 +2906,298 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.body.jump(Opcode::Jump, again)?;
         self.body.bind(done)?;
         let answer = if stem == "bitreverse" { zero } else { count };
-        let destination = self.define(instruction, order)?;
-        self.body.binary(Opcode::Xmov, destination, answer)?;
         let _ = (add, sub);
-        self.registers.release(zero);
+        if answer == count {
+            self.registers.release(zero);
+        } else {
+            self.registers.release(count);
+        }
         self.registers.release(limit);
         self.registers.release(probe);
-        self.registers.release(count);
         self.registers.release(held);
+        Ok(answer)
+    }
+
+    /// Selects one bit-counting intrinsic.
+    ///
+    /// A value that fits one register is one pass of the loop. A pair is two,
+    /// composed the way the quantity itself composes: a population is the two
+    /// populations added; a leading count is the high half's unless that half
+    /// is empty, in which case it is a whole half plus the low half's; a
+    /// trailing count is the same statement with the halves exchanged; and a
+    /// reversal is each half reversed and the two put back the other way
+    /// round. The answer is as wide as the value, so its high half is empty
+    /// for every one of them but the reversal.
+    fn counted_bits(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+        stem: &str,
+    ) -> Result<bool> {
+        let ty = instruction.get_type().try_into().ok();
+        if self.is_wide(ty) {
+            return self.counted_pair(instruction, order, stem);
+        }
+        let span = self.width(ty)?;
+        let mut temporary = Vec::new();
+        let source = self.operand(instruction, 0, &mut temporary)?;
+        let answer = self.counted_loop(stem, source, span)?;
+        let destination = self.define(instruction, order)?;
+        self.body.binary(Opcode::Xmov, destination, answer)?;
+        self.registers.release(answer);
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(true)
+    }
+
+    /// Selects one bit-counting intrinsic over a pair of halves.
+    ///
+    /// A leading count reads the high half first and a trailing one the low,
+    /// because each asks whether the half it starts from is empty before it is
+    /// willing to look at the other. The half it starts from is therefore the
+    /// one whose emptiness is tested, and that test has to be taken before the
+    /// loop consumes the register it reads.
+    fn counted_pair(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+        stem: &str,
+    ) -> Result<bool> {
+        let Some(held) = instruction
+            .get_operand(0)
+            .and_then(|operand| operand.value())
+        else {
+            bail!(Unsupported, "an intrinsic names no operand");
+        };
+        let mut temporary = Vec::new();
+        let spread = self.spread_value(held, &mut temporary)?;
+        let Some(&[low, high]) = spread.first_chunk::<2>() else {
+            bail!(Unsupported, "a wide value is not two halves");
+        };
+        let bits = crate::consts::WIDE_HALF_BITS;
+        let Some(half) = bits.try_to_u8() else {
+            bail!(Unsupported, "no PolyASM counts {bits} bits at once");
+        };
+
+        let leading = stem == "ctlz";
+        let (first, second) = if leading { (high, low) } else { (low, high) };
+        let empty = if matches!(stem, "ctlz" | "cttz") {
+            let flag = self.take()?;
+            let zero = self.take()?;
+            self.body.constant32(zero, 0)?;
+            self.body.packed(Opcode::Xeq64, flag, first, zero)?;
+            self.registers.release(zero);
+            Some(flag)
+        } else {
+            None
+        };
+
+        let counted_first = self.counted_loop(stem, first, bits)?;
+        let counted_second = self.counted_loop(stem, second, bits)?;
+
+        let answer = self.define_spread(instruction, 2)?;
+        let (Some(answer_low), Some(answer_high)) =
+            (answer.first().copied(), answer.get(1).copied())
+        else {
+            bail!(Unsupported, "a wide value is not two halves");
+        };
+        match stem {
+            "ctpop" => {
+                self.body.packed(
+                    Opcode::Xadd64,
+                    answer_low,
+                    counted_first,
+                    counted_second,
+                )?;
+                self.body.constant32(answer_high, 0)?;
+            }
+            "bitreverse" => {
+                self.body.binary(Opcode::Xmov, answer_low, counted_second)?;
+                self.body.binary(Opcode::Xmov, answer_high, counted_first)?;
+            }
+            _ => {
+                let Some(flag) = empty else {
+                    bail!(Unsupported, "a count named no emptiness");
+                };
+                let reached = self.take()?;
+                self.body.binary_byte(
+                    Opcode::Xadd64U8,
+                    reached,
+                    counted_second,
+                    half,
+                )?;
+                self.body.quaternary(
+                    Opcode::XSelect64,
+                    answer_low,
+                    reached,
+                    counted_first,
+                    flag,
+                )?;
+                self.body.constant32(answer_high, 0)?;
+                self.registers.release(reached);
+            }
+        }
+        if let Some(flag) = empty {
+            self.registers.release(flag);
+        }
+        self.registers.release(counted_second);
+        self.registers.release(counted_first);
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(true)
+    }
+
+    /// Selects one funnel shift over a pair of halves.
+    ///
+    /// A funnel shift joins two values end to end, turns the join through as
+    /// many places as it is told, and answers one width of the result. So it is
+    /// one left shift of the leading value, one right shift of the trailing
+    /// one, and the two put together, and which of the two amounts is the one
+    /// it is told apart from the width is the only difference between shifting
+    /// left and shifting right.
+    ///
+    /// A turn of nothing is answered separately. The other shift would then be
+    /// asked for a whole width, which is a place count no shift of a pair can
+    /// name: the amount is read modulo the width, so a whole width reads as
+    /// nothing and would hand back what should be shifted away.
+    ///
+    /// The answer's halves are claimed before anything else is held, and the
+    /// second amount is made only for the shift that reads it, because this
+    /// runs inside bodies whose own values already fill most of the file.
+    ///
+    /// A turn of nothing answers whichever end the shift is reading towards,
+    /// which is the leading value going left and the trailing one going right.
+    fn wide_funnel(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+        stem: &str,
+    ) -> Result<bool> {
+        let (Some(leading), Some(trailing), Some(places)) = (
+            instruction.get_operand(0).and_then(|held| held.value()),
+            instruction.get_operand(1).and_then(|held| held.value()),
+            instruction.get_operand(2).and_then(|held| held.value()),
+        ) else {
+            bail!(Unsupported, "a funnel shift names too few operands");
+        };
+        let mut temporary = Vec::new();
+        let leading = self.spread_value(leading, &mut temporary)?;
+        let trailing = self.spread_value(trailing, &mut temporary)?;
+        let places = self.spread_value(places, &mut temporary)?;
+        let (Some(&[lead_low, lead_high]), Some(&[trail_low, trail_high])) =
+            (leading.first_chunk::<2>(), trailing.first_chunk::<2>())
+        else {
+            bail!(Unsupported, "a wide value is not two halves");
+        };
+        let Some(&turn) = places.first() else {
+            bail!(Unsupported, "a wide value is not two halves");
+        };
+
+        let answer = self.define_spread(instruction, 2)?;
+        let (Some(answer_low), Some(answer_high)) =
+            (answer.first().copied(), answer.get(1).copied())
+        else {
+            bail!(Unsupported, "a wide value is not two halves");
+        };
+        let taken = self.take()?;
+        self.body.binary_signed_byte(
+            Opcode::Xband64S8,
+            taken,
+            turn,
+            crate::consts::WIDE_TURN_MASK,
+        )?;
+
+        let leftward = if stem == "fshl" {
+            taken
+        } else {
+            let other = self.take()?;
+            self.body.constant32(other, crate::consts::WIDE_BITS)?;
+            self.body.packed(Opcode::Xsub64, other, other, taken)?;
+            other
+        };
+        self.wide_shift(
+            [lead_low, lead_high],
+            [leftward, leftward],
+            [answer_low, answer_high],
+        )?;
+        if leftward != taken {
+            self.registers.release(leftward);
+        }
+
+        let rightward = if stem == "fshl" {
+            let other = self.take()?;
+            self.body.constant32(other, crate::consts::WIDE_BITS)?;
+            self.body.packed(Opcode::Xsub64, other, other, taken)?;
+            other
+        } else {
+            taken
+        };
+        let held_low = self.take()?;
+        let held_high = self.take()?;
+        self.wide_shift_right(
+            false,
+            [trail_low, trail_high],
+            [rightward, rightward],
+            [held_low, held_high],
+        )?;
+        if rightward != taken {
+            self.registers.release(rightward);
+        }
+        self.body
+            .packed(Opcode::XBor64, answer_low, answer_low, held_low)?;
+        self.body.packed(
+            Opcode::XBor64,
+            answer_high,
+            answer_high,
+            held_high,
+        )?;
+        self.registers.release(held_high);
+
+        self.body.constant32(held_low, 0)?;
+        self.body.packed(Opcode::Xeq64, held_low, taken, held_low)?;
+        let (still_low, still_high) = if stem == "fshl" {
+            (lead_low, lead_high)
+        } else {
+            (trail_low, trail_high)
+        };
+        self.body.quaternary(
+            Opcode::XSelect64,
+            answer_low,
+            still_low,
+            answer_low,
+            held_low,
+        )?;
+        self.body.quaternary(
+            Opcode::XSelect64,
+            answer_high,
+            still_high,
+            answer_high,
+            held_low,
+        )?;
+
+        self.registers.release(held_low);
+        self.registers.release(taken);
         self.discard(temporary);
         self.expire(instruction, order);
         Ok(true)
     }
 
     /// Selects one arithmetic intrinsic that answers a value and a flag.
+    ///
+    /// A signed sum overflows when the two operands share a sign the answer
+    /// does not, and a signed difference overflows when the operands differ in
+    /// sign and the answer takes the subtrahend's. Both come out as one
+    /// conjunction whose sign bit is the whole answer, so what separates the
+    /// two is only which pair is exclusive-or'd; and moving that bit down to
+    /// the ones place is what makes the flag without naming a zero to compare
+    /// it against.
+    ///
+    /// The unsigned form asks whether the wide product has a high half at all.
+    /// The signed one cannot: a negative product's high half is all ones and
+    /// says nothing. What it asks instead is whether the product still sign-
+    /// extends from bit thirty-one (the two arithmetic shifts agree exactly
+    /// when every bit above the narrow sign repeats it), which is the same
+    /// question stated where sign makes it answerable.
     fn overflowing(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -2562,6 +3257,82 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     32,
                 )?;
                 self.body.constant32(other, 0)?;
+                self.body.packed(Opcode::Xneq64, flag, widened, other)?;
+                self.registers.release(other);
+                self.registers.release(widened);
+            }
+            "sadd" | "ssub" => {
+                let adding = stem == "sadd";
+                let held = self.take()?;
+                let other = self.take()?;
+                let exclusive = if wide {
+                    Opcode::XBxor64
+                } else {
+                    Opcode::XBxor32
+                };
+                self.body.packed(
+                    match (adding, wide) {
+                        (true, false) => Opcode::Xadd32,
+                        (true, true) => Opcode::Xadd64,
+                        (false, false) => Opcode::Xsub32,
+                        (false, true) => Opcode::Xsub64,
+                    },
+                    value,
+                    left,
+                    right,
+                )?;
+                let (first, second) = if adding {
+                    (right, value)
+                } else {
+                    (right, left)
+                };
+                self.body.packed(exclusive, held, left, value)?;
+                self.body.packed(exclusive, other, first, second)?;
+                self.body.packed(
+                    if wide {
+                        Opcode::XBand64
+                    } else {
+                        Opcode::XBand32
+                    },
+                    held,
+                    held,
+                    other,
+                )?;
+                self.body.packed_shift(
+                    if wide {
+                        Opcode::Xshr64UU6
+                    } else {
+                        Opcode::Xshr32UU6
+                    },
+                    flag,
+                    held,
+                    if wide {
+                        crate::consts::WIDE_SIGN_SHIFT
+                    } else {
+                        crate::consts::NARROW_SIGN_SHIFT
+                    },
+                )?;
+                self.registers.release(other);
+                self.registers.release(held);
+            }
+            "smul" if !wide => {
+                let widened = self.take()?;
+                let other = self.take()?;
+                self.body.binary(Opcode::Sext32, widened, left)?;
+                self.body.binary(Opcode::Sext32, other, right)?;
+                self.body.packed(Opcode::XMul64, value, widened, other)?;
+                self.body.packed_shift(
+                    Opcode::Xshr64SU6,
+                    widened,
+                    value,
+                    crate::consts::NARROW_SIGN_SHIFT,
+                )?;
+                self.body.packed_shift(
+                    Opcode::Xshr64SU6,
+                    other,
+                    value,
+                    crate::consts::WIDE_SIGN_SHIFT,
+                )?;
                 self.body.packed(Opcode::Xneq64, flag, widened, other)?;
                 self.registers.release(other);
                 self.registers.release(widened);
@@ -2689,7 +3460,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             self.body.binary_immediate(
                 Opcode::Xadd64U32,
                 block,
-                STACK_POINTER as u8,
+                stack_pointer()?,
                 self.overflow,
             )?;
             for step in 0..spilled {
@@ -2704,20 +3475,19 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     Opcode::XStore64LeO32
                 };
                 let Ok(at) = i32::try_from(
-                    u32::try_from(step)
-                        .unwrap_or(u32::MAX)
+                    u32::from_usize_or_max(step)
                         .saturating_mul(crate::consts::OVERFLOW_STRIDE),
                 ) else {
                     bail!(OutOfMemory, "an argument sits past the frame");
                 };
                 self.body.store(opcode, block, at, value)?;
             }
-            let slot = u8::try_from(carried).unwrap_or(u8::MAX);
+            let slot = u8::from_usize_or_max(carried);
             self.body.binary(Opcode::Xmov, slot, block)?;
             self.registers.release(block);
         }
         for (index, value) in placed.iter().take(carried).enumerate() {
-            let slot = u8::try_from(index).unwrap_or(u8::MAX);
+            let slot = u8::from_usize_or_max(index);
             let float = classes.get(index).copied().unwrap_or(false);
             self.shift(slot, *value, float)?;
         }
@@ -2746,7 +3516,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.binary(
                     Opcode::Xmov,
                     *register,
-                    u8::try_from(index).unwrap_or(u8::MAX),
+                    u8::from_usize_or_max(index),
                 )?;
             }
             return Ok(());
@@ -2759,6 +3529,18 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     }
 
     /// Selects one LLVM intrinsic that PolyASM spells without a call.
+    ///
+    /// Only the overflow-checked form is spelled here. A signed saturating
+    /// intrinsic carries the same stem and is not open-coded, so answering it
+    /// from this arm would lower it as something it is not.
+    ///
+    /// Magnitude is the value without its sign. A float with a register of its
+    /// own has an instruction that says so; one carried as bits has the same
+    /// thing said as a mask, because clearing the sign bit is what the
+    /// instruction does anyway.
+    ///
+    /// A quadruple float is two halves and its sign lives in the high one, so
+    /// magnitude clears that bit and leaves the low half as it is.
     fn intrinsic(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -2815,10 +3597,19 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.expire(instruction, order);
                 Ok(true)
             }
-            "bitreverse" | "ctlz" | "ctpop" | "cttz" => {
+            "ctlz" | "cttz" | "ctpop" | "bitreverse" => {
                 self.counted_bits(instruction, order, stem)
             }
             "umul" => self.overflowing(instruction, order, stem),
+            "sadd" | "ssub" | "smul" => {
+                let overflowing = head
+                    .strip_prefix(stem)
+                    .is_some_and(|rest| rest.starts_with(".with.overflow"));
+                if !overflowing {
+                    return Ok(false);
+                }
+                self.overflowing(instruction, order, stem)
+            }
             "usub" | "uadd" => {
                 let saturating = head.starts_with("usub.sat")
                     || head.starts_with("uadd.sat");
@@ -2876,6 +3667,76 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.registers.release(bound);
                 self.registers.release(flag);
                 self.registers.release(raw);
+                self.discard(temporary);
+                self.expire(instruction, order);
+                Ok(true)
+            }
+            "fabs" => {
+                let ty = instruction.get_type().try_into().ok();
+                let narrow = matches!(
+                    ty,
+                    Some(BasicTypeEnum::FloatType(float))
+                        if crate::is_narrow_float(&float)
+                );
+                let mut temporary = Vec::new();
+                if self.is_wide(ty) {
+                    let Some(held) = instruction
+                        .get_operand(0)
+                        .and_then(|operand| operand.value())
+                    else {
+                        bail!(Unsupported, "an intrinsic names no operand");
+                    };
+                    let spread = self.spread_value(held, &mut temporary)?;
+                    let Some(&[low, high]) = spread.first_chunk::<2>() else {
+                        bail!(Unsupported, "a wide value is not two halves");
+                    };
+                    let mask = self.take()?;
+                    self.body.constant64(
+                        mask,
+                        crate::consts::WIDE_FLOAT_MAGNITUDE,
+                    )?;
+                    let answer = self.define_spread(instruction, 2)?;
+                    let (Some(answer_low), Some(answer_high)) =
+                        (answer.first().copied(), answer.get(1).copied())
+                    else {
+                        bail!(Unsupported, "a wide value is not two halves");
+                    };
+                    self.body.binary(Opcode::Xmov, answer_low, low)?;
+                    self.body.packed(
+                        Opcode::XBand64,
+                        answer_high,
+                        high,
+                        mask,
+                    )?;
+                    self.registers.release(mask);
+                    self.discard(temporary);
+                    self.expire(instruction, order);
+                    return Ok(true);
+                }
+                let source = self.operand(instruction, 0, &mut temporary)?;
+                if narrow {
+                    let mask = self.take()?;
+                    self.body.constant32(
+                        mask,
+                        crate::consts::NARROW_FLOAT_MAGNITUDE,
+                    )?;
+                    let destination = self.define(instruction, order)?;
+                    self.body.packed(
+                        Opcode::XBand32,
+                        destination,
+                        source,
+                        mask,
+                    )?;
+                    self.registers.release(mask);
+                } else {
+                    let wide = self.width(ty)? > 32;
+                    let destination = self.define(instruction, order)?;
+                    self.body.binary(
+                        if wide { Opcode::Fabs64 } else { Opcode::Fabs32 },
+                        destination,
+                        source,
+                    )?;
+                }
                 self.discard(temporary);
                 self.expire(instruction, order);
                 Ok(true)
@@ -2946,6 +3807,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Ok(true)
             }
             "fshl" | "fshr" => {
+                if self.is_wide(instruction.get_type().try_into().ok()) {
+                    return self.wide_funnel(instruction, order, stem);
+                }
                 let span =
                     self.width(instruction.get_type().try_into().ok())?;
                 let wide = span > 32;
@@ -2989,7 +3853,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     raw,
                     mask,
                 )?;
-                self.body.constant32(width, span as i32)?;
+                let Ok(measure) = i32::try_from(span) else {
+                    bail!(Unsupported, "no PolyASM immediate is {span} wide");
+                };
+                self.body.constant32(width, measure)?;
                 self.body.packed(subtract, inverse, width, amount)?;
                 let (up, down) = if stem == "fshl" {
                     (high, low)
@@ -3050,7 +3917,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// in which case it answers some one fixed value. This selection already
     /// refines poison to zero wherever it reads one, so by the time a value
     /// reaches here it is an ordinary value and freezing it is copying it.
-    /// The copy is real rather than an aliasing of the operand's registers,
+    /// The copy is real, and never an aliasing of the operand's registers,
     /// because the frozen value can outlive the operand that produced it.
     fn freeze(
         &mut self,
@@ -3285,7 +4152,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             };
             let held = self.spread_value(operand, &mut temporary)?;
             for (index, value) in held.iter().enumerate() {
-                let slot = u8::try_from(index).unwrap_or(u8::MAX);
+                let slot = u8::from_usize_or_max(index);
                 if *value != slot {
                     self.body.binary(Opcode::Xmov, slot, *value)?;
                 }
@@ -3324,7 +4191,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok((self.body.label(), true))
     }
 
-    /// Fills in a place one taken edge was given.
+    /// Fills in a place one taken edge is given.
     #[inline]
     fn settle(
         &mut self,
@@ -3342,19 +4209,29 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Emits the moves one edge owes the phis of the block it enters.
     ///
     /// A phi the plan seated is a register and the edge moves into it; one
-    /// the plan framed is a slot and the edge stores into it. Every source is
-    /// read before any of it is written -- the stores first, then the register
-    /// moves -- because the moves a block's phis owe are simultaneous, and a
-    /// store that ran after a move would carry the value the move had already
-    /// replaced.
+    /// the plan framed is a slot and the edge stores into it. The moves a
+    /// block's phis owe are simultaneous, so nothing an edge writes can be
+    /// read after it is written, and that is the whole of the ordering here.
+    ///
+    /// Only a phi of the block being entered owns anything this edge writes,
+    /// so only a source that is one of those phis has to be read before any
+    /// writing begins. Those go first and are held in registers until the
+    /// last of them is read; everything else is read and written one value at
+    /// a time, so a block with twenty framed phis costs one register rather
+    /// than twenty. That distinction is what lets a body whose phis alone
+    /// outnumber the register file still be selected.
     fn edge(
         &mut self,
         from: BasicBlock<'ctx>,
         to: BasicBlock<'ctx>,
     ) -> Result<()> {
-        let mut moves = Vec::new();
-        let mut stores = Vec::new();
-        let mut temporary = Vec::new();
+        let mut landing = HashSet::new();
+        for instruction in to.get_instructions() {
+            if instruction.get_opcode() == InstructionOpcode::Phi {
+                landing.insert(key_value(instruction));
+            }
+        }
+        let mut carried = Vec::new();
         for instruction in to.get_instructions() {
             if instruction.get_opcode() != InstructionOpcode::Phi {
                 continue;
@@ -3363,21 +4240,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 bail!(Unsupported, "a phi does not read as one");
             };
             let key = key_value(instruction);
-            let destinations = match self.pinned.get(&key).copied() {
+            let seated = match self.pinned.get(&key).copied() {
                 Some(register) => Some(vec![register]),
                 None => self.aggregates.get(&key).cloned(),
             };
-            let places = match self.spilled.get(&key).copied() {
+            let framed = match self.spilled.get(&key).copied() {
                 Some(slot) => Some(vec![slot]),
                 None => self.strewn.get(&key).cloned(),
             };
-            let arity = match (&destinations, &places) {
-                (Some(held), _) => held.len(),
-                (None, Some(held)) => held.len(),
-                (None, None) => {
-                    bail!(Unsupported, "a phi was never given a register")
-                }
-            };
+            if seated.is_none() && framed.is_none() {
+                bail!(Unsupported, "a phi is never given a register");
+            }
             for incoming in 0..phi.count_incoming() {
                 let Some((value, predecessor)) = phi.get_incoming(incoming)
                 else {
@@ -3386,33 +4259,89 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 if key_block(predecessor) != key_block(from) {
                     continue;
                 }
-                let sources = self.spread_value(value, &mut temporary)?;
-                if sources.len() != arity {
-                    bail!(Unsupported, "a phi joins values of unlike shape");
+                carried.push((seated.clone(), framed.clone(), value));
+            }
+        }
+        let mut moves = Vec::new();
+        let mut temporary = Vec::new();
+        for crossing in [true, false] {
+            let mut stores = Vec::new();
+            let mut deferred = Vec::new();
+            for (seated, framed, value) in &carried {
+                if landing.contains(&key_basic(*value)) != crossing {
+                    continue;
                 }
-                match (&destinations, &places) {
+                let mut scratch = Vec::new();
+                let sources = self.spread_value(*value, &mut scratch)?;
+                match (seated, framed) {
                     (Some(held), _) => {
-                        for (destination, source) in
-                            held.iter().zip(sources).filter(
-                                |(destination, source)| **destination != *source,
-                            )
-                        {
-                            moves.push((*destination, source));
+                        if sources.len() != held.len() {
+                            bail!(
+                                Unsupported,
+                                "a phi joins values of unlike shape"
+                            );
                         }
+                        let owed: Vec<(u8, u8)> = held
+                            .iter()
+                            .zip(sources)
+                            .filter(|(destination, source)| {
+                                **destination != *source
+                            })
+                            .map(|(destination, source)| (*destination, source))
+                            .collect();
+                        let settled = !crossing
+                            && owed.iter().all(|(destination, _)| {
+                                !moves
+                                    .iter()
+                                    .any(|(_, source)| source == destination)
+                            });
+                        if settled {
+                            for (destination, source) in owed {
+                                self.body.binary(
+                                    Opcode::Xmov,
+                                    destination,
+                                    source,
+                                )?;
+                            }
+                            self.discard(scratch);
+                            continue;
+                        }
+                        moves.extend(owed);
+                        self.guarded.extend(scratch.iter().copied());
+                        temporary.extend(scratch);
                     }
                     (None, Some(held)) => {
+                        if sources.len() != held.len() {
+                            bail!(
+                                Unsupported,
+                                "a phi joins values of unlike shape"
+                            );
+                        }
                         for (place, source) in held.iter().zip(sources) {
                             stores.push((*place, source));
                         }
+                        if crossing {
+                            self.guarded.extend(scratch.iter().copied());
+                            deferred.extend(scratch);
+                            continue;
+                        }
+                        for ((offset, width, float), register) in
+                            ::core::mem::take(&mut stores)
+                        {
+                            self.spill(offset, width, float, register)?;
+                        }
+                        self.discard(scratch);
                     }
                     (None, None) => {}
                 }
             }
-        }
-        for ((offset, width, float), register) in stores {
-            self.spill(offset, width, float, register)?;
+            for ((offset, width, float), register) in stores {
+                self.spill(offset, width, float, register)?;
+            }
+            self.discard(deferred);
         }
         self.parallel(moves)?;
+        self.guarded.clear();
         self.discard(temporary);
         Ok(())
     }
@@ -3448,7 +4377,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Answers the label one block was given.
+    /// Answers the label one block is given.
     #[inline]
     fn block_label(&self, block: BasicBlock<'ctx>) -> Result<usize> {
         match self.labels.get(&key_block(block)).copied() {
@@ -3496,7 +4425,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(register)
     }
 
-    /// Releases whatever this instruction was the last reader of.
+    /// Releases whatever this instruction is the last reader of.
     fn expire(&mut self, instruction: InstructionValue<'ctx>, order: usize) {
         if instruction.get_opcode() == InstructionOpcode::Call
             && transparent(instruction)
@@ -3569,7 +4498,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         if let Some((Callee::Record(record), held)) =
             self.environment.callees.get(&named).cloned()
         {
-            self.body.address_of_record(register, record, held.as_str())?;
+            self.body
+                .address_of_record(register, record, held.as_str())?;
             return Ok(register);
         }
         let Some(placed) = self.environment.globals.get(&symbol) else {
@@ -3579,7 +4509,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Ok(offset) = u32::try_from(offset) else {
             bail!(Unsupported, "a displacement is out of reach");
         };
-        self.body.address_of(register, index, symbol.as_str(), offset)?;
+        self.body
+            .address_of(register, index, symbol.as_str(), offset)?;
         Ok(register)
     }
 
@@ -3588,9 +4519,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// LLVM leaves a few expressions in constant position that no literal
     /// spells: an address read as an integer, and the distance between two
     /// addresses, which is how a heap's extent arrives. Each is the same
-    /// arithmetic an instruction would be, so it is emitted as one rather
-    /// than refused -- the alternative is a trapping record for every body
-    /// that asks how large the heap is.
+    /// arithmetic an instruction would be, so it is emitted as one rather than
+    /// refused, the alternative is a trapping record for every body that asks
+    /// how large the heap is.
     fn constant_expression(
         &mut self,
         held: ::llvm_sys::prelude::LLVMValueRef,
@@ -3678,9 +4609,21 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Answers the register one value is read out of.
     ///
     /// `poison` and `undef` are values LLVM leaves wherever a path it proved
-    /// unreachable still has to name something -- the phis loop unrolling
-    /// writes are full of them. Any bit pattern refines them, so zero is one,
-    /// and refusing them would refuse every unrolled loop.
+    /// unreachable still has to name something, the phis loop unrolling writes
+    /// are full of them. Any bit pattern refines them, so zero is one, and
+    /// refusing them would refuse every unrolled loop.
+    ///
+    /// A single-precision constant is narrowed with `as` because Rust spells
+    /// a double-to-single conversion no other way: it is a rounding, not a
+    /// cast between integer widths, so none of the three conversion spellings
+    /// this tree otherwise converts through applies. LLVM already holds the
+    /// value at single precision; this only asks for it back.
+    ///
+    /// A float with no register of its own is carried as the bits it is, so
+    /// its constant is read as the integer of the same width, and never asked
+    /// for as a `double`. LLVM answers a constant float only in double
+    /// precision and reads the value as though it are one, which for any
+    /// other precision is not a wrong number but a walk off the end of it.
     fn value(
         &mut self,
         value: BasicValueEnum<'ctx>,
@@ -3706,12 +4649,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             };
             let register = self.take()?;
             temporary.push(register);
-            self.body.load(
-                opcode,
-                register,
-                STACK_POINTER as u8,
-                displacement,
-            )?;
+            self.body
+                .load(opcode, register, stack_pointer()?, displacement)?;
             return Ok(register);
         }
         if let Some(register) = self.registers.assigned.get(&key).copied() {
@@ -3770,24 +4709,44 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Ok(register)
             }
             BasicValueEnum::FloatValue(float) if float.is_const() => {
+                if crate::is_narrow_float(&float.get_type()) {
+                    let Some(bits) = narrow_float_constant(float) else {
+                        bail!(
+                            Unsupported,
+                            "no PolyASM register holds this narrow float"
+                        );
+                    };
+                    let register = self.take()?;
+                    temporary.push(register);
+                    self.body.constant32(register, bits)?;
+                    return Ok(register);
+                }
+                if crate::is_wide_float(&float.get_type()) {
+                    bail!(
+                        Unsupported,
+                        "a wide float is a pair and holds no single register"
+                    );
+                }
                 let register = self.take()?;
                 temporary.push(register);
                 let Some((held, _)) = float.get_constant() else {
                     bail!(Unsupported, "a floating constant is not constant");
                 };
                 match self.width(Some(float.get_type().into()))? {
-                    32 => {
-                        self.body.float32(register, (held as f32).to_bits())?
-                    }
-                    _ => self.body.float64(register, held.to_bits() as i64)?,
+                    32 => self.body.float32(
+                        register,
+                        narrowed_to_single(held).to_bits(),
+                    )?,
+                    _ => self
+                        .body
+                        .float64(register, held.to_bits().cast_signed())?,
                 }
                 Ok(register)
             }
             BasicValueEnum::PointerValue(pointer)
                 if pointer.get_name().is_empty() =>
             {
-                let (symbol, offset) =
-                    folded_constant(pointer.as_value_ref())?;
+                let (symbol, offset) = folded_constant(pointer.as_value_ref())?;
                 self.folded_register(symbol, offset, temporary)
             }
             BasicValueEnum::PointerValue(pointer) => {
@@ -3844,6 +4803,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Some(self.environment.layout.get_pointer_byte_size(None) * 8)
             }
             BasicTypeEnum::FloatType(float) => {
+                if crate::is_narrow_float(&float) {
+                    return Some(crate::consts::NARROW_FLOAT_BITS);
+                }
                 match self.environment.layout.get_bit_size(&float) {
                     32 => Some(32),
                     64 => Some(64),
@@ -3857,7 +4819,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Answers one scalar's width, refusing anything that is not one.
     ///
     /// The refusal carries its own call site, because the same message from
-    /// twelve callers says which type was wrong and not which question was.
+    /// twelve callers says which type is wrong and not which question is.
     /// That is what found a load of a wide integer reaching the scalar path.
     #[track_caller]
     fn width(&self, ty: Option<BasicTypeEnum<'ctx>>) -> Result<u32> {
@@ -3925,20 +4887,20 @@ fn transparent(instruction: InstructionValue<'_>) -> bool {
 
 /// Answers the identity one instruction's result is tracked by.
 fn key_value(instruction: InstructionValue<'_>) -> usize {
-    instruction.as_value_ref() as usize
+    instruction.as_value_ref().addr()
 }
 
 /// Answers the identity one value is tracked by.
 fn key_basic(value: BasicValueEnum<'_>) -> usize {
-    value.as_value_ref() as usize
+    value.as_value_ref().addr()
 }
 
 /// Answers the identity one block is tracked by.
 fn key_block(block: BasicBlock<'_>) -> usize {
-    block.as_mut_ptr() as usize
+    block.as_mut_ptr().addr()
 }
 
-/// The immediate spelling one instruction was given.
+/// The immediate spelling one instruction is given.
 enum Immediate {
     Byte(Opcode, u8),
     Shift(Opcode, u8),
@@ -4126,7 +5088,7 @@ fn signed(byte: Opcode, word: Opcode, constant: i64) -> Option<Immediate> {
         return Some(Immediate::Signed(byte, value));
     }
     let value = i32::try_from(constant).ok()?;
-    Some(Immediate::Word(word, value as u32))
+    Some(Immediate::Word(word, value.cast_unsigned()))
 }
 
 /// Answers a shift's immediate when the amount is within the width.
@@ -4161,10 +5123,10 @@ fn store_opcode(width: u32) -> Result<Opcode> {
 /// Answers the symbol and byte displacement one constant expression names.
 ///
 /// LLVM leaves address arithmetic that folds to a constant as an expression
-/// rather than an instruction, so it never reaches the selection as work to
+/// and never as an instruction, so it never reaches the selection as work to
 /// do. Every one is a chain of casts over one symbol, which is a relocation
 /// and a displacement.
-fn folded_constant(
+pub(crate) fn folded_constant(
     value: ::llvm_sys::prelude::LLVMValueRef,
 ) -> Result<(Option<String>, i64)> {
     use ::llvm_sys::{
@@ -4252,7 +5214,7 @@ fn folded_constant(
 /// Answers how wide one value's integer type is, or nothing when it has none.
 ///
 /// A constant expression's width decides which of the two spellings of an
-/// operation it becomes, so it is read off the value rather than assumed.
+/// operation it becomes, so it is read off the value.
 fn constant_bit_width(value: ::llvm_sys::prelude::LLVMValueRef) -> Option<u32> {
     use ::llvm_sys::{
         LLVMTypeKind,
@@ -4272,7 +5234,7 @@ fn constant_bit_width(value: ::llvm_sys::prelude::LLVMValueRef) -> Option<u32> {
 /// Answers what LLVM prints one value as, for a refusal to name.
 ///
 /// The printed form is the only description of a constant expression that
-/// says which one it was, and a refusal that cannot be traced to a shape in
+/// says which one it is, and a refusal that cannot be traced to a shape in
 /// the module is a refusal nobody can act on.
 fn printed(value: ::llvm_sys::prelude::LLVMValueRef) -> String {
     use ::llvm_sys::core::{LLVMDisposeMessage, LLVMPrintValueToString};
@@ -4292,13 +5254,32 @@ fn printed(value: ::llvm_sys::prelude::LLVMValueRef) -> String {
     shown
 }
 
+/// Answers the stack pointer's register number.
+///
+/// The number is the portable ABI's, so it is imported from there,
+/// and it is asked for rather than narrowed, because a register number an
+/// operand byte cannot carry is a machine this selection cannot address and
+/// not a value to truncate.
+#[inline]
+fn stack_pointer() -> Result<u8> {
+    match u8::try_from(STACK_POINTER) {
+        Err(_) => bail!(InvalidInput, "the stack pointer is outside the file"),
+        Ok(register) => Ok(register),
+    }
+}
+
 /// Whether one type lives in the floating bank.
 ///
 /// PolyASM keeps integers and floats in separate register files addressed by
 /// the same field, so the opcode is what says which bank a register number
 /// means. The type decides the opcode, so it decides the bank.
 fn is_float(ty: BasicTypeEnum<'_>) -> bool {
-    matches!(ty, BasicTypeEnum::FloatType(_))
+    match ty {
+        BasicTypeEnum::FloatType(float) => {
+            !crate::is_narrow_float(&float) && !crate::is_wide_float(&float)
+        }
+        _ => false,
+    }
 }
 
 /// Whether one value lives in the floating bank.
@@ -4306,7 +5287,29 @@ fn floating(value: BasicValueEnum<'_>) -> bool {
     is_float(value.get_type())
 }
 
-/// Bytes one overflow argument occupies in the caller's frame.
+/// Rounds one double-precision constant to the single-precision one that
+/// stands for it.
+///
+/// LLVM answers every floating constant as an `f64` whatever its type says,
+/// so a `float` constant reaches this crate already widened and has to be
+/// rounded back before it is written down. The rounding is LLVM's own reading
+/// of the constant and not a decision this frontend makes, and it is isolated
+/// in one named function so the two places that write a single-precision
+/// constant read as rounding, with no conversion nobody chose.
+///
+/// `Primitive` has no floating member, so there is no named spelling to reach
+/// for; when `wasm-direct-core` grows one this body becomes a call to it and
+/// every caller stays as it is.
+#[inline]
+pub(crate) fn narrowed_to_single(value: f64) -> f32 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "LLVM widens every floating constant to `f64`, so a `float` \
+                  constant is rounded back to the type it is written at"
+    )]
+    let narrowed = value as f32;
+    narrowed
+}
 
 /// Splits one flattened argument list between registers and the frame.
 ///
@@ -4373,10 +5376,10 @@ fn atomic_opcode(
 ) -> Result<Opcode> {
     use ::polyasm_format::executable::{AtomicSpelling, FIRST_ATOMIC_OPCODE};
 
-    let stride = AtomicSpelling::I64Big as u16 + 1;
-    let index = (operation as u16)
+    let stride = u16::from(AtomicSpelling::I64Big.to_byte()).saturating_add(1);
+    let index = u16::from(operation.to_byte())
         .checked_mul(stride)
-        .and_then(|held| held.checked_add(spelling as u16));
+        .and_then(|held| held.checked_add(u16::from(spelling.to_byte())));
     let tag =
         index.and_then(|held| FIRST_ATOMIC_OPCODE.tag().checked_add(held));
     match tag.and_then(Opcode::from_tag) {
@@ -4417,6 +5420,10 @@ fn rmw_operation(
 /// one that widening the low word would produce. LLVM gives every equal
 /// constant the same identity, so that question answers exactly, and a
 /// constant that is neither widening is refused rather than truncated.
+///
+/// An undefined or poisoned value is every value at once, so any two halves
+/// answer it and the two that cost nothing to name are the ones taken. It is
+/// not a `ConstantInt`, so the check below would otherwise refuse it.
 fn wide_constant(
     integer: ::inkwell::values::IntValue<'_>,
 ) -> Option<(i64, i64)> {
@@ -4425,21 +5432,27 @@ fn wide_constant(
     if integer.is_null() {
         return Some((0, 0));
     }
-    if !integer.is_const() {
+    if integer.is_undef() || integer.is_poison() {
+        return Some((0, 0));
+    }
+    if !integer.is_constant_int() {
         return None;
     }
     let held = integer.as_value_ref();
     let ty = integer.get_type().as_type_ref();
-    // SAFETY: the caller proved this is a constant integer.
+    // SAFETY: the check above proved this is a `ConstantInt` and not merely
+    // a constant, which a constant expression also is; the C getter casts
+    // without asking, so only that stronger check makes this sound.
     let low = unsafe { LLVMConstIntGetZExtValue(held) };
     // SAFETY: the type and value are this module's own.
     if unsafe { LLVMConstInt(ty, low, 0) } == held {
-        return Some((low as i64, 0));
+        return Some((low.cast_signed(), 0));
     }
     // SAFETY: the type and value are this module's own.
     if unsafe { LLVMConstInt(ty, low, 1) } == held {
-        let high = if (low as i64) < 0 { -1 } else { 0 };
-        return Some((low as i64, high));
+        let low = low.cast_signed();
+        let high = if low < 0 { -1 } else { 0 };
+        return Some((low, high));
     }
     printed_halves(integer)
 }
@@ -4457,19 +5470,93 @@ fn printed_halves(
     use ::inkwell::values::AnyValue;
 
     let printed = integer.print_to_string();
-    let text = printed.to_str().ok()?;
+    halves_of(printed.to_str().ok()?)
+}
+
+/// Answers the two halves of one printed wide integer.
+///
+/// LLVM states a constant in full in its printed form and nowhere else the C
+/// API reaches, so this is where the second word comes from. Rust has a native
+/// hundred and twenty-eight bit integer to parse it into, so nothing here does
+/// arithmetic LLVM has not already done.
+///
+/// The sign stays with the digits rather than being taken off and applied
+/// afterwards: the most negative value has no magnitude that fits, so parsing
+/// it apart and negating it overflows on exactly the one constant a hundred
+/// and twenty-eight bit code most often names.
+fn halves_of(text: &str) -> Option<(i64, i64)> {
     let digits = text.rsplit(' ').next()?;
-    let held: i128 = match digits.strip_prefix('-') {
-        Some(magnitude) => -(magnitude.parse::<i128>().ok()?),
-        None => digits.parse::<i128>().ok()?,
+    let held: i128 = digits.parse().ok()?;
+    let bytes = held.cast_unsigned().to_le_bytes();
+    let (low, high) = bytes.split_at(::core::mem::size_of::<u64>());
+    let low = u64::from_le_bytes(low.try_into().ok()?);
+    let high = u64::from_le_bytes(high.try_into().ok()?);
+    Some((low.cast_signed(), high.cast_signed()))
+}
+
+/// Answers the bits of a constant float narrower than any PolyASM register.
+///
+/// Read as the integer of the same width, which LLVM folds where it stands.
+/// Asking LLVM for the float itself answers only double precision and reads
+/// the value as though it are one, which for a half is a walk off its end.
+fn narrow_float_constant(
+    float: ::inkwell::values::FloatValue<'_>,
+) -> Option<i32> {
+    use ::inkwell::values::AsValueRef;
+    use ::llvm_sys::core::{
+        LLVMConstBitCast, LLVMConstIntGetZExtValue, LLVMGetTypeContext,
+        LLVMInt16TypeInContext, LLVMIsAConstantInt, LLVMTypeOf,
     };
-    let bits = held as u128;
-    Some((bits as u64 as i64, (bits >> 64) as u64 as i64))
+
+    let held = float.as_value_ref();
+    // SAFETY: the value and its type are this module's own, and the cast
+    // answers null rather than misreading a value of the wrong kind.
+    unsafe {
+        let integer =
+            LLVMInt16TypeInContext(LLVMGetTypeContext(LLVMTypeOf(held)));
+        let cast = LLVMConstBitCast(held, integer);
+        if LLVMIsAConstantInt(cast).is_null() {
+            return None;
+        }
+        i32::try_from(LLVMConstIntGetZExtValue(cast)).ok()
+    }
+}
+
+/// Answers the two halves of a constant quadruple float.
+///
+/// The C API hands back a `double` and nothing wider, so the bits are reached
+/// the way LLVM itself reaches them: the constant is read as the integer of
+/// the same width, which LLVM folds where it stands, and the wide integer path
+/// already knows how to take that apart. Nothing here parses a printed float,
+/// whose hexadecimal form states its two words in an order this would have to
+/// assume rather than check.
+fn wide_float_constant(
+    float: ::inkwell::values::FloatValue<'_>,
+) -> Option<(i64, i64)> {
+    use ::inkwell::values::AsValueRef;
+    use ::llvm_sys::core::{
+        LLVMConstBitCast, LLVMGetTypeContext, LLVMInt128TypeInContext,
+        LLVMIsAConstantInt, LLVMTypeOf,
+    };
+
+    let held = float.as_value_ref();
+    // SAFETY: the value and its type are this module's own, and the cast
+    // below answers null rather than misreading a value of the wrong kind.
+    let folded = unsafe {
+        let integer =
+            LLVMInt128TypeInContext(LLVMGetTypeContext(LLVMTypeOf(held)));
+        let cast = LLVMConstBitCast(held, integer);
+        if LLVMIsAConstantInt(cast).is_null() {
+            return None;
+        }
+        cast
+    };
+    halves_of(printed(folded).as_str())
 }
 
 /// Answers the template one inline assembly callee carries, when it is one.
 ///
-/// An empty template is a barrier rather than an instruction: it exists so
+/// An empty template is a barrier: it exists so
 /// that the optimizer cannot move work across it, and by the time a selection
 /// runs the pipeline that respected it has already finished. `black_box` is
 /// spelled this way, so every measurement loop in a guest goes through one.

@@ -4,8 +4,11 @@ use alloc::{string::String, vec::Vec};
 
 use polyasm_format::{decode_container, decode_sections, little_endian_cursor};
 
-#[cfg(feature = "guard-verify")]
 use crate::verify;
+use polyasm_format::record::{
+    NO_PARENT_SCOPE, NO_REGISTER, NO_RESULT_TYPE, NO_SCOPE_SITE, NO_SOURCE,
+};
+
 use crate::{
     AlwaysScope, AlwaysScopeKind, DebugLocation, DebugProjection, DebugRange,
     DebugScope, DebugVariable, Function, Hint, HintKind, Instruction, Module,
@@ -48,7 +51,7 @@ impl<'a> Decoder<'a> {
     pub fn decode(self) -> Result<Module> {
         let container = decode_container(self.bytes)?;
         let header = container.header();
-        let memory_pages = header.memory_pages();
+        let memory_bytes = header.memory_bytes();
         let entry = header.entry();
         let function_count = usize::try_from(header.function_count())
             .map_err(|_| Error::at_offset(ErrorKind::LimitExceeded, 28))?;
@@ -59,7 +62,7 @@ impl<'a> Decoder<'a> {
         }
         let mut cursor =
             Cursor::new(container.payload(), CONTAINER_HEADER_SIZE);
-        let mut module = Module::new(memory_pages);
+        let mut module = Module::new(memory_bytes);
         module.set_entry(entry);
 
         for _ in 0..source_count {
@@ -68,7 +71,7 @@ impl<'a> Decoder<'a> {
             if cursor.byte()? != 0 {
                 return Err(cursor.error(ErrorKind::InvalidSource));
             }
-            let path_len = cursor.u16()? as usize;
+            let path_len = usize::from(cursor.u16()?);
             let contents_len = usize::try_from(cursor.u32()?)
                 .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
             if contents_len > MAX_SOURCE_BYTES {
@@ -77,17 +80,22 @@ impl<'a> Decoder<'a> {
             let path = String::from_utf8(cursor.take(path_len)?.to_vec())
                 .map_err(|_| cursor.error(ErrorKind::InvalidSource))?;
             let contents = cursor.take(contents_len)?.to_vec();
-            module.push_source(Source::new(language, path, contents));
+            module
+                .push_source(Source::new(language, path, contents))
+                .ok_or_else(|| cursor.error(ErrorKind::LimitExceeded))?;
         }
         for _ in 0..function_count {
-            module.push_function(decode_function(&mut cursor)?);
+            module
+                .push_function(decode_function(&mut cursor)?)
+                .ok_or_else(|| cursor.error(ErrorKind::LimitExceeded))?;
         }
         let section_bytes = cursor.take(cursor.remaining())?;
         for section in decode_sections(section_bytes)? {
-            module.push_section(section);
+            module
+                .push_section(section)
+                .ok_or_else(|| cursor.error(ErrorKind::LimitExceeded))?;
         }
 
-        #[cfg(feature = "guard-verify")]
         verify(&module)?;
         Ok(module)
     }
@@ -104,13 +112,13 @@ pub fn decode(bytes: &[u8]) -> Result<Module> {
 /// Every count is read before anything is allocated for it, and the reserved
 /// byte after the result type must be zero: a container that sets it is from a
 /// newer format whose fields this decoder would misread, so it is rejected
-/// rather than ignored. A result type of `u8::MAX` is the encoding for "no
-/// result", which is why it is checked before the type table is consulted.
+/// rather than ignored. [`NO_RESULT_TYPE`] is the encoding for "no result",
+/// which is why it is checked before the type table is consulted.
 fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
-    let name_len = cursor.u16()? as usize;
-    let param_count = cursor.u16()? as usize;
+    let name_len = usize::from(cursor.u16()?);
+    let param_count = usize::from(cursor.u16()?);
     let result = match cursor.byte()? {
-        u8::MAX => None,
+        NO_RESULT_TYPE => None,
         value => Some(
             ValueType::from_byte(value)
                 .ok_or_else(|| cursor.error(ErrorKind::InvalidType))?,
@@ -119,7 +127,7 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
     if cursor.byte()? != 0 {
         return Err(cursor.error(ErrorKind::InvalidInstruction));
     }
-    let register_count = cursor.u16()? as usize;
+    let register_count = usize::from(cursor.u16()?);
     let code_count = usize::try_from(cursor.u32()?)
         .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
     let always_scope_count = usize::try_from(cursor.u32()?)
@@ -129,7 +137,7 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
     let location_count = usize::try_from(cursor.u32()?)
         .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
     let source = match cursor.u32()? {
-        u32::MAX => None,
+        NO_SOURCE => None,
         value => Some(value),
     };
     let debug_scope_count = usize::try_from(cursor.u32()?)
@@ -189,10 +197,16 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         if cursor.take(3)? != [0; 3] {
             return Err(cursor.error(ErrorKind::InvalidProof));
         }
-        let block = cursor.u32()?;
-        let instruction = cursor.u32()?;
+        let block = match cursor.u32()? {
+            NO_SCOPE_SITE => None,
+            value => Some(value),
+        };
+        let instruction = match cursor.u32()? {
+            NO_SCOPE_SITE => None,
+            value => Some(value),
+        };
         let capabilities = cursor.u32()?;
-        function.push_always_scope(AlwaysScope::new(
+        function.push_always_scope(AlwaysScope::decoded(
             kind,
             block,
             instruction,
@@ -219,17 +233,17 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
     }
     for _ in 0..debug_scope_count {
         let parent = match cursor.u32()? {
-            u32::MAX => None,
+            NO_PARENT_SCOPE => None,
             value => Some(value),
         };
         function.push_debug_scope(DebugScope::new(parent));
     }
     for _ in 0..debug_variable_count {
-        let name_len = cursor.u16()? as usize;
-        let projection_count = cursor.u16()? as usize;
-        let range_count = cursor.u16()? as usize;
+        let name_len = usize::from(cursor.u16()?);
+        let projection_count = usize::from(cursor.u16()?);
+        let range_count = usize::from(cursor.u16()?);
         let register = match cursor.u16()? {
-            u16::MAX => None,
+            NO_REGISTER => None,
             value => Some(value),
         };
         let scope = cursor.u32()?;
@@ -278,11 +292,11 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
 /// Reads one debug projection, refusing every non-canonical spelling of it.
 ///
 /// The two reserved fields must be zero and each tag admits exactly the flag
-/// and value combinations its variant uses -- a `Deref` carrying a field
-/// number, for instance, is rejected rather than having the extra value
-/// dropped. That strictness is what makes the encoding round-trip: if two byte
-/// sequences decoded to the same projection, re-encoding would not reproduce
-/// the input and a container's bytes would stop being its identity.
+/// and value combinations its variant uses, a `Deref` carrying a field number,
+/// for instance, is rejected rather than having the extra value dropped. That
+/// strictness is what makes the encoding round-trip: if two byte sequences
+/// decoded to the same projection, re-encoding would not reproduce the input
+/// and a container's bytes would stop being its identity.
 fn decode_debug_projection(cursor: &mut Cursor<'_>) -> Result<DebugProjection> {
     let tag = cursor.byte()?;
     let flags = cursor.byte()?;
@@ -347,11 +361,11 @@ fn decode_types(
 little_endian_cursor! {
     /// The little-endian reader every field of the container is read through.
     ///
-    /// Declared through the shared macro rather than written out, so the decoders
-    /// in this crate and in `polyasm-format` cannot disagree about byte order or
-    /// about how a short read is reported. The accessor list is exactly the widths
-    /// this decoder uses -- naming one it does not use would compile a reader that
-    /// nothing checks.
+    /// Declared through the shared macro rather than written out, so the
+    /// decoders in this crate and in `polyasm-format` cannot disagree about
+    /// byte order or about how a short read is reported. The accessor list is
+    /// exactly the widths this decoder uses, naming one it does not use would
+    /// compile a reader that nothing checks.
     #[derive(Copy, Clone, Debug)]
     struct Cursor {
         byte,
@@ -379,10 +393,19 @@ mod tests {
     /// alone, before anything is reserved for it. A decoder that allocated
     /// first and discovered the truncation afterwards would be a memory
     /// bomb with a valid header.
+    /// The code count that is exactly the limit, in the header's own width.
+    ///
+    /// The limit is declared as a `usize` because it bounds a slice, and the
+    /// header field is a `u32`, so the two meet here in the one place a test
+    /// writes a count into a header.
+    fn over_code_limit() -> u32 {
+        u32::try_from(MAX_CODE).expect("the code limit fits the header field")
+    }
+
     #[test]
     fn rejects_limit_and_impossible_body_before_allocation() {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        let _ = module.push_function(Function::new(
             "empty",
             vec![],
             None,
@@ -392,13 +415,13 @@ mod tests {
         let mut bytes = encode(&module).unwrap();
         let code_len = CONTAINER_HEADER_SIZE + 8..CONTAINER_HEADER_SIZE + 12;
         bytes[code_len.clone()]
-            .copy_from_slice(&(MAX_CODE as u32 + 1).to_le_bytes());
+            .copy_from_slice(&(over_code_limit() + 1).to_le_bytes());
         assert_eq!(
             decode(&bytes).unwrap_err().kind(),
             ErrorKind::LimitExceeded
         );
 
-        bytes[code_len].copy_from_slice(&(MAX_CODE as u32).to_le_bytes());
+        bytes[code_len].copy_from_slice(&over_code_limit().to_le_bytes());
         assert_eq!(
             decode(&bytes).unwrap_err().kind(),
             ErrorKind::UnexpectedEnd
@@ -427,7 +450,7 @@ mod tests {
             vec![DebugProjection::Deref],
             vec![DebugRange::new(0, 1)],
         ));
-        module.push_function(function);
+        let _ = module.push_function(function);
         let bytes = encode(&module).unwrap();
         assert_eq!(
             &bytes[CONTAINER_HEADER_SIZE + 28..CONTAINER_HEADER_SIZE + 32],
@@ -438,7 +461,7 @@ mod tests {
             &1_u32.to_le_bytes()
         );
         let projection = CONTAINER_HEADER_SIZE
-            + crate::format::FUNCTION_HEADER_SIZE
+            + crate::format::RECORD_FUNCTION_HEADER_BYTES
             + "debug".len()
             + crate::INSTRUCTION_SIZE
             + DEBUG_SCOPE_SIZE

@@ -252,7 +252,7 @@ impl<T> LocalWorkTable<T> {
             let id = entry.work_id();
             debug_assert!(id < this.queue.capacity());
 
-            // do nothing if the entry was already submitted
+            // do nothing if the entry is already submitted
             let id = unsafe { id.to_usize_unchecked() };
             let state = &mut this.state[id];
             if matches!(*state, LocalWorkState::Enqueued) {
@@ -404,7 +404,7 @@ impl<T> LocalWorkTableContext<'_, T> {
         impl<E, T> RawWorkEntry<E, T> {
             #[inline]
             fn vtable(self: &Rc<Self>) -> &'static RawWakerVTable {
-                // SAFETY: the vtable's lifetime was bound to the container.
+                // SAFETY: the vtable's lifetime is bound to the container.
                 unsafe { (&raw const self.vtable).as_ref_unchecked() }
             }
 

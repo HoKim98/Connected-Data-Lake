@@ -1,6 +1,6 @@
 //! Every choice this backend lets a caller make.
 //!
-//! What a pass does to a body is [`::polytime_analysis::ShapeOptions`]' to
+//! What a pass does to a body is [`crate::analysis::ShapeOptions`]' to
 //! decide and is flattened in here rather than restated, so two backends in
 //! one binary name the same flag for the same decision. What is left is this
 //! backend's alone: when it reaches a body, and the few things a walk needs
@@ -10,7 +10,7 @@ extern crate alloc;
 
 use alloc::string::{String, ToString};
 
-use ::polytime_analysis::ShapeOptions;
+use crate::{analysis::ShapeOptions, consts::REFUSAL};
 
 /// The policy one compilation is asked for.
 #[derive(Clone, Debug, ::clap::Args)]
@@ -44,7 +44,7 @@ pub struct JitOptions {
     #[arg(
         long = "polytime-jit-refusal",
         env = "POLYTIME_JIT_REFUSAL",
-        default_value_t = 1
+        default_value_t = REFUSAL
     )]
     pub refusal: u32,
 }
@@ -56,7 +56,7 @@ impl Default for JitOptions {
             shape: ShapeOptions::default(),
             name: "lazy".to_string(),
             open_entry_at_load: false,
-            refusal: 1,
+            refusal: REFUSAL,
         }
     }
 }

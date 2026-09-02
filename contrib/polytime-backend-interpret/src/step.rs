@@ -22,19 +22,36 @@
 
 extern crate alloc;
 
+use core::ops::Range;
+
 use alloc::vec::Vec;
 
-use ::polyasm_format::executable::{Opcode, OperandLayout};
-use ::polytime_analysis::{
+use ::polyasm_format::{
+    access::{Direction, Value},
+    executable::{Opcode, OperandLayout},
+};
+use ::polytime_backend_jit::analysis::{
     Bodies, passes,
     steps::{Body, Step},
 };
 use ::polytime_core::{Result, environment::Environment};
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{
+        Primitive, ShortPrimitive, SignedPrimitive, U64Primitive,
+        UnsignedPrimitive,
+    },
+};
 
-use crate::options::InterpretOptions;
+use crate::{
+    consts::{
+        BYTE_WIDTH, HALF_WORD_WIDTH, LOW_WORD_MASK, WIDEST_HOST_CALL,
+        WORD_WIDTH,
+    },
+    options::InterpretOptions,
+};
 
-/// Where one run was when it entered a body.
+/// Where one run is when it entered a body.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Frame {
     /// The body it will come back to.
@@ -48,7 +65,7 @@ struct Frame {
 /// What one run answered.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ran {
-    /// How many steps were taken.
+    /// How many steps are taken.
     pub steps: u64,
     /// How deep the calls went.
     pub depth: u32,
@@ -56,17 +73,16 @@ pub struct Ran {
 
 /// Steps one program from `record` until it returns out of it.
 ///
-/// The environment is a generic parameter and not a trait object because
-/// `dyn Machine` is what a backend is handed, and one trait object does not
-/// coerce into another. Naming the bound `?Sized` is what lets a caller pass
-/// exactly that, and it costs nothing: what arrives is still whatever the
-/// caller chose.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+/// The environment is a generic parameter and not a trait object, so the
+/// whole of a step's work monomorphises into the caller's environment.
+/// Naming the bound `?Sized` costs nothing and lets a caller that does hold
+/// its environment behind a pointer pass exactly that.
+#[::tracing::instrument(
     name = "interpret_run",
     level = tracing::Level::INFO,
     skip(bodies, environment, options),
     err(Display),
-))]
+)]
 pub fn run<E>(
     bodies: &Bodies,
     record: u32,
@@ -83,38 +99,44 @@ where
     let mut here = entered(bodies, record)?;
     let mut index = 0_u32;
     loop {
-        if answer.steps == options.step_limit {
+        if options.step_limit == Some(answer.steps) {
             bail!(
                 Interrupted,
                 "a run took {} steps without returning",
-                options.step_limit
+                answer.steps
             )
         }
-        let body = &bodies.bodies()[here];
+        let Some(body) = bodies.bodies().get(here) else {
+            bail!(InvalidData, "a run entered a body that is not here")
+        };
         if index >= body.count {
             bail!(InvalidData, "a run walked off the end of a record")
         }
-        let step = &bodies.steps()[(body.first + index) as usize];
+        let Some(step) = body
+            .first
+            .checked_add(index)
+            .and_then(|at| at.try_to_usize())
+            .and_then(|at| bodies.steps().get(at))
+        else {
+            bail!(InvalidData, "a run walked past the steps of a record")
+        };
         answer.steps += 1;
         if !step.live {
             index += 1;
             continue;
         }
-        match taken::<E>(
-            bodies,
-            step,
-            environment,
-            options,
-            &mut stack,
-        )? {
+        match taken::<E>(bodies, step, environment, options, &mut stack)? {
             Next::Onward => index += 1,
             Next::At(target) => index = landing(bodies, body, target)?,
             Next::Enter(record) => {
-                if frames.len() as u32 == options.call_depth_limit {
+                if options
+                    .call_depth_limit
+                    .is_some_and(|limit| frames.len() == limit.to_usize())
+                {
                     bail!(
                         Interrupted,
                         "a run called deeper than {} frames",
-                        options.call_depth_limit
+                        frames.len()
                     )
                 }
                 frames.push(Frame {
@@ -122,8 +144,9 @@ where
                     index: index + 1,
                     stack,
                 });
-                if frames.len() as u32 > answer.depth {
-                    answer.depth = frames.len() as u32;
+                let reached = u32::from_usize_or_max(frames.len());
+                if reached > answer.depth {
+                    answer.depth = reached;
                 }
                 here = entered(bodies, record)?;
                 index = 0;
@@ -149,7 +172,7 @@ enum Next {
     At(u32),
     /// The first step of this record.
     Enter(u32),
-    /// Wherever this body was entered from.
+    /// Wherever this body is entered from.
     Leave,
 }
 
@@ -171,8 +194,8 @@ fn entered(bodies: &Bodies, record: u32) -> Result<usize> {
 /// Answers the target one transferring step names, or refuses.
 ///
 /// A step whose opcode transfers but whose target never resolved is a broken
-/// program rather than a step that falls through, so it is refused here
-/// instead of being read as index zero.
+/// program. It is refused here, and never read as a step that falls
+/// through at index zero.
 fn transfer(step: &Step) -> Result<u32> {
     let Some(target) = step.target else {
         bail!(InvalidData, "a transfer names no step at all")
@@ -206,14 +229,15 @@ where
     if let Some(access) = passes::access(step.opcode) {
         let width = u32::from(access.width);
         let base = read(environment, step.regs[1])?;
-        let at = base.wrapping_add(step.immediate as u64);
-        if access.load {
+        let at = base.wrapping_add(unsigned(step.immediate));
+        if matches!(access.direction, Direction::Read) {
             let value = load::<E>(environment, at, width)?;
-            let value = if access.signed {
-                sign_extended(value, width)
-            } else {
-                value
-            };
+            let value =
+                if matches!(access.value, Value::Integer { signed: true }) {
+                    sign_extended(value, width)
+                } else {
+                    value
+                };
             write(environment, step.regs[0], value)?;
         } else {
             let value = read(environment, step.regs[0])?;
@@ -234,7 +258,7 @@ where
         | Opcode::Call3
         | Opcode::Call4 => Next::Enter(record_of(bodies, step)?),
         Opcode::CallIndirect => {
-            Next::Enter(read(environment, step.regs[0])? as u32)
+            Next::Enter(low(read(environment, step.regs[0])?))
         }
         Opcode::CallIndirectHost => {
             host::<E>(environment, step.aux, options)?;
@@ -273,7 +297,7 @@ fn record_of(bodies: &Bodies, step: &Step) -> Result<u32> {
     let Some(body) = bodies
         .bodies()
         .iter()
-        .find(|body| Bodies::range(body).contains(&(target as usize)))
+        .find(|body| Bodies::range(body).contains(&target.to_usize()))
     else {
         bail!(InvalidData, "a call reaches outside every body")
     };
@@ -281,10 +305,7 @@ fn record_of(bodies: &Bodies, step: &Step) -> Result<u32> {
 }
 
 /// Answers where a branch goes, or `None` where this step is not one.
-fn branched<E>(
-    step: &Step,
-    environment: &mut E,
-) -> Result<Option<Next>>
+fn branched<E>(step: &Step, environment: &mut E) -> Result<Option<Next>>
 where
     E: Environment + ?Sized,
 {
@@ -293,11 +314,9 @@ where
     }
     let left = read(environment, step.regs[0])?;
     let right = match step.opcode.operand_layout() {
-        OperandLayout::TwoRegistersTarget => {
-            read(environment, step.regs[1])?
-        }
+        OperandLayout::TwoRegistersTarget => read(environment, step.regs[1])?,
         OperandLayout::RegisterImmediate8Target
-        | OperandLayout::RegisterImmediate32Target => immediate(step) as u64,
+        | OperandLayout::RegisterImmediate32Target => unsigned(immediate(step)),
         _ => 0,
     };
     let taken = match step.opcode {
@@ -316,24 +335,28 @@ where
 fn compared(opcode: Opcode, left: u64, right: u64) -> Result<bool> {
     let narrow = narrow_branch(opcode);
     let (left, right) = if narrow {
-        (left & 0xffff_ffff, right & 0xffff_ffff)
+        (left & LOW_WORD_MASK, right & LOW_WORD_MASK)
     } else {
         (left, right)
     };
-    let signed = |value: u64| -> i64 {
+    let read_signed = |value: u64| -> i64 {
         if narrow {
-            value as u32 as i32 as i64
+            signed_low(value).to_i64()
         } else {
-            value as i64
+            signed(value)
         }
     };
     Ok(match family(opcode) {
         Some(Family::Equal) => left == right,
         Some(Family::NotEqual) => left != right,
-        Some(Family::LessSigned) => signed(left) < signed(right),
-        Some(Family::LessOrEqualSigned) => signed(left) <= signed(right),
-        Some(Family::GreaterSigned) => signed(left) > signed(right),
-        Some(Family::GreaterOrEqualSigned) => signed(left) >= signed(right),
+        Some(Family::LessSigned) => read_signed(left) < read_signed(right),
+        Some(Family::LessOrEqualSigned) => {
+            read_signed(left) <= read_signed(right)
+        }
+        Some(Family::GreaterSigned) => read_signed(left) > read_signed(right),
+        Some(Family::GreaterOrEqualSigned) => {
+            read_signed(left) >= read_signed(right)
+        }
         Some(Family::LessUnsigned) => left < right,
         Some(Family::LessOrEqualUnsigned) => left <= right,
         Some(Family::GreaterUnsigned) => left > right,
@@ -438,24 +461,32 @@ const fn narrow_branch(opcode: Opcode) -> bool {
 }
 
 /// Answers the constant one branch or arithmetic step carries.
-const fn immediate(step: &Step) -> i64 {
+fn immediate(step: &Step) -> i64 {
     match step.opcode.operand_layout() {
-        OperandLayout::RegisterImmediate8Target => step.aux as u8 as i8 as i64,
-        OperandLayout::RegisterImmediate32Target => step.aux as i32 as i64,
-        OperandLayout::TwoRegistersU8 | OperandLayout::TwoRegistersU32 => {
-            step.aux as i64
+        OperandLayout::RegisterImmediate8Target
+        | OperandLayout::TwoRegistersI8 => {
+            lowest_byte_of_word(step.aux).to_signed().to_i64()
         }
-        OperandLayout::TwoRegistersI8 => step.aux as u8 as i8 as i64,
+        OperandLayout::RegisterImmediate32Target => {
+            step.aux.to_signed().to_i64()
+        }
+        OperandLayout::TwoRegistersU8 | OperandLayout::TwoRegistersU32 => {
+            step.aux.to_i64()
+        }
         _ => step.immediate,
     }
 }
 
 /// Performs one arithmetic, logical or constant-placing step.
-fn performed<E>(
-    opcode: Opcode,
-    step: &Step,
-    environment: &mut E,
-) -> Result<()>
+///
+/// The right operand is a register for most shapes and a number for three of
+/// them. Two spell that number in the step's own immediate; the third, a
+/// `PackedU6` shift, spells it in the third register slot, which
+/// [`::polyasm_format::bank::Banks`] declares to be no register at all.
+/// Reading that slot as one made every constant shift the LLVM frontend emits
+/// read whichever register the amount happened to number, so it is taken as
+/// the amount it is.
+fn performed<E>(opcode: Opcode, step: &Step, environment: &mut E) -> Result<()>
 where
     E: Environment + ?Sized,
 {
@@ -473,16 +504,12 @@ where
         write(environment, step.regs[0], answer)?;
         return Ok(());
     }
-    let folds = matches!(
-        step.opcode.operand_layout(),
+    let right = match step.opcode.operand_layout() {
         OperandLayout::TwoRegistersU8
-            | OperandLayout::TwoRegistersU32
-            | OperandLayout::TwoRegistersI8
-    );
-    let right = if folds {
-        immediate(step) as u64
-    } else {
-        read(environment, step.regs[2])?
+        | OperandLayout::TwoRegistersU32
+        | OperandLayout::TwoRegistersI8 => unsigned(immediate(step)),
+        OperandLayout::PackedU6 => u64::from(step.regs[2]),
+        _ => read(environment, step.regs[2])?,
     };
     let Some(answer) = paired(opcode, left, right) else {
         bail!(
@@ -496,99 +523,103 @@ where
 }
 
 /// Answers the value one constant-placing step names.
-const fn placed(opcode: Opcode, step: &Step) -> Option<u64> {
+fn placed(opcode: Opcode, step: &Step) -> Option<u64> {
     Some(match opcode {
-        Opcode::Xzero => 0,
-        Opcode::Xone => 1,
+        Opcode::Xzero => u64::ZERO,
+        Opcode::Xone => u64::ONE,
         Opcode::Xconst8
         | Opcode::Xconst16
         | Opcode::Xconst32
-        | Opcode::Xconst64 => step.immediate as u64,
+        | Opcode::Xconst64 => unsigned(step.immediate),
         _ => return None,
     })
 }
 
 /// Answers what one single-operand step makes of its operand.
-const fn single(opcode: Opcode, value: u64) -> Option<u64> {
+fn single(opcode: Opcode, value: u64) -> Option<u64> {
     Some(match opcode {
-        Opcode::Zext8 => value & 0xff,
-        Opcode::Zext16 => value & 0xffff,
-        Opcode::Zext32 => value & 0xffff_ffff,
-        Opcode::Sext8 => value as u8 as i8 as i64 as u64,
-        Opcode::Sext16 => value as u16 as i16 as i64 as u64,
-        Opcode::Sext32 => value as u32 as i32 as i64 as u64,
-        Opcode::XBnot32 => (!(value as u32)) as u64,
+        Opcode::Zext8 => lowest_byte(value).to_u64(),
+        Opcode::Zext16 => lowest_half_word(value).to_u64(),
+        Opcode::Zext32 => low(value).to_u64(),
+        Opcode::Sext8 => sign_extended(value, BYTE_WIDTH),
+        Opcode::Sext16 => sign_extended(value, HALF_WORD_WIDTH),
+        Opcode::Sext32 => sign_extended(value, WORD_WIDTH),
+        Opcode::XBnot32 => wide(!low(value)),
         Opcode::XBnot64 => !value,
-        Opcode::Xneg32 => (value as u32).wrapping_neg() as u64,
+        Opcode::Xneg32 => wide(low(value).wrapping_neg()),
         Opcode::Xneg64 => value.wrapping_neg(),
-        Opcode::XAbs32 => (value as u32 as i32).wrapping_abs() as u32 as u64,
-        Opcode::XAbs64 => (value as i64).wrapping_abs() as u64,
-        Opcode::Xclz32 => (value as u32).leading_zeros() as u64,
-        Opcode::Xclz64 => value.leading_zeros() as u64,
-        Opcode::Xctz32 => (value as u32).trailing_zeros() as u64,
-        Opcode::Xctz64 => value.trailing_zeros() as u64,
-        Opcode::Xpopcnt32 => (value as u32).count_ones() as u64,
-        Opcode::Xpopcnt64 => value.count_ones() as u64,
-        Opcode::Bswap32 => (value as u32).swap_bytes() as u64,
+        Opcode::XAbs32 => wide(signed_low(value).wrapping_abs().to_unsigned()),
+        Opcode::XAbs64 => signed(value).wrapping_abs().to_unsigned(),
+        Opcode::Xclz32 => low(value).leading_zeros().to_u64(),
+        Opcode::Xclz64 => value.leading_zeros().to_u64(),
+        Opcode::Xctz32 => low(value).trailing_zeros().to_u64(),
+        Opcode::Xctz64 => value.trailing_zeros().to_u64(),
+        Opcode::Xpopcnt32 => low(value).count_ones().to_u64(),
+        Opcode::Xpopcnt64 => value.count_ones().to_u64(),
+        Opcode::Bswap32 => wide(low(value).swap_bytes()),
         Opcode::Bswap64 => value.swap_bytes(),
         _ => return None,
     })
 }
 
 /// Answers what one two-operand step makes of its operands.
-const fn paired(opcode: Opcode, left: u64, right: u64) -> Option<u64> {
-    let narrow = left as u32;
-    let other = right as u32;
+fn paired(opcode: Opcode, left: u64, right: u64) -> Option<u64> {
+    let narrow = low(left);
+    let other = low(right);
     Some(match opcode {
         Opcode::Xadd32 | Opcode::Xadd32U8 | Opcode::Xadd32U32 => {
-            narrow.wrapping_add(other) as u64
+            wide(narrow.wrapping_add(other))
         }
         Opcode::Xadd64 | Opcode::Xadd64U8 | Opcode::Xadd64U32 => {
             left.wrapping_add(right)
         }
         Opcode::Xsub32 | Opcode::Xsub32U8 | Opcode::Xsub32U32 => {
-            narrow.wrapping_sub(other) as u64
+            wide(narrow.wrapping_sub(other))
         }
         Opcode::Xsub64 | Opcode::Xsub64U8 | Opcode::Xsub64U32 => {
             left.wrapping_sub(right)
         }
         Opcode::XMul32 | Opcode::Xmul32S8 | Opcode::Xmul32S32 => {
-            narrow.wrapping_mul(other) as u64
+            wide(narrow.wrapping_mul(other))
         }
         Opcode::XMul64 | Opcode::Xmul64S8 | Opcode::Xmul64S32 => {
             left.wrapping_mul(right)
         }
         Opcode::XBand32 | Opcode::Xband32S8 | Opcode::Xband32S32 => {
-            (narrow & other) as u64
+            wide(narrow & other)
         }
         Opcode::XBand64 | Opcode::Xband64S8 | Opcode::Xband64S32 => {
             left & right
         }
         Opcode::XBor32 | Opcode::Xbor32S8 | Opcode::Xbor32S32 => {
-            (narrow | other) as u64
+            wide(narrow | other)
         }
         Opcode::XBor64 | Opcode::Xbor64S8 | Opcode::Xbor64S32 => left | right,
         Opcode::XBxor32 | Opcode::Xbxor32S8 | Opcode::Xbxor32S32 => {
-            (narrow ^ other) as u64
+            wide(narrow ^ other)
         }
         Opcode::XBxor64 | Opcode::Xbxor64S8 | Opcode::Xbxor64S32 => {
             left ^ right
         }
-        Opcode::Xshl32 => narrow.wrapping_shl(other) as u64,
-        Opcode::Xshl64 => left.wrapping_shl(right as u32),
-        Opcode::Xshr32U => narrow.wrapping_shr(other) as u64,
-        Opcode::Xshr64U => left.wrapping_shr(right as u32),
-        Opcode::Xshr32S => (narrow as i32).wrapping_shr(other) as u32 as u64,
-        Opcode::Xshr64S => (left as i64).wrapping_shr(right as u32) as u64,
-        Opcode::Xrotl32 => narrow.rotate_left(other % 32) as u64,
-        Opcode::Xrotl64 => left.rotate_left((right % 64) as u32),
-        Opcode::Xrotr32 => narrow.rotate_right(other % 32) as u64,
-        Opcode::Xrotr64 => left.rotate_right((right % 64) as u32),
+        Opcode::Xshl32 | Opcode::Xshl32U6 => wide(narrow.wrapping_shl(other)),
+        Opcode::Xshl64 | Opcode::Xshl64U6 => left.wrapping_shl(low(right)),
+        Opcode::Xshr32U | Opcode::Xshr32UU6 => wide(narrow.wrapping_shr(other)),
+        Opcode::Xshr64U | Opcode::Xshr64UU6 => left.wrapping_shr(low(right)),
+        Opcode::Xshr32S | Opcode::Xshr32SU6 => {
+            wide(narrow.to_signed().wrapping_shr(other).to_unsigned())
+        }
+        Opcode::Xshr64S | Opcode::Xshr64SU6 => {
+            signed(left).wrapping_shr(low(right)).to_unsigned()
+        }
+        Opcode::Xrotl32 => wide(narrow.rotate_left(other % u32::BITS)),
+        Opcode::Xrotl64 => left.rotate_left(low(right) % u64::BITS),
+        Opcode::Xrotr32 => wide(narrow.rotate_right(other % u32::BITS)),
+        Opcode::Xrotr64 => left.rotate_right(low(right) % u64::BITS),
         Opcode::XDiv32U => {
             if other == 0 {
                 return None;
             } else {
-                (narrow / other) as u64
+                wide(narrow / other)
             }
         }
         Opcode::XDiv64U => {
@@ -602,7 +633,7 @@ const fn paired(opcode: Opcode, left: u64, right: u64) -> Option<u64> {
             if other == 0 {
                 return None;
             } else {
-                (narrow % other) as u64
+                wide(narrow % other)
             }
         }
         Opcode::XRem64U => {
@@ -616,35 +647,45 @@ const fn paired(opcode: Opcode, left: u64, right: u64) -> Option<u64> {
             if other == 0 {
                 return None;
             } else {
-                (narrow as i32).wrapping_div(other as i32) as u32 as u64
+                wide(
+                    narrow
+                        .to_signed()
+                        .wrapping_div(other.to_signed())
+                        .to_unsigned(),
+                )
             }
         }
         Opcode::XDiv64S => {
             if right == 0 {
                 return None;
             } else {
-                (left as i64).wrapping_div(right as i64) as u64
+                signed(left).wrapping_div(signed(right)).to_unsigned()
             }
         }
         Opcode::XRem32S => {
             if other == 0 {
                 return None;
             } else {
-                (narrow as i32).wrapping_rem(other as i32) as u32 as u64
+                wide(
+                    narrow
+                        .to_signed()
+                        .wrapping_rem(other.to_signed())
+                        .to_unsigned(),
+                )
             }
         }
         Opcode::XRem64S => {
             if right == 0 {
                 return None;
             } else {
-                (left as i64).wrapping_rem(right as i64) as u64
+                signed(left).wrapping_rem(signed(right)).to_unsigned()
             }
         }
         Opcode::Xmin32U => {
             if narrow < other {
-                narrow as u64
+                wide(narrow)
             } else {
-                other as u64
+                wide(other)
             }
         }
         Opcode::Xmin64U => {
@@ -656,9 +697,9 @@ const fn paired(opcode: Opcode, left: u64, right: u64) -> Option<u64> {
         }
         Opcode::Xmax32U => {
             if narrow > other {
-                narrow as u64
+                wide(narrow)
             } else {
-                other as u64
+                wide(other)
             }
         }
         Opcode::Xmax64U => {
@@ -669,45 +710,45 @@ const fn paired(opcode: Opcode, left: u64, right: u64) -> Option<u64> {
             }
         }
         Opcode::Xmin32S => {
-            if (narrow as i32) < other as i32 {
-                narrow as u64
+            if narrow.to_signed() < other.to_signed() {
+                wide(narrow)
             } else {
-                other as u64
+                wide(other)
             }
         }
         Opcode::Xmin64S => {
-            if (left as i64) < right as i64 {
+            if signed(left) < signed(right) {
                 left
             } else {
                 right
             }
         }
         Opcode::Xmax32S => {
-            if narrow as i32 > other as i32 {
-                narrow as u64
+            if narrow.to_signed() > other.to_signed() {
+                wide(narrow)
             } else {
-                other as u64
+                wide(other)
             }
         }
         Opcode::Xmax64S => {
-            if left as i64 > right as i64 {
+            if signed(left) > signed(right) {
                 left
             } else {
                 right
             }
         }
-        Opcode::Xeq32 => (narrow == other) as u64,
-        Opcode::Xeq64 => (left == right) as u64,
-        Opcode::Xneq32 => (narrow != other) as u64,
-        Opcode::Xneq64 => (left != right) as u64,
-        Opcode::Xult32 => (narrow < other) as u64,
-        Opcode::Xult64 => (left < right) as u64,
-        Opcode::Xulteq32 => (narrow <= other) as u64,
-        Opcode::Xulteq64 => (left <= right) as u64,
-        Opcode::Xslt32 => ((narrow as i32) < other as i32) as u64,
-        Opcode::Xslt64 => ((left as i64) < right as i64) as u64,
-        Opcode::Xslteq32 => (narrow as i32 <= other as i32) as u64,
-        Opcode::Xslteq64 => (left as i64 <= right as i64) as u64,
+        Opcode::Xeq32 => held_by(narrow == other),
+        Opcode::Xeq64 => held_by(left == right),
+        Opcode::Xneq32 => held_by(narrow != other),
+        Opcode::Xneq64 => held_by(left != right),
+        Opcode::Xult32 => held_by(narrow < other),
+        Opcode::Xult64 => held_by(left < right),
+        Opcode::Xulteq32 => held_by(narrow <= other),
+        Opcode::Xulteq64 => held_by(left <= right),
+        Opcode::Xslt32 => held_by(narrow.to_signed() < other.to_signed()),
+        Opcode::Xslt64 => held_by(signed(left) < signed(right)),
+        Opcode::Xslteq32 => held_by(narrow.to_signed() <= other.to_signed()),
+        Opcode::Xslteq64 => held_by(signed(left) <= signed(right)),
         _ => return None,
     })
 }
@@ -722,17 +763,24 @@ where
     E: Environment + ?Sized,
 {
     let registers = environment.registers().len();
-    let held = (options.host_arguments as usize).min(registers);
-    let mut arguments = [0_u64; 16];
+    let held = options.host_arguments.to_usize().min(registers);
+    let mut arguments = [u64::ZERO; WIDEST_HOST_CALL];
     let held = held.min(arguments.len());
-    for (slot, value) in
-        arguments.iter_mut().zip(environment.registers().iter()).take(held)
+    for (slot, value) in arguments
+        .iter_mut()
+        .zip(environment.registers().iter())
+        .take(held)
     {
         *slot = *value;
     }
-    let mut answers = [0_u64; 16];
-    let written =
-        environment.call(ordinal, &arguments[..held], &mut answers)?;
+    let mut answers = [u64::ZERO; WIDEST_HOST_CALL];
+    let Some(carried) = arguments.get(..held) else {
+        bail!(
+            InvalidInput,
+            "a host call names more arguments than it holds"
+        )
+    };
+    let written = environment.call(ordinal, carried, &mut answers)?;
     for (slot, value) in environment
         .registers()
         .iter_mut()
@@ -753,8 +801,7 @@ fn read<E>(environment: &mut E, register: u8) -> Result<u64>
 where
     E: Environment + ?Sized,
 {
-    let Some(value) = environment.registers().get(usize::from(register))
-    else {
+    let Some(value) = environment.registers().get(usize::from(register)) else {
         bail!(
             InvalidInput,
             "a step reads register {register}, which is past the end of the \
@@ -786,72 +833,162 @@ where
 }
 
 /// Reads `width` bytes of linear memory, little end first.
-fn load<E>(
-    environment: &mut E,
-    at: u64,
-    width: u32,
-) -> Result<u64>
+fn load<E>(environment: &mut E, at: u64, width: u32) -> Result<u64>
 where
     E: Environment + ?Sized,
 {
     let linear = environment.linear();
-    let at = at as usize;
-    let Some(cells) = linear.get(at..at + width as usize) else {
+    let Some(cells) = reached(at, width).and_then(|span| linear.get(span))
+    else {
         bail!(
             InvalidInput,
             "a load reaches {at}, which is outside the memory this \
              environment lent"
         )
     };
-    let mut value = 0_u64;
-    for (index, cell) in cells.iter().enumerate() {
-        value |= u64::from(*cell) << (8 * index);
+    let mut bytes = [u8::ZERO; size_of::<u64>()];
+    for (slot, cell) in bytes.iter_mut().zip(cells.iter()) {
+        *slot = *cell;
     }
-    Ok(value)
+    Ok(u64::from_le_bytes(bytes))
 }
 
 /// Writes `width` bytes of linear memory, little end first.
-fn store<E>(
-    environment: &mut E,
-    at: u64,
-    width: u32,
-    value: u64,
-) -> Result<()>
+fn store<E>(environment: &mut E, at: u64, width: u32, value: u64) -> Result<()>
 where
     E: Environment + ?Sized,
 {
     let linear = environment.linear();
-    let at = at as usize;
-    let Some(cells) = linear.get_mut(at..at + width as usize) else {
+    let Some(cells) = reached(at, width).and_then(|span| linear.get_mut(span))
+    else {
         bail!(
             InvalidInput,
             "a store reaches {at}, which is outside the memory this \
              environment lent"
         )
     };
-    for (index, cell) in cells.iter_mut().enumerate() {
-        *cell = (value >> (8 * index)) as u8;
+    for (cell, byte) in cells.iter_mut().zip(value.to_le_bytes()) {
+        *cell = byte;
     }
     Ok(())
 }
 
-/// Widens a value that was read narrow and signed.
-const fn sign_extended(value: u64, width: u32) -> u64 {
+/// Widens a value that is read narrow and signed.
+fn sign_extended(value: u64, width: u32) -> u64 {
     match width {
-        1 => value as u8 as i8 as i64 as u64,
-        2 => value as u16 as i16 as i64 as u64,
-        4 => value as u32 as i32 as i64 as u64,
+        BYTE_WIDTH => lowest_byte(value).to_signed().to_i64().to_unsigned(),
+        HALF_WORD_WIDTH => {
+            lowest_half_word(value).to_signed().to_i64().to_unsigned()
+        }
+        WORD_WIDTH => signed_low(value).to_i64().to_unsigned(),
         _ => value,
     }
 }
 
+/// Answers the span of linear memory one access of `width` bytes at `at`
+/// covers, or `None` where that span does not fit the host's own addressing.
+///
+/// A guest address is 64 bits wide whatever the host is, so the narrowing to
+/// a slice index is a real one and is answered as absence rather than taken
+/// on trust. The end is added before the narrowing so that an access whose
+/// last byte wraps is refused rather than folded back to a low address.
+fn reached(at: u64, width: u32) -> Option<Range<usize>> {
+    let end = at.checked_add(width.to_u64())?;
+    Some(at.try_to_usize()?..end.try_to_usize()?)
+}
+
+/// Answers one comparison's result in the width a register holds.
+///
+/// PolyASM's comparison steps write one or zero into a 64-bit register, so
+/// the two values are the whole of the answer and naming them here keeps the
+/// twelve comparisons that share this shape from spelling the widening
+/// twelve times.
+#[inline]
+fn held_by(holds: bool) -> u64 {
+    if holds { u64::ONE } else { u64::ZERO }
+}
+
+/// The lowest byte of a register.
+///
+/// The narrowing is spelled through the bytes the value already has rather
+/// than through a truncating conversion, so what is kept and what is dropped
+/// is written down instead of implied.
+#[inline]
+const fn lowest_byte(value: u64) -> u8 {
+    let [first, ..] = value.to_le_bytes();
+    first
+}
+
+/// The lowest byte of a 32-bit operand field.
+///
+/// The immediate a `TwoRegistersI8` step carries is stored in a 32-bit
+/// auxiliary field and means only its lowest byte, so the other three are
+/// dropped here where that is visible.
+#[inline]
+const fn lowest_byte_of_word(value: u32) -> u8 {
+    let [first, ..] = value.to_le_bytes();
+    first
+}
+
+/// The lowest two bytes of a register.
+#[inline]
+const fn lowest_half_word(value: u64) -> u16 {
+    let [first, second, ..] = value.to_le_bytes();
+    u16::from_le_bytes([first, second])
+}
+
+/// The low half of a register, which is the operand a 32-bit step reads.
+///
+/// A 32-bit step leaves the high half of its operand out of the operation
+/// entirely, so dropping it is the operation itself, and this is where that
+/// is said once for every step that does it.
+#[inline]
+const fn low(value: u64) -> u32 {
+    let [first, second, third, fourth, ..] = value.to_le_bytes();
+    u32::from_le_bytes([first, second, third, fourth])
+}
+
+/// The low half of a register read as signed.
+#[inline]
+fn signed_low(value: u64) -> i32 {
+    low(value).to_signed()
+}
+
+/// A register read as signed.
+#[inline]
+fn signed(value: u64) -> i64 {
+    value.to_signed()
+}
+
+/// A signed answer placed back into a register.
+#[inline]
+fn unsigned(value: i64) -> u64 {
+    value.to_unsigned()
+}
+
+/// A 32-bit answer placed back into a register, its high half cleared.
+///
+/// PolyASM's 32-bit steps define the high half of their result as zero, so
+/// the widening is part of the step's meaning and not a convenience.
+#[inline]
+fn wide(value: u32) -> u64 {
+    value.to_u64()
+}
+
 /// Refuses a step naming a register the file does not carry.
+///
+/// Only the slots [`::polyasm_format::bank::Banks`] declares to be registers
+/// are checked, because the rest are not register numbers at all: a
+/// `PackedU6` shift carries its amount in the third slot as a number, and a
+/// step naming fewer registers than a slot array holds leaves the slots after
+/// them empty. Reading those as registers refused every sixty-four-bit shift
+/// by thirty-two or more, which is a legal amount and not a register.
 fn held(step: &Step, registers: usize) -> Result<()> {
-    if step
-        .regs
-        .iter()
-        .any(|register| usize::from(*register) >= registers)
-    {
+    if step.regs.iter().zip(step.opcode.banks().slots()).any(
+        |(register, bank)| {
+            bank.is_some() && usize::from(*register) >= registers
+        },
+    ) {
         bail!(
             InvalidInput,
             "a step names a register past the end of the file this \

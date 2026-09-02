@@ -3,9 +3,9 @@
 //! All of it is the eBPF instruction encoding, which is a fixed sixty-four-bit
 //! word: an opcode byte, one byte holding two register nibbles, a signed
 //! sixteen-bit offset and a signed thirty-two-bit immediate. An opcode byte is
-//! not one number but three fields added together -- a class in the low three
+//! not one number but three fields added together (a class in the low three
 //! bits, a source selector, and an operation or a size and a mode in the high
-//! nibble -- so the components are named here and each site adds the ones it
+//! nibble), so the components are named here and each site adds the ones it
 //! means. Naming the combinations instead would hide which field a spelling
 //! actually varies.
 //!
@@ -54,8 +54,8 @@ pub const ATOMIC_XCHG: i32 = 0xe1;
 ///
 /// True, and it is the whole of what a verifier is. The kernel walks every
 /// reachable path and refuses a program whose walk it cannot finish, so a body
-/// with a loop nobody bounded is refused at load. Stating it here rather than
-/// discovering it there is what makes a placement a decision instead of an
+/// with a loop nobody bounded is refused at load. Stating it here is what
+/// makes a placement a decision, where discovering it there would leave an
 /// attempt, and it is read into
 /// [`::polytime_core::capability::Capabilities::bounded_loops`].
 pub const BOUNDED_LOOPS: bool = true;
@@ -93,10 +93,26 @@ pub const INSTRUCTION_BYTES: usize = 8;
 ///
 /// One million, which is the kernel verifier's `BPF_COMPLEXITY_LIMIT_INSNS`:
 /// the ceiling on how many instructions it will walk before it gives up and
-/// rejects the program. It is a verifier budget rather than an instruction
-/// set limit, which is why it is a default a caller may lower rather than a
+/// rejects the program. A verifier budget, and the instruction set carries
+/// no such limit, which is why it is a default a caller may lower, with no
 /// number this machine holds anyone to.
 pub const INSTRUCTION_LIMIT: u32 = 1_000_000;
+
+/// The same ceiling, spelled as the text a command line carries it in.
+///
+/// [`crate::BpfMachineOptions::instruction_limit`] is an `Option`, because
+/// the userspace machine hands this same policy to the shared emitter and a
+/// run with no verifier over it has no ceiling at all. An option has no
+/// display, so the default a parser starts from reaches it as text rather
+/// than as the number. The assertion below is what keeps the two spellings
+/// from drifting: change one and the build stops.
+pub const INSTRUCTION_LIMIT_TEXT: &str = "1000000";
+
+const _: () = assert!(
+    INSTRUCTION_LIMIT == 1_000_000,
+    "INSTRUCTION_LIMIT_TEXT spells INSTRUCTION_LIMIT and must be changed \
+     with it"
+);
 
 /// The instruction class of a sixty-four-bit transfer.
 ///
@@ -150,6 +166,15 @@ pub const MODE_MEM: u8 = 0x60;
 /// one, which is the order a little-endian reader of that byte sees them in.
 pub const NIBBLE: u8 = 4;
 
+/// The low half of a doubled-width immediate, as the mask that names it.
+///
+/// eBPF spells a sixty-four bit constant as two instructions carrying a
+/// thirty-two bit immediate each, so the value is split rather than
+/// narrowed: this names the half the first instruction carries and the shift
+/// beside it names the other. It is a field width and not a bound, which is
+/// why it is written as the mask it is.
+pub const LOW_WORD_MASK: u64 = 0xffff_ffff;
+
 /// The arithmetic operation `add`.
 pub const OP_ADD: u8 = 0x00;
 
@@ -172,8 +197,8 @@ pub const OP_DIV: u8 = 0x30;
 /// The byte-order operation `end`.
 ///
 /// Its immediate is the width in bits and its source selector chooses which
-/// order is converted to, so a byte swap is spelled here rather than as an
-/// arithmetic step.
+/// order is converted to, so a byte swap is spelled here, with no
+/// arithmetic step behind it.
 pub const OP_END: u8 = 0xd0;
 
 /// The transfer operation `exit`.
@@ -254,7 +279,7 @@ pub const REGISTERS: u8 = 11;
 /// `sdiv` from `div`.
 pub const SIGNED: i16 = 1;
 
-/// Whether a signed divide or remainder may be spelled at all.
+/// Whether a signed divide or remainder can be spelled at all.
 ///
 /// False. Base eBPF has only an unsigned divide, so claiming otherwise would
 /// name an instruction the kernel this machine writes for may not carry. It
@@ -306,3 +331,68 @@ pub const SYNTHESISE_COMPARES: bool = true;
 /// slots, the second carrying the upper thirty-two bits of the constant in its
 /// own immediate field. Every other field of that second slot is zero.
 pub const WIDE_INSTRUCTION_BYTES: usize = 16;
+
+/// The frame width a frame step that names none reserves.
+///
+/// Zero, and it is a width: PolyASM's plain
+/// `PushFrame` opens a frame that holds nothing, which is a reservation of no
+/// bytes and not the lack of a reservation. It is also where an assembler's
+/// frame counters begin, because a record that has reserved nothing yet holds
+/// exactly this much.
+pub const NO_FRAME_BYTES: u32 = 0;
+
+/// The displacement a conditional skip over one instruction carries.
+///
+/// One, because an eBPF transfer displaces from the slot *after* itself, so
+/// reaching past exactly one instruction is one slot. It is what a
+/// synthesised comparison writes: a move of one, this skip, and a move of
+/// zero.
+pub const SKIPS_ONE: i16 = 1;
+
+/// How many bits one eBPF register holds.
+///
+/// Sixty-four. A sign extension is spelled as a shift up and back down, and
+/// how far up is this less the width that is read, so the figure is named
+/// rather than written at each of the sites that shifts.
+pub const WORD_BITS: i32 = 64;
+
+/// The displacement a transfer carries before its landing is known.
+///
+/// Zero, and it is a placeholder: a directive
+/// stream names its landing by ordinal and the ordinal may not are
+/// directed yet, so the instruction is written with this and the real
+/// displacement is patched in once the record closes. A selection never carries
+/// it. There the whole record is in hand and the reach is resolved before the
+/// instruction is written at all.
+pub const UNRESOLVED_TRANSFER: i16 = 0;
+
+/// The status a refused program answers before it leaves.
+///
+/// One, because eBPF has no trap instruction: a program that must not continue
+/// answers and exits, and zero is what a program that ran to the end and chose
+/// to answer nothing answers. PolyASM's `Trap` carries no operand (its schema
+/// names none), so the status is this machine's to state, and stating it here
+/// is what keeps a refusal distinguishable from a completion at whatever loaded
+/// the program.
+pub const REFUSED_STATUS: u32 = 1;
+
+/// How many bytes wide the address an eBPF access forms is.
+///
+/// Eight. `BPF_LDX` and `BPF_STX` read the whole base register as the address,
+/// and eBPF has no addressing mode that narrows one first, so an opcode forming
+/// a four-byte address is not something this machine can spell. It would have
+/// to drop the upper half of a register the verifier proved, silently, at every
+/// access. It is compared against
+/// [`::polyasm_format::access::Access::address_bytes`], which is the one place
+/// an address width is stated.
+pub const ADDRESS_BYTES: u8 = 8;
+
+/// The plugins this machine's emission stands on.
+///
+/// The kernel verifier takes a body only where every loop is shown to end, and
+/// the reasoning that shows it belongs to the plugin whose whole subject that
+/// is. Naming it here keeps a second copy of that reasoning out of this crate:
+/// a chain assembled without it is refused once, by name, rather than once per
+/// record with nothing said about which proof is missing.
+pub const REQUIRES: &[::polyasm_format::plugin::Role] =
+    &[::polyasm_format::plugin::Role::Loops];

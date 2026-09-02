@@ -36,20 +36,16 @@ members = [
     "contrib/indis26-lakehouse-q6/runner",
     "contrib/jit",
     "contrib/polyasm",
-    "contrib/polytime-analysis",
-    "contrib/polytime-artifact",
+    "contrib/polyasm-format",
+    "contrib/polytime",
     "contrib/polytime-backend-aot",
     "contrib/polytime-backend-interpret",
     "contrib/polytime-backend-jit",
     "contrib/polytime-backend-pulley",
-    "contrib/polytime-compiler",
     "contrib/polytime-core",
     "contrib/polytime-frontend-c",
     "contrib/polytime-frontend-cranelift",
     "contrib/polytime-frontend-llvm",
-    "contrib/polytime-host",
-    "contrib/polytime-interpreter",
-    "contrib/polytime-jit",
     "contrib/polytime-machine-dpu",
     "contrib/polytime-machine-ebpf",
     "contrib/polytime-machine-gpu",
@@ -62,8 +58,6 @@ members = [
     "contrib/polytime-plugin-cost",
     "contrib/polytime-plugin-fuel",
     "contrib/polytime-plugin-loops",
-    "contrib/polytime-portable",
-    "contrib/polytime-runtime",
     "contrib/poolmap",
     "contrib/transcriber-rt",
     "crates/*",
@@ -136,16 +130,12 @@ fio-ioengine = { path = "contrib/fio-ioengine" }
 fio-sys = { path = "contrib/fio-sys" }
 polyasm = { path = "contrib/polyasm" }
 polyasm-format = { path = "contrib/polyasm-format" }
-polytime-analysis = { path = "contrib/polytime-analysis" }
-polytime-artifact = { path = "contrib/polytime-artifact" }
+polytime = { path = "contrib/polytime" }
 polytime-backend-aot = { path = "contrib/polytime-backend-aot" }
+polytime-backend-interpret = { path = "contrib/polytime-backend-interpret" }
 polytime-backend-jit = { path = "contrib/polytime-backend-jit" }
-polytime-compiler = { path = "contrib/polytime-compiler" }
 polytime-core = { path = "contrib/polytime-core" }
 polytime-frontend-c = { path = "contrib/polytime-frontend-c" }
-polytime-host = { path = "contrib/polytime-host" }
-polytime-interpreter = { path = "contrib/polytime-interpreter" }
-polytime-jit = { path = "contrib/polytime-jit" }
 polytime-machine-dpu = { path = "contrib/polytime-machine-dpu" }
 polytime-machine-ebpf = { path = "contrib/polytime-machine-ebpf" }
 polytime-machine-gpu = { path = "contrib/polytime-machine-gpu" }
@@ -156,8 +146,6 @@ polytime-plugin-bounds = { path = "contrib/polytime-plugin-bounds" }
 polytime-plugin-cost = { path = "contrib/polytime-plugin-cost" }
 polytime-plugin-fuel = { path = "contrib/polytime-plugin-fuel" }
 polytime-plugin-loops = { path = "contrib/polytime-plugin-loops" }
-polytime-portable = { path = "contrib/polytime-portable" }
-polytime-runtime = { path = "contrib/polytime-runtime" }
 wasm-direct-bindgen = { path = "crates/wasm-direct-bindgen" }
 wasm-direct-core = { path = "crates/wasm-direct-core" }
 wasm-direct-dylib-polytime = { path = "crates/wasm-direct-dylib-polytime" }
@@ -191,6 +179,7 @@ libc = { version = "=0.2", default-features = false }
 notify = { version = "=8.2", default-features = false, features = [
     "macos_fsevent",
 ] }
+num_enum = { version = "=0.7", default-features = false }
 pin-project = { version = "=1.1", default-features = false }
 portable-atomic = { version = "=1.13", default-features = false }
 proc-macro2 = { version = "=1.0", default-features = false }

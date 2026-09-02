@@ -1,48 +1,29 @@
-//! What a compilation asks of this frontend, and the two that answer.
+//! The two frontends that read C and C++.
 //!
-//! # Why this trait and not `polytime_core::frontend::Frontend`
+//! The trait they answer is [`::polytime_core::frontend::Frontend`], which is
+//! where it belongs: a frontend is one of the design's four axes, and a trait
+//! that named its home in one implementor's crate would have every other
+//! implementor either depend on this crate or restate it. This file carried
+//! its own copy of the trait once, written while the shared one still handed
+//! over bytes; the shared one now answers a [`::polyasm_format::ir::Program`]
+//! and the copy is dropped rather than left to drift.
 //!
-//! That trait is `translate(&self, source, image: &mut [u8]) -> usize`: a
-//! frontend hands over **bytes**. It was the right boundary while a frontend
-//! was the only thing that produced PolyASM, and it is the wrong one now
-//! that [`::polyasm_format::ir::Program`] exists, for two reasons.
-//!
-//! The first is that it makes encoding a frontend's job. Encoding is the
-//! machine's: the operand schema of every opcode, the framing of an
-//! instruction and the layout of a container are `polyasm-format`'s, and a
-//! frontend that spelled them would be restating an ABI it does not own.
-//!
-//! The second is that it throws the program away and hands over its shadow.
-//! A plugin rewrites steps, a backend walks records, a machine reads one
-//! step at a time -- and every one of them would have to decode the bytes
-//! back into exactly the structure the frontend had just destroyed.
-//! `encoded()` exists on `Program` precisely so that the one pipeline that
-//! *does* want bytes end to end can have them without the others paying for
-//! it.
-//!
-//! So the trait here is the one the design names, with the contract as a
-//! type bound: `type Output: Program`. A frontend whose IR does not
-//! implement `Program` does not compile, which is the fourth principle
-//! stated in the type system rather than in prose. It carries the well-known
-//! name and no project name, and it belongs in `polytime-core` -- which
-//! already depends on `polyasm-format` and so needs no new dependency for
-//! it. That is a change outside this crate and is reported rather than made.
-//!
-//! `Self::Output` is a concrete type, so nothing at this boundary is a
-//! `dyn`: a caller holding a [`CFrontend`] gets a [`CIr`] and reads it
-//! through the trait's own accessors, monomorphised. `&T` and `Box<T>`
-//! implement it too, so a caller that does need to hold several differing
-//! frontends in one collection still can -- `dyn` stays a means of storage
-//! and never becomes one of passing.
+//! `Self::Output` is a concrete type, so nothing at this boundary is a `dyn`: a
+//! caller holding a [`CFrontend`] gets a [`CIr`] and reads it through the
+//! trait's own accessors, monomorphised. `&T` and `Box<T>` implement the trait
+//! too, so a caller that does need to hold several differing frontends in one
+//! collection still can, `dyn` stays a means of storage and never becomes one
+//! of passing.
 //!
 //! The frontend that reads nothing is `()`, whose `Output` is the program
 //! that carries nothing, which is also `()`. No `NoopFrontend` is named,
 //! because the unit type already means it.
 
-use ::alloc::{boxed::Box, string::String, vec::Vec};
+use ::alloc::{string::String, vec::Vec};
+pub use ::polytime_core::frontend::Frontend;
 use ::wasm_direct_core::result::Result;
 
-pub use crate::consts::{LANGUAGE_C, LANGUAGE_CXX, LANGUAGE_NONE};
+pub use crate::consts::{LANGUAGE_C, LANGUAGE_CXX};
 use crate::{CIr, Options, clang::Unit, lower::Lowering};
 
 /// Which of the two languages one unit is read as.
@@ -74,87 +55,6 @@ impl Language {
             Self::C => LANGUAGE_C,
             Self::Cxx => LANGUAGE_CXX,
         }
-    }
-}
-
-/// What one compilation asks of a source frontend.
-///
-/// Two methods and one associated type, because a frontend does one thing:
-/// it answers the program a source unit means. `Output` is what that program
-/// is stored as, and its bound is the whole contract -- a representation
-/// that does not implement [`crate::Program`] cannot be a frontend's answer.
-pub trait Frontend {
-    /// The representation this frontend builds.
-    type Output: crate::Program;
-
-    /// Names the language this frontend accepts.
-    fn language(&self) -> &str;
-
-    /// Answers the PolyASM program one source unit means.
-    ///
-    /// # Errors
-    ///
-    /// Answers `Err` where the source does not parse, or where it carries a
-    /// construct this frontend has no PolyASM spelling for.
-    fn translate(&self, source: &[u8]) -> Result<Self::Output>;
-}
-
-impl Frontend for () {
-    /// The program that carries nothing, which is also `()`.
-    type Output = ();
-
-    /// Answers [`LANGUAGE_NONE`], because a frontend that accepts no language
-    /// must not claim one -- a caller dispatching on the name would
-    /// otherwise route a unit here to have it discarded.
-    #[inline]
-    fn language(&self) -> &str {
-        LANGUAGE_NONE
-    }
-
-    /// Answers the empty program rather than refusing, so a pipeline assembled
-    /// without a frontend fails where the program is run and not where it is
-    /// built.
-    #[inline]
-    fn translate(&self, _source: &[u8]) -> Result<Self::Output> {
-        Ok(())
-    }
-}
-
-impl<T: Frontend + ?Sized> Frontend for &T {
-    /// The borrowed frontend's own program, unchanged: a borrow adds no
-    /// representation of its own.
-    type Output = T::Output;
-
-    /// Forwards to the borrowed frontend.
-    #[inline]
-    fn language(&self) -> &str {
-        (**self).language()
-    }
-
-    /// Forwards to the borrowed frontend, so a shared borrow can stand wherever
-    /// a frontend is asked for.
-    #[inline]
-    fn translate(&self, source: &[u8]) -> Result<Self::Output> {
-        (**self).translate(source)
-    }
-}
-
-impl<T: Frontend + ?Sized> Frontend for Box<T> {
-    /// The boxed frontend's own program, unchanged.
-    type Output = T::Output;
-
-    /// Forwards to the boxed frontend.
-    #[inline]
-    fn language(&self) -> &str {
-        (**self).language()
-    }
-
-    /// Forwards to the boxed frontend. With this and the borrow above, `dyn`
-    /// stays a means of storage: a collection of unlike frontends is held
-    /// boxed and each one is still passed on by generic parameter.
-    #[inline]
-    fn translate(&self, source: &[u8]) -> Result<Self::Output> {
-        (**self).translate(source)
     }
 }
 
@@ -215,27 +115,27 @@ macro_rules! frontend {
         impl Frontend for $name {
             /// The representation this frontend builds.
             ///
-            /// [`CIr`] rather than a container, because clang gives this
-            /// frontend a syntax tree and the lowering builds steps from it
-            /// -- there are no bytes until something encodes them. A
-            /// frontend that already had a container would answer
-            /// one that wraps the bytes instead; both satisfy
-            /// [`crate::Program`], which is the whole point of the bound.
+            /// [`CIr`], because clang gives this
+            /// frontend a syntax tree and the lowering builds steps from it.
+            /// There are no bytes until something encodes them. A frontend that
+            /// already had a container would answer one that wraps the bytes
+            /// instead; both satisfy [`crate::Program`], which is the whole
+            /// point of the bound.
             type Output = CIr;
 
-            /// Answers the language this instantiation was generated for, so
+            /// Answers the language this instantiation is generated for, so
             /// the two frontends the macro produces are distinguishable at
             /// run time as well as by type.
             #[inline]
-            fn language(&self) -> &str {
-                $language.name()
+            fn language(&self) -> Option<&str> {
+                Some($language.name())
             }
 
             /// Runs clang over the unit and lowers what it produced.
             ///
             /// The language is the macro's, not a parameter, so a caller cannot
             /// ask a C frontend to read C++: the two are separate types and
-            /// the choice was made when the frontend was named.
+            /// the choice is made when the frontend is named.
             #[cfg_attr(feature = "tracing", ::tracing::instrument(
                                                 name = "c_translate",
                                                 level = ::tracing::Level::INFO,

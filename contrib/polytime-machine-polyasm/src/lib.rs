@@ -7,14 +7,14 @@
 //!
 //! # It is the identity case
 //!
-//! A PolyASM frontend and this machine sit at the two ends of one pipeline,
-//! so the pairing should have nothing to do. [`identity`] is that road, and
-//! it is a free function rather than a method because
-//! [`::polytime_core::machine::Machine`] as this tree spells it today is
-//! never handed the program -- only one directive at a time. The design's
-//! `Machine` takes the program through `region` and can therefore take the
-//! road from inside; when that lands, this moves into the trait.
-//! [`identity`] says so at the site until then.
+//! A PolyASM frontend and this machine sit at the two ends of one pipeline, so
+//! the pairing should have nothing to do. [`identity`] is that road, and it is
+//! a free function, because
+//! [`::polytime_core::machine::Machine`] as this tree spells it today is never
+//! handed the program, only one directive at a time. The design's `Machine`
+//! takes the program through `region` and can therefore take the road from
+//! inside; when that lands, this moves into the trait. [`identity`] says so at
+//! the site until then.
 //!
 //! # It owns encoding for every frontend
 //!
@@ -39,7 +39,7 @@
 //! # It allocates in one half and not the other
 //!
 //! [`::polytime_core::machine::Machine`] names no allocator, because a
-//! machine may be hardware and hardware has no heap; [`emit`] honours that
+//! machine can be hardware and hardware has no heap; [`emit`] honours that
 //! and writes into an arena the caller sized. [`body`] and [`image`] cannot
 //! honour it and do not pretend to: the format's container, section and
 //! instruction-stream encoders own `Vec`, and a second copy of them written
@@ -55,6 +55,8 @@
 //! Anything said is said through `tracing`, behind the `tracing` and
 //! `tracing-debug` features. Nothing here prints.
 
+#![feature(const_convert)]
+#![feature(const_trait_impl)]
 #![no_std]
 
 extern crate alloc;
@@ -68,13 +70,19 @@ pub mod emit;
 pub mod identity;
 pub mod image;
 pub mod options;
+pub mod select;
 
-pub use ::polytime_core::{Result, capability::Capabilities, machine::Machine};
+pub use ::polytime_core::{
+    Result,
+    capability::Capabilities,
+    environment::Environment,
+    machine::{Emitter, Machine},
+};
 
 pub use self::{
     body::{Body, Emitted},
     consts::{
-        ENTRY_RECORD, MEMORY_PAGES, OPERAND_OFFSET, RECORD_ALIGNMENT,
+        ENTRY_RECORD, MEMORY_BYTES, OPERAND_OFFSET, RECORD_ALIGNMENT,
         RECORD_NAME_BYTES,
     },
     emit::{Called, Fixup, Frame, Opened, PolyasmMachine},

@@ -1,4 +1,4 @@
-#![feature(auto_traits, const_destruct, const_trait_impl)]
+#![feature(auto_traits, const_convert, const_destruct, const_trait_impl)]
 #![cfg_attr(target_abi = "polyasm", feature(lang_items, rustc_attrs))]
 #![cfg_attr(target_abi = "polyasm", allow(internal_features))]
 #![no_std]
@@ -7,40 +7,31 @@ extern crate alloc;
 
 pub extern crate polyasm_format;
 
-// Bytecode
 mod block;
 mod consts;
 mod decode;
 mod disassemble;
 mod encode;
+pub mod error;
 mod format;
 mod global;
 mod instruction;
 pub mod limits;
 mod model;
-#[cfg(feature = "guard-verify")]
+pub mod property;
 mod verify;
 
-// Errors & Result
-pub mod error;
 pub mod result {
     /// The result every PolyASM boundary answers with.
     ///
-    /// Aliased in its own module rather than at the crate root so a caller
+    /// Aliased in its own module, so a caller
     /// writes `polyasm::result::Result` and does not shadow
     /// `core::result::Result` by importing the crate's prelude.
     pub type Result<T> = ::core::result::Result<T, super::error::Error>;
 }
 
-// Static properties
-pub mod property;
+pub use polyasm_format::{POLY_MAGIC, Section, SectionKind, executable};
 
-pub use polyasm_format::{
-    FORMAT_VERSION, HAS_SECTIONS, POLY_MAGIC, Section, SectionKind, executable,
-};
-
-#[cfg(feature = "guard-verify")]
-pub use self::verify::{always_scopes, verify};
 pub use self::{
     block::always_block_starts,
     decode::{Decoder, decode},
@@ -57,7 +48,6 @@ pub use self::{
         Module, Source, SourceLanguage,
     },
     result::Result,
+    verify::{always_scopes, verify},
 };
-pub use crate::consts::{
-    ALWAYS_CAPABILITY_MASK, LINEAR_MEMORY_BASE, PAGE_SIZE,
-};
+pub use polyasm_format::record::ALWAYS_CAPABILITY_MASK;

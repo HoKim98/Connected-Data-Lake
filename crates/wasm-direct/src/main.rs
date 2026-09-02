@@ -3,6 +3,7 @@
 
 #[cfg(feature = "bench")]
 mod bench;
+mod build;
 #[cfg(feature = "bench-http")]
 mod bench_http;
 mod gateway;
@@ -30,6 +31,7 @@ enum Command {
     Bench(self::bench::Builder),
     #[cfg(feature = "bench-http")]
     BenchHttp(self::bench_http::Builder),
+    Build(self::build::Builder),
     Gateway(self::gateway::Builder),
     Pipe(self::pipe::Builder),
     Run(self::run::Builder),
@@ -45,6 +47,7 @@ fn main() {
         Command::Bench(args) => args.handle(rt),
         #[cfg(feature = "bench-http")]
         Command::BenchHttp(args) => args.handle(rt),
+        Command::Build(args) => args.handle(),
         Command::Gateway(args) => args.handle(rt),
         Command::Pipe(args) => args.handle(rt),
         Command::Run(args) => args.handle(rt),

@@ -35,8 +35,8 @@ pub struct FdSink {
 impl StaticElement for FdSink {
     type Template = FdSinkTemplate;
 
-    const NUM_SRCS: usize = 1;
     const NUM_SINKS: usize = 0;
+    const NUM_SRCS: usize = 1;
 
     #[inline]
     async fn init(
@@ -75,7 +75,7 @@ impl StaticElement for FdSink {
         // get sinks
         let [] = sinks;
 
-        // do nothing if the fd was already closed
+        // do nothing if the fd is already closed
         if fd.is_broken() {
             return Ok(ElementResult::Terminate);
         }

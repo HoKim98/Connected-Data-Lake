@@ -4,7 +4,7 @@
 //! declares the part of it that a lowering needs and opens the library at run
 //! time. Nothing is generated at build time and nothing is linked, which is
 //! what lets one built artifact run against whichever `libclang` the host
-//! carries -- the path is [`crate::Options::libclang`], not a link line.
+//! carries, the path is [`crate::Options::libclang`], not a link line.
 //!
 //! Every type here mirrors a `clang-c` declaration exactly. The structs are
 //! `repr(C)` and are passed and answered by value, which is how the C API
@@ -97,7 +97,7 @@ pub struct CXSourceRange {
     end_int_data: c_uint,
 }
 
-/// One source buffer handed to the parser instead of a file on disk.
+/// One source buffer handed to the parser, where a file on disk would go.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct CXUnsavedFile {
@@ -128,9 +128,9 @@ macro_rules! library {
     )+) => {
         /// Every libclang entry point this frontend calls, resolved once.
         ///
-        /// One struct of function pointers rather than a link-time
+        /// One struct of function pointers, and no link-time
         /// dependency, so a missing symbol is a refusal naming the symbol
-        /// instead of a process that will not start.
+        /// while the process still starts.
         ///
         /// # Why the methods below are safe
         ///
@@ -141,7 +141,7 @@ macro_rules! library {
         /// arranged from outside this module: [`CXCursor`], [`CXType`],
         /// [`CXString`], [`CXSourceLocation`] and [`CXSourceRange`] carry no
         /// public field and no public constructor, so the only way to hold
-        /// one is to have been answered it by a call through a `Library`.
+        /// one is to be answered it by a call through a `Library`.
         /// [`crate::clang::Unit`] owns one `Library` and every handle it
         /// holds came from that one, which is the whole of the invariant.
         pub struct Library {
@@ -227,8 +227,8 @@ macro_rules! library {
                 #[inline]
                 pub fn $field(&self, $($argument: $ty),*) $(-> $answer)? {
                     // SAFETY: see the type's own documentation. Every handle
-                    // argument was answered by a call through a `Library`
-                    // and cannot have been made any other way, and the
+                    // argument is answered by a call through a `Library`
+                    // and cannot are made any other way, and the
                     // signature mirrors the one `clang-c` declares.
                     unsafe { (self.$field)($($argument),*) }
                 }

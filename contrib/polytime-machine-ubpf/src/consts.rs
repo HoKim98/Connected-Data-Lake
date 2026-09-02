@@ -1,38 +1,36 @@
 //! Every constant this crate defines.
 //!
 //! The instruction set is not defined here: it is
-//! [`::polytime_machine_ebpf::consts`], because the words this machine runs
-//! are the words that crate writes and the two must not drift. What is here
-//! is the other half of that encoding -- the masks that read a field back
-//! out of an opcode byte -- together with the three numbers a userspace run
-//! needs and the kernel never states, because in the kernel they are the
-//! verifier's to fix rather than a caller's to choose.
+//! [`::polytime_machine_ebpf::consts`], because the words this machine runs are
+//! the words that crate writes and the two must not drift. What is here is the
+//! other half of that encoding (the masks that read a field back out of an
+//! opcode byte) together with the three numbers a userspace run needs and the
+//! kernel never states, because in the kernel they are the verifier's to
+//! fix, with no caller choosing them.
 
 /// Whether every loop in a body must be shown to end before it is taken.
 ///
 /// False. There is no verifier above a userspace run, so nothing has to be
-/// proved before a body is admitted -- a loop that never ends is stopped by
-/// [`STEP_LIMIT`] while it runs rather than refused before it starts. It is
-/// the counterpart of `polytime-machine-ebpf`'s answer of `true`, and the two
+/// proved before a body is admitted, and a loop that never ends is a question
+/// the `loops` plugin answers rather than this machine. It is the
+/// counterpart of `polytime-machine-ebpf`'s answer of `true`, and the two
 /// answers are now the whole of that difference: both are read into
 /// [`::polytime_core::capability::Capabilities::bounded_loops`], so nothing
 /// downstream has to know which of the two machines it is looking at.
 pub const BOUNDED_LOOPS: bool = false;
-
-/// How deep a userspace run may call before it is given up on.
-///
-/// Two hundred and fifty-six, and it is a guard against a runaway rather than
-/// a property of the instruction set: userspace BPF has no verifier and so no
-/// `MAX_CALL_FRAMES`. It is stated in
-/// [`::polytime_core::capability::Windows::call_depth_limit`] so that a
-/// placement decision reads the same number a run is held to.
-pub const CALL_DEPTH_LIMIT: u32 = 256;
 
 /// The mask that reads an opcode's instruction class.
 ///
 /// The low three bits. Every other field of an opcode byte is read only after
 /// the class says which fields it has.
 pub const CLASS: u8 = 0x07;
+
+/// How many bits one double-word byte-order conversion turns.
+///
+/// Sixty-four. The eBPF byte-swap family names its width in bits and the
+/// width is read in a `match`, where a pattern can only be a constant, so
+/// each of the three widths has a name that says what it counts.
+pub const DOUBLE_WORD_BITS: u32 = u64::BITS;
 
 /// The bytes one userspace call frame reserves.
 ///
@@ -41,6 +39,9 @@ pub const CLASS: u8 = 0x07;
 /// takes a frame a real body fits in. It is a default a caller may raise or
 /// lower, which is the whole difference this machine is here to show.
 pub const FRAME_BYTES: u32 = 16 << 10;
+
+/// How many bits one half-word byte-order conversion turns.
+pub const HALF_WORD_BITS: u32 = u16::BITS;
 
 /// The widest argument or answer list any registered host call names.
 ///
@@ -73,7 +74,7 @@ pub const MODE: u8 = 0xe0;
 /// The high nibble.
 pub const OPERATION: u8 = 0xf0;
 
-/// Whether a signed divide or remainder may be spelled at all.
+/// Whether a signed divide or remainder can be spelled at all.
 ///
 /// True, and this is the one place the two machines sharing this instruction
 /// set answer differently about the same instruction: whether a signed divide
@@ -105,6 +106,8 @@ pub const STATUS: u8 = 0;
 /// a run ends and something has to stop one that does not. It is a ceiling on
 /// the run rather than on the program, which is why it is not
 /// [`::polytime_machine_ebpf::consts::INSTRUCTION_LIMIT`]: that number bounds
-/// how many instructions may be *written*, and this one bounds how many may
+/// how many instructions can be *written*, and this one bounds how many may
 /// be *taken*.
-pub const STEP_LIMIT: u64 = 16 << 20;
+
+/// How many bits one word byte-order conversion turns.
+pub const WORD_BITS: u32 = u32::BITS;

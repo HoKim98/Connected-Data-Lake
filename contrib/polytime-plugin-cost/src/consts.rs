@@ -1,7 +1,7 @@
 //! Every constant this crate defines.
 //!
 //! Every price the cost plugin charges is a tuning choice, so every price
-//! is an option, and nothing in this crate reads a number that was not named
+//! is an option, and nothing in this crate reads a number that is not named
 //! here first. Naming each default exactly once is what keeps the value a
 //! flag falls back to and the value [`Default`] answers from drifting apart.
 //! The scale is deliberately relative: [`DEFAULT_SCALAR_PRICE`] is the unit,
@@ -20,28 +20,18 @@ pub const DEFAULT_ACCESS_BYTE_PRICE: u64 = 1;
 
 /// The price of one atomic read-modify-write or fence.
 ///
-/// The most expensive class in the table at thirty-two units. An atomic has
-/// to take exclusive ownership of a line and a fence has to drain the store
+/// The most expensive class in the table at thirty-two units. An atomic has to
+/// take exclusive ownership of a line and a fence has to drain the store
 /// pipeline, and neither cost is local to the issuing core, so it is priced
-/// well above the twenty units a division costs -- a body that leans on
-/// atomics exhausts its budget long before one that leans on arithmetic.
+/// well above the twenty units a division costs, a body that leans on atomics
+/// exhausts its budget long before one that leans on arithmetic.
 pub const DEFAULT_ATOMIC_PRICE: u64 = 32;
-
-/// The price one body may accrue before the plugin refuses it.
-///
-/// This is the ceiling every other constant here is spent against. At 2^20
-/// units, and with [`DEFAULT_SCALAR_PRICE`] as the unit, a body may do on the
-/// order of a million register operations -- ample for any body a compiler
-/// emits, and still a bound that a runaway body reaches quickly. The power of
-/// two is deliberate: the budget is meant to be read as a magnitude, not as a
-/// measured threshold anyone should tune by small amounts.
-pub const DEFAULT_BUDGET: u64 = 1 << 20;
 
 /// The price of one transfer into another body.
 ///
 /// Sixteen units, eight times a branch within a body. A call has to set up
 /// arguments, spend the entry price at the far end, and give up whatever the
-/// caller was holding in registers, so it is priced as the heavyweight form
+/// caller is holding in registers, so it is priced as the heavyweight form
 /// of control transfer that it is; the gap from [`DEFAULT_CONTROL_PRICE`] is
 /// what makes an inlined body measurably cheaper than a called one.
 pub const DEFAULT_CALL_PRICE: u64 = 16;
@@ -99,14 +89,14 @@ pub const DEFAULT_MEMORY_PRICE: u64 = 4;
 /// One unit, and it is one because this is the unit: every other price in
 /// this module says how many register operations that class of work is worth.
 /// Anchoring the scale to the cheapest thing the machine can do keeps the
-/// table readable as ratios rather than as absolute cycles, which the
+/// table readable as ratios, because absolute cycles are something the
 /// plugin could not honestly claim to know.
 pub const DEFAULT_SCALAR_PRICE: u64 = 1;
 
 /// Whether a body may run without being charged for its turn.
 ///
 /// False, because metering is the whole point of the plugin and an
-/// unmetered default would mean a program that was never priced still passed.
+/// unmetered default would mean a program that is never priced still passed.
 /// Turning it on is an explicit choice a caller makes for a body it already
 /// trusts, never something a body inherits by saying nothing.
 pub const DEFAULT_UNMETERED: bool = false;

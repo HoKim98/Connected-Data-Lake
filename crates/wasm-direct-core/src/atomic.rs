@@ -151,7 +151,7 @@ pub enum AccessMode {
     LocalThread,
     /// Atomic access with `Relaxed` ordering: accesses never race (no data-race
     /// UB across threads/address spaces) but carry no happens-before ordering.
-    /// Suitable for advisory/statistics counters — **not** for anything whose
+    /// Suitable for advisory/statistics counters, **not** for anything whose
     /// correctness depends on ordering (e.g. a reference count guarding a
     /// buffer's lifetime).
     AtomicRelaxed,
@@ -160,9 +160,9 @@ pub enum AccessMode {
     /// for a pool shared across address spaces whose correctness rests on
     /// release/acquire happens-before (the CXL case).
     AtomicAcqRel,
-    /// Atomic access with sequential consistency (`SeqCst`) for every operation
-    /// — the strongest ordering, for when a single global total order is
-    /// required.
+    /// Atomic access with sequential consistency (`SeqCst`) for every
+    /// operation, the strongest ordering, for when a single global total order
+    /// is required.
     AtomicSeqCst,
 }
 

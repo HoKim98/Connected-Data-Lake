@@ -117,7 +117,7 @@ where
     const fn as_guest(
         this: &UnsafeCell<Self>,
     ) -> &UnsafeCell<RawGuestRing<T, U>> {
-        // SAFETY: the corresponding value was mapped to the host
+        // SAFETY: the corresponding value is mapped to the host
         unsafe {
             mem::transmute::<
                 &UnsafeCell<RawGuestRing<T, AssertHost<U>>>,

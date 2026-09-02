@@ -42,8 +42,8 @@ pub struct Interpolate {
 impl StaticElement for Interpolate {
     type Template = InterpolateTemplate;
 
-    const NUM_SRCS: usize = 1;
     const NUM_SINKS: usize = 1;
+    const NUM_SRCS: usize = 1;
 
     #[inline]
     async fn init(

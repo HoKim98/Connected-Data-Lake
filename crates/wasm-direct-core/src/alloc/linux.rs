@@ -154,14 +154,14 @@ impl LinuxAllocator {
             return unsafe { allocate_mapping(layout, required) };
         };
 
-        // SAFETY: `class` was selected from the static table.
+        // SAFETY: `class` is selected from the static table.
         let block = unsafe { allocate_class(class) };
         if block.is_null() {
             return null_mut();
         }
 
         let Some(address) = user_address(block as usize, layout.align()) else {
-            // The class was selected from `required_size`, so this can only be
+            // The class is selected from `required_size`, so this can only be
             // reached after an impossible address overflow. Preserve the block.
             unsafe { release_class(class, block) };
             return null_mut();
@@ -199,7 +199,7 @@ unsafe impl GlobalAlloc for LinuxAllocator {
         if pointer.is_null() {
             return;
         }
-        // SAFETY: `pointer` was returned by this allocator and has not already
+        // SAFETY: `pointer` is returned by this allocator and has not already
         // been deallocated.
         let header = unsafe { read_header(pointer) };
         if header.class == LARGE_CLASS {
@@ -294,7 +294,7 @@ unsafe fn write_header(pointer: *mut u8, header: AllocationHeader) {
 
 #[inline]
 unsafe fn read_header(pointer: *mut u8) -> AllocationHeader {
-    // SAFETY: The pointer was returned by this allocator and the immutable
+    // SAFETY: The pointer is returned by this allocator and the immutable
     // header occupies the immediately preceding bytes.
     unsafe {
         pointer
@@ -657,7 +657,7 @@ unsafe extern "C" fn memcmp(
         // SAFETY: The caller supplies two readable ranges. Volatile reads keep
         // this implementation independent of an external `memcmp` symbol.
         let lhs = unsafe { lhs.add(index).read_volatile() };
-        // SAFETY: Same as above for the right-hand range.
+        // SAFETY: The same reasoning for the right-hand range.
         let rhs = unsafe { rhs.add(index).read_volatile() };
         if lhs != rhs {
             return ::core::ffi::c_int::from(lhs)

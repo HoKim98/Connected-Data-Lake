@@ -1,10 +1,10 @@
 //! The guest language this frontend accepts, and how one unit is read.
 //!
-//! The language is line-oriented and names nothing a lowering has to guess
-//! at: a record is a body, a body is statements, and every value a statement
-//! names is a local. Locals are what make the frontend's claim testable —
-//! they are raised as Cranelift `Variable`s, so a local never becomes a frame
-//! cell and a test may insist that no frame was ever taken.
+//! The language is line-oriented and names nothing a lowering has to guess at:
+//! a record is a body, a body is statements, and every value a statement names
+//! is a local. Locals are what make the frontend's claim testable. They are
+//! raised as Cranelift `Variable`s, so a local never becomes a frame cell and a
+//! test may insist that no frame is ever taken.
 //!
 //! ```text
 //! host host-allocate
@@ -153,7 +153,7 @@ pub struct Unit {
 }
 
 impl Unit {
-    /// Answers the records this unit declares, in the order they were read.
+    /// Answers the records this unit declares, in the order they are read.
     #[inline]
     pub fn records(&self) -> &[Record] {
         &self.records
@@ -231,7 +231,7 @@ fn open(reader: &mut Reader, name: &str, host: bool) -> Result<()> {
         bail!(InvalidInput, "a record opened inside another record")
     }
     if reader.unit.resolve(name).is_some() {
-        bail!(InvalidInput, "a record name was declared twice")
+        bail!(InvalidInput, "a record name is declared twice")
     }
     reader.locals.clear();
     let _ = reader.local(BASE_LOCAL);
@@ -398,7 +398,7 @@ pub fn read(source: &[u8]) -> Result<Unit> {
         statement(&mut reader, line)?;
     }
     if reader.name.is_some() || !reader.frames.is_empty() {
-        bail!(InvalidInput, "a record was never closed")
+        bail!(InvalidInput, "a record is never closed")
     }
     Ok(reader.unit)
 }

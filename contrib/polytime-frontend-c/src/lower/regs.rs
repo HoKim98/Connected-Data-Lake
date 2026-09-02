@@ -14,16 +14,16 @@
 //! * [`crate::global::CALLEE_SAVED`] carries a C local for the whole of a
 //!   record, which is what makes a local survive a call: those are exactly the
 //!   registers PolyASM's frame-save spellings can name.
-//! * The stack pointer is [`::polytime_portable::portable::abi::STACK_POINTER`]
-//!   and nothing here ever allocates it.
+//! * The stack pointer is [`::polytime_core::portable::abi::STACK_POINTER`] and
+//!   nothing here ever allocates it.
 //!
 //! A temporary is never live across a call, because a call may write every
 //! register below the saved bank. [`Registers::live`] answers which are held
 //! at any moment and the call lowering spills exactly those into the frame's
-//! spill area, so the rule is enforced rather than assumed.
+//! spill area, so the rule is enforced there.
 
 use ::alloc::vec::Vec;
-use ::polytime_portable::portable::abi::STACK_POINTER;
+use ::polytime_core::portable::abi::STACK_POINTER;
 use ::wasm_direct_core::{error::bail, result::Result};
 
 use crate::{Options, consts::REGISTER_BYTES, global::CALLEE_SAVED};
@@ -60,9 +60,9 @@ struct Pool {
 impl Pool {
     /// Builds a pool over a half-open register range.
     ///
-    /// Half-open because `last` is the first register the pool must not touch
-    /// -- the banks are adjacent, so an inclusive bound here would hand out
-    /// the neighbour's first register.
+    /// Half-open because `last` is the first register the pool must not touch,
+    /// the banks are adjacent, so an inclusive bound here would hand out the
+    /// neighbour's first register.
     #[inline]
     fn new(first: u8, last: u8) -> Self {
         Self {
@@ -74,11 +74,11 @@ impl Pool {
     /// Takes the highest free register.
     ///
     /// `pop` from a sorted vector, so allocation is O(1) and the register
-    /// handed out is the one least recently released -- which keeps a
-    /// short-lived temporary from immediately reusing a register a nearby
-    /// step still reads in the emitted text.
+    /// handed out is the one least recently released, which keeps a short-lived
+    /// temporary from immediately reusing a register a nearby step still reads
+    /// in the emitted text.
     ///
-    /// `None` rather than an error, because running out is a lowering decision
+    /// `None`, because running out is a lowering decision
     /// the caller turns into its own diagnostic with the site attached.
     #[inline]
     fn take(&mut self) -> Option<u8> {
@@ -87,12 +87,12 @@ impl Pool {
         Some(register)
     }
 
-    /// Returns a register to the pool, ignoring one that was never taken.
+    /// Returns a register to the pool, ignoring one that is never taken.
     ///
-    /// Silently, because release is called on paths that may not have allocated
-    /// -- an expression that folded to a constant never took a register,
-    /// and making every such path track that would put the bookkeeping in
-    /// the caller.
+    /// Silently, because release is called on paths that may not have
+    /// allocated, an expression that folded to a constant never took a
+    /// register, and making every such path track that would put the
+    /// bookkeeping in the caller.
     ///
     /// The free list is re-sorted so [`Pool::take`] keeps handing out the
     /// highest, which is what makes allocation order reproducible across
@@ -118,6 +118,13 @@ pub struct Registers {
     taken_locals: usize,
     address: u8,
     first: u8,
+    /// The register number the portable ABI gives the stack pointer.
+    ///
+    /// Held rather than narrowed at every use: the ABI declares it as a
+    /// `usize` and an operand byte carries a `u8`, so the one narrowing is
+    /// done once in [`Registers::new`], where a register the file cannot
+    /// address is a refusal, and never a truncation.
+    stack: u8,
     width: u8,
 }
 
@@ -153,6 +160,13 @@ impl Registers {
                 "the address register overlaps the temporaries or the stack",
             )
         }
+        let Ok(stack) = u8::try_from(STACK_POINTER) else {
+            bail!(
+                InvalidInput,
+                "the stack pointer is outside the register file an operand \
+                 byte can address",
+            )
+        };
         Ok(Self {
             integer: Pool::new(options.first_temporary, last),
             floating: Pool::new(options.first_temporary, last),
@@ -160,6 +174,7 @@ impl Registers {
             taken_locals: 0,
             address: options.address_register,
             first: options.first_temporary,
+            stack,
             width: options.temporary_registers,
         })
     }
@@ -196,9 +211,9 @@ impl Registers {
 
     /// Gives one temporary back.
     ///
-    /// A register that was never taken -- a local's home, or a register a
-    /// caller borrowed rather than owned -- is ignored, so a caller may
-    /// release unconditionally.
+    /// A register that is never taken (a local's home, or a register a caller
+    /// borrowed rather than owned) is ignored, so a caller may release
+    /// unconditionally.
     #[inline]
     pub fn release(&mut self, bank: Bank, register: u8) {
         self.pool(bank).release(register);
@@ -251,7 +266,7 @@ impl Registers {
         if self.taken_locals >= ceiling {
             return None;
         }
-        let register = CALLEE_SAVED[self.taken_locals];
+        let register = *CALLEE_SAVED.get(self.taken_locals)?;
         self.taken_locals += 1;
         self.saved.push(register);
         Some(register)
@@ -287,17 +302,16 @@ impl Registers {
     }
 
     /// Answers the stack pointer.
+    ///
+    /// Read off the file rather than narrowed here, because the narrowing is
+    /// a refusal [`Registers::new`] has already made.
     #[inline]
     #[must_use]
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "the ABI names a register of a thirty-two register file"
-    )]
     pub const fn stack(&self) -> u8 {
-        STACK_POINTER as u8
+        self.stack
     }
 
-    /// Answers the lowest register a temporary may be.
+    /// Answers the lowest register a temporary can be.
     #[inline]
     #[must_use]
     pub const fn first(&self) -> u8 {
@@ -317,7 +331,7 @@ impl Registers {
 ///
 /// The spill area comes first so that its offsets never move when a local is
 /// added, which keeps a spill and its reload spelled the same whatever the
-/// rest of the record turned out to need.
+/// rest of the record proves to need.
 #[derive(Clone, Debug, Default)]
 pub struct Frame {
     first: u8,
@@ -383,7 +397,7 @@ impl Frame {
         self.used.next_multiple_of(self.alignment)
     }
 
-    /// Answers whether anything but the spill area was placed.
+    /// Answers whether anything but the spill area is placed.
     #[inline]
     #[must_use]
     pub const fn occupied(&self) -> bool {

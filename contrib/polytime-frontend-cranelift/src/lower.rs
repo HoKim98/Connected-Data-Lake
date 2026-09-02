@@ -3,9 +3,9 @@
 //! Nothing here decides what to keep. The mid-end already did, so this module
 //! places what survived into registers and frames it. Two consequences are
 //! what the tests read: a record takes no frame, because every local reached
-//! this point as an SSA value rather than a slot; and a call stays one
-//! instruction, because a record-to-record reference is a relocated target
-//! rather than an address materialized into a register and jumped through.
+//! this point as an SSA value; and a call stays one instruction, because a
+//! record-to-record reference is a relocated target, resolved without
+//! materializing an address into a register and jumping through it.
 
 use ::alloc::{collections::BTreeMap, vec, vec::Vec};
 use ::cranelift_codegen::ir::{
@@ -22,8 +22,8 @@ use ::wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive},
 };
 
-pub use crate::consts::{OPCODE_ADVANCE, OPERAND_OFFSET, REGISTER_LIMIT};
 use crate::consts::TARGET_BYTES;
+pub use crate::consts::{OPCODE_ADVANCE, OPERAND_OFFSET, REGISTER_LIMIT};
 use crate::{build::record_of, options::Options};
 
 /// Answers a wire-format refusal in the failure vocabulary every crate here
@@ -72,6 +72,13 @@ fn packed(destination: u8, left: u8, right: u8) -> [u8; 2] {
     bits.to_le_bytes()
 }
 
+/// Answers where every value lives and which spans are loops.
+///
+/// The instruction map is read by the handle `layout` hands out for the same
+/// function, so the read is total: an `Inst` is a name the data-flow graph
+/// minted, and not an offset this pass computed. `cranelift-codegen` exposes
+/// its instruction map through `Index` alone, so a fallible read of it has no
+/// spelling, and the handle's origin is what stands in for one.
 fn ranges(function: &Function) -> Result<(LiveRanges, LoopSpans)> {
     let mut starts: BTreeMap<Block, usize> = BTreeMap::new();
     let mut index = 0;
@@ -195,7 +202,7 @@ fn allocate<const REGISTERS: usize>(
                 if chosen.is_none() {
                     bail!(
                         InvalidData,
-                        "a register file wider than a register number was walked"
+                        "a register file wider than a register number is walked"
                     )
                 }
                 break;
@@ -470,6 +477,12 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
         self.constant(register, value)
     }
 
+    /// Lowers one instruction the walk has reached.
+    ///
+    /// The instruction map is read by the handle the caller walked out of the
+    /// same function's layout, so the read is total for the reason
+    /// [`ranges`] records: an `Inst` names an instruction the graph holds,
+    /// and `cranelift-codegen` publishes that map through `Index` alone.
     fn instruction(
         &mut self,
         instruction: ::cranelift_codegen::ir::Inst,
@@ -527,8 +540,11 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 let [first, second] = args;
                 let wide = self.function.dfg.value_type(first) == types::I64;
                 let (opcode, swap) = self.compare(cond, wide)?;
-                let (left_value, right_value) =
-                    if swap { (second, first) } else { (first, second) };
+                let (left_value, right_value) = if swap {
+                    (second, first)
+                } else {
+                    (first, second)
+                };
                 let left = self.register(left_value)?;
                 let right = self.register(right_value)?;
                 let operands = packed(destination, left, right).to_vec();
@@ -588,8 +604,12 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 Ok(())
             }
             InstructionData::Call { args, func_ref, .. } => {
-                let Some(external) =
-                    self.function.dfg.ext_funcs.get(func_ref).map(|ext| &ext.name)
+                let Some(external) = self
+                    .function
+                    .dfg
+                    .ext_funcs
+                    .get(func_ref)
+                    .map(|ext| &ext.name)
                 else {
                     bail!(Unsupported, "a call names no external function")
                 };
@@ -654,7 +674,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     0,
                 );
                 let Some(step) = self.emitted.get_mut(taken) else {
-                    bail!(InvalidData, "a branch was never written down")
+                    bail!(InvalidData, "a branch is never written down")
                 };
                 step.label = Some(resume);
                 Ok(())
@@ -766,7 +786,7 @@ pub fn lower<const REGISTERS: usize>(
                     Some(target) => target,
                     None => bail!(
                         InvalidData,
-                        "a branch named a place that was never emitted"
+                        "a branch named a place that is never emitted"
                     ),
                 };
                 let Some(here) = pcs.get(index).copied() else {

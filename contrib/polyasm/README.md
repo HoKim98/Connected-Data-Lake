@@ -281,7 +281,7 @@ runtime described above. `--interpreter` remains a compatibility alias.
 The hosted `polytime` binary requires Linux on `x86_64`, `aarch64`, or `riscv64`:
 its required JIT and pinned-memory features deliberately fail to compile outside
 that set. On another OS or architecture, embed the no-std
-`polytime_runtime::Interpreter` library; `polytime --interpreter` is not an
+`polytime::Interpreter` library; `polytime --interpreter` is not an
 available escape hatch when the binary itself cannot be built. `wasm-tools`,
 `llvm-readelf`, `llvm-objdump`, `bpftool`, and `clang` are not generation-time
 dependencies, but the complete repository validation requires them as
@@ -297,20 +297,20 @@ elaborated and simulated.
 | `polyasm-cargo-example` | Workspace-only Cargo build, run, and harness-free target test with no third-party runtime dependency                                                     |
 | `polytime-frontend`      | Rust, C, and C++ subset parsers and bytecode lowering                                                                                                    |
 | `polytime-compiler`      | CFG lowering, capability proofs, Cost planning, telemetry/DRA, and target emitters                                                                       |
-| `polytime-runtime`       | Interpreter, Cranelift JIT/AOT regions, internal Wasm fallback, memory, and syscall ABI                                                                  |
+| `polytime`       | Interpreter, Cranelift JIT/AOT regions, internal Wasm fallback, memory, and syscall ABI                                                                  |
 | `polytime-host`          | The numeric core host ABI bridging the runtime onto the linked `wasm-direct-core` builtins                                                               |
 | `polytime-cli`           | The `polytime` compiler, inspector, planner, emitter, and runner                                                                                         |
 
 Those eight are every crate under `contrib/polyasm*`, and every one of them
 declares `default = []`. Exactly one third-party crate is declared by any of
-their production manifests: `cranelift-codegen`, which LANG requires as the
-only code generator. None of the eight declares a `[build-dependencies]` table,
-a parser generator, or a generated parser runtime — the Rust, C, and C++
-frontend and the Verilog emulator both parse with their own recursive descent —
-and `object` and `dynstat` are dev dependencies of `polyasm` and
-`polytime-host`; every other directly declared production dependency is
-`wasm-direct-core` or another PolyASM crate. No PolyASM manifest declares
-`libc` and no PolyASM source file calls it.
+their production manifests: `cranelift-codegen`, which LANG requires as the only
+code generator. None of the eight declares a `[build-dependencies]` table, a
+parser generator, or a generated parser runtime (the Rust, C, and C++ frontend
+and the Verilog emulator both parse with their own recursive descent), and
+`object` and `dynstat` are dev dependencies of `polyasm` and `polytime-host`;
+every other directly declared production dependency is `wasm-direct-core` or
+another PolyASM crate. No PolyASM manifest declares `libc` and no PolyASM source
+file calls it.
 
 Every PolyASM library base edge resolves `wasm-direct-core` with
 `alloc,foreign-lang-items`; Host `runtime` adds only `runtime` and the clock,

@@ -10,7 +10,25 @@ stable_enum! {
     /// A source language preserved by PolyASM debug information.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum SourceLanguage: u8 { C = 0, Cpp = 1, Rust = 2 }
-    from_byte(u8), "Decodes a stable source-language tag."
+    from_byte(u8), "Decodes a stable source-language tag.",
+    to_byte() -> u8, "Encodes this source language as its stable tag."
+
+    /// A MIR scope receiving compiler-issued `Always` evidence.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum AlwaysScopeKind: u8 {
+        Closure = 0,
+        Function = 1,
+        Statement = 2,
+        StatementRange = 3
+    }
+    from_byte(u8), "Decodes a stable compiler-scope tag.",
+    to_byte() -> u8, "Encodes this compiler scope as its stable tag."
+
+    /// The optimization layer consuming a hint.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum HintKind: u8 { Machine = 0, Compiler = 1, Runtime = 2 }
+    from_byte(u8), "Decodes a stable hint-kind tag.",
+    to_byte() -> u8, "Encodes this hint kind as its stable tag."
 }
 
 /// Original source bytes used for exact debug-profile recovery.
@@ -206,18 +224,6 @@ impl DebugVariable {
     }
 }
 
-stable_enum! {
-    /// A MIR scope receiving compiler-issued `Always` evidence.
-    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    pub enum AlwaysScopeKind: u8 {
-        Closure = 0,
-        Function = 1,
-        Statement = 2,
-        StatementRange = 3
-    }
-    from_byte(u8), "Decodes a stable compiler-scope tag."
-}
-
 /// Preserved property report for one function, closure, or statement.
 ///
 /// Serialized reports are untrusted audit and debugging metadata. A target
@@ -225,19 +231,65 @@ stable_enum! {
 /// decoded control-flow graph instead of trusting these capability bits.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AlwaysScope {
-    block: u32,
+    /// The normalized graph block this scope sits in, absent for a root.
+    ///
+    /// An `Option` and not a reserved number: a root scope covers the whole
+    /// callable and there is no block it sits in, while block zero is a real
+    /// block every function has. The wire form does spell the absent case as
+    /// [`polyasm_format::record::NO_SCOPE_SITE`], because a fixed-width
+    /// field has to
+    /// carry something, and that spelling stops at the decoder.
+    block: Option<u32>,
     capabilities: u32,
-    instruction: u32,
+    /// The instruction within [`AlwaysScope::block`], absent for a root, and
+    /// the exclusive end of the range for a statement range.
+    instruction: Option<u32>,
     kind: AlwaysScopeKind,
 }
 
 impl AlwaysScope {
-    /// Creates one preserved scope report.
+    /// Creates one preserved scope report for a site inside the body.
     #[inline]
     pub const fn new(
         kind: AlwaysScopeKind,
         block: u32,
         instruction: u32,
+        capabilities: u32,
+    ) -> Self {
+        Self {
+            block: Some(block),
+            capabilities,
+            instruction: Some(instruction),
+            kind,
+        }
+    }
+
+    /// Creates the report covering a whole callable.
+    ///
+    /// A root names no block and no instruction, so it is built by its own
+    /// constructor rather than by handing [`AlwaysScope::new`] a number that
+    /// means "nowhere". The kind is still the caller's, because a root is
+    /// either a function or a closure and the verifier checks which.
+    #[inline]
+    pub const fn root(kind: AlwaysScopeKind, capabilities: u32) -> Self {
+        Self {
+            block: None,
+            capabilities,
+            instruction: None,
+            kind,
+        }
+    }
+
+    /// Creates one report from the two fields as the wire form carries them.
+    ///
+    /// The decoder is the only caller: it has already turned each field's
+    /// reserved spelling into `None`, and this is where those two `Option`s
+    /// enter the model. Nothing above the decoder builds a scope this way.
+    #[inline]
+    pub const fn decoded(
+        kind: AlwaysScopeKind,
+        block: Option<u32>,
+        instruction: Option<u32>,
         capabilities: u32,
     ) -> Self {
         Self {
@@ -260,20 +312,20 @@ impl AlwaysScope {
         capabilities: u32,
     ) -> Self {
         Self {
-            block: start,
+            block: Some(start),
             capabilities,
-            instruction: end,
+            instruction: Some(end),
             kind: AlwaysScopeKind::StatementRange,
         }
     }
 
-    /// Returns the normalized graph block, or `u32::MAX` for a root scope.
+    /// Returns the normalized graph block, absent for a root scope.
     #[inline]
-    pub const fn block(&self) -> u32 {
+    pub const fn block(&self) -> Option<u32> {
         self.block
     }
 
-    /// Returns the capability bits reported when the artifact was produced.
+    /// Returns the capability bits reported when the artifact is produced.
     ///
     /// This value is not proof authority for an untrusted decoded artifact.
     #[inline]
@@ -281,9 +333,9 @@ impl AlwaysScope {
         self.capabilities
     }
 
-    /// Returns the instruction within `block`, or `u32::MAX` for a root.
+    /// Returns the instruction within `block`, absent for a root scope.
     #[inline]
-    pub const fn instruction(&self) -> u32 {
+    pub const fn instruction(&self) -> Option<u32> {
         self.instruction
     }
 
@@ -296,20 +348,13 @@ impl AlwaysScope {
     /// Returns the exact nonempty half-open PC range recorded for a statement.
     #[inline]
     pub const fn range(&self) -> Option<::core::ops::Range<u32>> {
-        match self.kind {
-            AlwaysScopeKind::StatementRange => {
-                Some(self.block..self.instruction)
+        match (self.kind, self.block, self.instruction) {
+            (AlwaysScopeKind::StatementRange, Some(start), Some(end)) => {
+                Some(start..end)
             }
             _ => None,
         }
     }
-}
-
-stable_enum! {
-    /// The optimization layer consuming a hint.
-    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    pub enum HintKind: u8 { Machine = 0, Compiler = 1, Runtime = 2 }
-    from_byte(u8), "Decodes a stable hint-kind tag."
 }
 
 /// A clock-wise, branch, or telemetry optimization hint.
@@ -440,7 +485,6 @@ impl Function {
     /// `root` reported for the callable and every stable bit per statement.
     ///
     /// Returns `false` and preserves nothing when this body has no partition.
-    #[cfg(feature = "guard-verify")]
     pub fn push_always_partition(&mut self, root: u32) -> bool {
         let Some(scopes) = crate::always_scopes(
             self,
@@ -449,12 +493,8 @@ impl Function {
         ) else {
             return false;
         };
-        self.always_scopes.push(AlwaysScope::new(
-            AlwaysScopeKind::Function,
-            u32::MAX,
-            u32::MAX,
-            root,
-        ));
+        self.always_scopes
+            .push(AlwaysScope::root(AlwaysScopeKind::Function, root));
         self.always_scopes.extend(scopes.into_iter().skip(1));
         true
     }
@@ -519,7 +559,7 @@ impl Function {
 pub struct Module {
     entry: Option<u32>,
     functions: Vec<Function>,
-    memory_pages: u32,
+    memory_bytes: u64,
     sections: Vec<Section>,
     sources: Vec<Source>,
 }
@@ -527,11 +567,11 @@ pub struct Module {
 impl Module {
     /// Creates an empty module with fixed linear memory.
     #[inline]
-    pub const fn new(memory_pages: u32) -> Self {
+    pub const fn new(memory_bytes: u64) -> Self {
         Self {
             entry: Some(0),
             functions: Vec::new(),
-            memory_pages,
+            memory_bytes,
             sections: Vec::new(),
             sources: Vec::new(),
         }
@@ -544,7 +584,7 @@ impl Module {
     /// of this indexes [`Module::functions`] by what it answers, and a
     /// reserved ordinal handed to one of them is a lookup past the end of
     /// that table. A new module names function zero, which is what it named
-    /// before this was an `Option`.
+    /// before this is an `Option`.
     #[inline]
     pub const fn entry(&self) -> Option<u32> {
         self.entry
@@ -562,37 +602,54 @@ impl Module {
         &mut self.functions
     }
 
-    /// Returns the fixed virtual-page count.
+    /// Returns the whole of this module's linear memory, in bytes.
+    ///
+    /// Fixed at link time and never grown, so this is both the size of the
+    /// memory and the one bound every access is checked against.
     #[inline]
-    pub const fn memory_pages(&self) -> u32 {
-        self.memory_pages
+    pub const fn memory_bytes(&self) -> u64 {
+        self.memory_bytes
     }
 
     /// Appends a function and returns its stable index.
+    ///
+    /// Answers `None` where the module already holds as many functions as an
+    /// index can name. An index that wrapped would name a function already
+    /// there, and every call and every source reference is spelled by index.
     #[inline]
-    pub fn push_function(&mut self, function: Function) -> u32 {
-        let index = self.functions.len() as u32;
+    pub fn push_function(&mut self, function: Function) -> Option<u32> {
+        let Ok(index) = u32::try_from(self.functions.len()) else {
+            return None;
+        };
         self.functions.push(function);
-        index
+        Some(index)
     }
 
     /// Appends an executable or metadata section.
+    ///
+    /// Answers `None` for the same reason [`Module::push_function`] does.
     #[inline]
-    pub fn push_section(&mut self, section: Section) -> u32 {
-        let index = self.sections.len() as u32;
+    pub fn push_section(&mut self, section: Section) -> Option<u32> {
+        let Ok(index) = u32::try_from(self.sections.len()) else {
+            return None;
+        };
         self.sections.push(section);
-        index
+        Some(index)
     }
 
     /// Appends source debug information and returns its stable index.
+    ///
+    /// Answers `None` for the same reason [`Module::push_function`] does.
     #[inline]
-    pub fn push_source(&mut self, source: Source) -> u32 {
-        let index = self.sources.len() as u32;
+    pub fn push_source(&mut self, source: Source) -> Option<u32> {
+        let Ok(index) = u32::try_from(self.sources.len()) else {
+            return None;
+        };
         self.sources.push(source);
-        index
+        Some(index)
     }
 
-    /// Returns all v6 container sections in encoded order.
+    /// Returns all container sections in encoded order.
     #[inline]
     pub fn sections(&self) -> &[Section] {
         &self.sections

@@ -2,27 +2,34 @@
 //!
 //! Every fixture here is named for the shape it exercises, and each one ends
 //! the same way: the bytes are handed to the container decoder, the section
-//! decoder, the linker and the instruction decoder -- the path a `.poly`
-//! takes to become runnable, and the same one `polytime-backend-aot` and the
-//! portable runtime take. A test that checked the bytes against a table this
-//! crate also wrote would agree with itself and with nothing else, so what is
-//! asserted is what the loader saw: which instruction, which register, which
-//! landing.
+//! decoder, the linker and the instruction decoder, the path a `.poly` takes to
+//! become runnable, and the same one `polytime-backend-aot` and the portable
+//! runtime take. A test that checked the bytes against a table this crate also
+//! wrote would agree with itself and with nothing else, so what is asserted is
+//! what the loader saw: which instruction, which register, which landing.
+
+use ::wasm_direct_core::primitive::ShortPrimitive;
 
 use ::polyasm_format::{
     Header, Section, SectionKind, decode_container, decode_sections,
     executable::{self, Image, Linkage, Opcode},
     syscall::{self, Id},
 };
-use ::polytime_core::machine::Machine;
-use ::polytime_machine_polyasm::{
-    PolyasmMachine, PolyasmMachineOptions, image,
-};
-use ::polytime_portable::portable::{
+use ::polytime_core::machine::Emitter;
+use ::polytime_core::portable::{
     abi::REGISTER_SET_WIDTH,
     decode::{Instruction, Program, decode},
     link::{LinkedImage, link},
 };
+use ::polytime_machine_polyasm::{
+    PolyasmMachine, PolyasmMachineOptions, image,
+};
+
+/// The callee-saved set a fixture frame preserves.
+///
+/// Empty: these bodies open a frame for their locals and save no
+/// register, which is the plain `PushFrame` PolyASM spells.
+const SAVES_NOTHING: u32 = 0;
 
 /// A machine wide enough for every body these fixtures write.
 type Fixture = PolyasmMachine<REGISTER_SET_WIDTH, 4096, 256>;
@@ -66,7 +73,7 @@ fn decoded(bytes: &[u8]) -> (Header, Image) {
     let section = sections
         .iter()
         .find(|section| {
-            section.standardized_kind() == Some(SectionKind::PolytimeExecutable)
+            section.standardized_kind() == SectionKind::PolytimeExecutable
         })
         .expect("the container carries a PolyASM executable");
     let image = executable::decode(section).expect("the executable decodes");
@@ -103,21 +110,23 @@ fn opcodes(program: &Program, record: u32) -> Vec<Opcode> {
 /// nothing. Both are asserted on the decoded image rather than on the bytes.
 #[test]
 fn a_file_this_crate_wrote_is_one_a_backend_can_read() {
-    let ordinal = Id::RuntimeCurrentId as u8;
+    let ordinal = Id::RuntimeCurrentId.to_byte();
     let mut machine = machine();
-    machine.open(0).expect("a record opened");
-    machine.emit_call(2).expect("a call was written");
-    machine
-        .emit_host_call(u32::from(ordinal))
-        .expect("a host call was written");
-    machine.emit_return().expect("a return was written");
-    machine.close().expect("a record closed");
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    Emitter::emit_call(&mut machine, 2).expect("a call is written");
+    Emitter::emit_host_call(&mut machine, u32::from(ordinal))
+        .expect("a host call is written");
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
 
-    let bytes = image::encode(&machine).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file is written");
     let (header, decoded) = decoded(&bytes);
 
     assert_eq!(header.entry(), decoded.entry());
-    assert_eq!(header.function_count() as usize, decoded.functions().len());
+    assert_eq!(
+        header.function_count().to_usize(),
+        decoded.functions().len()
+    );
     assert_eq!(decoded.functions().len(), 4);
     assert!(
         decoded.functions()[..3]
@@ -138,16 +147,23 @@ fn a_file_this_crate_wrote_is_one_a_backend_can_read() {
 #[test]
 fn a_record_without_transfers_is_one_run() {
     let mut machine = machine();
-    machine.open(0).expect("a record opened");
-    machine.emit_const(0, 7).expect("a constant was placed");
-    machine.emit_const(1, 35).expect("a constant was placed");
-    machine
-        .emit_binary(u32::from(Opcode::Xadd64.tag()), 2, 0, 1)
-        .expect("a sum was written");
-    machine.emit_return().expect("a return was written");
-    machine.close().expect("a record closed");
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    Emitter::emit_const(&mut machine, u32::from(Opcode::Xconst64.tag()), 0, 7)
+        .expect("a constant is placed");
+    Emitter::emit_const(&mut machine, u32::from(Opcode::Xconst64.tag()), 1, 35)
+        .expect("a constant is placed");
+    Emitter::emit_binary(
+        &mut machine,
+        u32::from(Opcode::Xadd64.tag()),
+        2,
+        0,
+        1,
+    )
+    .expect("a sum is written");
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
 
-    let bytes = image::encode(&machine).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file is written");
     let (linked, program) = loaded(&bytes);
 
     assert_eq!(linked.entry, Some(0));
@@ -167,23 +183,35 @@ fn a_record_without_transfers_is_one_run() {
     assert_eq!(&steps[2].regs[..3], &[2, 0, 1]);
 }
 
-/// A record that branches backward lands where the label was marked.
+/// A record that branches backward lands where the label is marked.
 #[test]
 fn a_record_that_branches_backward_lands_where_it_was_marked() {
     let mut machine = machine();
-    machine.open(0).expect("a record opened");
-    machine.emit_const(0, 10).expect("a constant was placed");
-    machine.emit_label(1).expect("a landing was marked");
-    machine
-        .emit_binary_constant(u32::from(Opcode::Xsub64U8.tag()), 0, 0, 1)
-        .expect("a decrement was written");
-    machine
-        .emit_branch(u32::from(Opcode::BrIf.tag()), 0, 0, 0, 1)
-        .expect("a branch was written");
-    machine.emit_return().expect("a return was written");
-    machine.close().expect("a record closed");
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    Emitter::emit_const(&mut machine, u32::from(Opcode::Xconst64.tag()), 0, 10)
+        .expect("a constant is placed");
+    Emitter::emit_label(&mut machine, 1).expect("a landing is marked");
+    Emitter::emit_binary_constant(
+        &mut machine,
+        u32::from(Opcode::Xsub64U8.tag()),
+        0,
+        0,
+        1,
+    )
+    .expect("a decrement is written");
+    Emitter::emit_branch(
+        &mut machine,
+        u32::from(Opcode::BrIf.tag()),
+        0,
+        0,
+        0,
+        1,
+    )
+    .expect("a branch is written");
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
 
-    let bytes = image::encode(&machine).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file is written");
     let (_, program) = loaded(&bytes);
 
     assert_eq!(
@@ -206,17 +234,25 @@ fn a_record_that_branches_backward_lands_where_it_was_marked() {
 #[test]
 fn a_record_that_branches_forward_reaches_a_later_landing() {
     let mut machine = machine();
-    machine.open(0).expect("a record opened");
-    machine.emit_const(0, 1).expect("a constant was placed");
-    machine
-        .emit_branch(u32::from(Opcode::BrIfNot.tag()), 0, 0, 0, 3)
-        .expect("a branch was written");
-    machine.emit_const(1, 2).expect("a constant was placed");
-    machine.emit_label(3).expect("a landing was marked");
-    machine.emit_return().expect("a return was written");
-    machine.close().expect("a record closed");
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    Emitter::emit_const(&mut machine, u32::from(Opcode::Xconst64.tag()), 0, 1)
+        .expect("a constant is placed");
+    Emitter::emit_branch(
+        &mut machine,
+        u32::from(Opcode::BrIfNot.tag()),
+        0,
+        0,
+        0,
+        3,
+    )
+    .expect("a branch is written");
+    Emitter::emit_const(&mut machine, u32::from(Opcode::Xconst64.tag()), 1, 2)
+        .expect("a constant is placed");
+    Emitter::emit_label(&mut machine, 3).expect("a landing is marked");
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
 
-    let bytes = image::encode(&machine).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file is written");
     let (_, program) = loaded(&bytes);
 
     let function = program
@@ -236,17 +272,27 @@ fn a_record_that_branches_forward_reaches_a_later_landing() {
 #[test]
 fn a_load_and_a_store_do_not_share_an_operand_order() {
     let mut machine = machine();
-    machine.open(0).expect("a record opened");
-    machine
-        .emit_load(u32::from(Opcode::XLoad64LeO32.tag()), 3, 1, 24)
-        .expect("a load was written");
-    machine
-        .emit_store(u32::from(Opcode::XStore64LeO32.tag()), 4, 2, -8)
-        .expect("a store was written");
-    machine.emit_return().expect("a return was written");
-    machine.close().expect("a record closed");
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    Emitter::emit_load(
+        &mut machine,
+        u32::from(Opcode::XLoad64LeO32.tag()),
+        3,
+        1,
+        24,
+    )
+    .expect("a load is written");
+    Emitter::emit_store(
+        &mut machine,
+        u32::from(Opcode::XStore64LeO32.tag()),
+        4,
+        2,
+        -8,
+    )
+    .expect("a store is written");
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
 
-    let bytes = image::encode(&machine).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file is written");
     let (_, program) = loaded(&bytes);
 
     let steps = body(&program, 0);
@@ -262,16 +308,17 @@ fn a_load_and_a_store_do_not_share_an_operand_order() {
 #[test]
 fn a_call_between_two_records_is_linked_rather_than_guessed() {
     let mut machine = machine();
-    machine.open(0).expect("a record opened");
-    machine.emit_call(1).expect("a call was written");
-    machine.emit_return().expect("a return was written");
-    machine.close().expect("a record closed");
-    machine.open(1).expect("a record opened");
-    machine.emit_const(0, 42).expect("a constant was placed");
-    machine.emit_return().expect("a return was written");
-    machine.close().expect("a record closed");
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    Emitter::emit_call(&mut machine, 1).expect("a call is written");
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
+    Emitter::open(&mut machine, 1).expect("a record opened");
+    Emitter::emit_const(&mut machine, u32::from(Opcode::Xconst64.tag()), 0, 42)
+        .expect("a constant is placed");
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
 
-    let bytes = image::encode(&machine).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file is written");
     let (linked, program) = loaded(&bytes);
 
     assert_eq!(linked.functions.len(), 2);
@@ -286,16 +333,16 @@ fn a_call_between_two_records_is_linked_rather_than_guessed() {
 /// A call naming a record nothing opened still produces a file that links.
 ///
 /// The record exists and this image cannot run it, which is a refusal at the
-/// call rather than a container that would not build.
+/// call, and the container still builds.
 #[test]
 fn a_call_naming_a_record_nothing_opened_still_links() {
     let mut machine = machine();
-    machine.open(0).expect("a record opened");
-    machine.emit_call(1).expect("a call was written");
-    machine.emit_return().expect("a return was written");
-    machine.close().expect("a record closed");
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    Emitter::emit_call(&mut machine, 1).expect("a call is written");
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
 
-    let bytes = image::encode(&machine).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file is written");
     let (linked, program) = loaded(&bytes);
 
     assert_eq!(linked.functions.len(), 2);
@@ -309,16 +356,15 @@ fn a_call_naming_a_record_nothing_opened_still_links() {
 /// it, and this is what proves the derivation happened.
 #[test]
 fn a_host_call_is_imported_by_the_image_that_reaches_it() {
-    let ordinal = Id::RuntimeCurrentId as u8;
+    let ordinal = Id::RuntimeCurrentId.to_byte();
     let mut machine = machine();
-    machine.open(0).expect("a record opened");
-    machine
-        .emit_host_call(u32::from(ordinal))
-        .expect("a host call was written");
-    machine.emit_return().expect("a return was written");
-    machine.close().expect("a record closed");
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    Emitter::emit_host_call(&mut machine, u32::from(ordinal))
+        .expect("a host call is written");
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
 
-    let bytes = image::encode(&machine).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file is written");
     let (linked, program) = loaded(&bytes);
 
     assert_eq!(linked.imports, [Id::RuntimeCurrentId]);
@@ -329,7 +375,10 @@ fn a_host_call_is_imported_by_the_image_that_reaches_it() {
     assert_eq!(
         body(&program, 0)[0].aux,
         u32::from(
-            syscall::by_id(ordinal).expect("the id is registered").id() as u8
+            syscall::by_id(ordinal)
+                .expect("the id is registered")
+                .id()
+                .to_byte()
         )
     );
 }
@@ -338,16 +387,17 @@ fn a_host_call_is_imported_by_the_image_that_reaches_it() {
 #[test]
 fn a_frame_is_opened_and_closed_as_the_pair_it_is_spelled_in() {
     let mut machine = machine();
-    machine.open(0).expect("a record opened");
-    machine.emit_frame_open(64).expect("a frame opened");
-    machine
-        .emit_frame_pointer(1)
-        .expect("a frame pointer was read");
-    machine.emit_frame_close(64).expect("a frame closed");
-    machine.emit_return().expect("a return was written");
-    machine.close().expect("a record closed");
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    Emitter::emit_frame_open(&mut machine, 64, SAVES_NOTHING)
+        .expect("a frame opened");
+    Emitter::emit_frame_pointer(&mut machine, 1)
+        .expect("a frame pointer is read");
+    Emitter::emit_frame_close(&mut machine, 64, SAVES_NOTHING)
+        .expect("a frame closed");
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
 
-    let bytes = image::encode(&machine).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file is written");
     let (_, program) = loaded(&bytes);
 
     assert_eq!(
@@ -366,15 +416,20 @@ fn a_frame_is_opened_and_closed_as_the_pair_it_is_spelled_in() {
     assert_eq!(steps[2].regs[0], 1);
 }
 
-/// A register the packed halfword cannot hold is refused where it was named.
+/// A register the packed halfword cannot hold is refused where it is named.
 #[test]
 fn a_register_the_packed_halfword_cannot_hold_is_refused() {
     let mut machine = machine();
-    machine.open(0).expect("a record opened");
+    Emitter::open(&mut machine, 0).expect("a record opened");
     assert!(
-        machine
-            .emit_binary(u32::from(Opcode::Xadd64.tag()), 40, 0, 1)
-            .is_err()
+        Emitter::emit_binary(
+            &mut machine,
+            u32::from(Opcode::Xadd64.tag()),
+            40,
+            0,
+            1
+        )
+        .is_err()
     );
 }
 
@@ -385,9 +440,9 @@ fn an_entry_naming_a_record_nothing_wrote_is_refused() {
         entry: 4,
         ..PolyasmMachineOptions::plain()
     }));
-    machine.open(0).expect("a record opened");
-    machine.emit_return().expect("a return was written");
-    machine.close().expect("a record closed");
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
 
     assert!(image::encode(&machine).is_err());
 }
@@ -396,14 +451,14 @@ fn an_entry_naming_a_record_nothing_wrote_is_refused() {
 #[test]
 fn a_container_written_into_a_slice_is_the_file_that_was_answered() {
     let mut machine = machine();
-    machine.open(0).expect("a record opened");
-    machine.emit_return().expect("a return was written");
-    machine.close().expect("a record closed");
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
 
-    let bytes = image::encode(&machine).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file is written");
     let mut lent = vec![0_u8; bytes.len()];
     let written = image::container(&machine, &mut lent)
-        .expect("a file was written into the slice");
+        .expect("a file is written into the slice");
 
     assert_eq!(written, bytes.len());
     assert_eq!(lent, bytes);

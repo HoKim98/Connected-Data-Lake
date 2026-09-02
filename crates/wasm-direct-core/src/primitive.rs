@@ -6,6 +6,19 @@ mod sealed {
 }
 
 /// A trait for primitive types.
+///
+/// It is a `const trait`, so every method here answers in a `const` context
+/// as well as at run time. A crate that calls one from a `const` or a
+/// `static` needs `#![feature(const_trait_impl)]` of its own; that gate is
+/// what lets a specification's constant be narrowed where it is used instead
+/// of being restated at the width the use needs.
+///
+/// No method here is named for something [`Ord`] already names. A trait
+/// method that shares a name with an inherent one is ambiguous at every call
+/// site that has the trait in scope, so importing the trait would break calls
+/// that are written before it arrived. Saturation is spelled `_or_max`,
+/// fallible narrowing `try_to_*`, and rounding `_rounded`, none of which
+/// collides with a name [`core`] gives a primitive.
 pub const trait Primitive
 where
     Self: Copy
@@ -83,12 +96,6 @@ where
     where
         Self: Sized;
 
-    /// Compares and returns the maximum of two values.
-    /// More documents on [`Ord::max`].
-    fn max(self, rhs: Self) -> Self
-    where
-        Self: Sized;
-
     /// Saturating addition.
     /// More documents on [`i32::saturating_add`].
     fn saturating_add(self, rhs: Self) -> Self
@@ -98,6 +105,34 @@ where
     /// Saturating subtraction.
     /// More documents on [`i32::saturating_sub`].
     fn saturating_sub(self, rhs: Self) -> Self
+    where
+        Self: Sized;
+
+    /// Converts it into [`f32`], rounded to the value that type holds nearest
+    /// to this one.
+    ///
+    /// The conversion is total and inexact. An [`f32`] carries twenty-four
+    /// significand bits, so an integer wider than that answers its nearest
+    /// representable neighbour, a tie going to the neighbour whose
+    /// significand is even, and a magnitude past the type's range answers an
+    /// infinity. The loss is named the way saturation is named `_or_max`, so
+    /// a site that cannot afford rounding does not reach this by accident.
+    /// Where the conversion is exact, [`f32::from`] says so and should be
+    /// preferred.
+    fn to_f32_rounded(self) -> f32
+    where
+        Self: Sized;
+
+    /// Converts it into [`f64`], rounded to the value that type holds nearest
+    /// to this one.
+    ///
+    /// The conversion is total and inexact. An [`f64`] carries fifty-three
+    /// significand bits, so an integer wider than that answers its nearest
+    /// representable neighbour, a tie going to the neighbour whose significand
+    /// is even, and a magnitude past the type's range answers an infinity.
+    /// Where the conversion is exact (every type up to and including [`u32`]
+    /// and [`i32`]) [`f64::from`] says so and should be preferred.
+    fn to_f64_rounded(self) -> f64
     where
         Self: Sized;
 
@@ -141,12 +176,50 @@ where
     where
         Self: Sized;
 
-    /// Converts it into [`isize`] if possible. The sign bit is retained.
+    /// Converts it into [`i8`], answering [`None`] when the value does not
+    /// fit.
+    fn try_to_i8(self) -> Option<i8>
+    where
+        Self: Sized;
+
+    /// Converts it into [`i16`], answering [`None`] when the value does not
+    /// fit.
+    fn try_to_i16(self) -> Option<i16>
+    where
+        Self: Sized;
+
+    /// Converts it into [`i32`], answering [`None`] when the value does not
+    /// fit.
+    fn try_to_i32(self) -> Option<i32>
+    where
+        Self: Sized;
+
+    /// Converts it into [`isize`], answering [`None`] when the value does not
+    /// fit.
     fn try_to_isize(self) -> Option<isize>
     where
         Self: Sized;
 
-    /// Converts it into [`usize`] if possible. The sign bit is retained.
+    /// Converts it into [`u8`], answering [`None`] when the value does not
+    /// fit.
+    fn try_to_u8(self) -> Option<u8>
+    where
+        Self: Sized;
+
+    /// Converts it into [`u16`], answering [`None`] when the value does not
+    /// fit.
+    fn try_to_u16(self) -> Option<u16>
+    where
+        Self: Sized;
+
+    /// Converts it into [`u32`], answering [`None`] when the value does not
+    /// fit.
+    fn try_to_u32(self) -> Option<u32>
+    where
+        Self: Sized;
+
+    /// Converts it into [`usize`], answering [`None`] when the value does not
+    /// fit.
     fn try_to_usize(self) -> Option<usize>
     where
         Self: Sized;
@@ -314,15 +387,6 @@ macro_rules! impl_primitives {
                 }
 
                 #[inline]
-                fn max(self, rhs: Self) -> Self {
-                    if self >= rhs {
-                        self
-                    } else {
-                        rhs
-                    }
-                }
-
-                #[inline]
                 fn saturating_add(self, rhs: Self) -> Self {
                     <$ty>::saturating_add(self, rhs)
                 }
@@ -330,6 +394,16 @@ macro_rules! impl_primitives {
                 #[inline]
                 fn saturating_sub(self, rhs: Self) -> Self {
                     <$ty>::saturating_sub(self, rhs)
+                }
+
+                #[inline]
+                fn to_f32_rounded(self) -> f32 {
+                    self as f32
+                }
+
+                #[inline]
+                fn to_f64_rounded(self) -> f64 {
+                    self as f64
                 }
 
                 #[inline]
@@ -363,7 +437,37 @@ macro_rules! impl_primitives {
                 }
 
                 #[inline]
+                fn try_to_i8(self) -> Option<i8> {
+                    self.try_into().ok()
+                }
+
+                #[inline]
+                fn try_to_i16(self) -> Option<i16> {
+                    self.try_into().ok()
+                }
+
+                #[inline]
+                fn try_to_i32(self) -> Option<i32> {
+                    self.try_into().ok()
+                }
+
+                #[inline]
                 fn try_to_isize(self) -> Option<isize> {
+                    self.try_into().ok()
+                }
+
+                #[inline]
+                fn try_to_u8(self) -> Option<u8> {
+                    self.try_into().ok()
+                }
+
+                #[inline]
+                fn try_to_u16(self) -> Option<u16> {
+                    self.try_into().ok()
+                }
+
+                #[inline]
+                fn try_to_u32(self) -> Option<u32> {
                     self.try_into().ok()
                 }
 
@@ -571,3 +675,62 @@ impl_u64_primitive![
     target_pointer_width = "64",
 ))]
 impl_u64_primitive![isize, usize];
+
+#[cfg(test)]
+mod names {
+    use super::{
+        BigPrimitive, Primitive, ShortPrimitive, SignedPrimitive, U64Primitive,
+        UnsignedPrimitive,
+    };
+
+    /// Holds every name in this module clear of the ones a widely imported
+    /// trait already gives a primitive.
+    ///
+    /// A primitive has no inherent `max`, `min`, `clamp` or `cmp`, so those
+    /// four reach a primitive only through [`Ord`], which the prelude
+    /// imports everywhere. A method here that took one of those names would
+    /// be a second equally applicable candidate, and no shadowed one,
+    /// and every call written before this trait arrived would stop compiling
+    /// with `E0034` in any crate that imported it. That is what happened to
+    /// `max`, and this body is what stops it happening twice: it calls all
+    /// four with the whole family in scope, so adding such a name back
+    /// fails here rather than in a crate that merely imports the trait.
+    ///
+    /// The names a primitive does hold inherently (`checked_add` and the rest
+    /// of the arithmetic) are called too. Those resolve to the inherent method,
+    /// which wins over a trait one, so they are shadowed and stay unambiguous;
+    /// calling them here records that the shadowing is still only shadowing.
+    #[test]
+    fn stay_clear_of_the_prelude() {
+        let value = 7_u32;
+        let signed = 7_i32;
+
+        assert_eq!(value.min(1), 1);
+        assert_eq!(value.max(1), 7);
+        assert_eq!(value.clamp(0, 9), 7);
+        assert!(value.cmp(&1).is_gt());
+
+        assert_eq!(value.checked_add(1), Some(8));
+        assert_eq!(value.checked_sub(1), Some(6));
+        assert_eq!(value.saturating_add(1), 8);
+        assert_eq!(value.saturating_sub(1), 6);
+        assert_eq!(value.wrapping_add(1), 8);
+        assert_eq!(value.wrapping_sub(1), 6);
+        assert!(!value.is_power_of_two());
+        assert_eq!(value.next_power_of_two(), 8);
+
+        assert_eq!(value.to_f32_rounded(), 7.0);
+        assert_eq!(value.to_f64_rounded(), 7.0);
+        assert_eq!(value.to_u64(), 7);
+        assert_eq!(value.to_i64(), 7);
+        assert_eq!(value.to_signed(), 7_i32);
+        assert_eq!(signed.to_unsigned(), 7_u32);
+        assert_eq!(value.try_to_u8(), Some(7_u8));
+        assert_eq!(value.try_to_i32(), Some(7_i32));
+        assert_eq!(value.to_usize_or_max(), 7);
+        assert_eq!(usize::from_usize(1), 1);
+        assert_eq!(1_usize.to_usize(), 1);
+        assert_eq!(<u32 as Primitive>::MAX, u32::MAX);
+        assert_eq!(u32::MAX_POWER_OF_TWO, 1 << 31);
+    }
+}

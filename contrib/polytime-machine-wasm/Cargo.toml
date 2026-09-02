@@ -23,17 +23,16 @@ default = []
 # `std` whether or not this is on. It stays for the workspace's sake, and
 # forwards to the crates below rather than deciding anything here.
 std = ["polytime-core/std", "wasm-direct-core/std"]
-tracing = ["dep:tracing", "polytime-core/tracing", "wasm-direct-core/tracing"]
-tracing-debug = [
-    "tracing",
-    "polytime-core/tracing-debug",
-    "wasm-direct-core/tracing-debug",
-]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
-polytime-portable = { workspace = true }
-tracing = { workspace = true, optional = true }
+tracing = { workspace = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true }
+
+[dev-dependencies]
+# The engine the emitted modules are run on. A validator says the bytes are a
+# module; only an engine says the module computes what the body spelled, and
+# that is the claim this machine exists to support.
+wasmtime = { workspace = true, features = ["cranelift", "runtime", "std"] }

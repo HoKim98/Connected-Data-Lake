@@ -25,30 +25,36 @@ workspace = true
 
 [features]
 default = []
-std = []
+# `std` gates no item here: the lowering reads `std` paths and the options
+# struct is a `clap` one, so this crate is a `std` crate whether or not this
+# is on. It stays for the workspace's sake and forwards rather than deciding
+# anything, and the dependency below asks for `std` unconditionally for the
+# same reason.
+std = [
+    "polytime-core/std",
+    "polytime-machine-polyasm/std",
+    "wasm-direct-core/std",
+]
+# Not a gate on anything here: nothing in this crate branches on a feature, so
+# `tracing` is a plain dependency and every span and every event is compiled.
+# What this forwards is the same choice to the crates below, which is a
+# dependency declaration and not a `cfg`.
 tracing = [
-    "dep:tracing",
     "polytime-core/tracing",
-    "polytime-machine-polyasm/tracing",
     "wasm-direct-core/tracing",
 ]
 tracing-debug = [
     "tracing",
     "polytime-core/tracing-debug",
-    "polytime-machine-polyasm/tracing-debug",
     "wasm-direct-core/tracing-debug",
 ]
 
 [dependencies]
-polyasm-format = { workspace = true, features = [
-    "compiler-private",
-    "guard-verify",
-] }
+polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
 polytime-machine-polyasm = { workspace = true }
-polytime-portable = { workspace = true }
-tracing = { workspace = true, optional = true }
-wasm-direct-core = { workspace = true }
+tracing = { workspace = true, features = ["attributes", "std"] }
+wasm-direct-core = { workspace = true, features = ["std"] }
 
 clap = { workspace = true, features = ["derive", "env", "std"] }
 llvm-sys = { version = "=211.0", default-features = false, features = [
@@ -63,7 +69,11 @@ inkwell = { version = "=0.8", default-features = false, features = [
 [dev-dependencies]
 criterion = { workspace = true }
 polyasm = { workspace = true }
-tracing = { workspace = true, features = ["std"] }
+polytime-backend-interpret = { workspace = true, features = ["std"] }
+
+[[bin]]
+name = "polyasm-llvm-emit"
+path = "src/bin/polyasm-llvm-emit/main.rs"
 
 [[bench]]
 harness = false

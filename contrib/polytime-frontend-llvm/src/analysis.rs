@@ -1,10 +1,10 @@
-//! Reading back what was emitted.
+//! Reading back what is emitted.
 //!
 //! A test that wants to know whether an optimization happened has to ask the
 //! bytes, not the clock. This walks a finished image the same way a loader
 //! would and answers what shape each record came out in: whether it moved the
-//! stack pointer, whether a repetition stayed a loop or was flattened, how
-//! wide the loop it kept is, and whether a call was bound to a record or left
+//! stack pointer, whether a repetition stayed a loop or is flattened, how
+//! wide the loop it kept is, and whether a call is bound to a record or left
 //! to a host trampoline.
 
 use ::polyasm_format::{
@@ -15,9 +15,9 @@ use ::polyasm_format::{
     },
 };
 use ::polytime_core::Result;
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
-/// What one emitted record turned out to be.
+/// What one emitted record is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecordShape {
     /// Direct calls bound to a record in this same image.
@@ -64,11 +64,11 @@ impl RecordShape {
     }
 }
 
-/// What one emitted image turned out to be.
+/// What one emitted image is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImageShape {
     /// Data objects the image carries.
-    pub data: u32,
+    pub data: usize,
     /// The record the image is entered through, absent where it names none.
     pub entry: Option<u32>,
     /// Host operations the image imports, one record each however many
@@ -96,12 +96,12 @@ impl ImageShape {
 }
 
 /// Reads a finished PolyASM container back into its shape.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::tracing::instrument(
     name = "llvm_shape",
     level = tracing::Level::INFO,
     skip(image),
     err(Display),
-))]
+)]
 pub fn shape(image: &[u8]) -> Result<ImageShape> {
     let view = match decode_container(image) {
         Err(error) => bail!(InvalidData, "not a container: {error}"),
@@ -119,7 +119,7 @@ pub fn shape(image: &[u8]) -> Result<ImageShape> {
         let Ok(decoded) = decode_executable(section) else {
             continue;
         };
-        answer.data += decoded.data().len() as u32;
+        answer.data = answer.data.saturating_add(decoded.data().len());
         for function in decoded.functions() {
             if function.linkage() == Linkage::Import {
                 answer.imports.push(function.name().into());
@@ -145,7 +145,7 @@ fn record_shape(function: &Function) -> Result<RecordShape> {
         Ok(frames) => frames,
     };
     let mut starts = Vec::new();
-    let mut widest = 0_u32;
+    let mut widest = 0_usize;
     let mut pc = 0_u32;
     for frame in frames {
         starts.push(pc);
@@ -158,7 +158,7 @@ fn record_shape(function: &Function) -> Result<RecordShape> {
                 let body = starts
                     .iter()
                     .filter(|start| **start >= target && **start <= pc)
-                    .count() as u32;
+                    .count();
                 widest = widest.max(body);
             } else {
                 shape.transfers += 1;
@@ -166,7 +166,10 @@ fn record_shape(function: &Function) -> Result<RecordShape> {
         }
         pc = pc.saturating_add(u32::from(frame.advance()));
     }
-    shape.loop_body = widest;
+    let Some(loop_body) = u32::try_from_usize(widest) else {
+        bail!(InvalidData, "a loop body is longer than a record can be");
+    };
+    shape.loop_body = loop_body;
     for relocation in function.relocations() {
         match relocation.target() {
             RelocationTarget::Function => shape.bound_calls += 1,
@@ -179,8 +182,8 @@ fn record_shape(function: &Function) -> Result<RecordShape> {
 
 /// Counts one instruction under whichever heading it belongs to.
 ///
-/// The headings are the ones a test asks about -- memory traffic, frames,
-/// constants, calls -- so a question about an optimization has a number.
+/// The headings are the ones a test asks about (memory traffic, frames,
+/// constants, calls), so a question about an optimization has a number.
 fn classify(shape: &mut RecordShape, frame: Instruction<'_>) {
     match frame.opcode() {
         Opcode::PushFrame | Opcode::PushFrameSave => shape.frame_pushes += 1,

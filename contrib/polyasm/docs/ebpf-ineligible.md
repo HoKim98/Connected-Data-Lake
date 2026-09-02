@@ -49,8 +49,8 @@ the compiler derives `Always` for each statement, closure, and function
 ```
 
 `--color always` selects rustc's VT/ANSI diagnostic path, and the regression
-also requires a CSI escape in the output — the PolyASM reason strings travel
-that path like any other rustc diagnostic, not around it.
+also requires a CSI escape in the output, the PolyASM reason strings travel that
+path like any other rustc diagnostic, not around it.
 
 ## 2. Read it part by part
 
@@ -71,7 +71,7 @@ note: PolyASM compiler proof rejected this callable: floating-point values are n
  5 | fn scale(value: f32) -> f32 {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = help: the trait `Always<EBPF, Ebpf>` is not implemented for fn item `fn(f32) -> f32 {scale}`
-   = note: the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection instead of adding a manual implementation
+   = note: the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection, and repair the operation it names
 note: required by a bound in `polyasm::property::__polyasm_compiler_require_always`
   --> .../contrib/polyasm/src/property/function.rs:17:8
    |
@@ -117,13 +117,13 @@ error: aborting due to 1 previous error
 For more information about this error, try `rustc --explain E0277`.
 ```
 
-**The headline** names the property and the thing that was analyzed. For a
+**The headline** names the property and the thing that is analyzed. For a
 function item it prints the item type, so `scale` appears as
-`fn(f32) -> f32 {scale}` and you always know which body was read. The
+`fn(f32) -> f32 {scale}` and you always know which body is read. The
 architecture prints unqualified, so `arch::Ebpf` appears as `Ebpf`.
 
-**The label** sits on the marker's inferred callable type argument — the `_` in
-`require_always::<EBPF, arch::Ebpf, _>` — because `require_always` carries a
+**The label** sits on the marker's inferred callable type argument (the `_` in
+`require_always::<EBPF, arch::Ebpf, _>`), because `require_always` carries a
 real `F: Always<P, Arch>` bound and this is an ordinary unsatisfied-bound span.
 The UI test above declares a bare `Always` trait, so it shows rustc's generic
 `unsatisfied trait bound`. The shipped `polyasm` crate attaches its own text in
@@ -138,10 +138,10 @@ is in the signature, so the note lands on the signature.
 
 **A trailing `= note:`** is the standing advice the `polyasm` crate attaches to
 the trait: *the compiler derives `Always` for each statement, closure, and
-function; inspect its source-located proof rejection instead of adding a manual
-implementation*. Derivation is automatic, so the fix is always to repair the
-rejected operation, never to add an implementation. Writing one anyway — even a
-negative `impl !Always<..>` — is refused by coherence with *explicit downstream
+function; inspect its source-located proof rejection, and repair the operation
+it names*. Derivation is automatic, so the fix is always to repair the
+rejected operation, never to add an implementation. Writing one anyway (even a
+negative `impl !Always<..>`) is refused by coherence with *explicit downstream
 impls for the compiler-derived PolyASM evidence traits are not permitted*.
 
 **The closing `required by a bound in` note** names
@@ -166,7 +166,7 @@ Trait selection cannot query MIR while the callable's owner is still being type
 checked, so the first stage is a deliberately conservative pre-proof. Every
 concrete code-generation instance is then revalidated against normalized MIR
 before the marker is erased, and that second check labels its span *this
-positive compiler proof is not satisfied after monomorphization* — or *this
+positive compiler proof is not satisfied after monomorphization*, or *this
 negative compiler proof is not satisfied after monomorphization* for
 `require_not_always`.
 
@@ -237,14 +237,14 @@ error: could not compile `polyasm-first-proof` (lib) due to 1 previous error
 ```
 
 `cargo check` is not wrong there; it simply never runs the stage that decides
-statements. The same property has a sharper edge: because that stage only
-visits code that is actually generated, an identical marker inside a function
-nothing calls is never reached, and the build succeeds. A statement proof is
-only a proof while its function is reachable from the module entry. The
-`Always`/`NotAlways` bounds have no such condition — type checking reads every
-body in the crate — so only `require_statement` can go quiet on you.
+statements. The same property has a sharper edge: because that stage only visits
+code that is actually generated, an identical marker inside a function nothing
+calls is never reached, and the build succeeds. A statement proof is only a
+proof while its function is reachable from the module entry. The
+`Always`/`NotAlways` bounds have no such condition (type checking reads every
+body in the crate), so only `require_statement` can go quiet on you.
 
-The two cases fail for unrelated reasons — a float outside the eBPF integer
+The two cases fail for unrelated reasons, a float outside the eBPF integer
 subset, and a raw-pointer value on an FPGA, where *pointer values are not
 admitted by pointer-accelerator lowering*. A verdict belongs to one expression
 range under one `(property, architecture)` pair, so a second `u32` expression
@@ -253,7 +253,7 @@ elsewhere in the same function can still be admitted.
 ## 4. Proven, disproven, or inconclusive
 
 The verdict has three states, not two. A body is proven, concretely disproven,
-or inconclusive — and an inconclusive body satisfies neither `Always` nor
+or inconclusive, and an inconclusive body satisfies neither `Always` nor
 `NotAlways`. This matters, because "the positive proof failed" is not the same
 claim as "the negative proof holds". The compiler test for it is
 `3rd/contrib/rust/tests/ui/polyasm/always-deferred-not-negative.rs`, and the
@@ -272,7 +272,7 @@ pub fn reject_inconclusive_evidence() {
 }
 ```
 
-Both markers fail, and both point at the same cause — `black_box` is a free
+Both markers fail, and both point at the same cause, `black_box` is a free
 function in another crate:
 
 ```text
@@ -312,7 +312,7 @@ until you remove the uncertainty.
 | `a fixed guest-memory volatile read is supported only by user-space eBPF` | disproves `XDP`/`LinuxSafe` | Same split: `EBPF` still holds, `LinuxSafe` does not. |
 | `a volatile read requires a native-width 32-bit or 64-bit integer scalar` | disproves | Widen the static to `u32`/`u64`; a narrow volatile read is not user-space eBPF either. |
 | `only an owner-local free function can be resolved before owner type checking` | defers | Call a free function defined in the same crate. |
-| `an indirect call has no statically identifiable callee body` | defers | Call the concrete function item instead of a pointer. |
+| `an indirect call has no statically identifiable callee body` | defers | Call the concrete function item; a pointer has no body identity. |
 | `a function pointer has no body identity; pass the concrete function item or closure directly` | defers | Pass the item to the marker before any coercion. |
 | `this dereference has no compiler-proven local provenance` | defers | Point at a local the compiler can still see; do not launder the address. |
 | `this pointer cast has no compiler-proven local provenance` | defers | Cast from a borrow of a local, never from an integer. |
@@ -520,11 +520,11 @@ polytime: error[E0277]: PolyASM cannot prove `Always<EBPF, arch::Ebpf>` for `<sy
 ```
 
 Everything in angle brackets is filled in from the module: a v0-mangled symbol,
-the debug location or `<bytecode>` when the module carries none, and the text
-of one rejection reason — or *the target architecture does not admit this
-property* when the capability was never available for that target at all.
-`owner:` is `function` or `closure`; `scope:` is `function`, `closure`, or
-`statement at block <b>, instruction <i>`.
+the debug location or `<bytecode>` when the module carries none, and the text of
+one rejection reason, or *the target architecture does not admit this property*
+when the capability is never available for that target at all. `owner:` is
+`function` or `closure`; `scope:` is `function`, `closure`, or `statement at
+block <b>, instruction <i>`.
 
 The strictness is about the *entry*, and both answers are easy to see. A module
 whose entry is eligible emits:
@@ -536,12 +536,12 @@ printf 'uint32_t tier1(void) { return 2; }\n' > target/tier1.c
 ```
 
 That writes `target/tier1.bpf`. The mixed Rust example runs its whole offload
-matrix from `polyasm_entry` and asserts
-`require_not_always::<EBPF, arch::Ebpf, _>` for that entry on purpose, so the
-same command on `polyasm_cargo_example.poly` stops with the block above —
-`reason: an instruction has no lowering for this target`, anchored in
-`contrib/polyasm-cargo-example/src/lib.rs` — and writes nothing, even though
-the module is full of functions that do prove `EBPF`.
+matrix from `polyasm_entry` and asserts `require_not_always::<EBPF, arch::Ebpf,
+_>` for that entry on purpose, so the same command on
+`polyasm_cargo_example.poly` stops with the block above (`reason: an instruction
+has no lowering for this target`, anchored in
+`contrib/polyasm-cargo-example/src/lib.rs`), and writes nothing, even though the
+module is full of functions that do prove `EBPF`.
 
 The bytecode reasons are a smaller, coarser set than the source reasons,
 because by then the source shape is gone. There are thirteen of them: `Call`,
@@ -555,14 +555,14 @@ expression.
 
 Nothing is silently degraded. A rejected function keeps running on the
 fixed-memory portable lane, and its eligible siblings stay candidates for other
-devices. Graph regions that admit Wasm use the internal Wasm engine; linked
-Rust bodies that need the retained portable image use that image. Bounds guards
-are elided only where a separate `Always<StaticMemory, arch::Wasm32>` proof
-covers the access — every other access stays checked.
+devices. Graph regions that admit Wasm use the internal Wasm engine; linked Rust
+bodies that need the retained portable image use that image. Bounds guards are
+elided only where a separate `Always<StaticMemory, arch::Wasm32>` proof covers
+the access, every other access stays checked.
 
 ## Where to go next
 
-- [Prove a function eBPF-eligible](ebpf-eligible.md) — the rules, the local
+- [Prove a function eBPF-eligible](ebpf-eligible.md), the rules, the local
   raw-pointer proof, and the kernel/user split.
-- [Confirm `Always<EBPF>` at compile time](ebpf-eligibility.md) — the proof
+- [Confirm `Always<EBPF>` at compile time](ebpf-eligibility.md), the proof
   procedure, the way `Send` is proved, and the three compile-time outcomes.

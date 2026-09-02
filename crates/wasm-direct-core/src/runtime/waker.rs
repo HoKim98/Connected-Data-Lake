@@ -7,7 +7,7 @@ use super::work_id::RawWorkId;
 
 static LOCAL_TASK_VTABLE: RawWakerVTable = {
     unsafe fn clone(_: *const ()) -> RawWaker {
-        // When copying, we need to create a new kind of waker that contains
+        // Copying creates a new kind of waker that contains
         // the current context information, since it can be called from
         // outside the current context.
         let work_id = super::abi::id() as usize as *const ();

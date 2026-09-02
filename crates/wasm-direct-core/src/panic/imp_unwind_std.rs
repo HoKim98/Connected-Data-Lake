@@ -31,7 +31,7 @@ pub(super) fn create_hook(options: super::PanicHookOptions) -> PanicHook {
             let mut counter: usize = 0;
             unsafe {
                 // TODO: Lock 을 추가 (resolve_frame_unsynchronized 에도 걸릴 수
-                // 있도록 trace 구간을 lock)
+                // 있도록 trace 범위를 lock)
                 ::backtrace::trace_unsynchronized(|frame| {
                     // Filter the stack range
                     if let Some(range) = stack_range {

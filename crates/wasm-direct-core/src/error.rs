@@ -100,7 +100,7 @@ define_error_kind! {
         ///
         AddrInUse = EADDRINUSE == 98,
 
-        /// A nonexistent interface was requested or the requested address was not
+        /// A nonexistent interface is requested or the requested address is not
         /// local.
         ///
         AddrNotAvailable = EADDRNOTAVAIL == 99,
@@ -112,23 +112,23 @@ define_error_kind! {
         /// Program argument list too long.
         ///
         /// When trying to run an external program, a system or process limit on the size of the
-        /// arguments would have been exceeded.
+        /// arguments would be exceeded.
         ///
         ArgumentListTooLong = E2BIG == 7,
 
-        /// The operation failed because a pipe was closed.
+        /// The operation failed because a pipe is closed.
         ///
         BrokenPipe = EPIPE == 32,
 
-        /// The connection was aborted (terminated) by the remote server.
+        /// The connection is aborted (terminated) by the remote server.
         ///
         ConnectionAborted = ECONNABORTED == 103,
 
-        /// The connection was refused by the remote server.
+        /// The connection is refused by the remote server.
         ///
         ConnectionRefused = ECONNREFUSED == 111,
 
-        /// The connection was reset by the remote server.
+        /// The connection is reset by the remote server.
         ///
         ConnectionReset = ECONNRESET == 104,
 
@@ -143,13 +143,13 @@ define_error_kind! {
         ///
         Deadlock = EDEADLK == 35,
 
-        /// A non-empty directory was specified where an empty directory was expected.
+        /// A non-empty directory is specified where an empty directory is expected.
         ///
         DirectoryNotEmpty = ENOTEMPTY == 39,
 
         /// Executable file is busy.
         ///
-        /// An attempt was made to write to a file which is also in use as a running program.  (Not all
+        /// An attempt is made to write to a file which is also in use as a running program.  (Not all
         /// operating systems detect this situation.)
         ///
         ExecutableFileBusy = ETXTBSY == 26,
@@ -164,7 +164,7 @@ define_error_kind! {
 
         /// Loop in the filesystem or IO subsystem; often, too many levels of symbolic links.
         ///
-        /// There was a loop (or excessively long chain) resolving a filesystem object
+        /// There is a loop (or excessively long chain) resolving a filesystem object
         /// or file IO object.
         ///
         /// On Unix this is usually the result of a symbolic link loop; or, of exceeding the
@@ -176,21 +176,21 @@ define_error_kind! {
         ///
         HostUnreachable = EHOSTUNREACH == 113,
 
-        /// The operation was partially successful and needs to be checked
-        /// later on due to not blocking.
+        /// The operation is partially successful and needs to be checked
+        /// afterwards due to not blocking.
         ///
         // InProgress = EINPROGRESS == 115,
 
-        /// This operation was interrupted.
+        /// This operation is interrupted.
         ///
         /// Interrupted operations can typically be retried.
         ///
         Interrupted = EINTR == 4,
 
-        /// Data not valid for the operation were encountered.
+        /// Data not valid for the operation are encountered.
         ///
         /// Unlike [`InvalidInput`], this typically means that the operation
-        /// parameters were valid, however the error was caused by malformed
+        /// parameters are valid, however the error is caused by malformed
         /// input data.
         ///
         /// For example, a function that reads a file into a string will error with
@@ -200,19 +200,19 @@ define_error_kind! {
         ///
         InvalidData = EINVAL == 22,
 
-        /// A filename was invalid.
+        /// A filename is invalid.
         ///
-        /// This error can also occur if a length limit for a name was exceeded.
+        /// This error can also occur if a length limit for a name is exceeded.
         ///
         InvalidFilename = ENAMETOOLONG == 36,
 
-        /// A parameter was incorrect.
+        /// A parameter is incorrect.
         ///
         InvalidInput = EINVAL == 22,
 
         /// The filesystem object is, unexpectedly, a directory.
         ///
-        /// A directory was specified when a non-directory was expected.
+        /// A directory is specified when a non-directory is expected.
         ///
         IsADirectory = EISDIR == 21,
 
@@ -226,22 +226,22 @@ define_error_kind! {
 
         /// A filesystem object is, unexpectedly, not a directory.
         ///
-        /// For example, a filesystem path was specified where one of the intermediate directory
-        /// components was, in fact, a plain file.
+        /// For example, a filesystem path is specified where one of the intermediate directory
+        /// components is, in fact, a plain file.
         ///
         NotADirectory = ENOTDIR == 20,
 
-        /// The network operation failed because it was not connected yet.
+        /// The network operation failed because it is not connected yet.
         ///
         NotConnected = ENOTCONN == 107,
 
-        /// An entity was not found, often a file.
+        /// An entity is not found, often a file.
         ///
         NotFound = ENOENT == 2,
 
         /// Seek on unseekable file.
         ///
-        /// Seeking was attempted on an open file handle which is not suitable for seeking - for
+        /// Seeking is attempted on an open file handle which is not suitable for seeking - for
         /// example, on Unix, a named pipe opened with `File::open`.
         ///
         NotSeekable = ESPIPE == 29,
@@ -252,14 +252,14 @@ define_error_kind! {
         //
         /// A custom error that does not fall under any other I/O error kind.
         ///
-        /// This can be used to construct your own [`Error`]s that do not match any
+        /// This serves to construct your own [`Error`]s that do not match any
         /// [`ErrorKind`].
         ///
         /// This [`ErrorKind`] is not used by the standard library.
         ///
         /// Errors from the standard library that do not fall under any of the I/O
         /// error kinds cannot be `match`ed on, and will only match a wildcard (`_`) pattern.
-        /// New [`ErrorKind`]s might be added in the future for some of those.
+        /// New [`ErrorKind`]s can arrive in the future for some of those.
         ///
         Other = EINVAL == 22,
 
@@ -272,11 +272,11 @@ define_error_kind! {
         ///
         PermissionDenied = EPERM == 1,
 
-        /// Filesystem quota or some other kind of quota was exceeded.
+        /// Filesystem quota or some other kind of quota is exceeded.
         ///
         QuotaExceeded = EDQUOT == 122,
 
-        /// The filesystem or storage medium is read-only, but a write operation was attempted.
+        /// The filesystem or storage medium is read-only, but a write operation is attempted.
         ///
         ReadOnlyFilesystem = EROFS == 30,
 
@@ -311,7 +311,7 @@ define_error_kind! {
         // codes should be added above.
         //
         /// An error returned when an operation could not be completed because an
-        /// "end of file" was reached prematurely.
+        /// "end of file" is reached prematurely.
         ///
         /// This typically means that an operation could only succeed if it read a
         /// particular number of bytes but only a smaller number of bytes could be
@@ -325,7 +325,7 @@ define_error_kind! {
         ///
         Unsupported = ENOSYS == 38,
 
-        /// The operation needs to block to complete, but the blocking operation was
+        /// The operation needs to block to complete, but the blocking operation is
         /// requested to not occur.
         ///
         WouldBlock = EAGAIN == 11,

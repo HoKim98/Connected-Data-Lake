@@ -8,18 +8,18 @@
 //! [`::polytime_core::machine::Machine`]: it walks PolyASM and issues one
 //! `emit_*` per surviving step. This one issues none. It reads a step and
 //! performs it, so there is nothing for a target to spell and no target to
-//! spell it -- which is why [`step::run`] takes an
+//! spell it, which is why [`step::run`] takes an
 //! [`::polytime_core::environment::Environment`] and not a machine.
 //!
-//! The claim is checkable rather than asserted, in two places. [`step::run`]
+//! The claim is checkable, in two places. [`step::run`]
 //! has no `emit_*` in scope, because `Environment` carries none. And
 //! [`InterpretBackend::extent`] answers zero records and zero directives for
 //! every program: a caller sizing an arena for this backend is told, exactly,
 //! that it needs none.
 //!
-//! What it does need is the *other* half of what a machine is -- the memory a
+//! What it does need is the *other* half of what a machine is, the memory a
 //! guest addresses, the registers it holds, and the host it reaches. Those are
-//! not emission and never were; they are a running guest's state, and they are
+//! not emission and never are; they are a running guest's state, and they are
 //! what `Environment` names.
 //!
 //! # It is what makes a placement total
@@ -52,14 +52,14 @@ pub mod options;
 pub mod step;
 
 use ::polyasm_format::ir::Program;
-pub use ::polytime_analysis::Metrics;
-use ::polytime_analysis::{shape, shape_ir};
+pub use ::polytime_backend_jit::analysis::Metrics;
+use ::polytime_backend_jit::analysis::{shape, shape_ir};
 pub use ::polytime_core::{
     Result,
-    backend::{Backend, Extent, Reach},
+    backend::{Backend, Extent, Reach, Reacher},
     capability::Capabilities,
     environment::Environment,
-    machine::Machine,
+    machine::{Emitter, Machine},
     plugin::Guard,
 };
 use ::wasm_direct_core::error::bail;
@@ -94,12 +94,12 @@ impl InterpretBackend {
     /// answers is more than the count [`Backend::reach`] has room for, and a
     /// caller that wants to know how far a body got should not have to
     /// re-derive it.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::tracing::instrument(
         name = "interpret_perform",
         level = tracing::Level::INFO,
         skip(self, program, environment),
         err(Display),
-    ))]
+    )]
     pub fn perform<E>(
         &self,
         program: &(impl Program + ?Sized),
@@ -116,7 +116,7 @@ impl InterpretBackend {
                 Some(entry) => entry,
                 None => bail!(
                     InvalidData,
-                    "a run was asked to begin at an entry this image does \
+                    "a run is asked to begin at an entry this image does \
                      not name"
                 ),
             },
@@ -126,7 +126,10 @@ impl InterpretBackend {
     }
 }
 
-impl Backend for InterpretBackend {
+impl Reacher for InterpretBackend {
+    /// Nothing, because an interpreter compiles nothing.
+    type Artifact = ();
+
     /// Names how this backend reaches a body, not what it reaches it on.
     #[inline]
     fn name(&self) -> &str {
@@ -137,7 +140,7 @@ impl Backend for InterpretBackend {
     ///
     /// This is the whole asymmetry, written down. An extent is what a caller
     /// sizes a machine's arena by, and a caller sizing one for this backend is
-    /// told it needs no arena at all -- not a small one, none. Every other
+    /// told it needs no arena at all, not a small one, none. Every other
     /// backend answers a count it has to keep in step with its own walk; this
     /// one has no walk to keep in step with.
     #[inline]
@@ -161,22 +164,22 @@ impl Backend for InterpretBackend {
     /// [`Machine`] here and [`step::run`] takes it as an `Environment`, which
     /// every machine already is. Not one `emit_*` is called, and the bound on
     /// what it is handed to is where that is stated rather than promised.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::tracing::instrument(
         name = "interpret_reach",
         level = tracing::Level::INFO,
-        skip(self, program, machine),
+        skip(self, program, _plugin, machine),
         err(Display),
-    ))]
-    fn reach<G, M>(
+    )]
+    fn reach<G, D>(
         &self,
         program: &[u8],
         reach: Reach,
         _plugin: &G,
-        machine: &mut M,
+        machine: &mut D,
     ) -> Result<usize>
     where
         G: Guard + ?Sized,
-        M: Machine + ?Sized,
+        D: Machine + ?Sized,
     {
         let mut metrics = Metrics::default();
         let bodies = shape(program, &self.options.shape, &mut metrics)?;
@@ -185,16 +188,44 @@ impl Backend for InterpretBackend {
                 Some(entry) => entry,
                 None => bail!(
                     InvalidData,
-                    "a run was asked to begin at an entry this image does \
+                    "a run is asked to begin at an entry this image does \
                      not name"
                 ),
             },
             Reach::Entered(record) => record,
         };
-        let ran = run::<M>(&bodies, record, machine, &self.options)?;
+        let ran = run::<D>(&bodies, record, machine, &self.options)?;
         if ran.steps == 0 {
             bail!(InvalidData, "a run took no step at all")
         }
         Ok(0)
+    }
+}
+
+/// This backend compiles nothing, for the program it is handed.
+impl<P: Program + ?Sized> Backend<P> for InterpretBackend {
+    /// No machines, because an interpreter drives none.
+    ///
+    /// This is the type saying what the prose says: an interpreter lives on
+    /// [`Environment`] alone, and a set of machines it could emit into would
+    /// be a set it never asks anything of.
+    type Machines = ();
+    /// The policy that moves nothing, which is the only one an empty set can
+    /// be asked for.
+    type Placement = ();
+
+    /// Compiles nothing and answers nothing.
+    ///
+    /// Not a refusal: an interpreter reaches every body a program has, and it
+    /// reaches them by stepping rather than by writing. Refusing here would
+    /// say a program cannot be run this way, and it can.
+    #[inline]
+    fn compile(
+        &self,
+        _program: &P,
+        _machines: &Self::Machines,
+        _placement: &Self::Placement,
+    ) -> Result<Self::Artifact> {
+        Ok(())
     }
 }

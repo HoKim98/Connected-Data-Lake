@@ -1,42 +1,37 @@
 //! Which lowering a `.poly` becomes a shared object through.
 //!
-//! Two lowerings in this tree answer the same question. `polytime-jit` emits
-//! the code every recorded number was taken from, reached through
-//! `polytime-backend-aot`'s `AheadOfTime`. `polytime-machine-host` carries an
-//! independent one, built on `polytime-core` and `polyasm-format` alone and
-//! naming neither `polytime-jit` nor `polytime-portable`.
+//! Two lowerings once answered the same question. `polytime-jit` emitted the
+//! code every recorded number is taken from; `polytime-machine-host` carries
+//! an independent one, built on `polytime-core` and `polyasm-format` alone.
+//! The first is gone, so the second is what a guest is emitted by.
 //!
-//! Whether the first can be deleted is therefore a measurement rather than a
-//! reading, and this is the switch that decides which one a run compiles
-//! through. It is a run-time choice and not a `cfg`, so both routes are
-//! present in one binary and the two measurements differ in the route taken
-//! and in nothing else -- neither in the harness, nor in the profile, nor in
-//! any crate below.
+//! The switch stays because the question it asks is a run-time one. When a
+//! second lowering stands beside this one it is selected here without
+//! rebuilding anything, so the two measurements differ in the route taken and
+//! in nothing else, neither in the harness, nor in the profile, nor in any
+//! crate below.
 
 use core::fmt;
+
+use ::polytime_core::plugin::{Guard, Refusal};
+use ::wasm_direct_core::result::Result;
 
 use crate::consts::DEFAULT_EMITTER;
 
 /// Which lowering emits the shared object one `.poly` is compiled into.
 ///
-/// A closed set rather than a string, because a spelling nothing implements
+/// A closed set, because a spelling nothing implements
 /// has to be refused when the command line is read and not when a guest is
 /// already half compiled.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "clap", derive(::clap::ValueEnum))]
 pub enum Emitter {
-    /// `polytime-jit`'s ahead-of-time emission.
-    ///
-    /// The route that exists today and the only one any recorded number came
-    /// from, which is why it is what [`DEFAULT_EMITTER`] names.
-    Jit,
-
     /// `polytime-machine-host`'s own emission.
     ///
-    /// The second path, present so that the first one's necessity can be
-    /// measured rather than argued. It reaches the same `AheadOfTime` walk
-    /// and hands each directive to a machine that shares no code with the
-    /// route above.
+    /// The only route left. The one it is written to be measured against
+    /// lived in `polytime-jit`, and that crate is gone, so this is what
+    /// [`DEFAULT_EMITTER`] names and what every guest is emitted by until a
+    /// second lowering stands beside it.
     MachineHost,
 }
 
@@ -69,10 +64,136 @@ impl Emitter {
     #[inline]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Jit => "jit",
             Self::MachineHost => "machine-host",
         }
     }
+}
+
+/// Answers the most directives any one record of a program takes.
+///
+/// What the trial emission has to be lent. A record the machine could spell
+/// but is lent too little room for is refused for the wrong reason, and a
+/// per-record byte budget is exactly that: records differ by two orders of
+/// magnitude in how many steps they carry, so a figure generous for the
+/// median turned away every body above it. Directives are the unit code size
+/// scales with, and the walk counts them before anything is written.
+///
+/// A body the walk refuses contributes nothing, because nothing is ever
+/// emitted for it. Its refusal is dropped here and reported by the walk that
+/// follows, so a record that fails is counted once rather than twice.
+///
+/// One call site is left pending per directive at most, so this is also the
+/// exact bound on the pending table one record needs, and that table takes no
+/// budget of its own.
+fn widest_record(
+    bodies: &::polytime_backend_jit::analysis::Bodies,
+    options: &::polytime_backend_jit::JitOptions,
+) -> usize {
+    use ::wasm_direct_core::primitive::ShortPrimitive;
+
+    let mut counting = ::polytime_backend_jit::Counting::new(
+        ::polytime_core::capability::Capabilities::NATIVE,
+    );
+    let mut scratch = ::alloc::vec::Vec::new();
+    for body in bodies.bodies() {
+        if ::polytime_backend_jit::walk::direct(
+            bodies,
+            body,
+            options,
+            &(),
+            &mut counting,
+            &mut scratch,
+            &[],
+            usize::from(::polytime_core::consts::DEFAULT_MACHINE),
+        )
+        .is_err()
+        {
+            continue;
+        }
+    }
+    counting.widest().to_usize()
+}
+
+/// Every record's one reason for being refused.
+///
+/// A report built from the opcodes a refused record *contains* names every
+/// one of them and says which is the cause of none. Four fifths of one such
+/// list is opcodes that had never refused anything: they sat in
+/// records refused for a neighbour, and the entry at the top of the list is
+/// read as the thing to fix for as long as the list is the only answer. This
+/// keeps the first refusal each record reported and nothing else, so the
+/// tally below counts causes.
+///
+/// It admits everything it is asked about, so the only refusals it is ever
+/// told of are the walk's own.
+#[derive(Debug, Default)]
+struct Causes {
+    seen: ::core::cell::RefCell<::alloc::vec::Vec<(u32, u32, Refusal)>>,
+}
+
+impl Causes {
+    /// Answers the cause one record is refused for.
+    fn of(&self, record: u32) -> Option<(u32, Refusal)> {
+        let seen = self.seen.try_borrow().ok()?;
+        seen.iter()
+            .find(|(held, _, _)| *held == record)
+            .map(|(_, pc, refusal)| (*pc, *refusal))
+    }
+}
+
+impl Guard for Causes {
+    /// Answers the identity, because this check establishes nothing.
+    ///
+    /// It admits every question it is asked and only writes down what it is
+    /// told, so the role it fills is the one a chain has when it is
+    /// assembled from nothing.
+    fn name(&self) -> ::polyasm_format::plugin::Role {
+        ::polyasm_format::plugin::Role::Noop
+    }
+
+    /// Keeps the first refusal each record reported.
+    ///
+    /// The first and not the last, because the walk stops at the step it
+    /// cannot direct: everything after it is never reached and so refused
+    /// nothing. A borrow that cannot be taken drops the refusal rather than
+    /// trapping, and nothing re-enters this guard, so the borrow is free
+    /// whenever it is asked for.
+    fn refuse(&self, record: u32, pc: u32, refusal: Refusal) -> Result<()> {
+        if let Ok(mut seen) = self.seen.try_borrow_mut()
+            && !seen.iter().any(|(held, _, _)| *held == record)
+        {
+            seen.push((record, pc, refusal));
+        }
+        Ok(())
+    }
+}
+
+/// Answers the opcode one record's step at one program counter is spelled as.
+fn spelled_at(
+    bodies: &::polytime_backend_jit::analysis::Bodies,
+    record: u32,
+    pc: u32,
+) -> Option<u16> {
+    let body = bodies.bodies().iter().find(|body| body.record == record)?;
+    bodies
+        .steps()
+        .get(::polytime_backend_jit::analysis::Bodies::range(body))?
+        .iter()
+        .find(|step| step.pc == pc)
+        .map(|step| step.opcode.tag())
+}
+
+/// One `.poly` file read the whole way down to what an object needs.
+///
+/// Two things, because emission needs both. The records a walk directs are
+/// [`Self::program`]; which of them a run is entered at is [`Self::lifecycle`],
+/// and no record table says that, the work table does, and it is published
+/// beside the executable section rather than inside it.
+struct Linked {
+    /// The work table, naming the record behind each lifecycle role.
+    lifecycle: ::polyasm_format::work::Table,
+    /// Every record, linked and decoded.
+    program: ::polytime_core::portable::decode::Program,
 }
 
 /// Reads one `.poly` file the whole way down to the records a walk directs.
@@ -81,53 +202,97 @@ impl Emitter {
 /// own load tests assert: the envelope, the section table, the linker and the
 /// instruction decoder. The envelope and the section table are read by
 /// `polytime-artifact`, because a toolchain artifact carries its source
-/// records ahead of the section table and that crate is the one reader in this
-/// tree that resolves both layouts; the linker and the decoder are read
+/// records ahead of the section table and that crate is the one reader in
+/// this tree that resolves both layouts; the linker and the decoder are read
 /// straight from `polytime-portable`.
 ///
-/// The two steps that were missing are the ones that matter. Decoding the
-/// executable section alone answers an [`::polyasm_format::executable::Image`]
-/// whose relocations are unapplied and whose bodies still address records by
-/// symbol, so every call in a real guest names nothing. `link` applies them
-/// and answers the linked bodies, and `decode` turns those into the record
-/// table a walk indexes. A guest of any size is refused at its first call
-/// site without them, which is why re-enveloping the container and stopping at
-/// the executable section could read only images that had no calls.
-#[cfg(feature = "runtime-jit")]
-fn linked_program(
-    bytes: &[u8],
-) -> ::wasm_direct_core::result::Result<
-    ::polytime_portable::portable::decode::Program,
-> {
-    let ::polytime_artifact::ExecutableContainer { header, sections } =
-        ::polytime_host::map_result(::polytime_artifact::decode(bytes))?;
-    let linked = ::polytime_host::map_result(
-        ::polytime_portable::portable::link::link(&sections, header),
+/// The two steps that are missing are the ones that matter. Decoding the
+/// executable section alone answers an image whose relocations are unapplied,
+/// whose bodies are still per-record byte strings and whose calls name a
+/// relocation target where a program counter belongs, so a walk over it
+/// reaches
+/// nothing a real guest calls. `link` applies the relocations and lays the
+/// bodies out at the program counters they run at, and `decode` turns those
+/// into the record table a walk indexes. Re-enveloping the container and
+/// stopping at the executable section, which is what stood here, could read
+/// only an image that had no calls at all.
+fn linked_program(bytes: &[u8]) -> ::wasm_direct_core::result::Result<Linked> {
+    let ::polytime_core::portable::container::ExecutableContainer {
+        header,
+        sections,
+    } = crate::core_host::map_result(
+        ::polytime_core::portable::container::decode(bytes),
     )?;
-    ::polytime_host::map_result(
-        ::polytime_portable::portable::decode::decode(&linked.functions),
-    )
+    let linked = crate::core_host::map_result(
+        ::polytime_core::portable::link::link(&sections, header),
+    )?;
+    let Some(lifecycle) = linked.lifecycle else {
+        ::wasm_direct_core::error::bail!(
+            InvalidData,
+            "the image publishes no work table, so nothing names the record \
+             a lifecycle role is entered at"
+        )
+    };
+    let program = crate::core_host::map_result(
+        ::polytime_core::portable::decode::decode(&linked.functions),
+    )?;
+    Ok(Linked { lifecycle, program })
 }
 
 /// Emits one `.poly` through `polytime-machine-host`'s own lowering.
 ///
-/// The walk is `polytime-backend-aot`'s, exactly as it is on the route this
-/// is compared against: every record is opened before any is entered. What
-/// differs is the machine each directive is handed to, so what this answers
-/// is what that machine alone can produce for a whole guest.
+/// The policy is `polytime-backend-aot`'s (every record is opened before any is
+/// entered), and the passes and the classifier are `polytime-analysis`' and
+/// `polytime-backend-jit`'s, so what differs from the route this is compared
+/// against is the machine each directive is handed to and nothing else.
 ///
-/// It reports what the machine emitted and then refuses, because instructions
-/// are not yet a loadable guest: the message names what is still missing so
-/// that the gap is read off the code rather than guessed at.
-#[cfg(feature = "runtime-jit")]
+/// The walk is spelled here rather than reached through
+/// [`::polytime_backend_aot::Backend::reach_ir`] for two reasons a
+/// measurement cannot do without. That method shapes the whole program once
+/// per record, which on a guest of four thousand records is four thousand
+/// passes over four thousand bodies; here the shaping happens once. And it
+/// stops at the first record no machine can spell, which reports a whole
+/// guest as a single refusal; here a record that will not lower is counted
+/// and the walk goes on, so what this answers is *how much of a real guest
+/// this machine can emit*, which is the question the second path exists to
+/// settle.
+///
+/// Each record is directed up to three times, and the first two runs are what
+/// make the answer say *which half* is missing. The classifier is exercised
+/// against [`::polytime_backend_jit::Counting`], which issues no instruction
+/// and refuses no directive, so a record that fails there failed in the walk's
+/// own vocabulary: no [`::polytime_backend_jit::walk::Shape`] spells that
+/// step. A record that survives that and fails against a real machine over
+/// throwaway buffers failed in the machine: the shape exists and this silicon
+/// has no instruction for it. Only a record that survived both is directed
+/// into the machine whose code is kept, because a directive that fails leaves
+/// the record it is emitting half written and open and a machine has no way
+/// to abandon one.
+///
+/// The opcode tallies are the live opcodes of the records that failed, less
+/// every opcode some record did lower, counted by how many refused records
+/// carry each one and ordered by that count. A record refuses for one reason
+/// and carries many opcodes, so a tally names candidates rather than
+/// culprits; what is exact is which half refused and how many records each
+/// half cost, and the ordering is what says which candidate to spell next.
+///
+/// What the machine answers is instructions and a record table, and what a run
+/// loads is a shared object, so the last step is [`crate::object::write`]: the
+/// bodies become one section with a symbol per record, every call site the
+/// machine left open becomes a relocation, the five lifecycle roles become
+/// entry points, and a record no body is emitted for is bound to a refusal
+/// rather than left dangling. Nothing here calls the machine's own `link`,
+/// because a distance written into one buffer is the answer for a caller that
+/// keeps the buffer and this one hands it to a linker.
 pub(crate) fn compile_shared_object(
     poly: &::std::path::Path,
     out: &::std::path::Path,
-    exported: &[::alloc::string::String],
 ) -> ::wasm_direct_core::result::Result<()> {
-    use ::alloc::vec;
-    use ::polyasm_format::ir::Program;
-    use ::polytime_backend_aot::{AheadOfTime, Backend, Capabilities, Reach};
+    use ::alloc::{vec, vec::Vec};
+
+    use ::polytime_backend_aot::{AheadOfTime, Capabilities};
+    use ::polytime_backend_jit::analysis::{Metrics, shape_ir};
+    use ::polytime_backend_jit::walk::direct;
     use ::polytime_machine_host::{
         NativeMachine,
         encode::Entry,
@@ -136,20 +301,31 @@ pub(crate) fn compile_shared_object(
     };
 
     use crate::consts::{
+        MACHINE_HOST_CODE_BYTES_PER_DIRECTIVE,
         MACHINE_HOST_CODE_BYTES_PER_RECORD,
+        MACHINE_HOST_INSTRUCTIONS_PER_DIRECTIVE,
         MACHINE_HOST_MAP_ENTRIES_PER_RECORD,
         MACHINE_HOST_PENDING_ENTRIES_PER_RECORD, MACHINE_HOST_REGISTERS,
     };
 
-    let program = self::linked_program(&::std::fs::read(poly)?)?;
-    let mut defined = 0_usize;
-    for ordinal in 0..Program::records(&program) {
-        if Program::record(&program, ordinal).is_some() {
-            defined += 1;
-        }
-    }
-    let lent = defined.max(1);
+    let Linked { lifecycle, program } =
+        self::linked_program(&::std::fs::read(poly)?)?;
     let backend = AheadOfTime::default();
+    let options = backend.jit().options();
+    let mut metrics = Metrics::default();
+    let bodies = shape_ir(&program, &options.shape, &mut metrics)?;
+    let records = bodies.bodies().len();
+    let lent = records.max(1);
+
+    let native = NativeMachineOptions::default();
+    let widest = self::widest_record(&bodies, options);
+    let mut trial_code =
+        vec![0_u8; widest * MACHINE_HOST_CODE_BYTES_PER_DIRECTIVE];
+    let mut trial_map =
+        vec![Entry::EMPTY; widest * MACHINE_HOST_INSTRUCTIONS_PER_DIRECTIVE];
+    let mut trial_placed = vec![Placed::EMPTY; 1];
+    let mut trial_pending = vec![Pending::EMPTY; widest];
+    let mut trial_linear = Vec::new();
 
     let mut code = vec![0_u8; lent * MACHINE_HOST_CODE_BYTES_PER_RECORD];
     let mut map =
@@ -157,9 +333,9 @@ pub(crate) fn compile_shared_object(
     let mut placed = vec![Placed::EMPTY; lent];
     let mut pending =
         vec![Pending::EMPTY; lent * MACHINE_HOST_PENDING_ENTRIES_PER_RECORD];
-    let mut linear = ::alloc::vec::Vec::new();
+    let mut linear = Vec::new();
     let mut machine = NativeMachine::<MACHINE_HOST_REGISTERS>::new(
-        NativeMachineOptions::default(),
+        native,
         Capabilities::NATIVE,
         &mut code,
         &mut map,
@@ -168,30 +344,150 @@ pub(crate) fn compile_shared_object(
         &mut linear,
     );
 
-    let opened =
-        backend.reach_ir(&program, Reach::Loaded, &(), &mut machine)?;
-    let linked = machine.link()?;
-    let emitted = machine.code().len();
-    let bodies = machine.placed().len();
+    let here = usize::from(::polytime_core::consts::DEFAULT_MACHINE);
+    let mut scratch = Vec::new();
+    let mut compiled = 0_usize;
+    let causes = Causes::default();
+    let mut refused: Vec<(::alloc::string::String, usize)> = Vec::new();
+    for body in bodies.bodies() {
+        let mut counting =
+            ::polytime_backend_jit::Counting::new(Capabilities::NATIVE);
+        let shaped = direct(
+            &bodies,
+            body,
+            options,
+            &causes,
+            &mut counting,
+            &mut scratch,
+            &[],
+            here,
+        );
+        let spelled = shaped.is_ok() && {
+            let mut attempt = NativeMachine::<MACHINE_HOST_REGISTERS>::new(
+                native,
+                Capabilities::NATIVE,
+                &mut trial_code,
+                &mut trial_map,
+                &mut trial_placed,
+                &mut trial_pending,
+                &mut trial_linear,
+            );
+            direct(
+                &bodies,
+                body,
+                options,
+                &causes,
+                &mut attempt,
+                &mut scratch,
+                &[],
+                here,
+            )
+            .is_ok()
+        };
+        if !spelled {
+            let cause = match causes.of(body.record) {
+                Some((pc, Refusal::Shape)) => {
+                    match self::spelled_at(&bodies, body.record, pc) {
+                        Some(tag) => ::alloc::format!(
+                            "the walk directs no step spelled {tag}"
+                        ),
+                        None => ::alloc::string::String::from(
+                            "the walk directs no step of this body",
+                        ),
+                    }
+                }
+                Some((_, Refusal::File)) => ::alloc::string::String::from(
+                    "a step names a register past this machine's file",
+                ),
+                Some((_, refusal)) => {
+                    ::alloc::format!("a check refused the body: {refusal:?}")
+                }
+                None => ::alloc::string::String::from(
+                    "the machine spells no instruction for a step of it",
+                ),
+            };
+            match refused.iter_mut().find(|(held, _)| *held == cause) {
+                Some((_, records)) => *records += 1,
+                None => refused.push((cause, 1)),
+            }
+            continue;
+        }
+        direct(
+            &bodies,
+            body,
+            options,
+            &(),
+            &mut machine,
+            &mut scratch,
+            &[],
+            here,
+        )?;
+        compiled += 1;
+    }
+    refused.sort_unstable_by(|left, right| right.1.cmp(&left.1));
 
-    ::std::eprintln!(
-        "machine-host walked {}: {opened} of {defined} records opened, \
-         {bodies} bodies emitted into {emitted} bytes, {linked} call sites \
-         bound",
-        poly.display(),
+    let emitted_code = machine.code().to_vec();
+    let emitted_map = machine.map().to_vec();
+    let emitted_placed = machine.placed().to_vec();
+    let emitted_pending = machine.pending().to_vec();
+    drop(machine);
+
+    let mut labels: Vec<(u32, u32, ::alloc::string::String)> = Vec::new();
+    for body in bodies.bodies() {
+        let label = match ::core::str::from_utf8(bodies.name(body)) {
+            Ok(label) => ::alloc::string::String::from(label),
+            Err(_) => ::alloc::string::String::new(),
+        };
+        labels.push((body.record, body.pc, label));
+    }
+
+    let Some(stack) =
+        ::polytime_machine_host::portable::memory::PORTABLE_STACK_BASE
+            .checked_add(
+            <u64 as ::wasm_direct_core::primitive::BigPrimitive>::from_usize(
+                ::polytime_machine_host::portable::memory::PORTABLE_STACK_BYTES,
+            ),
+        )
+    else {
+        ::wasm_direct_core::error::bail!(
+            InvalidData,
+            "the guest stack window reaches past what a guest address holds"
+        )
+    };
+    ::tracing::info!(
+        "machine-host compiled {compiled}/{records} records; {} refused, by \
+         cause {refused:?}; {} bytes emitted, {} call sites left open",
+        records.saturating_sub(compiled),
+        emitted_code.len(),
+        emitted_pending.len(),
     );
 
-    ::wasm_direct_core::error::bail!(
-        Unsupported,
-        "the host machine answers instructions and a record table, not a \
-         loadable guest: {} still needs an ELF object with a symbol and a \
-         relocation per record, the {} entry points {} names, an undefined \
-         symbol per host operation instead of the dispatch pointer this \
-         machine calls through, and an indirect-call dispatcher; \
-         polytime-machine-host writes none of those and polytime-backend-aot \
-         reaches the ones that exist only through polytime-jit",
+    let emitted = crate::object::write(
+        crate::object::Image {
+            code: &emitted_code,
+            lifecycle: &lifecycle,
+            map: &emitted_map,
+            options: native,
+            pending: &emitted_pending,
+            placed: &emitted_placed,
+            stack,
+        },
+        &labels,
+        out,
+    )?;
+
+    ::tracing::info!(
+        "machine-host bound {} call sites by relocation, {} of them to a \
+         record no body stands for; {} records a computed call reaches \
+         through the index; {} works publish; {} object bytes link to {} \
+         bytes at {}",
+        emitted.bound,
+        emitted.refused,
+        emitted.indexed,
+        emitted.published,
+        emitted.object_bytes,
+        emitted.library_bytes,
         out.display(),
-        exported.len(),
-        poly.display(),
-    )
+    );
+    Ok(())
 }

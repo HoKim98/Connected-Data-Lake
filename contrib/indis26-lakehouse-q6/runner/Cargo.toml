@@ -14,13 +14,14 @@ default = ["wasmtime"]
 # outright.  The `wasm-direct-core` `std` suite is never forwarded.
 std = []
 polyasm = [
-    "dep:polytime-host",
-    "dep:polytime-runtime",
+    "dep:polyasm",
+    "dep:polytime",
+    "dep:wasm-direct-dylib-polytime",
 ]
 wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
 
 [dependencies]
-clap = { version = "=4.6", default-features = false, features = [
+clap = { workspace = true, features = [
     "color",
     "derive",
     "env",
@@ -31,14 +32,12 @@ clap = { version = "=4.6", default-features = false, features = [
     "unicode",
     "usage",
 ] }
-polytime-host = { workspace = true, optional = true, features = [
-    "host-linux",
-] }
-polytime-runtime = { workspace = true, optional = true, features = [
-    "compiler-cranelift",
+polyasm = { workspace = true, optional = true }
+polytime = { workspace = true, optional = true, features = [
     "runtime-portable",
 ] }
-wasm-direct-core = { path = "../../../crates/wasm-direct-core", default-features = false, features = [
+wasm-direct-dylib-polytime = { workspace = true, optional = true }
+wasm-direct-core = { workspace = true, features = [
     "builtins-fs",
     "builtins-socket",
     "clap",

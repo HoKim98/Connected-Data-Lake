@@ -16,14 +16,13 @@ use ::std::string::String;
 pub struct GpuMachineOptions {
     /// Whether a branch is written as if the lanes of a warp may disagree.
     ///
-    /// A transfer every lane agrees on is `bra.uni` and costs one
-    /// instruction; one they may disagree on is `bra` and costs a
-    /// reconvergence. Nothing in a PolyASM step says which it is -- a step is
-    /// written for one thread and says nothing about the others -- so a
-    /// machine must assume the expensive one. Turning this off writes the
-    /// uniform form, which is correct only where a caller has proved it, and
-    /// that it must be a caller's claim is the finding rather than the
-    /// inconvenience.
+    /// A transfer every lane agrees on is `bra.uni` and costs one instruction;
+    /// one they may disagree on is `bra` and costs a reconvergence. Nothing in
+    /// a PolyASM step says which it is (a step is written for one thread and
+    /// says nothing about the others), so a machine must assume the expensive
+    /// one. Turning this off writes the uniform form, which is correct only
+    /// where a caller has proved it, and that it must be a caller's claim is
+    /// the finding rather than the inconvenience.
     #[arg(
         long = "machine-gpu-divergent-branches",
         env = "POLYTIME_MACHINE_GPU_DIVERGENT_BRANCHES",
@@ -54,12 +53,12 @@ pub struct GpuMachineOptions {
 
     /// How far an atomic step's ordering reaches.
     ///
-    /// PTX names a scope on every atomic and every fence -- `cta`, `gpu` or
-    /// `sys` -- and the difference between them is most of what an atomic
-    /// costs. [`::polytime_core::capability::Ordering`] says whether fences
-    /// are needed and never how far they must reach, and a PolyASM atomic
-    /// carries no scope either, so this is a caller's answer to a question
-    /// the program never asked.
+    /// PTX names a scope on every atomic and every fence (`cta`, `gpu` or
+    /// `sys`), and the difference between them is most of what an atomic
+    /// costs. [`::polytime_core::capability::Ordering`] says whether
+    /// fences are needed and never how far they must reach, and a PolyASM
+    /// atomic carries no scope either, so this is a caller's answer to a
+    /// question the program never asked.
     #[arg(
         long = "machine-gpu-scope",
         env = "POLYTIME_MACHINE_GPU_SCOPE",
@@ -100,11 +99,11 @@ impl Default for GpuMachineOptions {
 impl GpuMachineOptions {
     /// Reads every option from the environment alone.
     #[inline]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::tracing::instrument(
         name = "gpu_machine_from_env",
         level = tracing::Level::INFO,
         skip(),
-    ))]
+    )]
     pub fn from_env() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }

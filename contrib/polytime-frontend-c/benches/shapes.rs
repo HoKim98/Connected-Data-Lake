@@ -1,11 +1,11 @@
 //! How long one unit takes to become a program, by the shape it exercises.
 //!
-//! The fixtures are named for what they make the lowering do -- a straight
-//! line of arithmetic, a counted loop, a dense dispatch, a body that calls,
-//! a body that addresses memory -- and never for a scenario or a harness.
-//! Each is measured twice: the whole translation, which is dominated by
-//! clang's parse, and the lowering alone over an already-parsed unit, which
-//! is the part this crate owns.
+//! The fixtures are named for what they make the lowering do (a straight line
+//! of arithmetic, a counted loop, a dense dispatch, a body that calls, a body
+//! that addresses memory), and never for a scenario or a harness. Each is
+//! measured twice: the whole translation, which is dominated by clang's parse,
+//! and the lowering alone over an already-parsed unit, which is the part this
+//! crate owns.
 
 use ::criterion::{Criterion, criterion_group, criterion_main};
 use ::polytime_frontend_c::{

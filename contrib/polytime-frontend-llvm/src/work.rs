@@ -1,12 +1,12 @@
 //! The lifecycle table a guest is driven through.
 //!
 //! An image that decodes and links still exposes nothing to call: the runtime
-//! reaches a guest through works, and a work is five records -- allocate,
-//! start, poll, drop, deallocate -- named by one identity. The `#[export]`
-//! macro already emits those five as ordinary symbols under one prefix, so
-//! this reads the prefix back out of the record names and rebuilds the table
-//! from them. Nothing here invents an index; every one is a record the image
-//! already defines.
+//! reaches a guest through works, and a work is five records (allocate, start,
+//! poll, drop, deallocate) named by one identity. The `#[export]` macro already
+//! emits those five as ordinary symbols under one prefix, so this reads the
+//! prefix back out of the record names and rebuilds the table from them.
+//! Nothing here invents an index; every one is a record the image already
+//! defines.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -52,7 +52,7 @@ impl Contract {
             ScalarType::I8,
             Extension::Unsigned,
             Purpose::Normal,
-            0,
+            None,
         );
         match self {
             Self::Alloc => (vec![word], vec![word]),
@@ -90,10 +90,10 @@ pub fn contract(name: &str, options: &LlvmFrontendOptions) -> Option<Contract> {
 /// Builds the lifecycle section one image's records describe.
 ///
 /// The table names its works in ascending identity, which is the order the
-/// section is verified in and not the order the records were found in.
+/// section is verified in and not the order the records are found in.
 ///
 /// Answers `None` when the image names no guest heap or no complete work,
-/// which is what a library of records rather than a loadable guest is.
+/// which is what a library of records is, short of a loadable guest.
 pub fn section(
     index_of: &HashMap<String, u32>,
     options: &LlvmFrontendOptions,
@@ -118,7 +118,14 @@ pub fn section(
         else {
             continue;
         };
-        found.entry(prefix.into()).or_insert([None; 5])[slot] = Some(*index);
+        let Some(held) = found
+            .entry(prefix.into())
+            .or_insert([None; 5])
+            .get_mut(slot)
+        else {
+            continue;
+        };
+        *held = Some(*index);
     }
     if found.is_empty() {
         return Ok(None);
@@ -183,7 +190,7 @@ pub fn section(
 /// Answers the wire manifest one work is identified by.
 ///
 /// The wire form is NUL-terminated and may carry no NUL of its own, so a
-/// label containing one has no manifest rather than a truncated manifest.
+/// label containing one has no manifest, and never a truncated one.
 fn manifest(namespace: &str, name: &str) -> Option<Vec<u8>> {
     let mut bytes = format!("{namespace}::{name}").into_bytes();
     if bytes.contains(&0) {

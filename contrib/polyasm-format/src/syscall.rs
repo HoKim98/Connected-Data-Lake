@@ -11,141 +11,62 @@ use crate::{
     executable::AbiParam,
 };
 
-/// A stable host operation embedded directly in PolyASM/native instructions.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(u8)]
-pub enum Id {
-    EdmaRead = 0,
-    EdmaWrite = 1,
-    EpipeReceive = 2,
-    EpipeSend = 3,
-    RuntimeAbort = 16,
-    RuntimeWake = 17,
-    RuntimeCurrentWake = 18,
-    RuntimeCurrentId = 19,
-    PipePreadRaw = 32,
-    PipePwriteRaw = 33,
-    PipeCopyPiped = 34,
-    PipeClose = 35,
-    PipeGetMaxPipeSize = 36,
-    PipeGetPipeSize = 37,
-    PipeReadRaw = 38,
-    PipeWriteRaw = 39,
-    SocketRecvRaw = 48,
-    SocketSendRaw = 49,
-    SocketAcceptMultishotRaw = 50,
-    SocketBindTcpRaw = 51,
-    SocketConnectTcpRaw = 52,
-    SocketListen = 53,
-    FilesystemOpenFileRaw = 64,
-    FilesystemOpenFileWithStatxRaw = 65,
-    FilesystemStatxRaw = 66,
-    FilesystemMkdirRaw = 67,
-    FilesystemUnlinkRaw = 68,
-    FilesystemFsync = 69,
-    FilesystemRmdirRaw = 70,
-    FilesystemStreamListdirRaw = 80,
-    TimeSleepRaw = 98,
-    ClockWallClockNowRaw = 96,
-    ClockFillRandomRaw = 97,
-    EpipeRunHostRaw = 112,
-    EpipeHostSubmit = 113,
-    EpipeSpawnRaw = 114,
-}
-
-impl Id {
-    /// Encodes this identity back to its registered numeric syscall ID.
+crate::stable_enum! {
+    /// A stable host operation embedded directly in PolyASM/native
+    /// instructions.
     ///
-    /// The inverse of [`Self::from_byte`], written as its own table rather
-    /// than read off the `repr` so the two directions are checked against each
-    /// other by `ids_and_names_are_unique_and_bidirectional` instead of by the
-    /// reader. A number that reaches the wire is the encoding, so it is named
-    /// once in each direction and nowhere else.
-    #[inline]
-    pub const fn to_byte(self) -> u8 {
-        match self {
-            Self::EdmaRead => 0,
-            Self::EdmaWrite => 1,
-            Self::EpipeReceive => 2,
-            Self::EpipeSend => 3,
-            Self::RuntimeAbort => 16,
-            Self::RuntimeWake => 17,
-            Self::RuntimeCurrentWake => 18,
-            Self::RuntimeCurrentId => 19,
-            Self::PipePreadRaw => 32,
-            Self::PipePwriteRaw => 33,
-            Self::PipeCopyPiped => 34,
-            Self::PipeClose => 35,
-            Self::PipeGetMaxPipeSize => 36,
-            Self::PipeGetPipeSize => 37,
-            Self::PipeReadRaw => 38,
-            Self::PipeWriteRaw => 39,
-            Self::SocketRecvRaw => 48,
-            Self::SocketSendRaw => 49,
-            Self::SocketAcceptMultishotRaw => 50,
-            Self::SocketBindTcpRaw => 51,
-            Self::SocketConnectTcpRaw => 52,
-            Self::SocketListen => 53,
-            Self::FilesystemOpenFileRaw => 64,
-            Self::FilesystemOpenFileWithStatxRaw => 65,
-            Self::FilesystemStatxRaw => 66,
-            Self::FilesystemMkdirRaw => 67,
-            Self::FilesystemUnlinkRaw => 68,
-            Self::FilesystemFsync => 69,
-            Self::FilesystemRmdirRaw => 70,
-            Self::FilesystemStreamListdirRaw => 80,
-            Self::ClockWallClockNowRaw => 96,
-            Self::TimeSleepRaw => 98,
-            Self::ClockFillRandomRaw => 97,
-            Self::EpipeRunHostRaw => 112,
-            Self::EpipeHostSubmit => 113,
-            Self::EpipeSpawnRaw => 114,
-        }
+    /// The numbers are the wire, so they are written once here and every
+    /// direction is generated from this one list. Stating them again in a
+    /// decoding `match` and a third time in an encoding one is how a
+    /// renumbered operation reaches the host as its neighbour: three
+    /// statements agree until one of them is edited alone.
+    ///
+    /// The ranges are deliberate. Zero names the eDMA and ePipe primitives,
+    /// sixteen the runtime, thirty-two the pipes, forty-eight the sockets,
+    /// sixty-four the filesystem, ninety-six the clock, and one hundred and
+    /// twelve the ePipe host. A gap inside a range is room the range keeps
+    /// for the operations it will name.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum Id: u8 {
+        EdmaRead = 0,
+        EdmaWrite = 1,
+        EpipeReceive = 2,
+        EpipeSend = 3,
+        RuntimeAbort = 16,
+        RuntimeWake = 17,
+        RuntimeCurrentWake = 18,
+        RuntimeCurrentId = 19,
+        PipePreadRaw = 32,
+        PipePwriteRaw = 33,
+        PipeCopyPiped = 34,
+        PipeClose = 35,
+        PipeGetMaxPipeSize = 36,
+        PipeGetPipeSize = 37,
+        PipeReadRaw = 38,
+        PipeWriteRaw = 39,
+        SocketRecvRaw = 48,
+        SocketSendRaw = 49,
+        SocketAcceptMultishotRaw = 50,
+        SocketBindTcpRaw = 51,
+        SocketConnectTcpRaw = 52,
+        SocketListen = 53,
+        FilesystemOpenFileRaw = 64,
+        FilesystemOpenFileWithStatxRaw = 65,
+        FilesystemStatxRaw = 66,
+        FilesystemMkdirRaw = 67,
+        FilesystemUnlinkRaw = 68,
+        FilesystemFsync = 69,
+        FilesystemRmdirRaw = 70,
+        FilesystemStreamListdirRaw = 80,
+        TimeSleepRaw = 98,
+        ClockWallClockNowRaw = 96,
+        ClockFillRandomRaw = 97,
+        EpipeRunHostRaw = 112,
+        EpipeHostSubmit = 113,
+        EpipeSpawnRaw = 114,
     }
-
-    /// Decodes a registered numeric syscall ID.
-    #[inline]
-    pub const fn from_byte(value: u8) -> Option<Self> {
-        Some(match value {
-            0 => Self::EdmaRead,
-            1 => Self::EdmaWrite,
-            2 => Self::EpipeReceive,
-            3 => Self::EpipeSend,
-            16 => Self::RuntimeAbort,
-            17 => Self::RuntimeWake,
-            18 => Self::RuntimeCurrentWake,
-            19 => Self::RuntimeCurrentId,
-            32 => Self::PipePreadRaw,
-            33 => Self::PipePwriteRaw,
-            34 => Self::PipeCopyPiped,
-            35 => Self::PipeClose,
-            36 => Self::PipeGetMaxPipeSize,
-            37 => Self::PipeGetPipeSize,
-            38 => Self::PipeReadRaw,
-            39 => Self::PipeWriteRaw,
-            48 => Self::SocketRecvRaw,
-            49 => Self::SocketSendRaw,
-            50 => Self::SocketAcceptMultishotRaw,
-            51 => Self::SocketBindTcpRaw,
-            52 => Self::SocketConnectTcpRaw,
-            53 => Self::SocketListen,
-            64 => Self::FilesystemOpenFileRaw,
-            65 => Self::FilesystemOpenFileWithStatxRaw,
-            66 => Self::FilesystemStatxRaw,
-            67 => Self::FilesystemMkdirRaw,
-            68 => Self::FilesystemUnlinkRaw,
-            69 => Self::FilesystemFsync,
-            70 => Self::FilesystemRmdirRaw,
-            80 => Self::FilesystemStreamListdirRaw,
-            96 => Self::ClockWallClockNowRaw,
-            98 => Self::TimeSleepRaw,
-            97 => Self::ClockFillRandomRaw,
-            112 => Self::EpipeRunHostRaw,
-            113 => Self::EpipeHostSubmit,
-            114 => Self::EpipeSpawnRaw,
-            _ => return None,
-        })
-    }
+    from_byte(u8), "Decodes a registered numeric syscall ID.",
+    to_byte() -> u8, "Encodes this identity back to its registered ID."
 }
 
 /// Canonical audit name and typed signature for one numeric syscall.
@@ -251,7 +172,12 @@ pub fn by_id(id: u8) -> Option<&'static Descriptor> {
     DESCRIPTORS.iter().find(|descriptor| descriptor.id == id)
 }
 
-/// Checks a public executable ABI without exposing compiler-private ABI types.
+/// Answers whether one call's signature is exactly the one the table declares.
+///
+/// The check a verifier runs before it grants a body the syscall's number:
+/// the numeric id names the contract and this is what holds a caller to it,
+/// so a body that spelled the right id with the wrong arguments is refused
+/// here, well before the host boundary.
 pub fn matches_executable(
     id: u8,
     params: &[AbiParam],
@@ -263,68 +189,11 @@ pub fn matches_executable(
     params == descriptor.params() && returns == descriptor.returns()
 }
 
-/// One-way ABI equality for the compiler-private Cranelift interchange.
-#[doc(hidden)]
-#[cfg(any(feature = "compiler-private", test))]
-pub fn matches_compiler_private(
-    descriptor: &Descriptor,
-    params: &[crate::compiler_private::AbiParam],
-    returns: &[crate::compiler_private::AbiParam],
-) -> bool {
-    params.len() == descriptor.params().len()
-        && returns.len() == descriptor.returns().len()
-        && params
-            .iter()
-            .zip(descriptor.params())
-            .all(private_param_matches)
-        && returns
-            .iter()
-            .zip(descriptor.returns())
-            .all(private_param_matches)
-}
-
-#[cfg(any(feature = "compiler-private", test))]
-fn private_param_matches(
-    pair: (&crate::compiler_private::AbiParam, &AbiParam),
-) -> bool {
-    use crate::{
-        compiler_private::{
-            AbiExtension as PrivateExtension, AbiPurpose as PrivatePurpose,
-            AbiType as PrivateType,
-        },
-        executable::{Extension, Purpose, ScalarType},
-    };
-
-    let (private, public) = pair;
-    let ty = match private.ty() {
-        PrivateType::I8 => ScalarType::I8,
-        PrivateType::I16 => ScalarType::I16,
-        PrivateType::I32 => ScalarType::I32,
-        PrivateType::I64 => ScalarType::I64,
-        PrivateType::I128 => ScalarType::I128,
-        PrivateType::F16 => ScalarType::F16,
-        PrivateType::F32 => ScalarType::F32,
-        PrivateType::F64 => ScalarType::F64,
-        PrivateType::F128 => ScalarType::F128,
-    };
-    let extension = match private.extension() {
-        PrivateExtension::None => Extension::None,
-        PrivateExtension::Unsigned => Extension::Unsigned,
-        PrivateExtension::Signed => Extension::Signed,
-    };
-    let purpose = match private.purpose() {
-        PrivatePurpose::Normal => Purpose::Normal,
-        PrivatePurpose::StructArgument => Purpose::StructArgument,
-        PrivatePurpose::StructReturn => Purpose::StructReturn,
-        PrivatePurpose::VmContext => Purpose::VmContext,
-    };
-    *public == AbiParam::new(ty, extension, purpose, private.struct_size())
-}
-
-/// Resolves audit names during compilation only.
+/// Returns a descriptor by its compile-time and audit-only symbol name.
 ///
-/// Runtime loaders and dispatchers must use [`by_id`] and must never call this
-/// function to resolve an artifact.
+/// A name is not execution authority: the numeric [`Id`] is, and
+/// [`by_id`] is the lookup a decoder uses. This one exists for the frontends,
+/// which see a called symbol before anything has assigned it a number.
 #[inline]
 pub fn compiler_by_name(name: &str) -> Option<&'static Descriptor> {
     DESCRIPTORS
@@ -363,71 +232,6 @@ mod tests {
         assert_eq!(compiler_by_name("unknown"), None);
     }
 
-    #[test]
-    #[cfg(any(feature = "compiler-private", test))]
-    fn compiler_private_abi_is_only_a_one_way_match() {
-        use crate::compiler_private::{AbiParam as PrivateParam, AbiType};
-
-        let descriptor = by_id(Id::RuntimeWake.to_byte()).unwrap();
-        assert!(matches_compiler_private(
-            descriptor,
-            &[PrivateParam::normal(AbiType::I32)],
-            &[],
-        ));
-        assert!(!matches_compiler_private(
-            descriptor,
-            &[PrivateParam::normal(AbiType::F32)],
-            &[],
-        ));
-    }
-
-    #[test]
-    fn production_socket_abis_match_public_and_private_exactly() {
-        use crate::compiler_private::{AbiParam as PrivateParam, AbiType};
-
-        let private_i32 = PrivateParam::normal(AbiType::I32);
-        let private_i64 = PrivateParam::normal(AbiType::I64);
-        for (id, public, private) in [
-            (
-                Id::SocketAcceptMultishotRaw,
-                RET_FD,
-                &[private_i32, private_i32][..],
-            ),
-            (
-                Id::SocketBindTcpRaw,
-                RET_ADDR,
-                &[private_i32, private_i64][..],
-            ),
-            (
-                Id::SocketConnectTcpRaw,
-                RET_ADDR,
-                &[private_i32, private_i64][..],
-            ),
-            (
-                Id::SocketListen,
-                RET_FD_BACKLOG,
-                &[private_i32, private_i32, private_i32][..],
-            ),
-        ] {
-            assert!(matches_executable(id.to_byte(), public, I32_RESULT));
-            assert!(matches_compiler_private(
-                by_id(id.to_byte()).unwrap(),
-                private,
-                &[private_i32],
-            ));
-        }
-        assert!(!matches_executable(
-            Id::SocketBindTcpRaw.to_byte(),
-            RET_FD,
-            I32_RESULT,
-        ));
-        assert!(!matches_compiler_private(
-            by_id(Id::SocketConnectTcpRaw.to_byte()).unwrap(),
-            &[private_i32, private_i32],
-            &[private_i32],
-        ));
-    }
-
     /// Refuses an import the table gained and the inventory did not.
     ///
     /// The inventory is derived from [`DESCRIPTORS`] and checked against
@@ -435,8 +239,8 @@ mod tests {
     /// hand. That is the point: this test exists to catch a widening of the
     /// guest's production import surface that nobody meant, so the thing it
     /// compares against must be something no one can satisfy without saying
-    /// what they added. It used to compare a count, which anyone could
-    /// satisfy by raising the number.
+    /// what they added. A comparison against a count stood here once, and
+    /// anyone could satisfy that by raising the number.
     ///
     /// Both directions are checked and each names the offending import, so a
     /// failure says which descriptor moved rather than that two numbers

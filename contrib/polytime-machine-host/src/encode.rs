@@ -1,54 +1,120 @@
 //! The host instructions a compiling machine writes, and the map of them.
 //!
-//! Handed over from `contrib/polytime-backend-jit`, where it was written as
-//! that backend's `src/encode.rs` before emission was ruled to be the
-//! machine's work rather than a backend's. What changed in the move is that
+//! Handed over from `contrib/polytime-backend-jit`, where it is written as
+//! that backend's `src/encode.rs` before emission is ruled to be the
+//! machine's work. What changed in the move is that
 //! it writes into slices the caller lends instead of onto a heap, so it
-//! matches the rest of this crate: a machine may be hardware, and hardware
+//! matches the rest of this crate: a machine can be hardware, and hardware
 //! has no heap.
 //!
 //! Every emitter records one entry naming what it wrote, where, how long it
-//! was and which directed step it belongs to. The map is what makes an
-//! assertion about emitted code an assertion rather than a search for a byte
-//! that might be an operand of something else: a caller reads the instruction
+//! is and which directed step it belongs to. The map is what makes an
+//! assertion about emitted code an assertion, with no search for a byte
+//! that could be an operand of something else: a caller reads the instruction
 //! this crate says it wrote, at the offset it says it wrote it at.
 
 use ::polytime_core::Result;
-use ::wasm_direct_core::error::{bail, error};
+use ::wasm_direct_core::{
+    error::{bail, error},
+    primitive::{Primitive, ShortPrimitive},
+};
 
-pub use crate::consts::{FILE, FRAME, HELD, MEMORY, SCRATCH, STACK};
+pub use crate::consts::{
+    DISPLACEMENT_BYTES, FILE, FLOAT_MASK, FLOAT_OPERAND, FLOAT_SCRATCH,
+    FLOATING_BANK_OFFSET, FRAME, GUEST_STACK_POINTER, HELD, HOST_CALL_ORDINAL,
+    INDIRECT_ARGUMENT, MEMORY, SCRATCH, STACK, VECTOR_BANK_OFFSET,
+    VECTOR_BYTES, WORD_BYTES,
+};
+
+/// One packed operation this host performs over a whole vector.
+///
+/// An enum and never a loose byte, because the bytes that spell one of these
+/// are not all the same length: three of them are two bytes after the prefix
+/// and the byte swizzle is three. A caller handed a single `u8` tail could
+/// not have spelled the swizzle at all, and a caller handed two loose bytes
+/// could have spelled a pair no instruction names.
+///
+/// Every one of them **requires** the `0x66` prefix. Without it the same
+/// opcode bytes name the MMX form, which moves eight bytes and leaves the
+/// other eight of the vector as it found them: the same silent half-move a
+/// scalar prefix makes of `movups`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Packed {
+    /// Each byte lane answers all ones where the two agree and zero where
+    /// they do not.
+    CompareEqualBytes,
+    /// The bitwise and of the two whole vectors.
+    And,
+    /// The bitwise or of the two whole vectors.
+    Or,
+    /// Each byte lane is taken from the lane the second vector's matching
+    /// lane names, and zeroed where that lane has its high bit set.
+    SwizzleBytes,
+}
+
+impl Packed {
+    /// Answers the opcode bytes this operation is spelled with, after the
+    /// prefix and any REX.
+    ///
+    /// A slice and not a byte, so the three-byte form sits beside the
+    /// two-byte ones instead of needing a second emitter of its own.
+    #[inline]
+    const fn tail(self) -> &'static [u8] {
+        match self {
+            Self::CompareEqualBytes => &[0x0f, 0x74],
+            Self::And => &[0x0f, 0xdb],
+            Self::Or => &[0x0f, 0xeb],
+            Self::SwizzleBytes => &[0x0f, 0x38, 0x00],
+        }
+    }
+}
 
 /// What one emitted host instruction is.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+///
+/// `#[repr(u8)]` because a kind is written into the map beside every
+/// instruction, and the two ways across come from `num_enum` rather than from
+/// a `match` written here: [`Into`] leaves the enum and [`TryFrom`] enters it,
+/// answering the byte that names no kind. The pair of hand-written tables that
+/// stood here said the same thing three times, and a kind added to one of them
+/// would be missing from the others without a word.
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    ::num_enum::IntoPrimitive,
+    ::num_enum::TryFromPrimitive,
+)]
 #[repr(u8)]
 pub enum Kind {
-    /// The frame a body was entered with was pushed.
+    /// The frame a body is entered with is pushed.
     Prologue = 0,
-    /// The frame a body was entered with was popped.
+    /// The frame a body is entered with is popped.
     Epilogue = 1,
-    /// One guest register was fetched out of the file.
+    /// One guest register is fetched out of the file.
     FileLoad = 2,
-    /// One guest register was written back to the file.
+    /// One guest register is written back to the file.
     FileStore = 3,
-    /// The guest linear memory was read.
+    /// The guest linear memory is read.
     MemoryLoad = 4,
-    /// The guest linear memory was written.
+    /// The guest linear memory is written.
     MemoryStore = 5,
-    /// A constant was placed in a register.
+    /// A constant is placed in a register.
     Constant = 6,
-    /// A register was copied.
+    /// A register is copied.
     Move = 7,
-    /// Two registers were combined.
+    /// Two registers are combined.
     Arithmetic = 8,
-    /// Two registers were compared.
+    /// Two registers are compared.
     Compare = 9,
     /// A condition decided where the next fetch is.
     Branch = 10,
-    /// The next fetch was named unconditionally.
+    /// The next fetch is named unconditionally.
     Jump = 11,
-    /// Another body was entered at an address written into the instruction.
+    /// Another body is entered at an address written into the instruction.
     DirectCall = 12,
-    /// Another body was entered through a register.
+    /// Another body is entered through a register.
     IndirectCall = 13,
     /// The body answered its caller.
     Return = 14,
@@ -56,28 +122,49 @@ pub enum Kind {
     Trap = 15,
 }
 
-impl Kind {
-    /// Answers the kind one written number names.
-    pub const fn from_byte(byte: u8) -> Option<Self> {
-        Some(match byte {
-            0 => Self::Prologue,
-            1 => Self::Epilogue,
-            2 => Self::FileLoad,
-            3 => Self::FileStore,
-            4 => Self::MemoryLoad,
-            5 => Self::MemoryStore,
-            6 => Self::Constant,
-            7 => Self::Move,
-            8 => Self::Arithmetic,
-            9 => Self::Compare,
-            10 => Self::Branch,
-            11 => Self::Jump,
-            12 => Self::DirectCall,
-            13 => Self::IndirectCall,
-            14 => Self::Return,
-            15 => Self::Trap,
-            _ => return None,
-        })
+/// What the operand of one transfer instruction names.
+///
+/// A branch is written before the record has given every step an address, so
+/// the operand holds the step it means to reach first and the distance to that
+/// step only after the record closes. Spelling both as one `i32` left a step
+/// ordinal and a byte distance indistinguishable to every reader, and left zero
+/// standing for a third thing (an instruction that carries no transfer at all),
+/// which is what the absent variant now says.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Transfer {
+    /// The directed step ordinal the transfer means to reach, before the
+    /// addresses of the record's steps are all known.
+    Aimed(u32),
+    /// The byte distance from the end of the instruction to that step, as it
+    /// is written into the instruction.
+    Resolved(i32),
+}
+
+impl Transfer {
+    /// Answers the step ordinal this transfer aims at, and nothing once the
+    /// distance has replaced it.
+    ///
+    /// A reader that resolves transfers wants exactly the unresolved ones, so
+    /// the answer is the filter as well as the value.
+    #[inline]
+    pub const fn aim(self) -> Option<u32> {
+        match self {
+            Self::Aimed(step) => Some(step),
+            Self::Resolved(_) => None,
+        }
+    }
+
+    /// Answers the byte distance this transfer carries, and nothing while it
+    /// still names a step ordinal.
+    ///
+    /// The two are different numbers in the same width, so a reader that adds
+    /// the answer to an address has to be told which one it holds.
+    #[inline]
+    pub const fn distance(self) -> Option<i32> {
+        match self {
+            Self::Aimed(_) => None,
+            Self::Resolved(distance) => Some(distance),
+        }
     }
 }
 
@@ -86,48 +173,88 @@ impl Kind {
 pub struct Entry {
     /// Where in the code this instruction begins.
     pub offset: u32,
-    /// The directed step this instruction was emitted for.
+    /// The directed step this instruction is emitted for.
     ///
     /// One step may take several instructions, so this is what lets a
     /// transfer naming a step ordinal find the byte that step begins at.
     pub step: u32,
-    /// The distance a transfer carries, once it has been resolved.
-    pub distance: i32,
+    /// What this instruction transfers to, and nothing when it transfers
+    /// nowhere.
+    ///
+    /// Most instructions carry no transfer, so absence is the common answer
+    /// and the type says it, with no number that also means a distance
+    /// of zero.
+    pub transfer: Option<Transfer>,
     /// How many bytes the instruction occupies.
     pub length: u16,
     /// What the instruction is.
     pub kind: Kind,
-    /// The guest register or host ordinal the instruction names.
-    pub names: u8,
+    /// The guest register or host ordinal the instruction names, absent where
+    /// it names neither.
+    ///
+    /// An `Option` and not a number, because a comparison and a constant
+    /// placed in the scratch register belong to no register of the file at
+    /// all. Spelling that as zero made those instructions claim register
+    /// zero, which is a register they never touch, and a reader asking which
+    /// instructions a register cost is answered with them.
+    pub names: Option<u8>,
 }
 
 impl Entry {
-    /// The entry a map slot holds before anything was written into it.
+    /// The entry a map slot holds before anything is written into it.
     pub const EMPTY: Self = Self {
         offset: 0,
         step: 0,
-        distance: 0,
+        transfer: None,
         length: 0,
         kind: Kind::Return,
-        names: 0,
+        names: None,
     };
+
+    /// Answers the byte distance this instruction is written with.
+    ///
+    /// Nothing when the instruction transfers nowhere, and nothing while its
+    /// aim is still a step ordinal, so a reader adding this to an address
+    /// cannot add an ordinal by mistake.
+    #[inline]
+    pub const fn distance(&self) -> Option<i32> {
+        match self.transfer {
+            Some(transfer) => transfer.distance(),
+            None => None,
+        }
+    }
 }
 
 /// The condition one branch is taken on.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Condition {
-    /// Taken when the compared operands were equal, or the tested one zero.
+    /// Taken when the compared operands are equal, or the tested one zero.
     Zero,
-    /// Taken when they were not.
+    /// Taken when they are not.
     NotZero,
-    /// Taken when the left was below the right, unsigned.
+    /// Taken when the left is below the right, unsigned.
     Below,
-    /// Taken when the left was below or equal to the right, unsigned.
+    /// Taken when the left is below or equal to the right, unsigned.
     BelowOrEqual,
-    /// Taken when the left was less than the right, signed.
+    /// Taken when the left is less than the right, signed.
     Less,
-    /// Taken when the left was less than or equal to the right, signed.
+    /// Taken when the left is less than or equal to the right, signed.
     LessOrEqual,
+    /// Taken when the left is above the right, unsigned.
+    Above,
+    /// Taken when the left is above or equal to the right, unsigned.
+    AboveOrEqual,
+    /// Taken when the left is greater than the right, signed.
+    Greater,
+    /// Taken when the left is greater than or equal to the right, signed.
+    GreaterOrEqual,
+    /// Taken when the last result had its high bit set.
+    Sign,
+    /// Taken when a comparison found neither operand ordered against the
+    /// other.
+    Parity,
+    /// Taken when it found them ordered.
+    NoParity,
 }
 
 impl Condition {
@@ -137,8 +264,8 @@ impl Condition {
     /// These are the architecture's own encodings, not a numbering chosen here,
     /// so the table is a transcription and the only way to check it is
     /// against the instruction-set reference. `const` so the branch emitter
-    /// costs one constant rather than a call.
-    const fn tail(self) -> u8 {
+    /// costs one constant, with no call.
+    pub const fn tail(self) -> u8 {
         match self {
             Self::Zero => 0x84,
             Self::NotZero => 0x85,
@@ -146,6 +273,13 @@ impl Condition {
             Self::BelowOrEqual => 0x86,
             Self::Less => 0x8c,
             Self::LessOrEqual => 0x8e,
+            Self::Above => 0x87,
+            Self::AboveOrEqual => 0x83,
+            Self::Greater => 0x8f,
+            Self::GreaterOrEqual => 0x8d,
+            Self::Sign => 0x88,
+            Self::Parity => 0x8a,
+            Self::NoParity => 0x8b,
         }
     }
 }
@@ -164,8 +298,8 @@ pub struct Width {
 pub struct Assembler<'a> {
     code: &'a mut [u8],
     map: &'a mut [Entry],
-    written: usize,
-    entries: usize,
+    written: u32,
+    entries: u32,
     step: u32,
 }
 
@@ -184,25 +318,32 @@ impl<'a> Assembler<'a> {
     /// Answers the code written so far.
     #[inline]
     pub fn code(&self) -> &[u8] {
-        self.code.get(..self.written).unwrap_or_default()
+        self.code.get(..self.written.to_usize()).unwrap_or_default()
     }
 
-    /// Answers the map of what was written so far.
+    /// Answers the map of what is written so far.
     #[inline]
     pub fn map(&self) -> &[Entry] {
-        self.map.get(..self.entries).unwrap_or_default()
+        self.map.get(..self.entries.to_usize()).unwrap_or_default()
     }
 
     /// Answers where the next instruction will begin.
+    ///
+    /// The count is held at the width an [`Entry::offset`] is written at, so
+    /// this answer is the field itself and no narrowing stands between the
+    /// two numbers that have to agree.
     #[inline]
     pub const fn here(&self) -> u32 {
-        self.written as u32
+        self.written
     }
 
-    /// Answers how many instructions have been written down.
+    /// Answers how many instructions are written down.
+    ///
+    /// Held at the width a caller names an entry with, for the same reason
+    /// [`Self::here`] is.
     #[inline]
     pub const fn entries(&self) -> u32 {
-        self.entries as u32
+        self.entries
     }
 
     /// Names which directed step the instructions that follow belong to.
@@ -212,12 +353,25 @@ impl<'a> Assembler<'a> {
     }
 
     /// Answers where one directed step's first instruction begins.
+    ///
+    /// The first instruction at or after the step named, and not the one that
+    /// names it exactly. A directive is allowed to write nothing: a copy
+    /// whose source is already held in the destination's host register is the
+    /// common one, and it takes a step ordinal without leaving an entry that
+    /// carries it. Control reaching such a step falls into whatever follows,
+    /// so that is what a transfer aiming at it has to be given. Demanding an
+    /// exact match refused every body that branched to a copy which turned
+    /// out to be free.
+    ///
+    /// The scan is linear and answers the earliest such entry, which is the
+    /// right one because a record's entries are written in order and a step
+    /// ordinal never decreases across them.
     #[inline]
     pub fn step_at(&self, first: u32, step: u32) -> Option<u32> {
         self.map
-            .get(usize::try_from(first).ok()?..self.entries)?
+            .get(first.to_usize()..self.entries.to_usize())?
             .iter()
-            .find(|entry| entry.step == step)
+            .find(|entry| entry.step >= step)
             .map(|entry| entry.offset)
     }
 
@@ -229,9 +383,9 @@ impl<'a> Assembler<'a> {
     pub fn aim(&mut self, entry: u32, target: u32) -> Result<()> {
         let slot = self
             .map
-            .get_mut(entry as usize)
+            .get_mut(entry.to_usize())
             .ok_or_else(|| error!(InvalidInput, "no such instruction"))?;
-        slot.distance = target as i32;
+        slot.transfer = Some(Transfer::Aimed(target));
         Ok(())
     }
 
@@ -239,13 +393,20 @@ impl<'a> Assembler<'a> {
     pub fn resolve(&mut self, entry: u32, distance: i32) -> Result<()> {
         let slot = self
             .map
-            .get_mut(entry as usize)
+            .get_mut(entry.to_usize())
             .ok_or_else(|| error!(InvalidInput, "no such instruction"))?;
-        slot.distance = distance;
-        let at = slot.offset as usize + slot.length as usize - 4;
+        slot.transfer = Some(Transfer::Resolved(distance));
+        let end = slot
+            .offset
+            .to_usize()
+            .checked_add(usize::from(slot.length))
+            .ok_or_else(|| error!(InvalidData, "a transfer with no room"))?;
+        let at = end
+            .checked_sub(DISPLACEMENT_BYTES)
+            .ok_or_else(|| error!(InvalidData, "a transfer with no room"))?;
         let cell = self
             .code
-            .get_mut(at..at + 4)
+            .get_mut(at..end)
             .ok_or_else(|| error!(InvalidData, "a transfer with no room"))?;
         cell.copy_from_slice(&distance.to_le_bytes());
         Ok(())
@@ -258,41 +419,58 @@ impl<'a> Assembler<'a> {
     /// lent and never grown, which is what lets this crate run with no
     /// allocator.
     fn put(&mut self, bytes: &[u8]) -> Result<()> {
-        let end = self.written + bytes.len();
-        let cell = self.code.get_mut(self.written..end).ok_or_else(|| {
+        let start = self.written.to_usize();
+        let end = start.checked_add(bytes.len()).ok_or_else(|| {
+            error!(StorageFull, "the code buffer holds no further instruction")
+        })?;
+        let cell = self.code.get_mut(start..end).ok_or_else(|| {
             error!(StorageFull, "the code buffer holds no further instruction")
         })?;
         cell.copy_from_slice(bytes);
-        self.written = end;
+        self.written = u32::try_from_usize(end).ok_or_else(|| {
+            error!(
+                StorageFull,
+                "the code buffer runs past what an offset names"
+            )
+        })?;
         Ok(())
     }
 
     /// Records one finished instruction in the map and answers its entry index.
     ///
     /// The length is measured from `at` rather than counted as bytes are
-    /// written, because an instruction here is several `put` calls whose
-    /// sizes depend on which prefixes were needed. The step ordinal comes
-    /// from the assembler's current step, so the map says which directive
-    /// produced this instruction -- which is what a jump to a directed step
-    /// ordinal is later resolved through.
+    /// written, because an instruction here is several `put` calls whose sizes
+    /// depend on which prefixes are needed. The step ordinal comes from the
+    /// assembler's current step, so the map says which directive produced this
+    /// instruction, which is what a jump to a directed step ordinal is later
+    /// resolved through.
     ///
     /// The returned index is how a caller later comes back to patch a distance
-    /// that was not known when the instruction was written.
-    fn close(&mut self, at: u32, kind: Kind, names: u8) -> Result<u32> {
+    /// that is not known when the instruction is written.
+    fn close(&mut self, at: u32, kind: Kind, names: Option<u8>) -> Result<u32> {
         let index = self.entries;
-        let slot = self.map.get_mut(index).ok_or_else(|| {
+        let slot = self.map.get_mut(index.to_usize()).ok_or_else(|| {
             error!(StorageFull, "the map holds no further instruction")
         })?;
+        let length = self
+            .written
+            .checked_sub(at)
+            .and_then(Primitive::try_to_u16)
+            .ok_or_else(|| {
+                error!(InvalidData, "an instruction longer than a length names")
+            })?;
         *slot = Entry {
             offset: at,
             step: self.step,
-            distance: 0,
-            length: (self.written as u32 - at) as u16,
+            transfer: None,
+            length,
             kind,
             names,
         };
-        self.entries += 1;
-        Ok(index as u32)
+        self.entries = index.checked_add(1).ok_or_else(|| {
+            error!(StorageFull, "the map holds no further instruction")
+        })?;
+        Ok(index)
     }
 
     /// Writes the REX prefix, and writes nothing when it would carry no bits.
@@ -339,10 +517,10 @@ impl<'a> Assembler<'a> {
     /// displacement form.
     ///
     /// Mode `0b10` is used even for a displacement that would fit in one byte,
-    /// and even for zero. The cost is three bytes; what it buys is that
-    /// every access encodes to a fixed length, so an instruction's size
-    /// does not change when a displacement does -- which is what keeps the
-    /// map's lengths stable while a body is still being built.
+    /// and even for zero. The cost is three bytes; what it buys is that every
+    /// access encodes to a fixed length, so an instruction's size does not
+    /// change when a displacement does, which is what keeps the map's lengths
+    /// stable while a body is still being built.
     #[inline]
     fn based(&mut self, reg: u8, base: u8, displacement: i32) -> Result<()> {
         self.modrm(0b10, reg, base)?;
@@ -352,7 +530,7 @@ impl<'a> Assembler<'a> {
     /// Writes a base-plus-index-plus-displacement operand.
     ///
     /// `rm` is forced to `0b100`, which is the encoding's escape meaning "a SIB
-    /// byte follows" rather than a register name. Scale is fixed at zero
+    /// byte follows", and no register name. Scale is fixed at zero
     /// because PolyASM's addressing has no scaled index to express.
     #[inline]
     fn indexed(
@@ -367,44 +545,18 @@ impl<'a> Assembler<'a> {
         self.immediate32(displacement)
     }
 
-    /// Pushes the frame a body was entered with.
+    /// Pushes the frame a body is entered with.
     pub fn prologue(&mut self) -> Result<u32> {
         let at = self.here();
         self.put(&[0x50 | (FRAME & 7)])?;
-        self.rex(true, STACK, 0, FRAME)?;
-        self.put(&[0x89])?;
-        self.modrm(0b11, STACK, FRAME)?;
-        self.close(at, Kind::Prologue, 0)
+        self.close(at, Kind::Prologue, None)
     }
 
     /// Pops the frame a body stands in.
     pub fn epilogue(&mut self) -> Result<u32> {
         let at = self.here();
-        self.rex(true, FRAME, 0, STACK)?;
-        self.put(&[0x89])?;
-        self.modrm(0b11, FRAME, STACK)?;
         self.put(&[0x58 | (FRAME & 7)])?;
-        self.close(at, Kind::Epilogue, 0)
-    }
-
-    /// Reserves slack on the stack the body stands on.
-    pub fn reserve(&mut self, bytes: u32) -> Result<u32> {
-        let at = self.here();
-        self.rex(true, 0, 0, STACK)?;
-        self.put(&[0x81])?;
-        self.modrm(0b11, 5, STACK)?;
-        self.immediate32(bytes as i32)?;
-        self.close(at, Kind::Prologue, 0)
-    }
-
-    /// Releases slack the body reserved.
-    pub fn release(&mut self, bytes: u32) -> Result<u32> {
-        let at = self.here();
-        self.rex(true, 0, 0, STACK)?;
-        self.put(&[0x81])?;
-        self.modrm(0b11, 0, STACK)?;
-        self.immediate32(bytes as i32)?;
-        self.close(at, Kind::Epilogue, 0)
+        self.close(at, Kind::Epilogue, None)
     }
 
     /// Fetches one guest register out of the file.
@@ -413,8 +565,8 @@ impl<'a> Assembler<'a> {
         let at = self.here();
         self.rex(true, host, 0, FILE)?;
         self.put(&[0x8b])?;
-        self.based(host, FILE, i32::from(guest) * 8)?;
-        self.close(at, Kind::FileLoad, guest)
+        self.based(host, FILE, i32::from(guest) * i32::from(WORD_BYTES))?;
+        self.close(at, Kind::FileLoad, Some(guest))
     }
 
     /// Writes one guest register back into the file.
@@ -423,18 +575,27 @@ impl<'a> Assembler<'a> {
         let at = self.here();
         self.rex(true, host, 0, FILE)?;
         self.put(&[0x89])?;
-        self.based(host, FILE, i32::from(guest) * 8)?;
-        self.close(at, Kind::FileStore, guest)
+        self.based(host, FILE, i32::from(guest) * i32::from(WORD_BYTES))?;
+        self.close(at, Kind::FileStore, Some(guest))
     }
 
     /// Fetches one slot of the file into the scratch register.
     #[inline]
     pub fn scratch_load(&mut self, slot: u32) -> Result<u32> {
+        let Some(displacement) = slot
+            .try_to_i32()
+            .and_then(|slot| slot.checked_mul(i32::from(WORD_BYTES)))
+        else {
+            bail!(InvalidInput, "a file slot no displacement reaches")
+        };
+        let Some(names) = slot.try_to_u8() else {
+            bail!(InvalidInput, "a file slot no entry can name")
+        };
         let at = self.here();
         self.rex(true, SCRATCH, 0, FILE)?;
         self.put(&[0x8b])?;
-        self.based(SCRATCH, FILE, slot as i32 * 8)?;
-        self.close(at, Kind::FileLoad, slot as u8)
+        self.based(SCRATCH, FILE, displacement)?;
+        self.close(at, Kind::FileLoad, Some(names))
     }
 
     /// Reads the guest linear memory at one register plus one offset.
@@ -470,7 +631,7 @@ impl<'a> Assembler<'a> {
             }
         }
         self.indexed(host, MEMORY, base, displacement)?;
-        self.close(at, Kind::MemoryLoad, guest)
+        self.close(at, Kind::MemoryLoad, Some(guest))
     }
 
     /// Writes the guest linear memory at one register plus one offset.
@@ -503,23 +664,50 @@ impl<'a> Assembler<'a> {
             }
         }
         self.indexed(host, MEMORY, base, displacement)?;
-        self.close(at, Kind::MemoryStore, guest)
+        self.close(at, Kind::MemoryStore, Some(guest))
     }
 
     /// Places one constant in a register.
     pub fn constant(&mut self, host: u8, value: i64, guest: u8) -> Result<u32> {
         let at = self.here();
+        self.place_constant(host, value)?;
+        self.close(at, Kind::Constant, Some(guest))
+    }
+
+    /// Writes the bytes one constant becomes, and names no instruction.
+    ///
+    /// The encoding alone, so the two callers differ in what the map entry
+    /// says and in nothing else. A constant that lands in a guest register
+    /// names it; one that lands in the scratch register names nothing.
+    fn place_constant(&mut self, host: u8, value: i64) -> Result<()> {
         if let Ok(narrow) = i32::try_from(value) {
             self.rex(true, 0, 0, host)?;
             self.put(&[0xc7])?;
             self.modrm(0b11, 0, host)?;
-            self.immediate32(narrow)?;
+            self.immediate32(narrow)
         } else {
             self.rex(true, 0, 0, host)?;
             self.put(&[0xb8 | (host & 7)])?;
-            self.put(&value.to_le_bytes())?;
+            self.put(&value.to_le_bytes())
         }
-        self.close(at, Kind::Constant, guest)
+    }
+
+    /// Places one constant in the scratch register.
+    ///
+    /// The scratch register sits outside [`HELD`], so it holds nothing a
+    /// guest named and taking it costs the cache nothing. That is also why
+    /// the entry names no guest register: what this writes belongs to the
+    /// instruction that reads it next and to no register of the file.
+    ///
+    /// What reaches for it is a comparison against a constant no immediate
+    /// field holds. A `cmp` carries a signed word, and an unsigned branch
+    /// against a value above two thousand million has no such word, so the
+    /// value is placed here and the comparison reads two registers.
+    #[inline]
+    pub fn scratch_constant(&mut self, value: i64) -> Result<u32> {
+        let at = self.here();
+        self.place_constant(SCRATCH, value)?;
+        self.close(at, Kind::Constant, None)
     }
 
     /// Places one status in the register a body answers through.
@@ -528,7 +716,7 @@ impl<'a> Assembler<'a> {
         let at = self.here();
         self.put(&[0xb8 | (SCRATCH & 7)])?;
         self.put(&value.to_le_bytes())?;
-        self.close(at, Kind::Constant, 0)
+        self.close(at, Kind::Constant, None)
     }
 
     /// Copies one register into another.
@@ -543,13 +731,26 @@ impl<'a> Assembler<'a> {
         self.rex(true, source, 0, destination)?;
         self.put(&[0x89])?;
         self.modrm(0b11, source, destination)?;
-        self.close(at, Kind::Move, guest)
+        self.close(at, Kind::Move, Some(guest))
     }
 
     /// Copies the frame pointer into one register.
     #[inline]
     pub fn read_frame(&mut self, destination: u8, guest: u8) -> Result<u32> {
         self.copy(destination, FRAME, guest)
+    }
+
+    /// Stands the guest frame pointer up out of the guest stack pointer.
+    ///
+    /// The frame register holds a **guest** address, not a host one. PolyASM's
+    /// frame is a window in the guest's own linear memory and its stack
+    /// pointer is a register of the guest file, so what a body reads back
+    /// through `XmovFp` has to be an address the guest can store through. The
+    /// host frame register is only where that value is kept while the body
+    /// runs, which is why the prologue merely preserves it for the caller.
+    #[inline]
+    pub fn stand_frame(&mut self, stack: u8) -> Result<u32> {
+        self.copy(FRAME, stack, GUEST_STACK_POINTER)
     }
 
     /// Copies the low half of one register into another, zero-extending.
@@ -564,7 +765,133 @@ impl<'a> Assembler<'a> {
         self.rex(false, source, 0, destination)?;
         self.put(&[0x89])?;
         self.modrm(0b11, source, destination)?;
-        self.close(at, Kind::Move, guest)
+        self.close(at, Kind::Move, Some(guest))
+    }
+
+    /// Copies a narrow half of one register into another, widening it.
+    ///
+    /// `bytes` names how many low bytes of the source carry the value and
+    /// `signed` whether the bits above them are the sign repeated or zero. The
+    /// wide prefix is always written, which is what makes a byte operand name
+    /// the low byte of every register rather than the high byte of one of the
+    /// first four, the legacy encoding a missing prefix would select.
+    pub fn widen(
+        &mut self,
+        destination: u8,
+        source: u8,
+        bytes: u8,
+        signed: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let tail: &[u8] = match (bytes, signed) {
+            (1, false) => &[0x0f, 0xb6],
+            (2, false) => &[0x0f, 0xb7],
+            (1, true) => &[0x0f, 0xbe],
+            (2, true) => &[0x0f, 0xbf],
+            (4, true) => &[0x63],
+            _ => bail!(Unsupported, "this machine widens no such half"),
+        };
+        let at = self.here();
+        self.rex(true, destination, 0, source)?;
+        self.put(tail)?;
+        self.modrm(0b11, destination, source)?;
+        self.close(at, Kind::Move, Some(guest))
+    }
+
+    /// Rewrites one register in place, by a group-three extension digit.
+    ///
+    /// The digit is the `/digit` of the one-operand encoding: two complements
+    /// every bit, three negates. `wide` selects the sixty-four-bit form; the
+    /// thirty-two-bit one clears the upper half, which is the narrower
+    /// opcode's own definition and what a thirty-two-bit guest step means.
+    pub fn rewrite(
+        &mut self,
+        extension: u8,
+        host: u8,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(wide, 0, 0, host)?;
+        self.put(&[0xf7])?;
+        self.modrm(0b11, extension, host)?;
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
+    /// Reverses the byte order of one register in place.
+    pub fn reverse_bytes(
+        &mut self,
+        host: u8,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(wide, 0, 0, host)?;
+        self.put(&[0x0f, 0xc8 | (host & 7)])?;
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
+    /// Multiplies one register into another, keeping the low half.
+    ///
+    /// The destination is the register field and the source the register-or-
+    /// memory field, which is the opposite of every group-one form above: the
+    /// two-operand multiply has no `/digit`, so its destination rides where a
+    /// digit would otherwise sit.
+    pub fn multiply(
+        &mut self,
+        destination: u8,
+        source: u8,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(wide, destination, 0, source)?;
+        self.put(&[0x0f, 0xaf])?;
+        self.modrm(0b11, destination, source)?;
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
+    /// Multiplies one register by a constant into another.
+    ///
+    /// Three operands in one instruction, so the source is never copied first
+    /// and a destination that names the source's own register is harmless.
+    pub fn multiply_constant(
+        &mut self,
+        destination: u8,
+        source: u8,
+        value: i32,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(wide, destination, 0, source)?;
+        self.put(&[0x69])?;
+        self.modrm(0b11, destination, source)?;
+        self.immediate32(value)?;
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
+    /// Shifts one register in place by a constant, by a group-two extension
+    /// digit.
+    ///
+    /// The count is one byte in the instruction and the silicon masks it to the
+    /// width it shifts (thirty-one narrow, sixty-three wide), so a count the
+    /// guest wrote wider than its own width means what it means on the guest's
+    /// own machine and is not corrected here.
+    pub fn shift_constant(
+        &mut self,
+        extension: u8,
+        host: u8,
+        amount: u8,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(wide, 0, 0, host)?;
+        self.put(&[0xc1])?;
+        self.modrm(0b11, extension, host)?;
+        self.put(&[amount])?;
+        self.close(at, Kind::Arithmetic, Some(guest))
     }
 
     /// Adds one register into another.
@@ -573,13 +900,14 @@ impl<'a> Assembler<'a> {
         &mut self,
         destination: u8,
         source: u8,
+        wide: bool,
         guest: u8,
     ) -> Result<u32> {
         let at = self.here();
-        self.rex(true, source, 0, destination)?;
+        self.rex(wide, source, 0, destination)?;
         self.put(&[0x01])?;
         self.modrm(0b11, source, destination)?;
-        self.close(at, Kind::Arithmetic, guest)
+        self.close(at, Kind::Arithmetic, Some(guest))
     }
 
     /// Subtracts one register from another.
@@ -588,13 +916,14 @@ impl<'a> Assembler<'a> {
         &mut self,
         destination: u8,
         source: u8,
+        wide: bool,
         guest: u8,
     ) -> Result<u32> {
         let at = self.here();
-        self.rex(true, source, 0, destination)?;
+        self.rex(wide, source, 0, destination)?;
         self.put(&[0x29])?;
         self.modrm(0b11, source, destination)?;
-        self.close(at, Kind::Arithmetic, guest)
+        self.close(at, Kind::Arithmetic, Some(guest))
     }
 
     /// Combines one register into another bitwise.
@@ -604,13 +933,14 @@ impl<'a> Assembler<'a> {
         opcode: u8,
         destination: u8,
         source: u8,
+        wide: bool,
         guest: u8,
     ) -> Result<u32> {
         let at = self.here();
-        self.rex(true, source, 0, destination)?;
+        self.rex(wide, source, 0, destination)?;
         self.put(&[opcode])?;
         self.modrm(0b11, source, destination)?;
-        self.close(at, Kind::Arithmetic, guest)
+        self.close(at, Kind::Arithmetic, Some(guest))
     }
 
     /// Combines one constant into a register, by its opcode extension.
@@ -622,14 +952,15 @@ impl<'a> Assembler<'a> {
         extension: u8,
         host: u8,
         value: i32,
+        wide: bool,
         guest: u8,
     ) -> Result<u32> {
         let at = self.here();
-        self.rex(true, 0, 0, host)?;
+        self.rex(wide, 0, 0, host)?;
         self.put(&[0x81])?;
         self.modrm(0b11, extension, host)?;
         self.immediate32(value)?;
-        self.close(at, Kind::Arithmetic, guest)
+        self.close(at, Kind::Arithmetic, Some(guest))
     }
 
     /// Adds one constant into a register.
@@ -644,27 +975,574 @@ impl<'a> Assembler<'a> {
         self.put(&[0x81])?;
         self.modrm(0b11, 0, host)?;
         self.immediate32(value)?;
-        self.close(at, Kind::Arithmetic, guest)
+        self.close(at, Kind::Arithmetic, Some(guest))
     }
 
-    /// Compares two registers.
+    /// Writes the mandatory prefix a scalar floating instruction carries.
+    ///
+    /// `0xf3` names single precision and `0xf2` double, and both sit ahead of
+    /// any REX prefix, and never after it, an order the encoding fixes and a
+    /// reader cannot infer from the operand widths.
     #[inline]
-    pub fn compare(&mut self, left: u8, right: u8) -> Result<u32> {
+    fn scalar(&mut self, wide: bool) -> Result<()> {
+        self.put(&[if wide { 0xf2 } else { 0xf3 }])
+    }
+
+    /// Writes the mandatory prefix a packed integer instruction carries.
+    ///
+    /// `0x66`, and it is not optional the way an operand-size prefix usually
+    /// is: the same opcode bytes without it name the MMX form, which touches
+    /// eight bytes of a sixteen-byte vector.
+    #[inline]
+    fn packed(&mut self) -> Result<()> {
+        self.put(&[0x66])
+    }
+
+    /// Finishes every write this thread began before any it begins after.
+    ///
+    /// `mfence`, which is what the format's fence means on silicon whose
+    /// loads and stores are already ordered against each other: the one
+    /// reordering this hardware performs is a store followed by a load, and
+    /// this is the instruction that stops it.
+    pub fn fence(&mut self) -> Result<u32> {
         let at = self.here();
-        self.rex(true, right, 0, left)?;
+        self.put(&[0x0f, 0xae, 0xf0])?;
+        self.close(at, Kind::Arithmetic, None)
+    }
+
+    /// Gathers the high bit of every byte lane into a general register.
+    ///
+    /// The one step that reads the vector file and writes the integer one, so
+    /// it takes a host register from each. The `0x66` prefix is required for
+    /// the same reason every packed instruction needs it: without it the
+    /// opcode names the MMX form and answers eight lanes.
+    pub fn vector_bitmask(
+        &mut self,
+        destination: u8,
+        source: u8,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.packed()?;
+        self.rex(false, destination, 0, source)?;
+        self.put(&[0x0f, 0xd7])?;
+        self.modrm(0b11, destination, source)?;
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
+    /// Combines two whole vectors, writing the answer over the first.
+    pub fn vector_arithmetic(
+        &mut self,
+        operation: Packed,
+        destination: u8,
+        source: u8,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.packed()?;
+        self.rex(false, destination, 0, source)?;
+        self.put(operation.tail())?;
+        self.modrm(0b11, destination, source)?;
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
+    /// Fetches one floating guest register out of its bank.
+    pub fn float_file_load(
+        &mut self,
+        float: u8,
+        guest: u8,
+        wide: bool,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.scalar(wide)?;
+        self.rex(false, float, 0, FILE)?;
+        self.put(&[0x0f, 0x10])?;
+        self.based(
+            float,
+            FILE,
+            FLOATING_BANK_OFFSET + i32::from(guest) * i32::from(WORD_BYTES),
+        )?;
+        self.close(at, Kind::FileLoad, Some(guest))
+    }
+
+    /// Writes one floating guest register back into its bank.
+    ///
+    /// A single-precision store reaches the low half of the slot alone, which
+    /// is where the bank keeps one, and leaves the half above it as it is
+    /// found, the same rule the legacy lowering's narrow write followed.
+    pub fn float_file_store(
+        &mut self,
+        float: u8,
+        guest: u8,
+        wide: bool,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.scalar(wide)?;
+        self.rex(false, float, 0, FILE)?;
+        self.put(&[0x0f, 0x11])?;
+        self.based(
+            float,
+            FILE,
+            FLOATING_BANK_OFFSET + i32::from(guest) * i32::from(WORD_BYTES),
+        )?;
+        self.close(at, Kind::FileStore, Some(guest))
+    }
+
+    /// Answers where one vector guest register sits in its bank.
+    ///
+    /// A vector slot is [`VECTOR_BYTES`] wide and a scalar slot is
+    /// [`WORD_BYTES`] wide, so the stride here is the vector's own and not the
+    /// word's. Reading the word stride would have laid the bank out at half
+    /// its width and overlapped every register with the next.
+    fn vector_slot(guest: u8) -> Result<i32> {
+        let Some(offset) = i32::from(guest)
+            .checked_mul(i32::from(VECTOR_BYTES))
+            .and_then(|stride| VECTOR_BANK_OFFSET.checked_add(stride))
+        else {
+            bail!(InvalidInput, "a vector slot no displacement reaches")
+        };
+        Ok(offset)
+    }
+
+    /// Fetches one vector guest register out of its bank.
+    ///
+    /// `movups` and not `movaps`, because nothing aligns the bank to sixteen
+    /// on the guest's behalf: the file is one allocation whose alignment is
+    /// the caller's, and an aligned move faults where an unaligned one
+    /// answers. The cost is a property of the silicon and not of the format.
+    pub fn vector_file_load(&mut self, vector: u8, guest: u8) -> Result<u32> {
+        let at = self.here();
+        self.rex(false, vector, 0, FILE)?;
+        self.put(&[0x0f, 0x10])?;
+        let slot = Self::vector_slot(guest)?;
+        self.based(vector, FILE, slot)?;
+        self.close(at, Kind::FileLoad, Some(guest))
+    }
+
+    /// Writes one vector guest register back into its bank.
+    pub fn vector_file_store(&mut self, vector: u8, guest: u8) -> Result<u32> {
+        let at = self.here();
+        self.rex(false, vector, 0, FILE)?;
+        self.put(&[0x0f, 0x11])?;
+        let slot = Self::vector_slot(guest)?;
+        self.based(vector, FILE, slot)?;
+        self.close(at, Kind::FileStore, Some(guest))
+    }
+
+    /// Reads the guest linear memory into a vector host register.
+    pub fn vector_memory_load(
+        &mut self,
+        vector: u8,
+        base: u8,
+        displacement: i32,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(false, vector, base, MEMORY)?;
+        self.put(&[0x0f, 0x10])?;
+        self.indexed(vector, MEMORY, base, displacement)?;
+        self.close(at, Kind::MemoryLoad, Some(guest))
+    }
+
+    /// Writes a vector host register into the guest linear memory.
+    pub fn vector_memory_store(
+        &mut self,
+        vector: u8,
+        base: u8,
+        displacement: i32,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(false, vector, base, MEMORY)?;
+        self.put(&[0x0f, 0x11])?;
+        self.indexed(vector, MEMORY, base, displacement)?;
+        self.close(at, Kind::MemoryStore, Some(guest))
+    }
+
+    /// Reads the guest linear memory into a floating host register.
+    pub fn float_memory_load(
+        &mut self,
+        float: u8,
+        base: u8,
+        displacement: i32,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.scalar(wide)?;
+        self.rex(false, float, base, MEMORY)?;
+        self.put(&[0x0f, 0x10])?;
+        self.indexed(float, MEMORY, base, displacement)?;
+        self.close(at, Kind::MemoryLoad, Some(guest))
+    }
+
+    /// Writes a floating host register into the guest linear memory.
+    pub fn float_memory_store(
+        &mut self,
+        float: u8,
+        base: u8,
+        displacement: i32,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.scalar(wide)?;
+        self.rex(false, float, base, MEMORY)?;
+        self.put(&[0x0f, 0x11])?;
+        self.indexed(float, MEMORY, base, displacement)?;
+        self.close(at, Kind::MemoryStore, Some(guest))
+    }
+
+    /// Combines two floating host registers, by the opcode's second byte.
+    ///
+    /// The byte is the architecture's: eighty-eight adds, ninety-two subtracts,
+    /// eighty-nine multiplies, ninety-four divides, eighty-one takes a square
+    /// root. Naming it here rather than one method per operation is what keeps
+    /// the prefix rule (precision ahead of REX) written once.
+    pub fn float_arithmetic(
+        &mut self,
+        tail: u8,
+        destination: u8,
+        source: u8,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.scalar(wide)?;
+        self.rex(false, destination, 0, source)?;
+        self.put(&[0x0f, tail])?;
+        self.modrm(0b11, destination, source)?;
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
+    /// Combines two floating host registers bitwise, by the opcode's second
+    /// byte.
+    ///
+    /// Eighty-four ands, eighty-five ands the complement of the destination,
+    /// eighty-six ors, eighty-seven exclusive-ors. These carry no precision
+    /// prefix at single precision and a sixty-six at double, which is a
+    /// different rule from the arithmetic above and why they are apart.
+    pub fn float_bits(
+        &mut self,
+        tail: u8,
+        destination: u8,
+        source: u8,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        if wide {
+            self.put(&[0x66])?;
+        }
+        self.rex(false, destination, 0, source)?;
+        self.put(&[0x0f, tail])?;
+        self.modrm(0b11, destination, source)?;
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
+    /// Compares two floating host registers, setting the flags a set reads.
+    ///
+    /// The unordered form is used, so a comparison against a value that is not
+    /// a number raises no exception and answers through the parity flag
+    /// instead, which is what an equality has to read to tell "equal" from
+    /// "neither".
+    pub fn float_compare(
+        &mut self,
+        left: u8,
+        right: u8,
+        wide: bool,
+    ) -> Result<u32> {
+        let at = self.here();
+        if wide {
+            self.put(&[0x66])?;
+        }
+        self.rex(false, left, 0, right)?;
+        self.put(&[0x0f, 0x2e])?;
+        self.modrm(0b11, left, right)?;
+        self.close(at, Kind::Compare, None)
+    }
+
+    /// Converts one floating host register between the two precisions.
+    ///
+    /// `wide` names the precision of the *source*, so a widening conversion
+    /// carries the single-precision prefix and a narrowing one the double.
+    pub fn float_reprecision(
+        &mut self,
+        destination: u8,
+        source: u8,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.scalar(wide)?;
+        self.rex(false, destination, 0, source)?;
+        self.put(&[0x0f, 0x5a])?;
+        self.modrm(0b11, destination, source)?;
+        self.close(at, Kind::Move, Some(guest))
+    }
+
+    /// Rounds one floating host register by a rounding mode.
+    ///
+    /// The mode is the architecture's immediate: the low two bits name the
+    /// direction and the third suppresses the inexact exception, which every
+    /// caller here sets because PolyASM's rounding raises nothing.
+    pub fn float_round(
+        &mut self,
+        destination: u8,
+        source: u8,
+        mode: u8,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.put(&[0x66])?;
+        self.rex(false, destination, 0, source)?;
+        self.put(&[0x0f, 0x3a, if wide { 0x0b } else { 0x0a }])?;
+        self.modrm(0b11, destination, source)?;
+        self.put(&[mode])?;
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
+    /// Reads one integer host register into a floating one, as a number.
+    ///
+    /// `source_wide` names the integer's width and `wide` the precision the
+    /// answer is written at, because the two are independent: a
+    /// thirty-two-bit integer converts to either precision and so does a
+    /// sixty-four-bit one.
+    pub fn float_from_integer(
+        &mut self,
+        destination: u8,
+        source: u8,
+        source_wide: bool,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.scalar(wide)?;
+        self.rex(source_wide, destination, 0, source)?;
+        self.put(&[0x0f, 0x2a])?;
+        self.modrm(0b11, destination, source)?;
+        self.close(at, Kind::Move, Some(guest))
+    }
+
+    /// Reads one floating host register into an integer one, towards zero.
+    ///
+    /// The truncating form is the only one emitted, because PolyASM's
+    /// integer-from-float conversions all round towards zero and the
+    /// mode-following form would answer whatever the control word happened to
+    /// hold.
+    pub fn integer_from_float(
+        &mut self,
+        destination: u8,
+        source: u8,
+        destination_wide: bool,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.scalar(wide)?;
+        self.rex(destination_wide, destination, 0, source)?;
+        self.put(&[0x0f, 0x2c])?;
+        self.modrm(0b11, destination, source)?;
+        self.close(at, Kind::Move, Some(guest))
+    }
+
+    /// Moves the bits of one integer host register into a floating one.
+    pub fn float_from_bits(
+        &mut self,
+        destination: u8,
+        source: u8,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.put(&[0x66])?;
+        self.rex(wide, destination, 0, source)?;
+        self.put(&[0x0f, 0x6e])?;
+        self.modrm(0b11, destination, source)?;
+        self.close(at, Kind::Move, Some(guest))
+    }
+
+    /// Moves the bits of one floating host register into an integer one.
+    pub fn bits_from_float(
+        &mut self,
+        destination: u8,
+        source: u8,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.put(&[0x66])?;
+        self.rex(wide, source, 0, destination)?;
+        self.put(&[0x0f, 0x7e])?;
+        self.modrm(0b11, source, destination)?;
+        self.close(at, Kind::Move, Some(guest))
+    }
+
+    /// Compares two registers, at the width the step means.
+    #[inline]
+    pub fn compare(&mut self, left: u8, right: u8, wide: bool) -> Result<u32> {
+        let at = self.here();
+        self.rex(wide, right, 0, left)?;
         self.put(&[0x39])?;
         self.modrm(0b11, right, left)?;
-        self.close(at, Kind::Compare, 0)
+        self.close(at, Kind::Compare, None)
     }
 
-    /// Compares one register against one constant.
-    pub fn compare_constant(&mut self, left: u8, value: i32) -> Result<u32> {
+    /// Compares one register against one constant, at the width the step
+    /// means.
+    pub fn compare_constant(
+        &mut self,
+        left: u8,
+        value: i32,
+        wide: bool,
+    ) -> Result<u32> {
         let at = self.here();
-        self.rex(true, 0, 0, left)?;
+        self.rex(wide, 0, 0, left)?;
         self.put(&[0x81])?;
         self.modrm(0b11, 7, left)?;
         self.immediate32(value)?;
-        self.close(at, Kind::Compare, 0)
+        self.close(at, Kind::Compare, None)
+    }
+
+    /// Copies one register into another only when a condition holds.
+    ///
+    /// The conditional-move opcode sits sixty-four below the conditional jump
+    /// of the same condition, which is why one table of tails serves both and
+    /// neither is transcribed twice.
+    pub fn conditional_move(
+        &mut self,
+        destination: u8,
+        source: u8,
+        condition: Condition,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(wide, destination, 0, source)?;
+        self.put(&[0x0f, condition.tail() - 0x40])?;
+        self.modrm(0b11, destination, source)?;
+        self.close(at, Kind::Move, Some(guest))
+    }
+
+    /// Answers the position of one set bit of a register in another.
+    ///
+    /// `forward` scans from the low end and answers the lowest set bit;
+    /// otherwise the scan runs from the high end. Neither writes the
+    /// destination at all when the source is zero, which is the encoding's
+    /// own rule and why every caller pairs this with a conditional move.
+    pub fn scan(
+        &mut self,
+        destination: u8,
+        source: u8,
+        forward: bool,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(wide, destination, 0, source)?;
+        self.put(&[0x0f, if forward { 0xbc } else { 0xbd }])?;
+        self.modrm(0b11, destination, source)?;
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
+    /// Counts the set bits of one register into another.
+    pub fn count_ones(
+        &mut self,
+        destination: u8,
+        source: u8,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.put(&[0xf3])?;
+        self.rex(wide, destination, 0, source)?;
+        self.put(&[0x0f, 0xb8])?;
+        self.modrm(0b11, destination, source)?;
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
+    /// Shifts one register in place by the count register, by a group-two
+    /// extension digit.
+    ///
+    /// The count is read from the low byte of the first held register and
+    /// nowhere else, which is the encoding's rule: every
+    /// caller has to put the count there before this is reached.
+    pub fn shift(
+        &mut self,
+        extension: u8,
+        host: u8,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(wide, 0, 0, host)?;
+        self.put(&[0xd3])?;
+        self.modrm(0b11, extension, host)?;
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
+    /// Fills the high half of the division pair with the sign of the low one.
+    ///
+    /// A signed division reads a doubled-width dividend, so the register above
+    /// the accumulator has to carry the sign before the divide rather than
+    /// whatever the previous step left there.
+    pub fn widen_accumulator(&mut self, wide: bool) -> Result<u32> {
+        let at = self.here();
+        self.rex(wide, 0, 0, 0)?;
+        self.put(&[0x99])?;
+        self.close(at, Kind::Arithmetic, None)
+    }
+
+    /// Clears one register, which an unsigned division needs of the high half
+    /// of its pair.
+    pub fn zero(&mut self, host: u8, guest: u8) -> Result<u32> {
+        let at = self.here();
+        self.rex(false, host, 0, host)?;
+        self.put(&[0x31])?;
+        self.modrm(0b11, host, host)?;
+        self.close(at, Kind::Constant, Some(guest))
+    }
+
+    /// Multiplies the accumulator by one register into the whole pair.
+    ///
+    /// Neither operand nor answer is named: the encoding reads the
+    /// accumulator, writes the accumulator with the low half and the register
+    /// above it with the high half, and the only thing this instruction says
+    /// is which register the other operand is and whether the product is
+    /// signed.
+    pub fn multiply_wide(
+        &mut self,
+        source: u8,
+        signed: bool,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(wide, 0, 0, source)?;
+        self.put(&[0xf7])?;
+        self.modrm(0b11, if signed { 5 } else { 4 }, source)?;
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
+    /// Divides the accumulator pair by one register.
+    ///
+    /// The quotient lands in the accumulator and the remainder in the register
+    /// above it, both of which are the encoding's own and neither of which
+    /// this names: the caller reads them back through the same two fixed
+    /// registers it filled.
+    pub fn divide(
+        &mut self,
+        divisor: u8,
+        signed: bool,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(wide, 0, 0, divisor)?;
+        self.put(&[0xf7])?;
+        self.modrm(0b11, if signed { 7 } else { 6 }, divisor)?;
+        self.close(at, Kind::Arithmetic, Some(guest))
     }
 
     /// Compares one register against itself.
@@ -674,7 +1552,7 @@ impl<'a> Assembler<'a> {
         self.rex(true, host, 0, host)?;
         self.put(&[0x85])?;
         self.modrm(0b11, host, host)?;
-        self.close(at, Kind::Compare, 0)
+        self.close(at, Kind::Compare, None)
     }
 
     /// Places one condition's answer in a register, as zero or one.
@@ -691,7 +1569,7 @@ impl<'a> Assembler<'a> {
         self.rex(true, host, 0, host)?;
         self.put(&[0x0f, 0xb6])?;
         self.modrm(0b11, host, host)?;
-        self.close(at, Kind::Arithmetic, guest)
+        self.close(at, Kind::Arithmetic, Some(guest))
     }
 
     /// Writes a branch with an unresolved distance.
@@ -700,7 +1578,7 @@ impl<'a> Assembler<'a> {
         let at = self.here();
         self.put(&[0x0f, condition.tail()])?;
         self.immediate32(0)?;
-        self.close(at, Kind::Branch, 0)
+        self.close(at, Kind::Branch, None)
     }
 
     /// Writes an unconditional transfer with an unresolved distance.
@@ -709,7 +1587,7 @@ impl<'a> Assembler<'a> {
         let at = self.here();
         self.put(&[0xe9])?;
         self.immediate32(0)?;
-        self.close(at, Kind::Jump, 0)
+        self.close(at, Kind::Jump, None)
     }
 
     /// Writes an entry into another body with an unresolved distance.
@@ -718,7 +1596,7 @@ impl<'a> Assembler<'a> {
         let at = self.here();
         self.put(&[0xe8])?;
         self.immediate32(0)?;
-        self.close(at, Kind::DirectCall, 0)
+        self.close(at, Kind::DirectCall, None)
     }
 
     /// Writes an entry through a register.
@@ -728,7 +1606,7 @@ impl<'a> Assembler<'a> {
         self.rex(false, 0, 0, host)?;
         self.put(&[0xff])?;
         self.modrm(0b11, 2, host)?;
-        self.close(at, Kind::IndirectCall, names)
+        self.close(at, Kind::IndirectCall, Some(names))
     }
 
     /// Writes the answer to a body's caller.
@@ -736,7 +1614,7 @@ impl<'a> Assembler<'a> {
     pub fn ret(&mut self) -> Result<u32> {
         let at = self.here();
         self.put(&[0xc3])?;
-        self.close(at, Kind::Return, 0)
+        self.close(at, Kind::Return, None)
     }
 
     /// Writes a refusal to go on.
@@ -744,7 +1622,7 @@ impl<'a> Assembler<'a> {
     pub fn trap(&mut self) -> Result<u32> {
         let at = self.here();
         self.put(&[0x0f, 0x0b])?;
-        self.close(at, Kind::Trap, 0)
+        self.close(at, Kind::Trap, None)
     }
 
     /// Refuses a step this assembler has no instruction for.

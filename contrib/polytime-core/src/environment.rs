@@ -1,10 +1,10 @@
 //! The half of a machine that is state rather than emission.
 //!
-//! A machine answers two different questions. One half is a running guest --
-//! the memory it addresses, the registers it holds, entering a body, and
-//! reaching the host -- and the other half is writing instructions. This
-//! trait is the first half under its own name, and
-//! [`crate::machine::Machine`] is this trait plus the second.
+//! A machine answers two different questions. One half is a running guest (the
+//! memory it addresses, the registers it holds, entering a body, and reaching
+//! the host), and the other half is writing instructions. This trait is the
+//! first half under its own name, and [`crate::machine::Machine`] is this trait
+//! plus the second.
 //!
 //! A backend written against [`Environment`] *cannot* emit, because there is
 //! no `emit_*` in scope for it to call, and a reader sees that from the
@@ -14,21 +14,20 @@
 //!
 //! # Why this is the supertrait and not a view of `Machine`
 //!
-//! The direction is `Machine: Environment` and not the reverse. A machine
-//! that only selected and finished would be a `&self` interface, and no
-//! signature on it could hand out linear memory; the state would then have
-//! nowhere to live and every implementor would have to be written twice. With
-//! the state as the supertrait, a machine is an environment that also emits,
-//! `capabilities` is declared here and inherited there -- declaring it on both
-//! would make every call site ambiguous -- and an interpreting backend names
-//! this trait alone.
+//! The direction is `Machine: Environment` and not the reverse. A machine that
+//! only selected and finished would be a `&self` interface, and no signature on
+//! it could hand out linear memory; the state would then have nowhere to live
+//! and every implementor would have to be written twice. With the state as the
+//! supertrait, a machine is an environment that also emits, `capabilities` is
+//! declared here and inherited there (declaring it on both would make every
+//! call site ambiguous), and an interpreting backend names this trait alone.
 //!
-//! [`Environment::registers`] answers a slice rather than a fixed-size array
+//! [`Environment::registers`] answers a slice, and no fixed-size array,
 //! because the width is a property of the machine and
 //! [`crate::machine::Machine::REGISTERS`] is the single statement of it. An
-//! environment that is no machine at all -- a stepper holding its own file --
-//! still answers the file it has, and a caller that needs the width asks the
-//! machine for it.
+//! environment that is no machine at all (a stepper holding its own file) still
+//! answers the file it has, and a caller that needs the width asks the machine
+//! for it.
 
 use ::alloc::boxed::Box;
 
@@ -75,7 +74,7 @@ pub trait Environment {
 /// The unit type is already the empty program, the identity of plugin
 /// chaining, the placement that moves nothing and the machine that emits
 /// nothing; it is this too, so a runtime assembled without an environment
-/// names `()` rather than asking with a `cfg` whether one exists.
+/// names `()`, with no `cfg` asking whether one exists.
 impl Environment for () {
     /// The empty capability set, so a backend that reads capabilities before
     /// walking finds nothing it may use and takes its most conservative path.

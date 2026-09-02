@@ -34,11 +34,17 @@
 //! Nothing here allocates: the object buffer is a slice the caller lends and
 //! the record table is a const-generic array.
 
+use ::polyasm_format::{
+    ir::{Program, Step},
+    transfer::calls,
+};
 use ::polytime_core::{
     Result,
-    capability::{Arch, Capabilities, Ground, Instructions, Ordering, Windows},
+    capability::{
+        Arch, Capabilities, Context, Ground, Instructions, Ordering, Windows,
+    },
     environment::Environment,
-    machine::Machine,
+    machine::{Emitter, Machine},
 };
 use ::wasm_direct_core::{
     error::bail,
@@ -46,7 +52,10 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
-    consts::REGISTERS as CONVENTION, emit, options::DpuMachineOptions,
+    consts::REGISTERS as CONVENTION,
+    emit,
+    options::DpuMachineOptions,
+    select::{self, Selected},
     sink::Sink,
 };
 
@@ -55,7 +64,7 @@ use crate::{
 /// `REGISTERS` is the guest file, which lands on the low general registers of
 /// the procedure call standard. `RECORDS` is how many records the table
 /// holds, because the table an indirect call reads is written once they have
-/// all been closed and has to know what they were.
+/// all been closed and has to know what they are.
 pub struct DpuMachine<'a, const REGISTERS: usize, const RECORDS: usize> {
     emitted: usize,
     frame_bytes: u32,
@@ -75,7 +84,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
     /// `REGISTERS` in the width every directive and capability states it in.
     ///
     /// A register number is thirty-two bits wherever this machine writes or
-    /// answers one, so the narrowing is spelled once here rather than at each
+    /// answers one, so the narrowing is spelled once here, and never at each
     /// of the twenty places that need the file's width.
     #[inline]
     fn held_registers() -> u32 {
@@ -96,7 +105,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             bail!(
                 InvalidInput,
                 "this convention leaves {CONVENTION} registers to a guest \
-                 and was asked for a file of {REGISTERS}"
+                 and is asked for a file of {REGISTERS}"
             )
         }
         let mut sink = Sink::new(object);
@@ -122,7 +131,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         self.object.get(..self.emitted).unwrap_or_default()
     }
 
-    /// Answers every record that was emitted, in the order it was emitted.
+    /// Answers every record that is emitted, in the order it is emitted.
     #[inline]
     pub fn records(&self) -> &[u32] {
         self.opened.get(..self.opened_count).unwrap_or_default()
@@ -201,30 +210,22 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
     /// number implies, or it will place a record that is then refused.
     /// `floating` is false for the same reason.
     ///
-    /// `ordering` is relaxed, because the unit sees host memory through a
-    /// bus and nothing it writes is visible until a fence says so.
-    /// `linear_bytes` is zero because this machine emits and does not run:
-    /// the window is the loader's to map and is handed to a body in the base
-    /// register, so there is none here to lend. Whether that window has been
-    /// *registered* for the bus -- which decides whether an address is slow
-    /// or simply unreachable -- has no field here at all.
+    /// `ordering` is relaxed, because the unit sees host memory through a bus
+    /// and nothing it writes is visible until a fence says so. `linear_bytes`
+    /// is zero because this machine emits and does not run: the window is the
+    /// loader's to map and is handed to a body in the base register, so there
+    /// is none here to lend. Whether that window is *registered* for the
+    /// bus (which decides whether an address is slow or simply unreachable) has
+    /// no field here at all.
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             arch: Arch::Aarch64,
+            context: Context::None,
             ground: Ground::Bare,
             heap: false,
             held_registers: Self::held_registers(),
-            instructions: Instructions {
-                bulk_memory: false,
-                floating: false,
-                fold_immediate: true,
-                fused_branch: false,
-                integer_divide: true,
-                vector128: false,
-                vector256: false,
-                vector512: false,
-                vector_bitmask: false,
-            },
+            instructions: Instructions::FOLD_IMMEDIATE
+                .union(Instructions::INTEGER_DIVIDE),
             ordering: Ordering::Relaxed,
             windows: Windows {
                 linear_bytes: 0,
@@ -238,7 +239,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
                         u32::from_usize_unchecked(::core::mem::size_of::<u64>())
                     }
                 },
-                call_depth_limit: 0,
+                call_depth_limit: None,
             },
             ..Capabilities::DPU
         }
@@ -275,7 +276,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
         )
     }
 
-    /// Refuses a host call, which is a bus crossing rather than a service.
+    /// Refuses a host call, which is a bus crossing on this device.
     #[inline]
     fn call(
         &mut self,
@@ -291,9 +292,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
     }
 }
 
-impl<const REGISTERS: usize, const RECORDS: usize> Machine
+impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     for DpuMachine<'_, REGISTERS, RECORDS>
 {
+    /// One PolyASM step, named rather than spelled.
+    ///
+    /// A selection carries what a step carries: an operation tag, the guest
+    /// registers, the two immediates, the step a transfer names and the guest's
+    /// own program counter. Nothing positional is in it (this machine writes
+    /// text and the assembler measures the distances), so a selection made one
+    /// step at a time is complete without ever being revisited.
+    type Emit = Selected;
+
     /// The width of the register file this machine holds.
     ///
     /// The machine's own parameter, so the file it hands out through
@@ -301,15 +311,92 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
     /// and cannot drift apart.
     const REGISTERS: usize = REGISTERS;
 
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    /// Selects the instruction one step becomes, weighing only its opcode.
+    ///
+    /// Two questions are asked and both are answered by the opcode alone.
+    /// [`select::banked`] refuses a step naming a register file this unit
+    /// does not have, which is the difference between a machine that cannot
+    /// spell `FConst32` and one that spells it as an integer constant and
+    /// says nothing; [`select::reached`] refuses the three transfers this
+    /// device reaches through something other than an instruction. Whether
+    /// the operands fit is [`Emitter::finish`]'s question, because that is
+    /// where the text is written.
+    ///
+    /// A call is the one step whose transfer is dropped. `target` here is an
+    /// index into this record's own selection, and what a call reaches is a
+    /// whole other record; carrying it would let a landing be written for an
+    /// index nothing in the selection names.
+    fn select(&self, step: Step, into: &mut [Self::Emit]) -> Result<usize> {
+        select::banked(step.opcode)?;
+        select::reached(step.opcode)?;
+        let Some(slot) = into.first_mut() else {
+            bail!(
+                OutOfMemory,
+                "a selection is lent no room for the instruction the step \
+                 at {} becomes",
+                step.pc
+            )
+        };
+        *slot = Selected {
+            operation: u32::from(step.opcode.tag()),
+            registers: step.registers,
+            immediate: step.immediate,
+            auxiliary: step.auxiliary,
+            target: if calls(step.opcode) {
+                None
+            } else {
+                step.target
+            },
+            pc: step.pc,
+        };
+        Ok(1)
+    }
+
+    /// Writes the assembly one selection becomes.
+    ///
+    /// One pass and no second walk. Every other machine in this tree resolves a
+    /// transfer by measuring what lies between it and its landing, and this one
+    /// does not have to: the text it writes names a landing and the assembler
+    /// that reads the text is what turns a name into a distance. So a label is
+    /// written wherever some transfer in the selection names that index, and
+    /// the transfer is written with the same name, the two are derived from the
+    /// same [`Selected::target`] and cannot disagree.
+    ///
+    /// What comes out is a record's body and not a whole procedure: the
+    /// prologue, the symbol and the size directive belong to the record, and
+    /// a selection is handed no record ordinal to name one with. That is what
+    /// [`Emitter::open`] and [`Emitter::close`] write on the other road.
+    fn finish(&self, emits: &[Self::Emit], into: &mut [u8]) -> Result<usize> {
+        let mut sink = Sink::new(into);
+        for (index, emit) in emits.iter().enumerate() {
+            let Some(at) = u32::try_from_usize(index) else {
+                bail!(
+                    InvalidData,
+                    "a selection holds more steps than an index counts"
+                )
+            };
+            if select::landed(emits, at) {
+                emit::landing(&mut sink, &self.options, at)?;
+            }
+            select::lower(
+                &mut sink,
+                &self.options,
+                Self::held_registers(),
+                emit,
+            )?;
+        }
+        Ok(sink.written())
+    }
+
+    #[::tracing::instrument(
         name = "dpu_open",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    ))]
+    )]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
-            bail!(InvalidInput, "a record opened while one was already open")
+            bail!(InvalidInput, "a record opened while one is already open")
         }
         if self.opened_count == RECORDS {
             bail!(OutOfMemory, "this machine holds no further record")
@@ -363,19 +450,36 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
         };
         self.opened_count = opened;
         let Some(bytes) = self.emitted.checked_sub(self.opened_at) else {
-            bail!(InvalidInput, "a record closed before it was opened")
+            bail!(InvalidInput, "a record closed before it is opened")
         };
         Ok(bytes)
     }
 
-    #[inline]
-    fn emit_const(&mut self, register: u8, value: u64) -> Result<()> {
+    /// Directs a constant into a register, refusing one wider than the file.
+    ///
+    /// The directive carries a hundred and twenty-eight bits because the
+    /// registry has a constant that wide; this machine's registers are not,
+    /// so a value past what one holds is refused here rather than written
+    /// with its top silently gone.
+    fn emit_const(
+        &mut self,
+        _operation: u32,
+        register: u8,
+        value: u128,
+    ) -> Result<()> {
         emit::admits(Self::held_registers(), register)?;
-        self.write(|sink, _| emit::constant(sink, register, value))
+        let Ok(held) = u64::try_from(value) else {
+            bail!(
+                Unsupported,
+                "a register of this convention holds sixty-four bits and \
+                 {value} does not fit one"
+            )
+        };
+        self.write(|sink, _| emit::constant(sink, register, held))
     }
 
     #[inline]
-    fn emit_move(&mut self, into: u8, from: u8) -> Result<()> {
+    fn emit_move(&mut self, _operation: u32, into: u8, from: u8) -> Result<()> {
         emit::admits(Self::held_registers(), into)?;
         emit::admits(Self::held_registers(), from)?;
         self.write(|sink, _| emit::moved(sink, into, from))
@@ -421,7 +525,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
         emit::admits(Self::held_registers(), into)?;
         emit::admits(Self::held_registers(), base)?;
         let shape = emit::access(operation)?;
-        if !shape.load {
+        if !shape.loads() {
             bail!(Unsupported, "a store tag reached a load directive")
         }
         self.write(|sink, _| emit::memory(sink, shape, into, base, offset))
@@ -437,7 +541,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
         emit::admits(Self::held_registers(), from)?;
         emit::admits(Self::held_registers(), base)?;
         let shape = emit::access(operation)?;
-        if shape.load {
+        if shape.loads() {
             bail!(Unsupported, "a load tag reached a store directive")
         }
         self.write(|sink, _| emit::memory(sink, shape, from, base, offset))
@@ -458,7 +562,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
     ) -> Result<()> {
         let shape = emit::comparison(operation)?;
         emit::admits(Self::held_registers(), left)?;
-        if shape.second {
+        if matches!(shape.right, emit::Right::Second) {
             emit::admits(Self::held_registers(), right)?;
         }
         self.write(|sink, options| {
@@ -502,24 +606,24 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
     /// hide the cost; spelling it as a new directive meaning "suspend here"
     /// would be inventing what PolyASM already has.
     ///
-    /// What it has is [`::polyasm_format::work::Role::Poll`]. A record that
-    /// can end and resume is a work's `poll`: it returns when it cannot make
+    /// What it has is [`::polyasm_format::work::Role::Poll`]. A record that can
+    /// end and resume is a work's `poll`: it returns when it cannot make
     /// progress, carries its own state in its own allocation rather than in
-    /// registers, and is entered again. So a record placed on this machine
-    /// asks the host by storing the request into its own state and
-    /// returning -- ordinary stores and an ordinary return, both of which
-    /// this machine writes -- and this directive stays refused rather than
-    /// growing a second convention beside the one the format already fixed.
+    /// registers, and is entered again. So a record placed on this machine asks
+    /// the host by storing the request into its own state and returning
+    /// (ordinary stores and an ordinary return, both of which this machine
+    /// writes), and this directive stays refused rather than growing a second
+    /// convention beside the one the format already fixed.
     fn emit_host_call(&mut self, ordinal: u32) -> Result<()> {
         bail!(
             Unsupported,
             "reaching host call {ordinal} from this unit is a doorbell and a \
-             completion rather than a call; a record that must reach the host \
+             completion poll; a record that must reach the host \
              is a work's poll, which returns and is entered again"
         )
     }
 
-    fn emit_frame_open(&mut self, bytes: u32) -> Result<()> {
+    fn emit_frame_open(&mut self, bytes: u32, _saved: u32) -> Result<()> {
         let Some(reserved) = self.frame_bytes.checked_add(bytes) else {
             bail!(InvalidInput, "a frame reservation outran its own counter")
         };
@@ -535,7 +639,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
         self.write(|sink, _| emit::frame(sink, bytes, true))
     }
 
-    fn emit_frame_close(&mut self, bytes: u32) -> Result<()> {
+    fn emit_frame_close(&mut self, bytes: u32, _saved: u32) -> Result<()> {
         let Some(reserved) = self.frame_bytes.checked_sub(bytes) else {
             bail!(
                 InvalidInput,
@@ -556,7 +660,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
     /// Refuses the bulk step, having no instruction that moves a run.
     ///
     /// The device does have an engine that moves runs, and reaching it is a
-    /// descriptor rather than an instruction -- which is the same boundary
+    /// descriptor the driver writes, which is the same boundary
     /// [`Machine::enter`] runs into, met from the other side.
     #[inline]
     fn emit_memory(
@@ -622,5 +726,24 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine
     #[inline]
     fn emit_return(&mut self) -> Result<()> {
         self.write(|sink, _| emit::ret(sink))
+    }
+}
+
+/// This machine walks the program it is handed, and nothing else here reads
+/// one.
+impl<P: Program + ?Sized, const REGISTERS: usize, const RECORDS: usize>
+    Machine<P> for DpuMachine<'_, REGISTERS, RECORDS>
+{
+    /// One selected step per step, because a selection carries names.
+    ///
+    /// Exact rather than generous: [`Emitter::select`] answers one emit for
+    /// one step whatever this unit then spells it as, so a caller that lends
+    /// this lends neither too little nor room that goes unwritten. How many
+    /// *instructions* those emits become is a different number entirely, and
+    /// it is [`Emitter::finish`] that answers it, in bytes of text, once the
+    /// whole selection is in hand.
+    #[inline]
+    fn upper_bound(&self, program: &P, record: u32) -> usize {
+        program.steps(record).to_usize()
     }
 }

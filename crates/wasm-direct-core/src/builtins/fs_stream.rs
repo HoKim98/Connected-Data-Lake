@@ -29,9 +29,9 @@ pub async fn listdir(
     let mut ret = crate::edma::stream::StreamReturn::<DirEntry>::uninit();
     let id = unsafe { self::__listdir_raw(ret.as_ptr(), path_ptr, path_len) };
 
-    // Detect if the work has been completed.
+    // Detect if the work is completed.
     if id.is_nil() {
-        // SAFETY: The work was completed.
+        // SAFETY: The work is completed.
         return unsafe { ret.assume_init_error() };
     }
 

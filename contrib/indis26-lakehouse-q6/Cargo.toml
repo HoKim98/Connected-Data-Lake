@@ -21,6 +21,16 @@ members = [
 ]
 resolver = "3"
 
+[workspace.dependencies]
+clap = { version = "=4.6", default-features = false }
+polyasm = { path = "../polyasm" }
+polytime = { path = "../polytime" }
+serde = { version = "=1.0.228", default-features = false }
+serde_json = { version = "=1.0.151", default-features = false }
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false }
+wasm-direct-dylib-polytime = { path = "../../crates/wasm-direct-dylib-polytime" }
+wasm-direct-http = { path = "../../crates/wasm-direct-http", default-features = false }
+
 [workspace.package]
 edition = "2024"
 rust-version = "1.98"

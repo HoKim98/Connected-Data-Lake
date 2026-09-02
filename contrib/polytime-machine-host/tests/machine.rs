@@ -7,10 +7,13 @@
 use polyasm_format::{executable::Opcode, syscall::Id};
 use polytime_core::capability::{Arch, Ground};
 use polytime_machine_host::{
-    Environment, HostMachine, HostMachineOptions, Machine, Step, StepKind,
+    Emitter, Environment, HostMachine, HostMachineOptions, Machine, Step,
+    StepKind,
+    native::SAVES_NOTHING,
     scenario::{Named, Program, Scenario},
     step::STEP_BYTES,
 };
+use wasm_direct_core::primitive::{BigPrimitive, Primitive, ShortPrimitive};
 
 /// How much room an emitted record is given.
 const OBJECT_BYTES: usize = 1 << 20;
@@ -28,7 +31,6 @@ fn options() -> HostMachineOptions {
     HostMachineOptions {
         identity: 7,
         stack_bytes: 8 * 1024 * 1024,
-        step_limit: 1 << 32,
     }
 }
 
@@ -100,7 +102,10 @@ fn every_record_answers_the_count_its_body_names() {
     machine.linear()[..4096].fill(FILLER);
     for (record, named) in program.named().iter().enumerate() {
         let status = machine
-            .enter(record as u32)
+            .enter(
+                u32::try_from_usize(record)
+                    .expect("the count fits a record number"),
+            )
             .unwrap_or_else(|_| panic!("{} runs", named.name));
         assert_eq!(status, named.scenario.status(), "{}", named.name);
     }
@@ -125,8 +130,8 @@ fn a_copying_record_moves_exactly_the_bytes_it_names() {
         let Scenario::Copy { bytes, .. } = scenario else {
             panic!("{name} is a copying body")
         };
-        let bytes = bytes as usize;
-        let destination = scenario.destination() as usize;
+        let bytes = bytes.to_usize();
+        let destination = scenario.destination().to_usize();
         machine.linear()[..bytes].fill(FILLER);
         machine.linear()[destination..destination + bytes + 1].fill(0);
         machine.enter(record).expect("the record runs");
@@ -198,7 +203,7 @@ fn a_zeroed_allocation_is_zero_and_an_untouched_one_is_not() {
         let Scenario::Malloc { bytes, .. } = scenario else {
             panic!("{name} is an allocating body")
         };
-        let bytes = bytes as usize;
+        let bytes = bytes.to_usize();
         machine.linear()[top - bytes..].fill(POISON);
         machine.enter(record).expect("the record runs");
         let taken = &machine.linear()[top - bytes..];
@@ -223,9 +228,14 @@ fn an_allocation_is_given_back_when_the_record_answers() {
         options(),
     )
     .expect("the machine takes the program");
-    let top = program.linear_bytes() as u64;
+    let top = u64::from_usize(program.linear_bytes());
     for (record, named) in program.named().iter().enumerate() {
-        machine.enter(record as u32).expect("the record runs");
+        machine
+            .enter(
+                u32::try_from_usize(record)
+                    .expect("the count fits a record number"),
+            )
+            .expect("the record runs");
         assert_eq!(machine.stack(), top, "{}", named.name);
     }
 }
@@ -245,7 +255,8 @@ fn entering_a_record_twice_answers_twice_the_same() {
     .expect("the machine takes the program");
     machine.linear()[..4096].fill(FILLER);
     for (record, named) in program.named().iter().enumerate() {
-        let record = record as u32;
+        let record = u32::try_from_usize(record)
+            .expect("the count fits a record number");
         let first = machine.enter(record).expect("the record runs");
         let retired = machine.retired();
         let second = machine.enter(record).expect("the record runs again");
@@ -289,31 +300,14 @@ fn a_record_this_machine_has_not_is_refused() {
         options(),
     )
     .expect("the machine takes the program");
-    assert!(machine.enter(program.named().len() as u32).is_err());
-}
-
-#[test]
-fn a_record_that_outruns_its_step_limit_is_given_up_on() {
-    let program = program();
-    let mut linear = vec![0; program.linear_bytes()];
-    let mut object = vec![0; OBJECT_BYTES];
-    let mut machine = HostMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        HostMachineOptions {
-            step_limit: 16,
-            ..options()
-        },
-    )
-    .expect("the machine takes the program");
-    let record = program
-        .record("copy-one-page-in-loop")
-        .expect("it is there");
-    assert!(machine.enter(record).is_err());
-    let record = program.record("constant-return").expect("it is there");
-    assert!(machine.enter(record).is_ok());
+    assert!(
+        machine
+            .enter(
+                u32::try_from_usize(program.named().len())
+                    .expect("the count fits a record number")
+            )
+            .is_err()
+    );
 }
 
 #[test]
@@ -362,7 +356,13 @@ fn a_memory_too_small_for_a_record_is_refused_rather_than_faulted() {
 #[test]
 fn a_body_that_runs_past_the_program_is_refused() {
     let program = program();
-    let bodies = [[0, program.code().len() as u32 + 1, 1]];
+    let bodies = [[
+        0,
+        u32::try_from_usize(program.code().len())
+            .expect("the count fits a record number")
+            + 1,
+        1,
+    ]];
     let mut linear = vec![0; 16];
     let mut object = vec![0; OBJECT_BYTES];
     assert!(
@@ -392,7 +392,7 @@ fn a_host_call_writes_its_answer_into_the_slice_it_was_given() {
     .expect("the machine takes the program");
     let mut answers = [u64::MAX; 4];
     let answered = machine
-        .call(Id::RuntimeCurrentId as u32, &[], &mut answers)
+        .call(u32::from(Id::RuntimeCurrentId.to_byte()), &[], &mut answers)
         .expect("the machine knows which one it is");
     assert_eq!(answered, 1);
     assert_eq!(answers[0], u64::from(options().identity));
@@ -414,23 +414,23 @@ fn a_host_call_refuses_a_slice_it_cannot_answer_into() {
     .expect("the machine takes the program");
     assert!(
         machine
-            .call(Id::RuntimeCurrentId as u32, &[], &mut [])
+            .call(u32::from(Id::RuntimeCurrentId.to_byte()), &[], &mut [])
             .is_err()
     );
     assert!(
         machine
-            .call(Id::TimeSleepRaw as u32, &[], &mut [0; 4])
+            .call(u32::from(Id::TimeSleepRaw.to_byte()), &[], &mut [0; 4])
             .is_err()
     );
     assert!(machine.call(u32::MAX, &[], &mut [0; 4]).is_err());
     assert!(
         machine
-            .call(Id::EdmaRead as u32, &[0; 4], &mut [0; 4])
+            .call(u32::from(Id::EdmaRead.to_byte()), &[0; 4], &mut [0; 4])
             .is_err()
     );
     assert!(
         machine
-            .call(Id::RuntimeAbort as u32, &[0], &mut [0; 4])
+            .call(u32::from(Id::RuntimeAbort.to_byte()), &[0], &mut [0; 4])
             .is_err()
     );
 }
@@ -465,17 +465,14 @@ fn one_body_alone_builds_the_same_record_it_does_in_company() {
     let one = Program::build(&[named]).expect("one body builds");
     let whole = program();
     let record = whole.record("copy-one-word").expect("it is there");
-    let body = whole.bodies()[record as usize];
-    let start = body[0] as usize;
-    let end = start + body[1] as usize;
+    let body = whole.bodies()[record.to_usize()];
+    let start = body[0].to_usize();
+    let end = start + body[1].to_usize();
     assert_eq!(one.code(), &whole.code()[start..end]);
 }
 
 /// Answers what any machine answers for one record, naming no machine.
-fn through_the_boundary<const REGISTERS: usize>(
-    machine: &mut impl Machine,
-    record: u32,
-) -> u32 {
+fn through_the_boundary(machine: &mut impl Machine, record: u32) -> u32 {
     machine.registers().fill(u64::MAX);
     machine.enter(record).expect("the record runs")
 }
@@ -506,13 +503,14 @@ fn the_no_op_machine_and_this_one_are_reached_the_same_way() {
 /// This is the part a backend plays: it walks PolyASM and directs the
 /// lowering one step at a time, and what each step becomes is the machine's
 /// to decide. Nothing here spells a step for the machine.
-fn direct<const REGISTERS: usize>(
-    machine: &mut impl Machine,
-    record: u32,
-) -> usize {
+fn direct(machine: &mut impl Machine, record: u32) -> usize {
     machine.open(record).expect("the record opens");
-    machine.emit_const(1, 42).expect("a constant");
-    machine.emit_move(2, 1).expect("a move");
+    machine
+        .emit_const(u32::from(Opcode::Xconst64.tag()), 1, 42)
+        .expect("a constant");
+    machine
+        .emit_move(u32::from(Opcode::Xmov.tag()), 2, 1)
+        .expect("a move");
     machine
         .emit_binary(u32::from(Opcode::Xadd64.tag()), 3, 1, 2)
         .expect("a sum");
@@ -532,10 +530,14 @@ fn direct<const REGISTERS: usize>(
         .emit_branch(u32::from(Opcode::BrIf.tag()), 6, 0, 0, 0)
         .expect("a branch");
     machine.emit_jump(9).expect("a jump");
-    machine.emit_frame_open(64).expect("a frame opening");
-    machine.emit_frame_close(64).expect("a frame closing");
     machine
-        .emit_host_call(Id::TimeSleepRaw as u32)
+        .emit_frame_open(64, SAVES_NOTHING)
+        .expect("a frame opening");
+    machine
+        .emit_frame_close(64, SAVES_NOTHING)
+        .expect("a frame closing");
+    machine
+        .emit_host_call(u32::from(Id::TimeSleepRaw.to_byte()))
         .expect("a host call");
     machine.emit_trap(3, 7).expect("a guard");
     machine.emit_return().expect("a return");
@@ -601,7 +603,7 @@ fn one_directive_becomes_one_step_of_the_table() {
          signedness and its addressing family together",
     );
     let host = Step::at(&table, 11).expect("the step reads");
-    assert_eq!(host.aux, Id::TimeSleepRaw as u32);
+    assert_eq!(host.aux, u32::from(Id::TimeSleepRaw.to_byte()));
 }
 
 #[test]
@@ -648,7 +650,14 @@ fn a_directive_needs_a_record_to_have_been_opened() {
     .expect("the machine takes the program");
     assert!(machine.emit_return().is_err());
     assert!(machine.close().is_err());
-    assert!(machine.open(program.named().len() as u32).is_err());
+    assert!(
+        machine
+            .open(
+                u32::try_from_usize(program.named().len())
+                    .expect("the count fits a record number")
+            )
+            .is_err()
+    );
     machine.open(0).expect("the record opens");
     assert!(machine.open(1).is_err());
     machine.emit_return().expect("a return");
@@ -669,8 +678,14 @@ fn a_buffer_that_cannot_hold_a_step_is_refused() {
     )
     .expect("the machine takes the program");
     machine.open(0).expect("the record opens");
-    machine.emit_const(0, 1).expect("the first step fits");
-    assert!(machine.emit_const(0, 2).is_err());
+    machine
+        .emit_const(u32::from(Opcode::Xconst64.tag()), 0, 1)
+        .expect("the first step fits");
+    assert!(
+        machine
+            .emit_const(u32::from(Opcode::Xconst64.tag()), 0, 2)
+            .is_err()
+    );
     assert_eq!(machine.emitted().len(), STEP_BYTES);
 }
 
@@ -696,7 +711,10 @@ fn what_this_machine_can_be_asked_for_is_polyasm_and_not_the_host() {
     assert!(!capabilities.needs_fences());
     assert_eq!(capabilities.vector_bytes(), 0);
     assert!(!capabilities.expands_copy(1));
-    assert_eq!(capabilities.held_registers, REGISTERS as u32);
+    assert_eq!(
+        capabilities.held_registers,
+        u32::try_from_usize(REGISTERS).expect("the count fits a record number")
+    );
     assert_eq!(capabilities.word_bytes, 8);
     assert_eq!(capabilities.timing, None);
     assert!(capabilities.design.is_none());

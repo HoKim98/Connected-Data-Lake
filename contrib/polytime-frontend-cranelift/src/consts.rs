@@ -1,18 +1,18 @@
 //! Every constant this crate defines.
 //!
 //! Three kinds of value meet here. A handful fix how this frontend spells
-//! Cranelift IR -- the namespace references are named in, the word type every
+//! Cranelift IR, the namespace references are named in, the word type every
 //! local carries, the register ceiling a record may name. A handful more fix
 //! the surface syntax [`crate::source`] reads, one keyword per name, so the
-//! reader and any test that writes a source unit agree on the spelling
-//! exactly once. Each name is re-exported from the module that owns its
-//! subject, so the public paths are unchanged.
+//! reader and any test that writes a source unit agree on the spelling exactly
+//! once. Each name is re-exported from the module that owns its subject, so the
+//! public paths are unchanged.
 
 use ::cranelift_codegen::ir::types;
 
 /// The alias region every guest access is lowered into.
 ///
-/// `heap`, because a guest access reaches the linear memory the record was
+/// `heap`, because a guest access reaches the linear memory the record is
 /// entered with, and Cranelift forwards a load from a store only where it can
 /// prove the two touch the same region. Naming one is what makes that proof
 /// possible at all: leaving accesses unregioned makes every store opaque to
@@ -32,8 +32,8 @@ pub const BASE_LOCAL: &str = "base";
 ///
 /// Eight, because [`WORD`] is `I64` and a copy is lowered as whole-word loads
 /// and stores. A length that is not a multiple of this is refused rather than
-/// finished with a narrower tail, so the two values have to agree -- changing
-/// one without the other turns every copy into a refusal.
+/// finished with a narrower tail, so the two values have to agree, changing one
+/// without the other turns every copy into a refusal.
 pub const COPY_WORD_BYTES: u32 = 8;
 
 /// The register file width a record is lowered against unless another is
@@ -56,16 +56,16 @@ pub const END_KEYWORD: &str = "end";
 ///
 /// Zero, the first record a unit declares, because the surface syntax has no
 /// way to mark an entry and a unit is a flat sequence of records. Nothing
-/// here can infer which one was meant, so a unit whose entry is not first
+/// here can infer which one is meant, so a unit whose entry is not first
 /// says so through the option.
 pub const ENTRY_RECORD: u32 = 0;
 
 /// The token that declares a host record a `call` may name.
 ///
-/// A host record has no body in the unit -- it is resolved outside -- so it
-/// needs a declaration form distinct from [`RECORD_KEYWORD`]. This is that
-/// form, and it is what makes the set of host calls a unit may make readable
-/// from the head of the source rather than from its call sites.
+/// A host record has no body in the unit (it is resolved outside), so it needs
+/// a declaration form distinct from [`RECORD_KEYWORD`]. This is that form, and
+/// it is what makes the set of host calls a unit may make readable from the
+/// head of the source rather than from its call sites.
 pub const HOST_KEYWORD: &str = "host";
 
 /// The Cranelift ISA whose mid-end pipeline a raised function is optimized
@@ -87,22 +87,26 @@ pub const ISA: &str = "x86_64";
 /// than repeated at each place a language has to be declared.
 pub const LANGUAGE: &str = "polysrc";
 
-/// How many guest pages the emitted container declares.
+/// How many bytes of linear memory the emitted container declares.
 ///
-/// One, because this frontend lowers records and never allocates guest
-/// memory: nothing it emits addresses a page it did not receive, so the
+/// One guest page, because this frontend lowers records and never allocates
+/// guest memory: nothing it emits addresses a byte it did not receive, so the
 /// smallest honest declaration is the right default. The header carries this
 /// figure and a loader reads it before any record runs, so it has to be
-/// declared at all -- a guest that needs more says so through the option
-/// rather than having it guessed here.
-pub const MEMORY_PAGES: u32 = 1;
+/// declared at all, a guest that needs more says so through the option rather
+/// than having it guessed here.
+///
+/// It is spelled in bytes because the header is: the wire format carries one
+/// unit for the size of a memory, and a second unit here would be a number
+/// that has to agree with it.
+pub const MEMORY_BYTES: u64 = 65_536;
 
 /// Whether a guest access is lowered as one the machine may not trap on.
 ///
 /// True, because an access that may fault is a barrier: Cranelift will
 /// neither reorder one nor forward a load across it. The flag is a statement
-/// about this lowering rather than about the hardware, so a build that cannot
-/// make that promise turns it off and pays for it in the mid-end.
+/// about this lowering, so a build that cannot make that promise turns it
+/// off and pays for it in the mid-end.
 pub const NOTRAP_ACCESSES: bool = true;
 
 /// The virtual bytes one opcode tag advances a record's program counter.
@@ -115,11 +119,11 @@ pub const OPCODE_ADVANCE: u16 = 1;
 
 /// The wire offset every operand sequence starts at inside its frame.
 ///
-/// One, because exactly one byte -- the opcode tag -- precedes the operands
-/// in a frame. It is the same distance [`OPCODE_ADVANCE`] moves the counter,
-/// named separately because one is a position within a frame and the other is
-/// a step of the program counter, and a future encoding could change one
-/// without the other.
+/// One, because exactly one byte (the opcode tag) precedes the operands in a
+/// frame. It is the same distance [`OPCODE_ADVANCE`] moves the counter, named
+/// separately because one is a position within a frame and the other is a step
+/// of the program counter, and a future encoding could change one without the
+/// other.
 pub const OPERAND_OFFSET: u16 = 1;
 
 /// The Cranelift optimization level the mid-end runs at.
@@ -142,9 +146,9 @@ pub const PROBESTACK: bool = false;
 /// The alignment every emitted record declares.
 ///
 /// One, meaning none is required, because a PolyASM record is entered by
-/// ordinal rather than by a computed address -- nothing in this frontend's
-/// output depends on where a record's bytes begin. A larger value is a
-/// request passed through to the emitter, not something this lowering needs.
+/// ordinal rather than by a computed address, nothing in this frontend's output
+/// depends on where a record's bytes begin. A larger value is a request passed
+/// through to the emitter, not something this lowering needs.
 pub const RECORD_ALIGNMENT: u32 = 1;
 
 /// The token that opens a record.
@@ -160,8 +164,8 @@ pub const RECORD_KEYWORD: &str = "record";
 /// A `UserExternalName` is a namespace and an index; this frontend puts every
 /// record in namespace zero and uses the index as the record number, so a
 /// reference carries no other encoding. Zero because there is exactly one
-/// namespace in use -- a second would only be needed if references to
-/// something other than records had to be told apart from them.
+/// namespace in use, a second would only be needed if references to something
+/// other than records had to be told apart from them.
 pub const RECORD_NAMESPACE: u32 = 0;
 
 /// The widest register file a PolyASM record may name.
@@ -175,10 +179,10 @@ pub const REGISTER_LIMIT: usize = 32;
 
 /// The character that opens a source remark.
 ///
-/// A semicolon, following assembler convention rather than any of the
-/// comment forms of the languages around it, which keeps a remark visually
-/// distinct from Rust source when a unit is embedded in one -- as every
-/// scenario in this module is.
+/// A semicolon, following assembler convention, which keeps a remark
+/// visually distinct from the comment forms of the languages around it and
+/// from Rust source when a unit is embedded in one, as every scenario in this
+/// module is.
 pub const REMARK_PREFIX: char = ';';
 
 /// The token that opens a counted repeat.
@@ -205,17 +209,17 @@ pub const RESULT_REGISTER: u8 = 0;
 /// third; the one beneath it holds an immediate that a PolyASM spelling wants
 /// in a register. Both are reserved for every record, because the allocator
 /// cannot know in advance which records will need them. Zero is accepted and
-/// turns the cycle case into a refusal rather than a wrong lowering.
+/// turns the cycle case into a refusal, with no wrong lowering behind it.
 pub const SCRATCH_REGISTERS: u8 = 2;
 
 /// The largest repeat count still raised as straight-line IR.
 ///
 /// Above this a `repeat` is raised as a loop, so a record's length stops
-/// following its trip count -- which is what keeps a thousand-iteration
-/// scenario from raising a thousand copies of its body and timing the
-/// frontend instead of the guest. The boundary is what matters here; the
-/// particular figure is not recorded anywhere this crate can point at, so a
-/// caller comparing unrolled against looped output names its own.
+/// following its trip count, which is what keeps a thousand-iteration scenario
+/// from raising a thousand copies of its body and timing the frontend instead
+/// of the guest. The boundary is what matters here; the particular figure is
+/// not recorded anywhere this crate can point at, so a caller comparing
+/// unrolled against looped output names its own.
 pub const UNROLL_LIMIT: u64 = 4;
 
 /// Whether Cranelift's own IR verifier runs over the raised function.

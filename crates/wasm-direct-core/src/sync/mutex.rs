@@ -54,7 +54,7 @@ where
 {
     #[inline]
     fn drop(&mut self) {
-        // SAFETY: `lock_unchecked` was already called.
+        // SAFETY: `lock_unchecked` is already called.
         unsafe { self.unlock_unchecked() }
     }
 }

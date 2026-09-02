@@ -22,50 +22,50 @@ workspace = true
 [features]
 default = ["std"]
 std = [
-    "polytime-host/std",
-    "polytime-runtime/std",
+    "polyasm/std",
+    "polyasm-format/std",
+    "polytime-core/std",
+    "polytime-machine-host/std",
+    "polytime/std",
     "serde-json/std",
     "serde/std",
     "wasm-direct-core/std",
 ]
 
-clap = [
-    "dep:clap",
-    "polytime-runtime/clap",
+clap = ["dep:clap", "polytime/clap", "std", "wasm-direct-core/clap"]
+
+
+# The two below name a lane of `polytime` and nothing of this crate.
+# Emission is unconditional here: the backends it walks a record with are plain
+# dependencies, so no source of this crate is written twice over a flag.
+runtime-interpreter = ["polytime/runtime-interpreter"]
+runtime-jit = ["polytime/runtime-jit"]
+
+tracing = [
+    "polytime-core/tracing",
+    "polytime/tracing",
     "std",
-    "wasm-direct-core/clap",
+    "wasm-direct-core/tracing",
 ]
-
-guard-cost = ["polytime-runtime/guard-cost"]
-
-runtime-interpreter = [
-    "polytime-host/runtime-interpreter",
-    "polytime-runtime/runtime-interpreter",
+tracing-debug = [
+    "polytime-core/tracing-debug",
+    "polytime/tracing-debug",
+    "tracing",
+    "wasm-direct-core/tracing-debug",
 ]
-runtime-jit = [
-    "dep:polytime-artifact",
-    "dep:polytime-backend-aot",
-    "dep:polytime-machine-host",
-    "dep:polytime-portable",
-    "polytime-host/runtime-jit",
-    "polytime-portable?/runtime-jit",
-    "polytime-runtime/runtime-jit",
-]
-
-tracing = ["dep:tracing", "std", "wasm-direct-core/tracing"]
-tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = ["alloc"] }
 
 clap = { workspace = true, optional = true, features = ["derive", "env"] }
+object = { workspace = true, features = ["elf", "write_std"] }
+polyasm = { workspace = true }
 polyasm-format = { workspace = true }
-polytime-artifact = { workspace = true, optional = true }
-polytime-backend-aot = { workspace = true, optional = true }
-polytime-host = { workspace = true, features = ["epipe-runtime", "host-linux"] }
-polytime-machine-host = { workspace = true, optional = true }
-polytime-portable = { workspace = true, optional = true }
-polytime-runtime = { workspace = true, features = ["runtime-portable"] }
+polytime-backend-aot = { workspace = true }
+polytime-backend-jit = { workspace = true }
+polytime-core = { workspace = true }
+polytime-machine-host = { workspace = true }
+polytime = { workspace = true, features = ["runtime-portable"] }
 serde = { workspace = true }
 serde-json = { workspace = true, features = ["alloc"] }
-tracing = { workspace = true, optional = true, features = ["std"] }
+tracing = { workspace = true, features = ["std"] }

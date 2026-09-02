@@ -31,13 +31,13 @@ serde = { version = "=1.0.228", default-features = false, features = [
 serde_json = { version = "=1.0.151", default-features = false, features = [
     "alloc",
 ] }
-wasm-direct-core = { path = "../../../crates/wasm-direct-core", default-features = false, features = [
+wasm-direct-core = { workspace = true, features = [
     "alloc",
     "builtins-fs",
     "builtins-pipe",
     "macros",
 ] }
-wasm-direct-http = { path = "../../../crates/wasm-direct-http", default-features = false, features = [
+wasm-direct-http = { workspace = true, features = [
     "macros",
     "serde-urlencoded",
 ] }

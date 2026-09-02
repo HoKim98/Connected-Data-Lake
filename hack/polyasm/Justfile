@@ -155,7 +155,10 @@ crate-tests: clean
     cargo test --locked -p polytime-compiler --features cranelift,std
     cargo test --locked -p polytime-runtime \
         --features "jit,linux-kernel,portable,std,${PORTABLE_LANES}"
-    cargo test --locked -p polyasm-format --features compiler-private
+    # `polyasm-format` names no feature: `clap` is a dependency gate for the
+    # host-side option struct and gates no behaviour, and every gate that did
+    # gate behaviour has been removed, so one build is the whole crate.
+    cargo test --locked -p polyasm-format
     # `polyasm` names no feature: its only one, `std`, gates nothing, and the
     # tick comparison and `Always` evidence its suite carries read `core`
     # alone. Nothing else in the gate builds this package as a host test, so

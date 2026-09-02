@@ -15,17 +15,23 @@
 //! the trait's own parameter, the return stack is a fixed array whose depth
 //! is another, and linear memory is a slice the caller lends.
 
-use ::polyasm_format::syscall::{self, Id};
+use ::polyasm_format::{
+    ir::{Program, Step},
+    syscall::{self, Id},
+};
 use ::polytime_core::{
     Result,
     capability::{Arch, Capabilities, Ground, Instructions, Ordering, Windows},
     environment::Environment,
-    machine::Machine,
+    machine::{Emitter, Machine},
 };
 use ::polytime_machine_ebpf::{
-    BpfMachine, Insn, Opened, consts::FRAME_POINTER,
+    BpfMachine, Insn, Opened, Selected, consts::FRAME_POINTER,
 };
-use ::wasm_direct_core::error::{bail, error};
+use ::wasm_direct_core::{
+    error::{bail, error},
+    primitive::{BigPrimitive, Primitive, ShortPrimitive, SignedPrimitive},
+};
 
 use crate::{
     consts::{HOST_CALL_WIDTH, STATUS},
@@ -39,7 +45,7 @@ use crate::{
 /// to and the frame pointer to come back with.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Return {
-    /// The frame pointer the caller was running with.
+    /// The frame pointer the caller is running with.
     pub pointer: u64,
 
     /// The slot the caller resumes at.
@@ -50,7 +56,7 @@ pub struct Return {
 ///
 /// `REGISTERS` is the guest file, `STEPS` the arena the shared emitter writes
 /// into, and `DEPTH` how many suspended callers the return stack holds. All
-/// three are const generics because a machine may be hardware and hardware
+/// three are const generics because a machine can be hardware and hardware
 /// has no heap; this one is not hardware, and is written under the same
 /// constraint anyway so that the two machines sharing this instruction set
 /// are written the same way.
@@ -74,7 +80,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
 {
     /// Reads a machine that runs in `linear` and spells what `options` asks.
     pub fn new(linear: &'a mut [u8], options: UbpfMachineOptions) -> Self {
-        let pointer = linear.len() as u64;
+        let pointer = u64::from_usize(linear.len());
         Self {
             bpf: BpfMachine::new(options.emission()),
             linear,
@@ -89,13 +95,13 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         }
     }
 
-    /// Answers every instruction written, in the order it was written.
+    /// Answers every instruction written, in the order it is written.
     #[inline]
     pub fn instructions(&self) -> &[Insn] {
         self.bpf.instructions()
     }
 
-    /// Answers every record that was opened, in the order it was opened.
+    /// Answers every record that is opened, in the order it is opened.
     #[inline]
     pub fn opened(&self) -> &[Opened] {
         self.bpf.opened()
@@ -113,11 +119,11 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         self.retired
     }
 
-    /// Forgets everything written, keeping the policy it was built with.
+    /// Forgets everything written, keeping the policy it is built with.
     #[inline]
     pub fn forget(&mut self) {
         self.bpf.forget();
-        self.pointer = self.linear.len() as u64;
+        self.pointer = u64::from_usize(self.linear.len());
         self.registers = [0; REGISTERS];
         self.retired = 0;
     }
@@ -155,7 +161,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             .ok_or_else(|| {
                 error!(InvalidInput, "the guest named an address it has not")
             })?;
-        if address.saturating_add(bytes as usize) > self.linear.len() {
+        if address.saturating_add(bytes.to_usize()) > self.linear.len() {
             bail!(InvalidInput, "the guest addressed past its memory")
         }
         Ok(address)
@@ -164,18 +170,18 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     /// Reads one little-endian cell of `bytes` bytes.
     fn peek(&self, base: u8, offset: i16, bytes: u32) -> Result<u64> {
         let address = self.cell(base, offset, bytes)?;
-        let mut value = 0;
-        for index in 0..bytes as usize {
-            let byte = address
+        let mut cells = [u8::ZERO; size_of::<u64>()];
+        for (index, slot) in cells.iter_mut().take(bytes.to_usize()).enumerate()
+        {
+            *slot = address
                 .checked_add(index)
                 .and_then(|at| self.linear.get(at))
                 .copied()
                 .ok_or_else(|| {
                     error!(InvalidData, "a load reached past the window")
                 })?;
-            value |= u64::from(byte) << (index * 8);
         }
-        Ok(value)
+        Ok(u64::from_le_bytes(cells))
     }
 
     /// Writes one little-endian cell of `bytes` bytes.
@@ -188,14 +194,15 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         value: u64,
     ) -> Result<()> {
         let address = self.cell(base, offset, bytes)?;
-        for index in 0..bytes as usize {
+        let cells = value.to_le_bytes();
+        for (index, byte) in cells.iter().take(bytes.to_usize()).enumerate() {
             let slot = address
                 .checked_add(index)
                 .and_then(|at| self.linear.get_mut(at))
                 .ok_or_else(|| {
                     error!(InvalidData, "a store reached past the window")
                 })?;
-            *slot = (value >> (index * 8)) as u8;
+            *slot = *byte;
         }
         Ok(())
     }
@@ -207,7 +214,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             .iter()
             .find(|opened| opened.record == record)
             .map(|opened| opened.first)
-            .ok_or_else(|| error!(NotFound, "no record {record} was emitted"))
+            .ok_or_else(|| error!(NotFound, "no record {record} is emitted"))
     }
 
     /// Answers the record one call at `slot` enters.
@@ -253,7 +260,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         };
         let answered = Environment::call(
             self,
-            u32::from(id.id() as u8),
+            u32::from(id.id().to_byte()),
             given_arguments,
             room,
         )?;
@@ -267,8 +274,8 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     }
 }
 
-impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
-    Environment for UbpfMachine<'_, REGISTERS, STEPS, DEPTH>
+impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
+    for UbpfMachine<'_, REGISTERS, STEPS, DEPTH>
 {
     /// Answers what userspace BPF can do, which is the same instruction set
     /// under none of the verifier's restrictions.
@@ -279,22 +286,37 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     /// for the same reason. `linear_bytes` is the window the caller lent
     /// rather than zero, because there is no verifier to demand a proof
     /// before it is addressed. `stack_bytes` is what a caller asked for
-    /// rather than five hundred and twelve. `call_depth_limit` is a runaway
-    /// guard rather than `MAX_CALL_FRAMES`. And `integer_divide` is true by
-    /// default, because whether a signed divide exists is a question about
-    /// which revision of the instruction set the runtime implements, and the
-    /// runtime is the one in this crate.
+    /// rather than five hundred and twelve. `call_depth_limit` is absent,
+    /// because a runaway is the `loops` plugin's question. And
+    /// `integer_divide` is true by default, because whether a signed divide
+    /// exists is a question about which revision of the instruction set the
+    /// runtime implements, and the runtime is the one in this crate.
+    ///
+    /// What this machine requires of a plugin chain follows
+    /// [`Capabilities::bounded_loops`] and is not a constant. A machine that
+    /// demands every loop be shown to end and names no plugin to show it is
+    /// a machine nothing can satisfy: the demand is read against a proof, and
+    /// with no plugin asked for, the chain is assembled without one and every
+    /// record is declined with nothing said about which proof is missing.
+    /// Holding a userspace run to the kernel's numbers turns the demand on,
+    /// so it turns the requirement on with it, which is what makes
+    /// [`crate::UbpfMachineOptions::as_the_kernel_would`] answer the kernel
+    /// machine's own capabilities and not something one field short of them.
     ///
     /// The last two differences are stated here as well, and that is the
-    /// finding this pair was built to produce. How many instructions a program
-    /// may hold and whether every loop must be shown to end are what a
-    /// verifier exists for, they are the whole of what separates a body the
-    /// kernel will take from one it will not, and they are now
-    /// [`Capabilities::instruction_limit`] and
-    /// [`Capabilities::bounded_loops`]. With them stated, this machine and
-    /// `polytime-machine-ebpf` differ in nothing but what each answers here --
-    /// no reader of a placement branches on which of the two it holds.
+    /// finding this pair is built to produce. How many instructions a program
+    /// may hold and whether every loop must be shown to end are what a verifier
+    /// exists for, they are the whole of what separates a body the kernel will
+    /// take from one it will not, and they are now
+    /// [`Capabilities::instruction_limit`] and [`Capabilities::bounded_loops`].
+    /// With them stated, this machine and `polytime-machine-ebpf` differ in
+    /// nothing but what each answers here, no reader of a placement branches on
+    /// which of the two it holds.
     fn capabilities(&self) -> Capabilities {
+        let mut instructions =
+            Instructions::FUSED_BRANCH.union(Instructions::FOLD_IMMEDIATE);
+        instructions
+            .set(Instructions::INTEGER_DIVIDE, self.options.signed_division);
         Capabilities {
             arch: Arch::Bpf,
             bounded_loops: self.options.bounded_loops,
@@ -302,20 +324,20 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             heap: true,
             held_registers: u32::from(FRAME_POINTER),
             instruction_limit: self.options.instruction_limit,
-            instructions: Instructions {
-                fused_branch: true,
-                fold_immediate: true,
-                integer_divide: self.options.signed_division,
-                ..Instructions::default()
+            instructions,
+            requires: if self.options.bounded_loops {
+                ::polytime_machine_ebpf::consts::REQUIRES
+            } else {
+                &[]
             },
             ordering: Ordering::Sequential,
             windows: Windows {
-                linear_bytes: self.linear.len() as u64,
+                linear_bytes: u64::from_usize(self.linear.len()),
                 stack_base: 0,
                 stack_bytes: u64::from(self.options.frame_bytes),
                 read_only_bytes: 0,
-                max_access_bytes: ::core::mem::size_of::<u64>() as u32,
-                call_depth_limit: self.options.call_depth_limit,
+                max_access_bytes: u64::BITS / u8::BITS,
+                call_depth_limit: None,
             },
             ..Capabilities::BPF
         }
@@ -337,53 +359,51 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     /// loader and no attachment: the words this machine wrote are fetched
     /// out of its own arena and executed here, which is what "userspace BPF"
     /// means and why no external runtime is reached for.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::tracing::instrument(
         name = "ubpf_enter",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    ))]
+    )]
     fn enter(&mut self, record: u32) -> Result<u32> {
-        let mut slot = self.entry(record)? as usize;
+        let mut slot = self.entry(record)?.to_usize();
         let mut depth = 0_usize;
-        self.pointer = self.linear.len() as u64;
+        self.pointer = u64::from_usize(self.linear.len());
         self.retired = 0;
         loop {
-            if self.retired >= self.options.step_limit {
-                bail!(
-                    TimedOut,
-                    "a run retired {} steps without answering",
-                    self.retired
-                )
-            }
             self.retired += 1;
             let insn = *self.instructions().get(slot).ok_or_else(|| {
                 error!(InvalidData, "a run left the program at slot {slot}")
             })?;
             let destination = insn.destination();
             let source = insn.source();
-            let immediate = i64::from(insn.immediate) as u64;
+            let immediate = i64::from(insn.immediate).to_unsigned();
             match shape(insn)? {
                 Shape::Atomic => bail!(
                     Unsupported,
                     "this runtime is one thread and serves no atomic step"
                 ),
                 Shape::Call => {
-                    if depth == DEPTH
-                        || depth as u32 >= self.options.call_depth_limit
-                    {
+                    if depth == DEPTH {
                         bail!(
                             StorageFull,
                             "a run called past the {depth} frames it holds"
                         )
                     }
-                    let entered = self.called(slot as u32)?;
-                    let frame = self.returns.get_mut(depth).ok_or_else(|| {
-                        error!(StorageFull, "a run called past its frames")
-                    })?;
+                    let Some(here) = u32::try_from_usize(slot) else {
+                        bail!(
+                            InvalidData,
+                            "a run reached a slot no program can name"
+                        )
+                    };
+                    let entered = self.called(here)?;
+                    let frame =
+                        self.returns.get_mut(depth).ok_or_else(|| {
+                            error!(StorageFull, "a run called past its frames")
+                        })?;
                     *frame = Return {
                         pointer: self.pointer,
-                        slot: slot as u32 + 1,
+                        slot: here.saturating_add(u32::ONE),
                     };
                     depth += 1;
                     self.pointer = self
@@ -392,7 +412,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                         .ok_or_else(|| {
                             error!(OutOfMemory, "the guest stack ran out")
                         })?;
-                    slot = self.entry(entered)? as usize;
+                    slot = self.entry(entered)?.to_usize();
                     continue;
                 }
                 Shape::Continuation => bail!(
@@ -404,14 +424,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                 }
                 Shape::Leave => {
                     if depth == 0 {
-                        return Ok(self.read(STATUS)? as u32);
+                        return Ok(low(self.read(STATUS)?));
                     }
                     depth -= 1;
-                    let frame = self.returns.get(depth).copied().ok_or_else(
-                        || error!(StorageFull, "a run left a frame it has not"),
-                    )?;
+                    let frame =
+                        self.returns.get(depth).copied().ok_or_else(|| {
+                            error!(StorageFull, "a run left a frame it has not")
+                        })?;
                     self.pointer = frame.pointer;
-                    slot = frame.slot as usize;
+                    slot = frame.slot.to_usize();
                     continue;
                 }
                 Shape::Load { width } => {
@@ -454,7 +475,14 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                         immediate
                     };
                     if taken(operation, wide, left, right)? {
-                        let next = slot as i64 + i64::from(insn.offset) + 1;
+                        let Some(next) = i64::try_from_usize(slot)
+                            .and_then(|slot| {
+                                slot.checked_add(i64::from(insn.offset))
+                            })
+                            .and_then(|next| next.checked_add(i64::ONE))
+                        else {
+                            bail!(InvalidData, "a transfer left the program")
+                        };
                         slot = usize::try_from(next).map_err(|_| {
                             error!(InvalidData, "a transfer left the program")
                         })?;
@@ -471,8 +499,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                                 )
                             },
                         )?;
-                    let value = u64::from(insn.immediate as u32)
-                        | (u64::from(upper.immediate as u32) << u32::BITS);
+                    let value = u64::from(insn.immediate.to_unsigned())
+                        | (u64::from(upper.immediate.to_unsigned())
+                            << u32::BITS);
                     self.write(destination, value)?;
                     slot += 1;
                 }
@@ -513,15 +542,44 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     }
 }
 
-impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
-    Machine for UbpfMachine<'_, REGISTERS, STEPS, DEPTH>
+impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
+    for UbpfMachine<'_, REGISTERS, STEPS, DEPTH>
 {
+    /// The shared emitter's selection, because the words are the same words.
+    ///
+    /// One instruction set and two machines: what this machine writes is
+    /// written by [`BpfMachine`], word for word, so a selection made here is
+    /// a selection made there. Naming a type of its own would say the two
+    /// spell something differently, and the two places they differ are
+    /// [`Environment::capabilities`] and the policy the shared emitter is
+    /// handed.
+    type Emit = Selected;
+
     /// The width of the register file this machine holds.
     ///
     /// The machine's own parameter, so the file it hands out through
     /// [`Environment::registers`] and the width stated here are one value
     /// and cannot drift apart.
     const REGISTERS: usize = REGISTERS;
+
+    /// Delegated, because the selection is the shared emitter's.
+    #[inline]
+    fn select(&self, step: Step, into: &mut [Self::Emit]) -> Result<usize> {
+        self.bpf.select(step, into)
+    }
+
+    /// Delegated, because the words are the same words.
+    ///
+    /// The verifier is not in this road at all (nothing above this machine
+    /// proves anything about the bytes before they run), and that difference is
+    /// stated in [`Environment::capabilities`] and in the policy the shared
+    /// emitter holds, which is where a placement reads it. It is not stated
+    /// again here, because a second encoder would be a second chance for the
+    /// two machines to spell one instruction two ways.
+    #[inline]
+    fn finish(&self, emits: &[Self::Emit], into: &mut [u8]) -> Result<usize> {
+        self.bpf.finish(emits, into)
+    }
 
     #[inline]
     fn open(&mut self, record: u32) -> Result<()> {
@@ -534,13 +592,18 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     }
 
     #[inline]
-    fn emit_const(&mut self, register: u8, value: u64) -> Result<()> {
-        self.bpf.emit_const(register, value)
+    fn emit_const(
+        &mut self,
+        operation: u32,
+        register: u8,
+        value: u128,
+    ) -> Result<()> {
+        self.bpf.emit_const(operation, register, value)
     }
 
     #[inline]
-    fn emit_move(&mut self, into: u8, from: u8) -> Result<()> {
-        self.bpf.emit_move(into, from)
+    fn emit_move(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
+        self.bpf.emit_move(operation, into, from)
     }
 
     #[inline]
@@ -632,13 +695,13 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     }
 
     #[inline]
-    fn emit_frame_open(&mut self, bytes: u32) -> Result<()> {
-        self.bpf.emit_frame_open(bytes)
+    fn emit_frame_open(&mut self, bytes: u32, saved: u32) -> Result<()> {
+        self.bpf.emit_frame_open(bytes, saved)
     }
 
     #[inline]
-    fn emit_frame_close(&mut self, bytes: u32) -> Result<()> {
-        self.bpf.emit_frame_close(bytes)
+    fn emit_frame_close(&mut self, bytes: u32, saved: u32) -> Result<()> {
+        self.bpf.emit_frame_close(bytes, saved)
     }
 
     #[inline]
@@ -700,4 +763,30 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     fn emit_return(&mut self) -> Result<()> {
         self.bpf.emit_return()
     }
+}
+
+/// This machine walks the program it is handed, and nothing else here reads
+/// one.
+impl<
+    P: Program + ?Sized,
+    const REGISTERS: usize,
+    const STEPS: usize,
+    const DEPTH: usize,
+> Machine<P> for UbpfMachine<'_, REGISTERS, STEPS, DEPTH>
+{
+    /// Delegated, because the selection is the shared emitter's.
+    #[inline]
+    fn upper_bound(&self, program: &P, record: u32) -> usize {
+        Machine::<P>::upper_bound(&self.bpf, program, record)
+    }
+}
+
+/// The low half of a register, which is what an eBPF exit answers.
+///
+/// A program's status is the low half of `r0` and the high half is not part
+/// of the answer, so dropping it is the reading itself.
+#[inline]
+const fn low(value: u64) -> u32 {
+    let [first, second, third, fourth, ..] = value.to_le_bytes();
+    u32::from_le_bytes([first, second, third, fourth])
 }

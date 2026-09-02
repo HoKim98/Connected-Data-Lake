@@ -4,15 +4,18 @@ use alloc::vec::Vec;
 
 use polyasm_format::{Header, encode_container, little_endian_writer};
 
-#[cfg(feature = "guard-verify")]
 use crate::verify;
+use polyasm_format::record::{
+    NO_PARENT_SCOPE, NO_REGISTER, NO_RESULT_TYPE, NO_SCOPE_SITE, NO_SOURCE,
+};
+
 use crate::{
-    DebugProjection, Function, INSTRUCTION_SIZE, Module,
+    DebugProjection, Function, INSTRUCTION_SIZE, Module, ValueType,
     error::{Error, ErrorKind},
     format::{
         ALWAYS_SCOPE_SIZE, DEBUG_PROJECTION_SIZE, DEBUG_RANGE_SIZE,
-        DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE, FUNCTION_HEADER_SIZE,
-        HINT_SIZE, LOCATION_SIZE, SOURCE_HEADER_SIZE,
+        DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE, HINT_SIZE, LOCATION_SIZE,
+        RECORD_FUNCTION_HEADER_BYTES, SOURCE_HEADER_SIZE,
     },
     result::Result,
 };
@@ -30,7 +33,6 @@ impl Encoder {
         err(Display),
     ))]
     pub fn encode(&self, module: &Module) -> Result<Vec<u8>> {
-        #[cfg(feature = "guard-verify")]
         verify(module)?;
 
         let mut payload = Writer::default();
@@ -41,7 +43,7 @@ impl Encoder {
                 .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
 
             let start = payload.0.len();
-            payload.byte(source.language() as u8);
+            payload.byte(source.language().to_byte());
             payload.byte(0);
             payload.u16(path_len);
             payload.u32(contents_len);
@@ -59,7 +61,7 @@ impl Encoder {
         let source_count = u32::try_from(module.sources().len())
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
         let header = Header::new(
-            module.memory_pages(),
+            module.memory_bytes(),
             module.entry(),
             function_count,
             source_count,
@@ -103,30 +105,30 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
     let start = writer.0.len();
     writer.u16(name_len);
     writer.u16(param_count);
-    writer.byte(function.result().map_or(u8::MAX, |ty| ty as u8));
+    writer.byte(function.result().map_or(NO_RESULT_TYPE, ValueType::to_byte));
     writer.byte(0);
     writer.u16(register_count);
     writer.u32(code_count);
     writer.u32(always_scope_count);
     writer.u32(hint_count);
     writer.u32(location_count);
-    writer.u32(function.source().unwrap_or(u32::MAX));
+    writer.u32(function.source().unwrap_or(NO_SOURCE));
     writer.u32(debug_scope_count);
     writer.u32(debug_variable_count);
-    if writer.0.len().checked_sub(start) != Some(FUNCTION_HEADER_SIZE) {
+    if writer.0.len().checked_sub(start) != Some(RECORD_FUNCTION_HEADER_BYTES) {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
     writer.bytes(function.name().as_bytes());
     for &ty in function.params() {
-        writer.byte(ty as u8);
+        writer.byte(ty.to_byte());
     }
     for &ty in function.registers() {
-        writer.byte(ty as u8);
+        writer.byte(ty.to_byte());
     }
     for instruction in function.code() {
         let start = writer.0.len();
-        writer.byte(instruction.opcode as u8);
-        writer.byte(instruction.ty as u8);
+        writer.byte(instruction.opcode.to_byte());
+        writer.byte(instruction.ty.to_byte());
         writer.u16(instruction.dst);
         writer.u16(instruction.src0);
         writer.u16(instruction.src1);
@@ -137,10 +139,10 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
     }
     for scope in function.always_scopes() {
         let start = writer.0.len();
-        writer.byte(scope.kind() as u8);
+        writer.byte(scope.kind().to_byte());
         writer.bytes(&[0; 3]);
-        writer.u32(scope.block());
-        writer.u32(scope.instruction());
+        writer.u32(scope.block().unwrap_or(NO_SCOPE_SITE));
+        writer.u32(scope.instruction().unwrap_or(NO_SCOPE_SITE));
         writer.u32(scope.capabilities());
         if writer.0.len().checked_sub(start) != Some(ALWAYS_SCOPE_SIZE) {
             return Err(Error::module(ErrorKind::InvalidSection));
@@ -148,7 +150,7 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
     }
     for hint in function.hints() {
         let start = writer.0.len();
-        writer.byte(hint.kind as u8);
+        writer.byte(hint.kind.to_byte());
         writer.bytes(&[0; 3]);
         writer.u32(hint.start);
         writer.u32(hint.end);
@@ -169,7 +171,7 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
     }
     for scope in function.debug_scopes() {
         let start = writer.0.len();
-        writer.u32(scope.parent().unwrap_or(u32::MAX));
+        writer.u32(scope.parent().unwrap_or(NO_PARENT_SCOPE));
         if writer.0.len().checked_sub(start) != Some(DEBUG_SCOPE_SIZE) {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
@@ -185,11 +187,12 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
         writer.u16(name_len);
         writer.u16(projection_count);
         writer.u16(range_count);
-        writer.u16(variable.register().unwrap_or(u16::MAX));
+        writer.u16(variable.register().unwrap_or(NO_REGISTER));
         writer.u32(variable.scope());
         writer.u32(variable.local());
         writer.u32(0);
-        if writer.0.len().checked_sub(start) != Some(DEBUG_VARIABLE_HEADER_SIZE) {
+        if writer.0.len().checked_sub(start) != Some(DEBUG_VARIABLE_HEADER_SIZE)
+        {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
         writer.bytes(variable.name().as_bytes());
@@ -213,7 +216,7 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
 /// Unused fields are written as explicit zeros rather than skipped, because the
 /// record is fixed-width and the decoder refuses a nonzero there. The written
 /// length is checked against `DEBUG_PROJECTION_SIZE` before the record is
-/// accepted -- the two are used by different code paths and nothing else would
+/// accepted, the two are used by different code paths and nothing else would
 /// catch them diverging.
 fn encode_debug_projection(
     writer: &mut Writer,

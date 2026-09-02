@@ -2,6 +2,8 @@
 
 mod support;
 
+use ::wasm_direct_core::primitive::{Primitive, SignedPrimitive};
+
 use ::polytime_frontend_c::Frontend;
 
 use self::support::run_c;
@@ -17,6 +19,17 @@ fn expression(
     run_c(&source, "probe", arguments)
 }
 
+/// The low sixteen bits of a wider value, read back as a C `short`.
+///
+/// A `short` conversion in C keeps the low half and reads it signed, and that
+/// is what the frontend has to emit. Spelled from the bytes so the narrowing
+/// is the operation this test asserts and not one a reader has to infer from
+/// a cast.
+fn short(value: i32) -> i16 {
+    let [low, high, ..] = value.to_le_bytes();
+    i16::from_le_bytes([low, high])
+}
+
 #[test]
 fn integer_arithmetic_wraps_at_its_own_width() {
     assert_eq!(
@@ -25,7 +38,7 @@ fn integer_arithmetic_wraps_at_its_own_width() {
     );
     assert_eq!(
         expression("", "int", "int a, int b) { return a - b; }", &[5, 7]),
-        (-2_i64) as u64
+        (-2_i64).to_unsigned()
     );
     assert_eq!(
         expression("", "int", "int a, int b) { return a * b; }", &[6, 7]),
@@ -36,18 +49,18 @@ fn integer_arithmetic_wraps_at_its_own_width() {
             "",
             "int",
             "int a, int b) { return a / b; }",
-            &[-7_i64 as u64, 2]
+            &[(-7_i64).to_unsigned(), 2]
         ),
-        (-3_i64) as u64
+        (-3_i64).to_unsigned()
     );
     assert_eq!(
         expression(
             "",
             "int",
             "int a, int b) { return a % b; }",
-            &[-7_i64 as u64, 2]
+            &[(-7_i64).to_unsigned(), 2]
         ),
-        (-1_i64) as u64
+        (-1_i64).to_unsigned()
     );
     assert_eq!(
         expression(
@@ -69,7 +82,7 @@ fn a_narrow_type_carries_its_own_extension() {
             "signed char a, signed char b) { return a + b; }",
             &[100, 100]
         ),
-        (-56_i64) as u64,
+        (-56_i64).to_unsigned(),
         "two signed chars summing past their width wrap and stay signed"
     );
     assert_eq!(
@@ -89,7 +102,7 @@ fn a_narrow_type_carries_its_own_extension() {
             "short a) { return (short)(a * 1000); }",
             &[100]
         ),
-        (100_i32 * 1000).wrapping_rem(65536) as i16 as i64 as u64
+        i64::from(short(100_i32 * 1000)).to_unsigned()
     );
 }
 
@@ -100,7 +113,7 @@ fn a_comparison_answers_zero_or_one_and_reads_its_operands() {
             "",
             "int",
             "int a, int b) { return a < b; }",
-            &[(-1_i64) as u64, 1]
+            &[(-1_i64).to_unsigned(), 1]
         ),
         1,
         "a signed comparison of a negative and a positive"
@@ -128,8 +141,13 @@ fn a_comparison_answers_zero_or_one_and_reads_its_operands() {
 #[test]
 fn bitwise_and_shift_follow_the_operands_signedness() {
     assert_eq!(
-        expression("", "int", "int a) { return a >> 1; }", &[(-8_i64) as u64]),
-        (-4_i64) as u64
+        expression(
+            "",
+            "int",
+            "int a) { return a >> 1; }",
+            &[(-8_i64).to_unsigned()]
+        ),
+        (-4_i64).to_unsigned()
     );
     assert_eq!(
         expression(
@@ -142,7 +160,7 @@ fn bitwise_and_shift_follow_the_operands_signedness() {
     );
     assert_eq!(
         expression("", "int", "int a) { return ~a; }", &[0]),
-        (-1_i64) as u64
+        (-1_i64).to_unsigned()
     );
     assert_eq!(
         expression(
@@ -163,7 +181,7 @@ int calls;
 int bump(void) { calls = calls + 1; return 1; }
 int probe(int gate) { calls = 0; return (gate && bump()) ? calls : -1; }
 ";
-    assert_eq!(run_c(source, "probe", &[0]), (-1_i64) as u64);
+    assert_eq!(run_c(source, "probe", &[0]), (-1_i64).to_unsigned());
     assert_eq!(run_c(source, "probe", &[1]), 1);
 }
 
@@ -217,7 +235,7 @@ double probe(double a, double b) { return a * b + 1.5; }
     machine.enter(record, &[]);
     assert!(
         (f64::from_bits(machine.f[0]) - (2.5 * 4.0 + 1.5)).abs() < 1e-12,
-        "the answer was {}",
+        "the answer is {}",
         f64::from_bits(machine.f[0])
     );
 }

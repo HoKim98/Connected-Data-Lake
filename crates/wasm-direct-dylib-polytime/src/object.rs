@@ -1,0 +1,739 @@
+//! What the emitted instructions become before a run can load them.
+//!
+//! `polytime-machine-host` answers bytes and a table saying which record each
+//! run of them is, and it leaves two things open that only an object can
+//! close. A body that enters a record which is not emitted when it is
+//! written carries a call with no distance in it; and a record the machine
+//! spelled no step of has no body at all, so the callers that reach it name
+//! something that does not exist. This module answers both the same way: every
+//! open call site becomes a relocation, and a record with no body is bound to
+//! [`crate::stub::refused`] rather than left dangling.
+//!
+//! That is why nothing here calls the machine's own `link`. Binding a call to a
+//! byte distance inside one buffer is the answer for a caller that keeps the
+//! buffer; this caller hands the buffer to a linker, which wants the symbol
+//! rather than the distance, and which is also the only party that can bind a
+//! call whose callee is a refusal, and no record.
+//!
+//! The object is relocatable and the shared library is linked from it. The
+//! image defines every symbol it names (a host operation is reached through a
+//! pointer the register file carries, not through an undefined symbol), so the
+//! link needs no runtime and resolves nothing at load time, and the file is
+//! exported so a host can write that pointer into it.
+
+extern crate alloc;
+extern crate std;
+
+use ::alloc::{format, string::String, vec, vec::Vec};
+use ::object::{
+    Architecture, BinaryFormat, Endianness, RelocationFlags, SymbolFlags,
+    SymbolKind, SymbolScope,
+    write::{
+        Object, Relocation, SectionId, StandardSection, Symbol, SymbolId,
+        SymbolSection,
+    },
+};
+use ::polyasm_format::work::{Table, Work};
+use ::polytime_machine_host::{
+    encode::{Entry, WORD_BYTES},
+    native::{Pending, Placed},
+    options::NativeMachineOptions,
+};
+use ::std::{fs, path::Path, process::Command};
+use ::wasm_direct_core::{
+    error::{bail, error},
+    primitive::{Primitive, ShortPrimitive},
+    result::Result,
+};
+
+use crate::{
+    consts::{
+        BORROW_FRAME, CALL_DISPLACEMENT, HOST_DISPATCH_SYMBOL,
+        INDEX_ADDRESS_OFFSET, INDEX_ALIGNMENT, INDEX_ENTRY_BYTES, INDEX_SYMBOL,
+        INDIRECT_SYMBOL, LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS,
+        LINKER_PROGRAM, MANIFEST_ALIGNMENT, MANIFEST_LENGTH_KIND,
+        MANIFEST_POINTER_KIND, MANIFEST_SYMBOL_PREFIX, OBJECT_EXTENSION,
+        RECORD_SYMBOL_PREFIX, REFUSE_FIRST, REFUSE_SECOND, REFUSED_SYMBOL,
+        REGISTER_FILE_ALIGNMENT, REGISTER_FILE_SYMBOL, RELOCATION_ABSOLUTE,
+        RELOCATION_ENTERED, RELOCATION_GOT_RELATIVE, RELOCATION_RELATIVE,
+        RETURN_FRAME, RETURN_TO_CALLER, SYMBOL_SEPARATOR, TEXT_ALIGNMENT,
+    },
+    stub::{Patch, Reach, Stub},
+};
+
+/// What one emitted image turned into on disk.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Emitted {
+    /// Call sites the linker is handed, where a byte distance would go.
+    pub(crate) bound: usize,
+    /// Records a computed call can reach through the index.
+    pub(crate) indexed: usize,
+    /// Bytes the shared library occupies.
+    pub(crate) library_bytes: usize,
+    /// Bytes the relocatable object it is linked from occupies.
+    pub(crate) object_bytes: usize,
+    /// Works the library publishes an entry point for each role of.
+    pub(crate) published: usize,
+    /// Call sites among those that reached a record with no body.
+    pub(crate) refused: usize,
+}
+
+/// Everything one image needs beyond its bytes to become a library.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Image<'a> {
+    /// Every instruction the machine wrote, in one run.
+    pub(crate) code: &'a [u8],
+    /// What each of those instructions is, in the order they are written.
+    pub(crate) map: &'a [Entry],
+    /// The work lifecycle table the linked image published.
+    pub(crate) lifecycle: &'a Table,
+    /// What the machine is told about how to emit.
+    pub(crate) options: NativeMachineOptions,
+    /// Every call site the machine left for someone else to bind.
+    pub(crate) pending: &'a [Pending],
+    /// Where each emitted record's body sits in [`Self::code`].
+    pub(crate) placed: &'a [Placed],
+    /// The guest address a body's stack pointer starts at.
+    pub(crate) stack: u64,
+}
+
+/// Writes one compiled image out as a shared object.
+///
+/// The order is the one the object writer requires: a relocation may only name
+/// a symbol that is already defined, so every body, every stub and the register
+/// file are laid down before the first call site is bound.
+#[::tracing::instrument(
+    name = "polytime_write_object",
+    level = tracing::Level::INFO,
+    skip(image, names),
+    err(Display),
+)]
+pub(crate) fn write(
+    image: Image<'_>,
+    names: &[(u32, u32, String)],
+    out: &Path,
+) -> Result<Emitted> {
+    let mut object = Object::new(
+        BinaryFormat::Elf,
+        Architecture::X86_64,
+        Endianness::Little,
+    );
+    let text = object.section_id(StandardSection::Text);
+    let start = object.append_section_data(text, image.code, TEXT_ALIGNMENT);
+
+    let mut works: Vec<(&Work, &str, &str)> = Vec::new();
+    let mut reserved: Vec<String> = Vec::new();
+    for work in image.lifecycle.works() {
+        let Some((namespace, name)) = self::named(work) else {
+            bail!(
+                InvalidData,
+                "a work carries no namespace and name to be entered under"
+            )
+        };
+        for role in Work::roles() {
+            reserved.push(::wasm_direct_core::dylib::get_symbol(
+                namespace,
+                name,
+                Work::kind(role),
+            ));
+        }
+        works.push((work, namespace, name));
+    }
+
+    let mut bodies: Vec<(u32, SymbolId)> = Vec::new();
+    for placed in image.placed {
+        self::frames_balance(image.code, image.map, placed)?;
+        let Some(value) = start.checked_add(u64::from(placed.code)) else {
+            bail!(InvalidData, "a body sits past the section it is written to")
+        };
+        let label = match names
+            .iter()
+            .find(|(record, _, _)| *record == placed.record)
+            .map(|(_, _, label)| label.as_str())
+            .filter(|label| {
+                !label.is_empty()
+                    && !reserved.iter().any(|held| held == label)
+                    && object.symbol_id(label.as_bytes()).is_none()
+            }) {
+            Some(label) => String::from(label),
+            None => format!("{RECORD_SYMBOL_PREFIX}{}", placed.record),
+        };
+        let symbol = object.add_symbol(Symbol {
+            name: label.into_bytes(),
+            value,
+            size: u64::from(placed.code_len),
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Compilation,
+            weak: false,
+            section: SymbolSection::Section(text),
+            flags: SymbolFlags::None,
+        });
+        bodies.push((placed.record, symbol));
+    }
+
+    let (refusal, _) = self::place(
+        &mut object,
+        text,
+        REFUSED_SYMBOL,
+        SymbolScope::Compilation,
+        &crate::stub::refused(image.options).code,
+    );
+
+    let mut index: Vec<(u64, SymbolId)> = Vec::new();
+    for &(record, pc, _) in names {
+        let Some(symbol) = self::body_of(&bodies, record) else {
+            continue;
+        };
+        index.push((u64::from(pc), symbol));
+    }
+    index.sort_unstable_by_key(|(pc, _)| *pc);
+    index.dedup_by_key(|(pc, _)| *pc);
+    let mut entries =
+        Vec::with_capacity(index.len().saturating_mul(INDEX_ENTRY_BYTES));
+    for (pc, _) in &index {
+        entries.extend_from_slice(&pc.to_le_bytes());
+        entries.extend_from_slice(&0_u64.to_le_bytes());
+    }
+    let indexed = object.section_id(StandardSection::ReadOnlyDataWithRel);
+    let table = object.add_symbol(Symbol {
+        name: INDEX_SYMBOL.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind: SymbolKind::Data,
+        scope: SymbolScope::Compilation,
+        weak: false,
+        section: SymbolSection::Undefined,
+        flags: SymbolFlags::None,
+    });
+    let at = object.add_symbol_data(table, indexed, &entries, INDEX_ALIGNMENT);
+    for (slot, (_, symbol)) in index.iter().enumerate() {
+        let Some(offset) = slot
+            .checked_mul(INDEX_ENTRY_BYTES)
+            .and_then(|held| {
+                held.checked_add(usize::from(INDEX_ADDRESS_OFFSET))
+            })
+            .and_then(|held| u64::try_from_usize(held))
+            .and_then(|held| at.checked_add(held))
+        else {
+            bail!(InvalidData, "an index longer than this host addresses")
+        };
+        self::bind(
+            &mut object,
+            indexed,
+            offset,
+            *symbol,
+            RELOCATION_ABSOLUTE,
+            0,
+        )?;
+    }
+
+    let Some(records) = u32::try_from_usize(index.len()) else {
+        bail!(InvalidData, "an image of more records than an index counts")
+    };
+    let shim = crate::stub::indirect(records, image.options)?;
+    let (dispatcher, base) = self::place(
+        &mut object,
+        text,
+        INDIRECT_SYMBOL,
+        SymbolScope::Compilation,
+        &shim.code,
+    );
+    for &Patch { offset, reach } in &shim.patches {
+        let (Some(field), Reach::Index) = (base.checked_add(offset), reach)
+        else {
+            bail!(InvalidData, "the indirect shim reaches something else")
+        };
+        self::bind(
+            &mut object,
+            text,
+            field,
+            table,
+            RELOCATION_RELATIVE,
+            CALL_DISPLACEMENT,
+        )?;
+    }
+
+    let data = object.section_id(StandardSection::Data);
+    let file = object.add_symbol(Symbol {
+        name: REGISTER_FILE_SYMBOL.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind: SymbolKind::Data,
+        scope: SymbolScope::Dynamic,
+        weak: false,
+        section: SymbolSection::Undefined,
+        flags: SymbolFlags::None,
+    });
+    let stood = object.add_symbol_data(
+        file,
+        data,
+        &vec![0_u8; self::register_file_bytes(image.options)?],
+        REGISTER_FILE_ALIGNMENT,
+    );
+    let memory = object.add_symbol(Symbol {
+        name: LINEAR_MEMORY_BASE_SYMBOL.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind: SymbolKind::Data,
+        scope: SymbolScope::Dynamic,
+        weak: false,
+        section: SymbolSection::Undefined,
+        flags: SymbolFlags::None,
+    });
+    let host = object.add_symbol(Symbol {
+        name: HOST_DISPATCH_SYMBOL.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind: SymbolKind::Unknown,
+        scope: SymbolScope::Dynamic,
+        weak: true,
+        section: SymbolSection::Undefined,
+        flags: SymbolFlags::None,
+    });
+    for (slot, symbol) in [
+        (image.options.host_dispatch_slot, host),
+        (image.options.indirect_dispatch_slot, dispatcher),
+    ] {
+        let Some(offset) = self::slot_offset(stood, slot) else {
+            bail!(InvalidData, "a dispatch slot past the register file")
+        };
+        self::bind(&mut object, data, offset, symbol, RELOCATION_ABSOLUTE, 0)?;
+    }
+
+    let mut refused = 0_usize;
+    for site in image.pending {
+        let Some(entry) = site
+            .entry
+            .try_to_usize()
+            .and_then(|entry| image.map.get(entry))
+        else {
+            bail!(NotFound, "a body enters through no written instruction")
+        };
+        let symbol = match self::body_of(&bodies, site.record) {
+            Some(symbol) => symbol,
+            None => {
+                refused += 1;
+                refusal
+            }
+        };
+        self::bind(
+            &mut object,
+            text,
+            self::field_of(start, entry)?,
+            symbol,
+            RELOCATION_ENTERED,
+            CALL_DISPLACEMENT,
+        )?;
+    }
+
+    for (ordinal, (work, namespace, name)) in works.iter().enumerate() {
+        // A work says what it is in bytes its own image carries, and a host
+        // that cannot read them cannot tell one work of a library from
+        // another. The bytes are laid down first because the two readers
+        // below address them.
+        let carried = self::manifest_of(work);
+        let held = object.add_symbol(Symbol {
+            name: format!("{MANIFEST_SYMBOL_PREFIX}{ordinal}").into_bytes(),
+            value: 0,
+            size: 0,
+            kind: SymbolKind::Data,
+            scope: SymbolScope::Compilation,
+            weak: false,
+            section: SymbolSection::Undefined,
+            flags: SymbolFlags::None,
+        });
+        let read_only = object.section_id(StandardSection::ReadOnlyData);
+        object.add_symbol_data(held, read_only, carried, MANIFEST_ALIGNMENT);
+        let Some(length) = u32::try_from_usize(carried.len()) else {
+            bail!(InvalidData, "a manifest longer than a length can count")
+        };
+        for (kind, reader) in [
+            (MANIFEST_POINTER_KIND, crate::stub::manifest_pointer()),
+            (MANIFEST_LENGTH_KIND, crate::stub::manifest_length(length)),
+        ] {
+            let symbol =
+                ::wasm_direct_core::dylib::get_symbol(namespace, name, kind);
+            let (_, at) = self::place(
+                &mut object,
+                text,
+                &symbol,
+                SymbolScope::Dynamic,
+                &reader.code,
+            );
+            for &Patch { offset, reach } in &reader.patches {
+                let (Some(field), Reach::Manifest) =
+                    (at.checked_add(offset), reach)
+                else {
+                    bail!(InvalidData, "a manifest reader reaches elsewhere")
+                };
+                self::bind(
+                    &mut object,
+                    text,
+                    field,
+                    held,
+                    RELOCATION_RELATIVE,
+                    CALL_DISPLACEMENT,
+                )?;
+            }
+        }
+        for role in Work::roles() {
+            let stub = crate::stub::entry(
+                role,
+                work.function(role),
+                image.lifecycle.heap_alloc(),
+                image.stack,
+                image.options,
+            )?;
+            let symbol = ::wasm_direct_core::dylib::get_symbol(
+                namespace,
+                name,
+                Work::kind(role),
+            );
+            let (_, base) = self::place(
+                &mut object,
+                text,
+                &symbol,
+                SymbolScope::Dynamic,
+                &stub.code,
+            );
+            self::patch(
+                &mut object,
+                text,
+                base,
+                &stub,
+                &bodies,
+                refusal,
+                file,
+                memory,
+            )?;
+        }
+    }
+
+    let bytes = match object.write() {
+        Ok(bytes) => bytes,
+        Err(failure) => {
+            bail!(InvalidData, "the object refused to be written: {failure}")
+        }
+    };
+    let relocatable = out.with_extension(OBJECT_EXTENSION);
+    fs::write(&relocatable, &bytes)?;
+    let status = Command::new(LINKER_PROGRAM)
+        .args(LINKER_ARGUMENTS)
+        .arg("-o")
+        .arg(out)
+        .arg(&relocatable)
+        .status()?;
+    if !status.success() {
+        bail!(
+            InvalidData,
+            "{LINKER_PROGRAM} refused {}: {status}",
+            relocatable.display(),
+        )
+    }
+    Ok(Emitted {
+        library_bytes: fs::metadata(out)?.len().to_usize_or_max(),
+        object_bytes: bytes.len(),
+        bound: image.pending.len(),
+        indexed: index.len(),
+        published: works.len(),
+        refused,
+    })
+}
+
+/// Answers the bytes of one work's manifest, without its terminator.
+///
+/// The image terminates it so that a reader with only a pointer can find its
+/// end; the dylib contract hands a host a pointer *and* a length, so the
+/// terminator is not part of what the length counts.
+fn manifest_of(work: &Work) -> &[u8] {
+    let carried = work.manifest();
+    match carried.split_last() {
+        Some((0, rest)) => rest,
+        _ => carried,
+    }
+}
+
+/// Answers the namespace and the name one published work is entered under.
+///
+/// The image is the authority on this and nothing else is. A work carries a
+/// numeric identity that is a hash of the two and cannot be read back, and it
+/// carries the two themselves in its manifest, joined and terminated, which is
+/// the only place they survive the compiler. Deriving them from the file's own
+/// name instead would publish a library whose symbols name a work the image
+/// does not have.
+fn named(work: &Work) -> Option<(&str, &str)> {
+    let manifest = work.manifest();
+    let bytes = match manifest.split_last() {
+        Some((0, rest)) => rest,
+        _ => manifest,
+    };
+    let (namespace, name) = ::core::str::from_utf8(bytes)
+        .ok()?
+        .split_once(SYMBOL_SEPARATOR)?;
+    (!namespace.is_empty() && !name.is_empty()).then_some((namespace, name))
+}
+
+/// Answers where one slot of a placed register file sits in its section.
+#[inline]
+fn slot_offset(base: u64, slot: u32) -> Option<u64> {
+    base.checked_add(u64::from(slot).checked_mul(u64::from(WORD_BYTES))?)
+}
+
+/// Answers how many bytes one guest register file occupies.
+///
+/// The file's own layout is [`Region`]'s answer and is not restated here: the
+/// regions begin where the ones below them end, so the map cannot overlap and
+/// cannot leave a hole. What is asked here is the one thing the map does not
+/// settle. A caller may move either dispatch pointer, and a pointer moved
+/// past the map's own end has to be covered by the file that carries it.
+fn register_file_bytes(options: NativeMachineOptions) -> Result<usize> {
+    let word = usize::from(WORD_BYTES);
+    let Some(moved) = options
+        .host_dispatch_slot
+        .max(options.indirect_dispatch_slot)
+        .try_to_usize()
+        .and_then(|slot| slot.checked_add(1))
+        .and_then(|slots| slots.checked_mul(word))
+    else {
+        bail!(
+            InvalidData,
+            "a register file wider than this host addresses"
+        )
+    };
+    Ok(::polytime_machine_host::file::register_file_bytes().max(moved))
+}
+
+/// Lays one run of instructions down and names it.
+///
+/// Answers the name and where the run landed, because a stub's holes are
+/// counted from its own start and a relocation is counted from the section's.
+fn place(
+    object: &mut Object<'_>,
+    section: SectionId,
+    label: &str,
+    scope: SymbolScope,
+    code: &[u8],
+) -> (SymbolId, u64) {
+    let symbol = object.add_symbol(Symbol {
+        name: label.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind: SymbolKind::Text,
+        scope,
+        weak: false,
+        section: SymbolSection::Undefined,
+        flags: SymbolFlags::None,
+    });
+    let at = object.add_symbol_data(symbol, section, code, TEXT_ALIGNMENT);
+    (symbol, at)
+}
+
+/// Refuses one body that does not give back the register it borrowed.
+///
+/// The prologue borrows the frame register once and every exit has to give it
+/// back, or the `ret` on the exit that did not takes the borrowed value for
+/// its return address and leaves for wherever the caller is holding.
+/// That is not a hypothesis: it is the shape of a real crash, and this is what
+/// makes the whole class impossible to emit rather than one instance of it
+/// impossible to repeat.
+///
+/// It is read from the bytes. Only the offsets come from the instruction map,
+/// because where an instruction begins is the one thing a byte cannot say on
+/// its own; what the instruction *is* is read from the code, so a machine that
+/// declared a prologue and wrote something else is caught here rather than
+/// agreeing with itself.
+fn frames_balance(code: &[u8], map: &[Entry], placed: &Placed) -> Result<()> {
+    let first = placed.map.to_usize();
+    let Some(entries) = first
+        .checked_add(placed.map_len.to_usize())
+        .and_then(|end| map.get(first..end))
+    else {
+        bail!(InvalidData, "a record names instructions nothing wrote")
+    };
+    let mut borrowed = 0_usize;
+    let mut returned = 0_usize;
+    let mut exits = 0_usize;
+    for entry in entries {
+        let at = entry.offset.to_usize();
+        match code.get(at) {
+            Some(&BORROW_FRAME) => borrowed += 1,
+            Some(&RETURN_FRAME) => returned += 1,
+            Some(&RETURN_TO_CALLER) => exits += 1,
+            Some(&REFUSE_FIRST)
+                if code.get(at.saturating_add(1)) == Some(&REFUSE_SECOND) =>
+            {
+                exits += 1
+            }
+            _ => {}
+        }
+    }
+    if borrowed > 1 {
+        bail!(
+            InvalidData,
+            "record {} borrows the frame register {borrowed} times and can \
+             give it back only once",
+            placed.record,
+        )
+    }
+    let owed = if borrowed == 0 { 0 } else { exits };
+    if returned != owed {
+        bail!(
+            InvalidData,
+            "record {} borrows the frame register {borrowed} time(s), leaves \
+             by {exits} exit(s) and gives it back {returned} time(s)",
+            placed.record,
+        )
+    }
+    Ok(())
+}
+
+/// Answers where one record's body is named, and nothing where none is.
+fn body_of(bodies: &[(u32, SymbolId)], record: u32) -> Option<SymbolId> {
+    bodies
+        .iter()
+        .find(|(held, _)| *held == record)
+        .map(|(_, symbol)| *symbol)
+}
+
+/// Answers where one instruction's address field sits in the section.
+///
+/// The field is the last four bytes of the instruction, which is where every
+/// transfer this machine writes carries its distance.
+fn field_of(start: u64, entry: &Entry) -> Result<u64> {
+    let Some(field) = start
+        .checked_add(u64::from(entry.offset))
+        .and_then(|at| at.checked_add(u64::from(entry.length)))
+        .and_then(|end| {
+            u64::try_from_usize(::core::mem::size_of::<i32>())
+                .and_then(|width| end.checked_sub(width))
+        })
+    else {
+        bail!(InvalidData, "a transfer with no room for its distance")
+    };
+    Ok(field)
+}
+
+/// Writes every hole one stub left as a relocation.
+fn patch(
+    object: &mut Object<'_>,
+    section: SectionId,
+    base: u64,
+    stub: &Stub,
+    bodies: &[(u32, SymbolId)],
+    refusal: SymbolId,
+    file: SymbolId,
+    memory: SymbolId,
+) -> Result<()> {
+    for &Patch { offset, reach } in &stub.patches {
+        let Some(at) = base.checked_add(offset) else {
+            bail!(InvalidData, "an entry point reaches past its own section")
+        };
+        let (symbol, kind) = match reach {
+            Reach::File => (file, RELOCATION_RELATIVE),
+            Reach::Manifest => {
+                bail!(InvalidData, "an entry point reaches a manifest")
+            }
+            Reach::MemoryBase => (memory, RELOCATION_GOT_RELATIVE),
+            Reach::Index => {
+                bail!(InvalidData, "an entry point reaches the record index")
+            }
+            Reach::Record(record) => (
+                self::body_of(bodies, record).unwrap_or(refusal),
+                RELOCATION_ENTERED,
+            ),
+        };
+        self::bind(object, section, at, symbol, kind, CALL_DISPLACEMENT)?;
+    }
+    Ok(())
+}
+
+/// Hands one address field to the linker.
+fn bind(
+    object: &mut Object<'_>,
+    section: SectionId,
+    offset: u64,
+    symbol: SymbolId,
+    r_type: u32,
+    addend: i64,
+) -> Result<()> {
+    object
+        .add_relocation(
+            section,
+            Relocation {
+                offset,
+                symbol,
+                addend,
+                flags: RelocationFlags::Elf { r_type },
+            },
+        )
+        .map_err(|failure| {
+            error!(InvalidData, "a call site refused to be bound: {failure}")
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use ::polytime_machine_host::file::{
+        Region, register_file_bytes as mapped,
+    };
+
+    use super::*;
+
+    /// The file carries every region the map names, whatever a caller moved.
+    ///
+    /// The map's own regions cannot overlap and cannot leave a hole, and that
+    /// is [`Region`]'s to guarantee and it is proven where the type lives.
+    /// What is left to prove here is the seam this crate owns: the file it
+    /// lays down has to hold the map *and* whatever a caller moved a
+    /// dispatch pointer to.
+    #[test]
+    fn the_file_covers_the_map_and_whatever_a_caller_moved() {
+        let options = NativeMachineOptions::default();
+        let bytes =
+            register_file_bytes(options).expect("a file this host can address");
+        assert!(
+            bytes >= mapped(),
+            "the file is {bytes} wide and the map reaches {}",
+            mapped(),
+        );
+        for region in Region::ALL {
+            assert!(
+                region.end() <= bytes,
+                "{region:?} ends at {} and the file is {bytes} wide",
+                region.end(),
+            );
+        }
+    }
+
+    #[test]
+    fn a_dispatch_pointer_moved_past_the_map_is_still_covered() {
+        let options = NativeMachineOptions {
+            host_dispatch_slot: 4096,
+            ..NativeMachineOptions::default()
+        };
+        let bytes =
+            register_file_bytes(options).expect("a file this host can address");
+        assert!(
+            bytes >= 4097 * usize::from(WORD_BYTES),
+            "a pointer a caller moved past the map is outside the file",
+        );
+    }
+
+    /// The defaults put both pointers above every bank the guest writes.
+    #[test]
+    fn the_default_slots_sit_above_every_bank() {
+        let options = NativeMachineOptions::default();
+        let banks = Region::Vector.end();
+        for slot in [options.host_dispatch_slot, options.indirect_dispatch_slot]
+        {
+            assert!(
+                slot.to_usize() * usize::from(WORD_BYTES) >= banks,
+                "slot {slot} sits inside a bank the guest writes",
+            );
+        }
+        assert_ne!(
+            options.host_dispatch_slot, options.indirect_dispatch_slot,
+            "two dispatchers cannot share one slot",
+        );
+    }
+}

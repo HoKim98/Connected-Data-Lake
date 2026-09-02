@@ -16,13 +16,12 @@ pub struct UbpfMachineOptions {
     /// Whether a body's loops must be shown to end before it is admitted.
     ///
     /// Off. There is no verifier above this machine, so nothing has to be
-    /// proved before a body runs and a loop that never ends is stopped by
-    /// [`Self::step_limit`] instead. Naming it on is what
+    /// proved before a body runs, and a loop that never ends is a question the
+    /// `loops` plugin answers. Naming it on is what
     /// [`Self::as_the_kernel_would`] does, and with this field stated the
     /// difference between the two machines that share this instruction set is
-    /// carried entirely by
-    /// [`::polytime_core::capability::Capabilities`] -- nothing downstream
-    /// branches on which machine it is looking at.
+    /// carried entirely by [`::polytime_core::capability::Capabilities`],
+    /// nothing downstream branches on which machine it is looking at.
     #[arg(
         long = "machine-ubpf-bounded-loops",
         env = "POLYTIME_MACHINE_UBPF_BOUNDED_LOOPS",
@@ -30,19 +29,6 @@ pub struct UbpfMachineOptions {
         action = ::clap::ArgAction::Set
     )]
     pub bounded_loops: bool,
-
-    /// How deep a run may call before it is given up on.
-    ///
-    /// The kernel refuses a program that could reach past eight frames. A
-    /// userspace run has no such proof to satisfy, so this is a runaway guard
-    /// rather than a limit on what may be written, and a caller that knows
-    /// its recursion may raise it.
-    #[arg(
-        long = "machine-ubpf-call-depth-limit",
-        env = "POLYTIME_MACHINE_UBPF_CALL_DEPTH_LIMIT",
-        default_value_t = crate::consts::CALL_DEPTH_LIMIT
-    )]
-    pub call_depth_limit: u32,
 
     /// How many instructions one program may hold, where a caller caps it.
     ///
@@ -71,7 +57,7 @@ pub struct UbpfMachineOptions {
     )]
     pub frame_bytes: u32,
 
-    /// Whether a signed divide or remainder may be spelled.
+    /// Whether a signed divide or remainder can be spelled.
     ///
     /// It is on here and off for the kernel machine, because the choice is
     /// about which instruction set revision the runtime implements and this
@@ -84,18 +70,6 @@ pub struct UbpfMachineOptions {
         action = ::clap::ArgAction::Set
     )]
     pub signed_division: bool,
-
-    /// How many steps one run may retire before it is given up on.
-    ///
-    /// Nothing proves a userspace program ends, so a run that does not is
-    /// stopped here. This bounds a run and never an emission: a program may
-    /// hold as many instructions as it likes.
-    #[arg(
-        long = "machine-ubpf-step-limit",
-        env = "POLYTIME_MACHINE_UBPF_STEP_LIMIT",
-        default_value_t = crate::consts::STEP_LIMIT
-    )]
-    pub step_limit: u64,
 }
 
 impl Default for UbpfMachineOptions {
@@ -110,11 +84,11 @@ impl Default for UbpfMachineOptions {
 impl UbpfMachineOptions {
     /// Reads every option from the environment alone.
     #[inline]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::tracing::instrument(
         name = "ubpf_machine_from_env",
         level = tracing::Level::INFO,
         skip(),
-    ))]
+    )]
     pub fn from_env() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }
@@ -123,20 +97,18 @@ impl UbpfMachineOptions {
     ///
     /// Every number is the kernel's, so a body that this answers `Ok` for is
     /// a body kernel eBPF would also take. It exists so that the difference
-    /// between the two machines can be measured rather than argued about:
+    /// between the two machines can be measured:
     /// emit a record under this and under [`Self::default`] and what changed
     /// is exactly what the verifier costs.
     #[inline]
     pub const fn as_the_kernel_would() -> Self {
         Self {
             bounded_loops: ::polytime_machine_ebpf::consts::BOUNDED_LOOPS,
-            call_depth_limit: ::polytime_machine_ebpf::CALL_DEPTH_LIMIT,
             frame_bytes: ::polytime_machine_ebpf::MAX_STACK_BYTES,
             instruction_limit: Some(
                 ::polytime_machine_ebpf::consts::INSTRUCTION_LIMIT,
             ),
             signed_division: false,
-            step_limit: crate::consts::STEP_LIMIT,
         }
     }
 
@@ -149,10 +121,7 @@ impl UbpfMachineOptions {
     #[inline]
     pub const fn emission(&self) -> ::polytime_machine_ebpf::BpfMachineOptions {
         ::polytime_machine_ebpf::BpfMachineOptions {
-            instruction_limit: match self.instruction_limit {
-                Some(limit) => limit,
-                None => u32::MAX,
-            },
+            instruction_limit: self.instruction_limit,
             signed_division: self.signed_division,
             stack_bytes: self.frame_bytes,
             synthesise_compares: true,

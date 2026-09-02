@@ -32,7 +32,7 @@ pub struct LlvmFrontendOptions {
     /// Whether the LLVM pipeline is allowed to vectorize a loop.
     ///
     /// The selection below is scalar, so a vectorized loop is a loop this
-    /// frontend has to refuse. It is off, and named, rather than absent.
+    /// frontend has to refuse. It is off, and named.
     #[arg(
         long = "llvm-loop-vectorization",
         env = "POLYTIME_LLVM_LOOP_VECTORIZATION",
@@ -96,7 +96,7 @@ pub struct LlvmFrontendOptions {
     /// Guest registers this lowering may allocate out of.
     ///
     /// The default is the register file PolyASM declares, so a narrower one
-    /// is a deliberate experiment rather than an assumption left in the code.
+    /// is a deliberate experiment, with no assumption left in the code.
     #[arg(
         long = "llvm-registers",
         env = "POLYTIME_LLVM_REGISTERS",
@@ -156,10 +156,10 @@ pub struct LlvmFrontendOptions {
     ///
     /// One instruction it has no spelling for otherwise refuses the whole
     /// image, however far from the guest's actual work that instruction sits.
-    /// A trapping stub keeps the image buildable and keeps the refusal where
-    /// it belongs -- at the body, if anything ever enters it -- rather than at
-    /// the link. It is off by default, because an image full of traps that
-    /// nobody counted is worse than one that did not build.
+    /// A trapping stub keeps the image buildable and keeps the refusal
+    /// where it belongs (at the body, if anything ever enters it) rather
+    /// than at the link. It is off by default, because an image full of
+    /// traps that nobody counted is worse than one that did not build.
     #[arg(
         long = "llvm-stub-unlowerable",
         env = "POLYTIME_LLVM_STUB_UNLOWERABLE",
@@ -233,20 +233,20 @@ pub struct LlvmFrontendOptions {
     #[arg(long = "llvm-features", env = "POLYTIME_LLVM_FEATURES", default_value = crate::consts::TARGET_FEATURES)]
     pub features: String,
 
-    /// Guest memory pages the emitted container declares.
+    /// Guest memory bytes the emitted container declares.
     #[arg(
-        long = "llvm-memory-pages",
-        env = "POLYTIME_LLVM_MEMORY_PAGES",
-        default_value_t = crate::consts::MEMORY_PAGES
+        long = "llvm-memory-bytes",
+        env = "POLYTIME_LLVM_MEMORY_BYTES",
+        default_value_t = crate::consts::MEMORY_BYTES
     )]
-    pub memory_pages: u32,
+    pub memory_bytes: u64,
 
     /// Symbol prefix the module's generated lifecycle records carry.
     ///
     /// A frontend translates source into bytecode; which prefix an embedder
     /// puts its exports under is that embedder's convention and not something
     /// the bytecode format defines. It is named here so a different embedder
-    /// is a flag rather than a fork.
+    /// is a flag, with no fork behind it.
     #[arg(
         long = "llvm-guest-prefix",
         env = "POLYTIME_LLVM_GUEST_PREFIX",
@@ -272,7 +272,7 @@ pub struct LlvmFrontendOptions {
 
     /// Import module a host operation names when it names no other.
     ///
-    /// This is the WebAssembly import convention the module was compiled
+    /// This is the WebAssembly import convention the module is compiled
     /// under, which is the producer's choice rather than the format's.
     #[arg(
         long = "llvm-host-module",

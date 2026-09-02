@@ -1,0 +1,794 @@
+//! The bytes this crate writes itself, and what they still owe a linker.
+//!
+//! `polytime-machine-host` emits record bodies and nothing else. A body is
+//! entered with the guest register file in one host register and the guest
+//! linear memory in another, answers a status in a third, and reaches a host
+//! operation through a pointer the file carries. None of that is the contract
+//! `wasm-direct-core`'s native dylib resolves: that one is a C function per
+//! lifecycle role, taking a host pointer and answering a host pointer or a
+//! poll.
+//!
+//! The two contracts meet here. Every stub in this module is written as bytes
+//! rather than directed through the machine, because none of them is a PolyASM
+//! record: there is no `.poly` body that stands up a register file or narrows a
+//! host pointer to a guest offset, so there is nothing for a walk to direct.
+//! What a stub cannot know (where the file is placed and where a record's body
+//! landed) is left as a four-byte hole and named by a [`Patch`], so the linker
+//! binds it rather than this crate guessing.
+//!
+//! The refusal is the other half of that. A record the machine could not spell
+//! still has to be *reachable*, or the object refuses to link over a body
+//! nothing may ever run; [`refused`] is what those call sites are bound to, and
+//! it answers the trapped status without executing anything of the guest's.
+
+extern crate alloc;
+
+use ::alloc::vec::Vec;
+use ::polyasm_format::work::Role;
+use ::polytime_machine_host::{
+    encode::{
+        Condition, FILE, GUEST_STACK_POINTER, INDIRECT_ARGUMENT, MEMORY,
+        SCRATCH, WORD_BYTES,
+    },
+    options::NativeMachineOptions,
+};
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{BigPrimitive, Primitive},
+    result::Result,
+};
+
+use crate::consts::{
+    COMPARE_EXTENSION, ENTRY_FIRST_SCRATCH, ENTRY_SAVED_ARGUMENT,
+    ENTRY_SAVED_FRAME, ENTRY_SAVED_SCRATCH, ENTRY_SECOND_SCRATCH,
+    GUEST_FIRST_ARGUMENT, GUEST_LAYOUT_FIELD_BYTES, GUEST_LAYOUT_FIELDS,
+    GUEST_POLL_TRAP, GUEST_RESULT, GUEST_SECOND_ARGUMENT,
+    HOST_LAYOUT_FIELD_BYTES, INDEX_ADDRESS_OFFSET, INDEX_WORD_SCALE,
+    INDIRECT_HIGH, INDIRECT_INDEX, INDIRECT_LOW, INDIRECT_PROBE,
+    JUMP_EXTENSION, MODRM_ADDRESSED, MODRM_DIRECT, MODRM_INDEXED,
+    MODRM_RELATIVE, MODRM_SHORT, MODRM_WIDE, REFUSED_ANSWER, REX, REX_BASE,
+    REX_INDEX, REX_REGISTER, REX_WIDE, SHIFT_RIGHT_EXTENSION,
+};
+
+/// What one four-byte hole in a stub reaches.
+///
+/// Two, because a stub addresses exactly two things it cannot see: the one
+/// register file every body of this image is entered with, and the body of a
+/// record. Everything else a stub names (a guest register slot, the base of
+/// linear memory, a status word) is a number this crate already knows and
+/// writes straight into the instruction.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// The guest register file, addressed relative to the next instruction.
+    File,
+    /// The bytes of one work's manifest.
+    Manifest,
+    /// The global-offset entry holding the base of the guest's memory.
+    MemoryBase,
+    /// The index a computed call is translated through.
+    Index,
+    /// One record's body, entered by a call.
+    Record(u32),
+}
+
+/// One four-byte field a stub left for the linker to write.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Patch {
+    /// Where the field begins, counted from the start of the stub.
+    pub(crate) offset: u64,
+    /// What the field has to end up naming.
+    pub(crate) reach: Reach,
+}
+
+/// One stub, and every field of it a relocation still has to bind.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Stub {
+    /// The instructions, in the order they run.
+    pub(crate) code: Vec<u8>,
+    /// Every hole in [`Self::code`], in the order it is left.
+    pub(crate) patches: Vec<Patch>,
+}
+
+impl Stub {
+    /// Answers where the next byte will be written.
+    #[inline]
+    fn here(&self) -> u64 {
+        u64::from_usize(self.code.len())
+    }
+
+    /// Writes one instruction prefix, and nothing where none is needed.
+    ///
+    /// The prefix is what names a register above the seventh and what widens
+    /// an operation to sixty-four bits, so an instruction over the low
+    /// registers at the narrow width writes no prefix at all.
+    fn prefix(&mut self, wide: bool, register: u8, index: u8, base: u8) {
+        let byte = REX
+            | (if wide { REX_WIDE } else { 0 })
+            | (((register >> 3) & 1) * REX_REGISTER)
+            | (((index >> 3) & 1) * REX_INDEX)
+            | (((base >> 3) & 1) * REX_BASE);
+        if byte != REX {
+            self.code.push(byte);
+        }
+    }
+
+    /// Writes the byte that says which registers an instruction names.
+    #[inline]
+    fn operands(&mut self, mode: u8, register: u8, base: u8) {
+        self.code
+            .push((mode << 6) | ((register & 7) << 3) | (base & 7));
+    }
+
+    /// Writes the byte that says which two registers form an address.
+    #[inline]
+    fn address(&mut self, index: u8, base: u8) {
+        self.code.push(((index & 7) << 3) | (base & 7));
+    }
+
+    /// Preserves one host register the caller owns.
+    #[inline]
+    fn push(&mut self, register: u8) {
+        self.prefix(false, 0, 0, register);
+        self.code.push(0x50 | (register & 7));
+    }
+
+    /// Gives one preserved host register back to the caller.
+    #[inline]
+    fn pop(&mut self, register: u8) {
+        self.prefix(false, 0, 0, register);
+        self.code.push(0x58 | (register & 7));
+    }
+
+    /// Copies one host register into another, all sixty-four bits of it.
+    #[inline]
+    fn copy(&mut self, into: u8, from: u8) {
+        self.prefix(true, from, 0, into);
+        self.code.push(0x89);
+        self.operands(MODRM_DIRECT, from, into);
+    }
+
+    /// Takes one host register away from another.
+    #[inline]
+    fn subtract(&mut self, from: u8, value: u8) {
+        self.prefix(true, value, 0, from);
+        self.code.push(0x29);
+        self.operands(MODRM_DIRECT, value, from);
+    }
+
+    /// Answers whether a host register holds anything at all.
+    #[inline]
+    fn test(&mut self, register: u8) {
+        self.prefix(true, register, 0, register);
+        self.code.push(0x85);
+        self.operands(MODRM_DIRECT, register, register);
+    }
+
+    /// Empties one host register.
+    ///
+    /// Narrow, because writing the low half of a host register clears the high
+    /// half, so the narrow form is the whole clear and one byte shorter.
+    #[inline]
+    fn clear(&mut self, register: u8) {
+        self.prefix(false, register, 0, register);
+        self.code.push(0x31);
+        self.operands(MODRM_DIRECT, register, register);
+    }
+
+    /// Places one unsigned number in a host register.
+    ///
+    /// Narrow for the same reason [`Self::clear`] is: every number this stub
+    /// places is a guest address or a status and none of them reaches the high
+    /// half, so the narrow form places the whole value and clears the rest.
+    #[inline]
+    fn place(&mut self, into: u8, value: u32) {
+        self.prefix(false, 0, 0, into);
+        self.code.push(0xb8 | (into & 7));
+        self.code.extend_from_slice(&value.to_le_bytes());
+    }
+
+    /// Reads one guest register out of the file.
+    #[inline]
+    fn load_register(&mut self, into: u8, slot: u8) {
+        self.prefix(true, into, 0, FILE);
+        self.code.push(0x8b);
+        self.operands(MODRM_WIDE, into, FILE);
+        self.code
+            .extend_from_slice(&Self::slot_offset(slot).to_le_bytes());
+    }
+
+    /// Writes one guest register back into the file.
+    #[inline]
+    fn store_register(&mut self, slot: u8, from: u8) {
+        self.prefix(true, from, 0, FILE);
+        self.code.push(0x89);
+        self.operands(MODRM_WIDE, from, FILE);
+        self.code
+            .extend_from_slice(&Self::slot_offset(slot).to_le_bytes());
+    }
+
+    /// Answers how far into the file one guest register sits.
+    #[inline]
+    fn slot_offset(slot: u8) -> i32 {
+        i32::from(slot) * i32::from(WORD_BYTES)
+    }
+
+    /// Reads one field of the guest's layout record.
+    ///
+    /// Narrow, because the guest writes that record at the width its own
+    /// pointers are and the host reads it at the width its own are, so the
+    /// narrowing is the format and not a shortcut.
+    #[inline]
+    fn load_field(&mut self, into: u8, base: u8, displacement: u8) {
+        self.prefix(false, into, 0, base);
+        self.code.push(0x8b);
+        self.operands(MODRM_SHORT, into, base);
+        self.code.push(displacement);
+    }
+
+    /// Writes one field of the host's layout record.
+    #[inline]
+    fn store_field(&mut self, base: u8, displacement: u8, from: u8) {
+        self.prefix(true, from, 0, base);
+        self.code.push(0x89);
+        self.operands(MODRM_SHORT, from, base);
+        self.code.push(displacement);
+    }
+
+    /// Forms the host address one guest address names.
+    #[inline]
+    fn resolve(&mut self, into: u8, base: u8, offset: u8) {
+        self.prefix(true, into, offset, base);
+        self.code.push(0x8d);
+        self.operands(MODRM_INDEXED, into, MODRM_ADDRESSED);
+        self.address(offset, base);
+    }
+
+    /// Compares one host register against a number.
+    #[inline]
+    fn compare(&mut self, register: u8, value: u32) {
+        self.prefix(false, 0, 0, register);
+        self.code.push(0x81);
+        self.operands(MODRM_DIRECT, COMPARE_EXTENSION, register);
+        self.code.extend_from_slice(&value.to_le_bytes());
+    }
+
+    /// Writes one into a host register where the last comparison differed,
+    /// and zero where it did not.
+    #[inline]
+    fn set_if_unequal(&mut self, register: u8) {
+        self.prefix(false, 0, 0, register);
+        self.code.extend_from_slice(&[0x0f, 0x95]);
+        self.operands(MODRM_DIRECT, 0, register);
+    }
+
+    /// Copies one host register into another only where the last comparison
+    /// differed.
+    #[inline]
+    fn copy_if_unequal(&mut self, into: u8, from: u8) {
+        self.prefix(false, into, 0, from);
+        self.code.extend_from_slice(&[0x0f, 0x45]);
+        self.operands(MODRM_DIRECT, into, from);
+    }
+
+    /// Copies one host register into another, all sixty-four bits of it, only
+    /// where the last test found something.
+    ///
+    /// Wide where [`Self::copy_if_unequal`] is narrow, because what it moves
+    /// is an address and not a status.
+    #[inline]
+    fn carry_if_unequal(&mut self, into: u8, from: u8) {
+        self.prefix(true, into, 0, from);
+        self.code.extend_from_slice(&[0x0f, 0x45]);
+        self.operands(MODRM_DIRECT, into, from);
+    }
+
+    /// Places the address of one symbol of this object in a host register.
+    ///
+    /// The address is left empty and a [`Patch`] records where it sits: where
+    /// a symbol of this object lands is the linker's answer rather than this
+    /// crate's, and forming it relative to the instruction is what keeps the
+    /// reference out of the load-time relocations entirely.
+    fn address_symbol(&mut self, into: u8, reach: Reach) {
+        self.prefix(true, into, 0, 0);
+        self.code.push(0x8d);
+        self.operands(MODRM_INDEXED, into, MODRM_RELATIVE);
+        self.patches.push(Patch {
+            offset: self.here(),
+            reach,
+        });
+        self.code.extend_from_slice(&0_i32.to_le_bytes());
+    }
+
+    /// Reads one word through a global-offset entry into a host register.
+    ///
+    /// The field is left empty and a [`Patch`] records where it sits, exactly
+    /// as [`Self::address_symbol`] does. What differs is that this reaches a
+    /// symbol another binary defines, so what the loader writes into the entry
+    /// is the symbol's address, and a distance is what the linker writes for a
+    /// symbol of this object.
+    fn address_symbol_indirect(&mut self, into: u8, reach: Reach) {
+        self.prefix(true, into, 0, 0);
+        self.code.push(0x8b);
+        self.operands(MODRM_INDEXED, into, MODRM_RELATIVE);
+        self.patches.push(Patch {
+            offset: self.here(),
+            reach,
+        });
+        self.code.extend_from_slice(&0_i32.to_le_bytes());
+    }
+
+    /// Replaces an address in a host register with the word it points at.
+    #[inline]
+    fn dereference(&mut self, register: u8) {
+        self.prefix(true, register, 0, register);
+        self.code.push(0x8b);
+        self.operands(MODRM_INDEXED, register, register);
+    }
+
+    /// Compares two host registers.
+    #[inline]
+    fn compare_registers(&mut self, left: u8, right: u8) {
+        self.prefix(true, right, 0, left);
+        self.code.push(0x39);
+        self.operands(MODRM_DIRECT, right, left);
+    }
+
+    /// Takes one host register away from another, and halves it.
+    #[inline]
+    fn halve(&mut self, register: u8) {
+        self.prefix(true, 0, 0, register);
+        self.code.extend_from_slice(&[0xd1]);
+        self.operands(MODRM_DIRECT, SHIFT_RIGHT_EXTENSION, register);
+    }
+
+    /// Adds one host register into another.
+    #[inline]
+    fn add(&mut self, into: u8, value: u8) {
+        self.prefix(true, value, 0, into);
+        self.code.push(0x01);
+        self.operands(MODRM_DIRECT, value, into);
+    }
+
+    /// Forms the address one entry of the index sits at.
+    #[inline]
+    fn scale(&mut self, into: u8, index: u8) {
+        self.prefix(true, into, index, index);
+        self.code.push(0x8d);
+        self.operands(MODRM_INDEXED, into, MODRM_ADDRESSED);
+        self.address(index, index);
+    }
+
+    /// Reads one word of the index.
+    fn read_entry(&mut self, into: u8, base: u8, index: u8, at: u8) {
+        self.prefix(true, into, index, base);
+        self.code.push(0x8b);
+        self.operands(MODRM_SHORT, into, MODRM_ADDRESSED);
+        self.code
+            .push((INDEX_WORD_SCALE << 6) | ((index & 7) << 3) | (base & 7));
+        self.code.push(at);
+    }
+
+    /// Places one register plus one into another.
+    #[inline]
+    fn step_past(&mut self, into: u8, from: u8) {
+        self.prefix(true, into, 0, from);
+        self.code.push(0x8d);
+        self.operands(MODRM_SHORT, into, from);
+        self.code.push(1);
+    }
+
+    /// Enters whatever a host register holds, without returning here.
+    #[inline]
+    fn enter_register(&mut self, register: u8) {
+        self.prefix(false, 0, 0, register);
+        self.code.push(0xff);
+        self.operands(MODRM_DIRECT, JUMP_EXTENSION, register);
+    }
+
+    /// Writes a transfer whose distance is filled in once its target is
+    /// known, and answers where that distance sits.
+    fn transfer(&mut self, condition: Option<Condition>) -> u64 {
+        match condition {
+            Some(condition) => {
+                self.code.extend_from_slice(&[0x0f, condition.tail()])
+            }
+            None => self.code.push(0xe9),
+        }
+        let at = self.here();
+        self.code.extend_from_slice(&0_i32.to_le_bytes());
+        at
+    }
+
+    /// Writes the distance from one transfer to where the code now stands.
+    #[inline]
+    fn land(&mut self, at: u64) -> Result<()> {
+        self.land_at(at, self.here())
+    }
+
+    /// Writes the distance from one transfer to where it means to reach.
+    ///
+    /// The distance is counted from the end of the field, which is where the
+    /// next instruction begins, so a transfer written before its target and
+    /// one written after it are filled in by the same arithmetic.
+    fn land_at(&mut self, at: u64, target: u64) -> Result<()> {
+        let width = ::core::mem::size_of::<i32>();
+        let (Some(from), Ok(after), Ok(target)) = (
+            at.try_to_usize(),
+            at.checked_add(u64::from_usize(width))
+                .ok_or(())
+                .and_then(|end| i64::try_from(end).map_err(|_| ())),
+            i64::try_from(target),
+        ) else {
+            bail!(InvalidData, "a transfer that reaches nowhere")
+        };
+        let (Some(distance), Some(slot)) = (
+            target.checked_sub(after).and_then(|held| held.try_to_i32()),
+            from.checked_add(width)
+                .and_then(|end| self.code.get_mut(from..end)),
+        ) else {
+            bail!(InvalidData, "a shim reaches further than a transfer can")
+        };
+        slot.copy_from_slice(&distance.to_le_bytes());
+        Ok(())
+    }
+
+    /// Enters one record's body, leaving the distance for the linker.
+    fn enter(&mut self, record: u32) {
+        self.code.push(0xe8);
+        self.patches.push(Patch {
+            offset: self.here(),
+            reach: Reach::Record(record),
+        });
+        self.code.extend_from_slice(&0_i32.to_le_bytes());
+    }
+
+    /// Answers this stub's caller.
+    #[inline]
+    fn answer(&mut self) {
+        self.code.push(0xc3);
+    }
+}
+
+/// Emits the body every call site that reached no compiled record is bound to.
+///
+/// A record the machine could not spell keeps a place in the call graph: the
+/// callers that reach it *are* compiled, and refusing to emit anything for
+/// the callee would leave those calls naming a symbol nothing defines and the
+/// whole object failing to link over a body no run may ever enter. This
+/// answers the trapped status and returns, so a guest that actually reaches
+/// one is refused at the call and every guest that does not pays nothing.
+///
+/// It is not the machine's own trap, which ends in an undefined instruction
+/// and takes the host process down with it. A refusal that a caller can read
+/// is worth more than one that cannot be caught.
+///
+/// It writes an answer as well as a status. The emitted call site drops the
+/// status, so a refusal that wrote only that left the guest's answer register
+/// holding whatever the last call had left in it, and a guest of zero trust
+/// then read a stale answer as this call's own. [`REFUSED_ANSWER`] is what goes
+/// there instead, so a refused call is at least the same refusal every time it
+/// happens.
+pub(crate) fn refused(options: NativeMachineOptions) -> Stub {
+    let mut stub = Stub::default();
+    stub.place(SCRATCH, REFUSED_ANSWER);
+    stub.store_register(GUEST_RESULT, SCRATCH);
+    stub.place(SCRATCH, options.status_trapped);
+    stub.answer();
+    stub
+}
+
+/// Emits the reader that answers where one work's manifest sits.
+///
+/// A work describes itself in bytes its own image carries, and the dylib
+/// contract asks for them through a function, so a library with nothing to
+/// say publishes none. This publishes
+/// them: the address is left to the linker exactly as the register file's is,
+/// because a symbol of this object is the linker's to place.
+pub(crate) fn manifest_pointer() -> Stub {
+    let mut stub = Stub::default();
+    stub.address_symbol(SCRATCH, Reach::Manifest);
+    stub.answer();
+    stub
+}
+
+/// Emits the reader that answers how long one work's manifest is.
+///
+/// The length is a number this crate already knows, so it is placed rather
+/// than read from anywhere: a length fetched through a symbol would be a
+/// second copy of a fact the manifest's own bytes already fix.
+pub(crate) fn manifest_length(bytes: u32) -> Stub {
+    let mut stub = Stub::default();
+    stub.place(SCRATCH, bytes);
+    stub.answer();
+    stub
+}
+
+/// Emits the shim a computed call is translated through.
+///
+/// A guest names a body by the program counter its own image gave it, and that
+/// is not an address on this host. Calling through the register directly
+/// entered whatever happened to live at that number; this searches the index
+/// the object carries (pairs of a counter and the address the linker gave that
+/// body, in counter order), and enters the body it finds.
+///
+/// It is entered by a call and left by a jump, so the body it finds answers
+/// the guest's own call site and pays nothing for standing behind this. A
+/// counter no body is emitted for is not in the index, and that is answered
+/// the way a refused record is answered: the trapped status, and a return the
+/// caller can read.
+///
+/// The search is binary because the index is sorted, and the index is sorted
+/// because a guest of five thousand records would otherwise walk all of them
+/// at every computed call.
+pub(crate) fn indirect(
+    records: u32,
+    options: NativeMachineOptions,
+) -> Result<Stub> {
+    let mut stub = Stub::default();
+    stub.address_symbol(INDIRECT_INDEX, Reach::Index);
+    stub.place(INDIRECT_HIGH, records);
+    stub.clear(INDIRECT_LOW);
+
+    let search = stub.here();
+    stub.compare_registers(INDIRECT_LOW, INDIRECT_HIGH);
+    let missing = stub.transfer(Some(Condition::AboveOrEqual));
+    stub.copy(INDIRECT_PROBE, INDIRECT_HIGH);
+    stub.subtract(INDIRECT_PROBE, INDIRECT_LOW);
+    stub.halve(INDIRECT_PROBE);
+    stub.add(INDIRECT_PROBE, INDIRECT_LOW);
+    stub.scale(ENTRY_SECOND_SCRATCH, INDIRECT_PROBE);
+    stub.read_entry(SCRATCH, INDIRECT_INDEX, ENTRY_SECOND_SCRATCH, 0);
+    stub.compare_registers(SCRATCH, INDIRECT_ARGUMENT);
+    let found = stub.transfer(Some(Condition::Zero));
+    let higher = stub.transfer(Some(Condition::Below));
+    stub.copy(INDIRECT_HIGH, INDIRECT_PROBE);
+    let narrowed = stub.transfer(None);
+    stub.land_at(narrowed, search)?;
+
+    stub.land(higher)?;
+    stub.step_past(INDIRECT_LOW, INDIRECT_PROBE);
+    let widened = stub.transfer(None);
+    stub.land_at(widened, search)?;
+
+    stub.land(found)?;
+    stub.read_entry(
+        SCRATCH,
+        INDIRECT_INDEX,
+        ENTRY_SECOND_SCRATCH,
+        INDEX_ADDRESS_OFFSET,
+    );
+    stub.enter_register(SCRATCH);
+
+    stub.land(missing)?;
+    stub.place(SCRATCH, options.status_trapped);
+    stub.answer();
+    Ok(stub)
+}
+
+/// Emits the entry point one lifecycle role is reached through.
+///
+/// The three registers a body is entered with are stood up here and nowhere
+/// else: the file is addressed relative to this instruction, the linear memory
+/// base is the fixed address the image is linked at, and the guest stack
+/// pointer starts at the top of the window the portable machine gives a guest,
+/// so a body compiled by this lane and the same body stepped by the other one
+/// stand on the same stack.
+///
+/// A null guest pointer stays null. [`Role::Alloc`] answers a host pointer,
+/// and every other role is handed one back; resolving a guest zero against the
+/// memory base would answer the base, which is a perfectly good address that
+/// no allocation ever returned. The host would then be unable to see that the
+/// guest failed, and would hand the address to `drop` and `dealloc`, which
+/// is exactly how a guest allocation failure reached this host as a wild
+/// dereference where a refusal belongs.
+///
+/// `heap` is the record that hands out guest memory and is needed by exactly
+/// one role. [`Role::Alloc`] has to place the guest's own layout record
+/// somewhere the guest can write it before it can ask the work to allocate
+/// itself, and that somewhere is the guest heap; every other role is handed a
+/// pointer that already exists.
+pub(crate) fn entry(
+    role: Role,
+    record: u32,
+    heap: u32,
+    stack: u64,
+    options: NativeMachineOptions,
+) -> Result<Stub> {
+    let (Some(stack), Some(layout_bytes), Some(layout_align)) = (
+        stack.try_to_u32(),
+        u32::try_from_usize(::polytime_core::consts::GUEST_LAYOUT_BYTES),
+        u32::try_from_usize(::polytime_core::consts::GUEST_LAYOUT_ALIGN),
+    ) else {
+        bail!(
+            InvalidData,
+            "the guest stack or its layout record is wider than a guest \
+             address"
+        )
+    };
+    let mut stub = Stub::default();
+    stub.push(ENTRY_SAVED_ARGUMENT);
+    stub.push(ENTRY_SAVED_SCRATCH);
+    stub.push(ENTRY_SAVED_FRAME);
+    stub.copy(ENTRY_SAVED_ARGUMENT, FILE);
+    stub.address_symbol(FILE, Reach::File);
+    // The base of the guest's memory is the host's to choose, so it is read
+    // and not written in: the first instruction reaches the entry the loader
+    // filled with the symbol's address, and the second reads the address the
+    // host mapped at. A number placed here instead would be this binary's
+    // promise about another binary's mapping.
+    stub.address_symbol_indirect(MEMORY, Reach::MemoryBase);
+    stub.dereference(MEMORY);
+    stub.place(SCRATCH, stack);
+    stub.store_register(GUEST_STACK_POINTER, SCRATCH);
+
+    match role {
+        Role::Alloc => {
+            stub.place(SCRATCH, layout_bytes);
+            stub.store_register(GUEST_FIRST_ARGUMENT, SCRATCH);
+            stub.place(SCRATCH, layout_align);
+            stub.store_register(GUEST_SECOND_ARGUMENT, SCRATCH);
+            stub.enter(heap);
+            stub.load_register(ENTRY_SAVED_SCRATCH, GUEST_RESULT);
+            stub.enter(record);
+            stub.load_register(SCRATCH, GUEST_RESULT);
+            stub.resolve(ENTRY_FIRST_SCRATCH, MEMORY, ENTRY_SAVED_SCRATCH);
+            for field in 0..GUEST_LAYOUT_FIELDS {
+                let (Some(read), Some(written)) = (
+                    field.checked_mul(GUEST_LAYOUT_FIELD_BYTES),
+                    field.checked_mul(HOST_LAYOUT_FIELD_BYTES),
+                ) else {
+                    bail!(
+                        InvalidData,
+                        "a layout record no displacement reaches"
+                    )
+                };
+                stub.load_field(
+                    ENTRY_SECOND_SCRATCH,
+                    ENTRY_FIRST_SCRATCH,
+                    read,
+                );
+                stub.store_field(
+                    ENTRY_SAVED_ARGUMENT,
+                    written,
+                    ENTRY_SECOND_SCRATCH,
+                );
+            }
+            // A guest that could not allocate answers a null guest pointer,
+            // and resolving that against the memory base would answer the
+            // base itself, an address the host cannot tell from a real
+            // allocation, and one it then hands back to `drop` and `dealloc`.
+            // Null in the guest is null in the host.
+            stub.test(SCRATCH);
+            stub.resolve(ENTRY_FIRST_SCRATCH, MEMORY, SCRATCH);
+            stub.carry_if_unequal(SCRATCH, ENTRY_FIRST_SCRATCH);
+        }
+        Role::Start | Role::Poll => {
+            stub.subtract(ENTRY_SAVED_ARGUMENT, MEMORY);
+            stub.store_register(GUEST_FIRST_ARGUMENT, ENTRY_SAVED_ARGUMENT);
+            stub.enter(record);
+            stub.copy(ENTRY_FIRST_SCRATCH, SCRATCH);
+            stub.load_register(ENTRY_SECOND_SCRATCH, GUEST_RESULT);
+            stub.clear(SCRATCH);
+            stub.test(ENTRY_SECOND_SCRATCH);
+            stub.set_if_unequal(SCRATCH);
+            stub.compare(ENTRY_FIRST_SCRATCH, options.status_returned);
+            stub.place(ENTRY_FIRST_SCRATCH, GUEST_POLL_TRAP);
+            stub.copy_if_unequal(SCRATCH, ENTRY_FIRST_SCRATCH);
+        }
+        Role::Drop | Role::Dealloc => {
+            stub.subtract(ENTRY_SAVED_ARGUMENT, MEMORY);
+            stub.store_register(GUEST_FIRST_ARGUMENT, ENTRY_SAVED_ARGUMENT);
+            stub.enter(record);
+        }
+    }
+
+    stub.pop(ENTRY_SAVED_FRAME);
+    stub.pop(ENTRY_SAVED_SCRATCH);
+    stub.pop(ENTRY_SAVED_ARGUMENT);
+    stub.answer();
+    Ok(stub)
+}
+
+#[cfg(test)]
+mod tests {
+    use ::wasm_direct_core::dylib::abi::GuestPoll;
+
+    use super::*;
+    use crate::consts::GUEST_POLL_TRAP;
+
+    #[test]
+    fn the_trap_answer_is_the_one_the_host_reads() {
+        // SAFETY: `GuestPoll` is `repr(u8)`, so its one byte is its
+        // discriminant and reading it as such is exactly what the C caller
+        // that receives it does.
+        let observed: u8 = unsafe { ::core::mem::transmute(GuestPoll::Trap) };
+        assert_eq!(u32::from(observed), GUEST_POLL_TRAP);
+    }
+
+    #[test]
+    fn a_refusal_answers_the_trapped_status_and_returns() {
+        let options = NativeMachineOptions {
+            host_dispatch_slot: 128,
+            indirect_dispatch_slot: 129,
+            status_returned: 0,
+            status_trapped: 1,
+        };
+        let stub = refused(options);
+        assert_eq!(
+            stub.code,
+            [
+                0xb8, 0x00, 0x00, 0x00,
+                0x00, // the answer the guest reads
+                0x48, 0x89, 0x87, 0x00, 0x00, 0x00, 0x00, // into its slot
+                0xb8, 0x01, 0x00, 0x00,
+                0x00, // the status its caller drops
+                0xc3,
+            ],
+            "a refusal answers before it returns, so the guest never reads \
+             the answer the call before it left behind",
+        );
+        assert!(stub.patches.is_empty());
+    }
+
+    #[test]
+    fn every_entry_leaves_the_file_and_its_records_to_the_linker() {
+        let options = NativeMachineOptions {
+            host_dispatch_slot: 128,
+            indirect_dispatch_slot: 129,
+            status_returned: 0,
+            status_trapped: 1,
+        };
+        for role in ::polyasm_format::work::Work::roles() {
+            let stub = entry(role, 7, 9, 0xffff_0000, options)
+                .expect("the roles are all spelled");
+            assert_eq!(
+                stub.patches.first().map(|patch| patch.reach),
+                Some(Reach::File)
+            );
+            let records: Vec<u32> = stub
+                .patches
+                .iter()
+                .filter_map(|patch| match patch.reach {
+                    Reach::Record(record) => Some(record),
+                    Reach::File
+                    | Reach::Index
+                    | Reach::Manifest
+                    | Reach::MemoryBase => None,
+                })
+                .collect();
+            let wanted: Vec<u32> = match role {
+                Role::Alloc => ::alloc::vec![9, 7],
+                _ => ::alloc::vec![7],
+            };
+            assert_eq!(records, wanted);
+            for patch in &stub.patches {
+                let end = patch.offset + 4;
+                assert!(end <= u64::from_usize(stub.code.len()));
+            }
+        }
+    }
+
+    #[test]
+    fn the_indirect_shim_reaches_only_the_index() {
+        let options = NativeMachineOptions {
+            host_dispatch_slot: 128,
+            indirect_dispatch_slot: 129,
+            status_returned: 0,
+            status_trapped: 1,
+        };
+        let shim = indirect(4096, options).expect("a shim that will not build");
+        assert_eq!(
+            shim.patches
+                .iter()
+                .map(|patch| patch.reach)
+                .collect::<Vec<_>>(),
+            [Reach::Index],
+            "the shim addresses the index and nothing else",
+        );
+        assert_eq!(
+            shim.code.last(),
+            Some(&0xc3),
+            "a counter no body is emitted for is answered, not entered",
+        );
+    }
+}

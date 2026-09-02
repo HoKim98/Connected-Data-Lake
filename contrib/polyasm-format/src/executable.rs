@@ -8,13 +8,12 @@ use alloc::{string::String, vec::Vec};
 
 pub use self::opcode::{Opcode, OperandLayout};
 pub use crate::consts::{
-    ABI_VERSION, EXECUTABLE_VERSION, FIRST_ATOMIC_OPCODE,
-    FLOAT_ARGUMENT_REGISTERS, FLOATING_REGISTERS, INTEGER_ARGUMENT_REGISTERS,
-    INTEGER_REGISTERS, ISA_VERSION, LAST_ATOMIC_OPCODE, LINK_REGISTER_SENTINEL,
-    NO_ENTRY, NO_SYSCALL_ID, NO_TARGET_INDEX, PACKED_REGISTER_BITS,
-    PACKED_REGISTER_MASK, POINTER_BYTES,
-    REGISTER_SET_WIDTH, RELOCATION_VERSION, STACK_POINTER,
-    VECTOR_ARGUMENT_REGISTERS,
+    ATOMIC_SPELLINGS, FIRST_ATOMIC_OPCODE, FLOAT_ARGUMENT_REGISTERS,
+    FLOATING_REGISTERS, INTEGER_ARGUMENT_REGISTERS, INTEGER_REGISTERS,
+    LAST_ATOMIC_OPCODE, NO_ENTRY, NO_STRUCT_SIZE, NO_SYSCALL_ID,
+    NO_TARGET_INDEX, PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
+    PACKED_REGISTERS, REGISTER_SET_WIDTH, STACK_POINTER, STACK_SLOT_BYTES,
+    TRANSFER_BYTES, VECTOR_ARGUMENT_REGISTERS,
 };
 use crate::{
     Section, SectionKind,
@@ -26,7 +25,8 @@ use crate::{
     error::{Error, ErrorKind},
     limits::{
         MAX_EXECUTABLE_DATA, MAX_EXECUTABLE_FUNCTIONS,
-        MAX_EXECUTABLE_RELOCATIONS, MAX_NAME_BYTES, MAX_SECTION_BYTES,
+        MAX_EXECUTABLE_RELOCATIONS, MAX_NAME_BYTES, MAX_PARAMETERS,
+        MAX_RETURNS, MAX_SECTION_BYTES,
     },
     result::Result,
 };
@@ -38,63 +38,98 @@ stable_enum! {
         I8 = 0x11, I16 = 0x12, I32 = 0x13, I64 = 0x14, I128 = 0x15,
         F16 = 0x16, F32 = 0x17, F64 = 0x18, F128 = 0x19
     }
-    from_byte(u8), "Decodes one PolyASM scalar ABI tag."
-}
+    from_byte(u8), "Decodes one PolyASM scalar ABI tag.",
+    to_byte() -> u8, "Encodes one PolyASM scalar ABI tag."
 
-stable_enum! {
     /// Integer extension at a public PolyASM ABI boundary.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum Extension: u8 { None = 0x20, Unsigned = 0x21, Signed = 0x22 }
-    from_byte(u8), "Decodes one PolyASM ABI extension tag."
-}
+    from_byte(u8), "Decodes one PolyASM ABI extension tag.",
+    to_byte() -> u8, "Encodes one PolyASM ABI extension tag."
 
-stable_enum! {
     /// Purpose of one public PolyASM ABI value.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum Purpose: u8 {
         Normal = 0x30, StructArgument = 0x31,
         StructReturn = 0x32, VmContext = 0x33
     }
-    from_byte(u8), "Decodes one PolyASM ABI purpose tag."
-}
+    from_byte(u8), "Decodes one PolyASM ABI purpose tag.",
+    to_byte() -> u8, "Encodes one PolyASM ABI purpose tag."
 
-stable_enum! {
     /// Link visibility carried by the PolyASM executable model.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum Linkage: u8 {
         Import = 0x40, Local = 0x41, Hidden = 0x42,
         Preemptible = 0x43, Export = 0x44
     }
-    from_byte(u8), "Decodes one PolyASM executable linkage tag."
-}
+    from_byte(u8), "Decodes one PolyASM executable linkage tag.",
+    to_byte() -> u8, "Encodes one PolyASM executable linkage tag."
 
-stable_enum! {
     /// Calling convention at a PolyASM portable boundary.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum CallingConvention: u8 {
         Fast = 0x50, Cold = 0x51, Tail = 0x52, SystemV = 0x53
     }
-    from_byte(u8), "Decodes one PolyASM calling-convention tag."
-}
+    from_byte(u8), "Decodes one PolyASM calling-convention tag.",
+    to_byte() -> u8, "Encodes one PolyASM calling-convention tag."
 
-stable_enum! {
     /// Relocation encoding owned by the public PolyASM executable.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum RelocationKind: u8 {
         Absolute32 = 0x60, Absolute64 = 0x61,
         PcRelative32 = 0x62, HostCall8 = 0x63
     }
-    from_byte(u8), "Decodes one PolyASM relocation encoding."
-}
+    from_byte(u8), "Decodes one PolyASM relocation encoding.",
+    to_byte() -> u8, "Encodes one PolyASM relocation encoding."
 
-stable_enum! {
     /// Relocation target namespace owned by the PolyASM executable.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum RelocationTarget: u8 {
         Function = 0x70, Data = 0x71,
         Syscall = 0x72, FunctionOffset = 0x73
     }
-    from_byte(u8), "Decodes one PolyASM relocation target namespace."
+    from_byte(u8), "Decodes one PolyASM relocation target namespace.",
+    to_byte() -> u8, "Encodes one PolyASM relocation target namespace."
+
+    /// Explicit byte order of a PolyASM executable memory operation.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ByteOrder: u8 { Little = 0, Big = 1 }
+    from_byte(u8), "Decodes a PolyASM executable byte order.",
+    to_byte() -> u8, "Encodes a PolyASM executable byte order."
+
+    /// Closed atomic operation set of the PolyASM executable ISA.
+    ///
+    /// The declaration order is the wire order: the registry lays the atomics
+    /// out operation-major in exactly this sequence, seven spellings each, so
+    /// [`AtomicOperation::from_opcode`] recovers an operation by dividing the
+    /// run. See [`AtomicSpelling`] for the order within one operation.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum AtomicOperation: u8 {
+        Load = 0, Store = 1, CompareAndSwap = 2, Add = 3, Sub = 4,
+        And = 5, Nand = 6, Or = 7, Xor = 8, Exchange = 9,
+        SignedMin = 10, SignedMax = 11, UnsignedMin = 12, UnsignedMax = 13
+    }
+    from_byte(u8), "Decodes a PolyASM executable atomic operation.",
+    to_byte() -> u8, "Encodes a PolyASM executable atomic operation."
+
+    /// Atomic width and explicit byte order in the PolyASM executable ISA.
+    ///
+    /// The declaration order is the wire order and is load-bearing: the
+    /// registry lays each atomic operation out as these seven spellings in
+    /// exactly this sequence, and [`AtomicSpelling::from_opcode`] recovers a
+    /// spelling by dividing that run. The sequence is **ascending width with
+    /// little-endian before big** and is deliberately not alphabetical, which
+    /// is the shape a consumer building its own table is most likely to reach
+    /// for; a table in alphabetical order indexed by this numbering pairs
+    /// every operation with the wrong width and nothing at run time notices.
+    /// A consumer should name the opcode of each pair rather than compute it.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum AtomicSpelling: u8 {
+        I8 = 0, I16Little = 1, I16Big = 2, I32Little = 3,
+        I32Big = 4, I64Little = 5, I64Big = 6
+    }
+    from_byte(u8), "Decodes a PolyASM executable atomic spelling.",
+    to_byte() -> u8, "Encodes a PolyASM executable atomic spelling."
 }
 
 /// One typed value in the public PolyASM executable ABI.
@@ -102,14 +137,14 @@ stable_enum! {
 pub struct AbiParam {
     extension: Extension,
     purpose: Purpose,
-    struct_size: u32,
+    struct_size: Option<u32>,
     ty: ScalarType,
 }
 
 impl AbiParam {
     #[inline]
     pub const fn normal(ty: ScalarType) -> Self {
-        Self::new(ty, Extension::None, Purpose::Normal, 0)
+        Self::new(ty, Extension::None, Purpose::Normal, None)
     }
 
     #[inline]
@@ -117,7 +152,7 @@ impl AbiParam {
         ty: ScalarType,
         extension: Extension,
         purpose: Purpose,
-        struct_size: u32,
+        struct_size: Option<u32>,
     ) -> Self {
         Self {
             extension,
@@ -138,7 +173,7 @@ impl AbiParam {
     }
 
     #[inline]
-    pub const fn struct_size(self) -> u32 {
+    pub const fn struct_size(self) -> Option<u32> {
         self.struct_size
     }
 
@@ -162,7 +197,12 @@ pub struct Relocation {
 }
 
 impl Relocation {
-    #[allow(clippy::too_many_arguments)]
+    /// Creates one relocation over the fields its wire record carries.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a wire record names every field it carries, and a constructor \\
+                  that took fewer would leave one of them to be set later"
+    )]
     pub fn new(
         offset: u32,
         place_offset: u32,
@@ -226,24 +266,6 @@ impl Relocation {
     }
 }
 
-stable_enum! {
-    /// Explicit byte order of a PolyASM executable memory operation.
-    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    pub enum ByteOrder: u8 { Little = 0, Big = 1 }
-    from_byte(u8), "Decodes a PolyASM executable byte order."
-}
-
-stable_enum! {
-    /// Closed atomic operation set of the PolyASM executable ISA.
-    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    pub enum AtomicOperation: u8 {
-        Load = 0, Store = 1, CompareAndSwap = 2, Add = 3, Sub = 4,
-        And = 5, Nand = 6, Or = 7, Xor = 8, Exchange = 9,
-        SignedMin = 10, SignedMax = 11, UnsignedMin = 12, UnsignedMax = 13
-    }
-    from_byte(u8), "Decodes a PolyASM executable atomic operation."
-}
-
 impl AtomicOperation {
     #[inline]
     pub const fn from_opcode(opcode: Opcode) -> Option<Self> {
@@ -251,7 +273,10 @@ impl AtomicOperation {
             Some(index) if !matches!(opcode, Opcode::AtomicFence) => index,
             _ => return None,
         };
-        Self::from_byte((index / 7) as u8)
+        match u8::try_from(index / ATOMIC_SPELLINGS) {
+            Ok(operation) => Self::from_byte(operation),
+            Err(_) => None,
+        }
     }
 
     #[inline]
@@ -265,16 +290,6 @@ impl AtomicOperation {
     }
 }
 
-stable_enum! {
-    /// Atomic width and explicit byte order in the PolyASM executable ISA.
-    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    pub enum AtomicSpelling: u8 {
-        I8 = 0, I16Little = 1, I16Big = 2, I32Little = 3,
-        I32Big = 4, I64Little = 5, I64Big = 6
-    }
-    from_byte(u8), "Decodes a PolyASM executable atomic spelling."
-}
-
 impl AtomicSpelling {
     #[inline]
     pub const fn from_opcode(opcode: Opcode) -> Option<Self> {
@@ -282,7 +297,10 @@ impl AtomicSpelling {
             Some(index) if !matches!(opcode, Opcode::AtomicFence) => index,
             _ => return None,
         };
-        Self::from_byte((index % 7) as u8)
+        match u8::try_from(index % ATOMIC_SPELLINGS) {
+            Ok(spelling) => Self::from_byte(spelling),
+            Err(_) => None,
+        }
     }
 
     #[inline]
@@ -448,10 +466,10 @@ impl<'a> Iterator for Instructions<'a> {
         }
         let start = self.position;
         let operands_start = start.checked_add(FRAME_HEADER_BYTES)?;
-        let header: [u8; FRAME_HEADER_BYTES] = self
-            .bytes
-            .get(start..operands_start)
-            .and_then(|header| <[u8; FRAME_HEADER_BYTES]>::try_from(header).ok())?;
+        let header: [u8; FRAME_HEADER_BYTES] =
+            self.bytes.get(start..operands_start).and_then(|header| {
+                <[u8; FRAME_HEADER_BYTES]>::try_from(header).ok()
+            })?;
         let [
             tag_low,
             tag_high,
@@ -498,7 +516,11 @@ pub struct Function {
 
 impl Function {
     /// Creates a defined function over independently framed instructions.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a wire record names every field it carries, and a constructor \\
+                  that took fewer would leave one of them to be set later"
+    )]
     pub fn defined(
         name: impl Into<String>,
         linkage: Linkage,
@@ -623,7 +645,11 @@ pub struct Data {
 
 impl Data {
     /// Creates one initialized data object.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a wire record names every field it carries, and a constructor \\
+                  that took fewer would leave one of them to be set later"
+    )]
     pub fn new(
         name: impl Into<String>,
         linkage: Linkage,
@@ -745,10 +771,6 @@ pub fn encode(image: &Image) -> Result<Section> {
     let data_count = u32_len(image.data().len())?;
     let mut writer = Writer::default();
     writer.bytes(&PXE2_MAGIC);
-    writer.u16(ISA_VERSION);
-    writer.u16(ABI_VERSION);
-    writer.u16(RELOCATION_VERSION);
-    writer.u16(0);
     writer.u32(function_count);
     writer.u32(data_count);
     writer.u32(image.entry().unwrap_or(NO_ENTRY));
@@ -766,13 +788,11 @@ pub fn encode(image: &Image) -> Result<Section> {
     }
     Ok(Section::standardized(
         SectionKind::PolytimeExecutable,
-        EXECUTABLE_VERSION,
         writer.0,
     ))
 }
 
-/// Decodes only a PolyASM-owned section and rejects legacy interchange
-/// authority.
+/// Decodes one PolyASM executable section, refusing every other kind.
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "decode_executable",
     level = tracing::Level::INFO,
@@ -780,19 +800,12 @@ pub fn encode(image: &Image) -> Result<Section> {
     err(Display),
 ))]
 pub fn decode(section: &Section) -> Result<Image> {
-    if section.standardized_kind() != Some(SectionKind::PolytimeExecutable)
-        || section.version() != EXECUTABLE_VERSION
-    {
+    if section.standardized_kind() != SectionKind::PolytimeExecutable {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
     }
     let mut cursor = Cursor::new(section.contents(), 0);
-    if cursor.take(PXE2_MAGIC.len())? != PXE2_MAGIC
-        || cursor.u16()? != ISA_VERSION
-        || cursor.u16()? != ABI_VERSION
-        || cursor.u16()? != RELOCATION_VERSION
-        || cursor.u16()? != 0
-    {
-        return Err(cursor.error(ErrorKind::UnsupportedVersion));
+    if cursor.take(PXE2_MAGIC.len())? != PXE2_MAGIC {
+        return Err(cursor.error(ErrorKind::InvalidMagic));
     }
     let function_count = cursor.count(MAX_EXECUTABLE_FUNCTIONS)?;
     let data_count = cursor.count(MAX_EXECUTABLE_DATA)?;
@@ -814,7 +827,6 @@ pub fn decode(section: &Section) -> Result<Image> {
         entry,
         functions,
     };
-    #[cfg(feature = "guard-verify")]
     verify(&image)?;
     Ok(image)
 }
@@ -837,9 +849,9 @@ fn encode_function(
     let relocation_count = u32_len(function.relocations().len())?;
     let start = writer.0.len();
     writer.u16(name_len);
-    writer.byte(function.linkage() as u8);
+    writer.byte(function.linkage().to_byte());
     writer.byte(u8::from(function.is_defined()));
-    writer.byte(function.call_conv() as u8);
+    writer.byte(function.call_conv().to_byte());
     writer.byte(0);
     writer.u16(param_count);
     writer.u16(return_count);
@@ -866,7 +878,7 @@ fn decode_function(
     cursor: &mut Cursor<'_>,
     _record: usize,
 ) -> Result<Function> {
-    let name_len = cursor.u16()? as usize;
+    let name_len = usize::from(cursor.u16()?);
     let linkage = Linkage::from_byte(cursor.byte()?)
         .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
     let defined = match cursor.byte()? {
@@ -879,8 +891,8 @@ fn decode_function(
     if cursor.byte()? != 0 {
         return Err(cursor.error(ErrorKind::InvalidSection));
     }
-    let param_count = cursor.u16()? as usize;
-    let return_count = cursor.u16()? as usize;
+    let param_count = usize::from(cursor.u16()?);
+    let return_count = usize::from(cursor.u16()?);
     let alignment = cursor.u32()?;
     let code_len = cursor.len()?;
     let code_size = cursor.u32()?;
@@ -949,7 +961,7 @@ fn encode_data(writer: &mut Writer, data: &Data) -> Result<()> {
         | (u8::from(data.is_tls()) << 2);
     let start = writer.0.len();
     writer.u16(name_len);
-    writer.byte(data.linkage() as u8);
+    writer.byte(data.linkage().to_byte());
     writer.byte(flags);
     writer.u32(data.alignment());
     writer.u32(bytes_len);
@@ -966,7 +978,7 @@ fn encode_data(writer: &mut Writer, data: &Data) -> Result<()> {
 }
 
 fn decode_data(cursor: &mut Cursor<'_>) -> Result<Data> {
-    let name_len = cursor.u16()? as usize;
+    let name_len = usize::from(cursor.u16()?);
     let linkage = Linkage::from_byte(cursor.byte()?)
         .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
     let flags = cursor.byte()?;
@@ -992,11 +1004,11 @@ fn decode_data(cursor: &mut Cursor<'_>) -> Result<Data> {
 
 fn encode_param(writer: &mut Writer, param: AbiParam) -> Result<()> {
     let start = writer.0.len();
-    writer.byte(param.ty() as u8);
-    writer.byte(param.extension() as u8);
-    writer.byte(param.purpose() as u8);
+    writer.byte(param.ty().to_byte());
+    writer.byte(param.extension().to_byte());
+    writer.byte(param.purpose().to_byte());
     writer.byte(0);
-    writer.u32(param.struct_size());
+    writer.u32(param.struct_size().unwrap_or(NO_STRUCT_SIZE));
     if writer.0.len().checked_sub(start) != Some(ABI_PARAM_BYTES) {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
@@ -1024,7 +1036,13 @@ fn decode_params(
         if cursor.byte()? != 0 {
             return Err(cursor.error(ErrorKind::InvalidType));
         }
-        params.push(AbiParam::new(ty, extension, purpose, cursor.u32()?));
+        let struct_size = cursor.u32()?;
+        params.push(AbiParam::new(
+            ty,
+            extension,
+            purpose,
+            (struct_size != NO_STRUCT_SIZE).then_some(struct_size),
+        ));
     }
     Ok(params)
 }
@@ -1037,8 +1055,8 @@ fn encode_relocation(
     let start = writer.0.len();
     writer.u32(relocation.offset());
     writer.u32(relocation.place_offset());
-    writer.byte(relocation.kind() as u8);
-    writer.byte(relocation.target() as u8);
+    writer.byte(relocation.kind().to_byte());
+    writer.byte(relocation.target().to_byte());
     writer.u16(name_len);
     writer.i64(relocation.addend());
     writer.u32(relocation.target_offset());
@@ -1068,7 +1086,7 @@ fn decode_relocations(
             .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
         let target = RelocationTarget::from_byte(cursor.byte()?)
             .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
-        let name_len = cursor.u16()? as usize;
+        let name_len = usize::from(cursor.u16()?);
         let addend = cursor.i64()?;
         let target_offset = cursor.u32()?;
         let target_index = cursor.u32()?;
@@ -1181,8 +1199,8 @@ fn verify(image: &Image) -> Result<()> {
     verify_names(image.data.iter().map(Data::name))?;
     for function in &image.functions {
         verify_alignment(function.alignment)?;
-        if function.params.len() > u16::MAX as usize
-            || function.returns.len() > u16::MAX as usize
+        if function.params.len() > MAX_PARAMETERS
+            || function.returns.len() > MAX_RETURNS
         {
             return Err(Error::module(ErrorKind::LimitExceeded));
         }
@@ -1319,7 +1337,8 @@ fn verify_relocations(
             (true, RelocationKind::Absolute64) => 8,
             (_, RelocationKind::HostCall8) => 1,
         };
-        let offset = relocation.offset as usize;
+        let offset = usize::try_from(relocation.offset)
+            .map_err(|_| Error::module(ErrorKind::InvalidSection))?;
         let end = offset
             .checked_add(width)
             .filter(|end| offset >= previous_end && *end <= bytes.len())
@@ -1329,18 +1348,21 @@ fn verify_relocations(
             return Err(Error::module(ErrorKind::InvalidSection));
         }
         let valid_target = match relocation.target {
-            RelocationTarget::Function => image
-                .functions
-                .get(relocation.target_index as usize)
+            RelocationTarget::Function => {
+                usize::try_from(relocation.target_index)
+                    .ok()
+                    .and_then(|index| image.functions.get(index))
+                    .is_some_and(|target| {
+                        target.is_defined()
+                            && relocation.target_offset <= target.code_size
+                    })
+            }
+            RelocationTarget::Data => usize::try_from(relocation.target_index)
+                .ok()
+                .and_then(|index| image.data.get(index))
                 .is_some_and(|target| {
-                    target.is_defined()
-                        && relocation.target_offset <= target.code_size
-                }),
-            RelocationTarget::Data => image
-                .data
-                .get(relocation.target_index as usize)
-                .is_some_and(|target| {
-                    relocation.target_offset as usize <= target.bytes.len()
+                    usize::try_from(relocation.target_offset)
+                        .is_ok_and(|end| end <= target.bytes.len())
                 }),
             RelocationTarget::Syscall => {
                 relocation.kind == RelocationKind::HostCall8
@@ -1371,9 +1393,9 @@ fn verify_alignment(alignment: u32) -> Result<()> {
 
 fn verify_param(param: AbiParam) -> Result<()> {
     let struct_size = match param.purpose {
-        Purpose::StructArgument => param.struct_size != 0,
+        Purpose::StructArgument => param.struct_size.is_some(),
         Purpose::Normal | Purpose::StructReturn | Purpose::VmContext => {
-            param.struct_size == 0
+            param.struct_size.is_none()
         }
     };
     if !struct_size
@@ -1458,7 +1480,7 @@ mod tests {
         let section = encode(&source).unwrap();
         assert_eq!(
             section.standardized_kind(),
-            Some(SectionKind::PolytimeExecutable)
+            SectionKind::PolytimeExecutable
         );
         let decoded = decode(&section).unwrap();
         assert_eq!(decoded, source);
@@ -1472,19 +1494,17 @@ mod tests {
     }
 
     #[test]
-    fn decoder_rejects_version_and_instruction_tag_damage() {
+    fn decoder_rejects_magic_and_instruction_tag_damage() {
         let section = encode(&image()).unwrap();
         for offset in [
-            4_usize,
-            6,
-            8,
+            0_usize,
+            3,
             HEADER_BYTES + FUNCTION_HEADER_BYTES + "entry".len(),
         ] {
             let mut contents = section.contents().to_vec();
             contents[offset] ^= 0x80;
             let damaged = Section::standardized(
                 SectionKind::PolytimeExecutable,
-                EXECUTABLE_VERSION,
                 contents,
             );
             assert!(decode(&damaged).is_err());

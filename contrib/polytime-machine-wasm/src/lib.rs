@@ -17,8 +17,7 @@
 //! registers, so a file held in locals would be marshalled at every call and a
 //! file held in globals is the PolyASM calling convention spelled exactly.
 //! There are two banks, integer and float, because PolyASM names two and the
-//! trait carries one -- which bank a register belongs to is read from the
-//! opcode.
+//! trait carries one, which bank a register belongs to is read from the opcode.
 //!
 //! A transfer is a dispatch. WebAssembly has no branch to an arbitrary
 //! instruction; it has structured blocks a branch may only leave. A record
@@ -29,7 +28,7 @@
 //!
 //! # What it cannot be asked for
 //!
-//! Each of these is a property of the target rather than a gap here, and each
+//! Each of these is a property of the target, and each
 //! is stated in [`Machine::capabilities`] before it is met in an emission.
 //!
 //! * There is no vector step: `simd128` is a proposal, and a module naming a
@@ -46,7 +45,7 @@
 //!
 //! # It allocates nothing
 //!
-//! A machine may be hardware, and hardware has no heap. Every buffer is a
+//! A machine can be hardware, and hardware has no heap. Every buffer is a
 //! const-generic array the caller sized and the module is written into a slice
 //! the caller lends. There is no `extern crate alloc` here and nothing in the
 //! [`Machine`] implementation reaches for a heap, a `Vec` or a `String`.
@@ -70,14 +69,21 @@ pub mod emit;
 pub mod leb;
 pub mod module;
 pub mod options;
+pub mod select;
 
-pub use ::polytime_core::{Result, capability::Capabilities, machine::Machine};
+pub use ::polytime_core::{
+    Result,
+    capability::Capabilities,
+    environment::Environment,
+    machine::{Emitter, Machine},
+};
 
 pub use self::{
     consts::{
-        ADDRESS_BITS, LINEAR_BYTES, PADDED_LEB_BYTES, PAGE_BYTES,
-        STACK_BASE, STACK_BYTES, WIDE_ADDRESS_BITS,
+        ADDRESS_BITS, LINEAR_BYTES, PADDED_LEB_BYTES, PAGE_BYTES, STACK_BASE,
+        STACK_BYTES, WIDE_ADDRESS_BITS,
     },
-    emit::{Fixup, Opened, WasmMachine},
+    emit::{Assembler, Fixup, Opened, WasmMachine},
     options::WasmMachineOptions,
+    select::Selected,
 };

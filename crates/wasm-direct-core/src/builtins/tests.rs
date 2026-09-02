@@ -57,7 +57,6 @@ mod default_module {
 
     impl Tests for DefaultTestsModule {
         const __ADD_INLINED_OPTIONS: LinkOptions = LinkOptions::FORCE_BLOCKING;
-
         const __ADD_NATIVE_OPTIONS: LinkOptions = LinkOptions::FORCE_BLOCKING;
 
         #[inline]

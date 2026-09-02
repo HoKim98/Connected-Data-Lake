@@ -1,7 +1,7 @@
 //! Every choice this machine lets a caller make.
 //!
 //! One of these fields is a thing PolyASM cannot carry. A record says what one
-//! thread of one data-path unit does; whether the window it addresses was
+//! thread of one data-path unit does; whether the window it addresses is
 //! registered for the bus is a property of the placement rather than of the
 //! body, and there is no field for it in
 //! [`::polytime_core::capability::Windows`]. It is an option here so that the
@@ -37,7 +37,7 @@ pub struct DpuMachineOptions {
     /// Whether the window a guest addresses is registered for the bus.
     ///
     /// A data-path unit reads host memory through a translation the driver
-    /// set up, and an address outside it is not slow but unreachable. Nothing
+    /// set up, and an address outside it is unreachable. Nothing
     /// in [`::polytime_core::capability::Windows`] says whether a window has
     /// been registered, so a placement decision cannot tell a window this
     /// machine can address from one it cannot. Stating it here is the least
@@ -64,11 +64,11 @@ impl Default for DpuMachineOptions {
 impl DpuMachineOptions {
     /// Reads every option from the environment alone.
     #[inline]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::tracing::instrument(
         name = "dpu_machine_from_env",
         level = tracing::Level::INFO,
         skip(),
-    ))]
+    )]
     pub fn from_env() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }

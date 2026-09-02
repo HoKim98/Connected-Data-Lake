@@ -68,11 +68,11 @@ printf 'stamps_cleared\t%s\n' "$?"
 
 printf '\n=== 2/6 building the stage1 compiler ===\n'
 timeout 9000 python3 "$RUST_ROOT/x.py" build --stage 1 compiler
-printf 'compiler_exit\t%s\n' "$?"
+COMPILER_EXIT="$?"; printf 'compiler_exit\t%s\n' "$COMPILER_EXIT"; test "$COMPILER_EXIT" -eq 0 || exit "$COMPILER_EXIT"
 
 printf '\n=== 3/6 building the cranelift codegen backend ===\n'
 timeout 9000 python3 "$RUST_ROOT/x.py" build --stage 1 rustc_codegen_cranelift
-printf 'backend_exit\t%s\n' "$?"
+BACKEND_EXIT="$?"; printf 'backend_exit\t%s\n' "$BACKEND_EXIT"; test "$BACKEND_EXIT" -eq 0 || exit "$BACKEND_EXIT"
 
 printf '\n=== 4/6 building the host and %s sysroots ===\n' "$LANE_TARGET"
 # Both targets go in one invocation: every sysroot-building step recreates the
@@ -91,7 +91,7 @@ printf 'lane_root_cleared\t%s\n' "$?"
 timeout 900 cp -al "$STAGE_ROOT" "$LANE_ROOT"
 printf 'lane_root_populated\t%s\n' "$?"
 
-printf '\n=== 6/6 linking and verifying the %s toolchain ===\n' "$LANE_TOOLCHAIN"
+printf '\n=== 6/7 linking and verifying the %s toolchain ===\n' "$LANE_TOOLCHAIN"
 timeout 300 rustup toolchain link "$LANE_TOOLCHAIN" "$LANE_ROOT"
 printf 'link_exit\t%s\n' "$?"
 printf 'installed_rustc\t'
@@ -102,3 +102,18 @@ printf 'lane_backends\t%s\n' "$(timeout 60 ls "$LANE_ROOT/lib/rustlib/$HOST/code
 printf 'sibling_lanes\t%s\n' "$(timeout 60 ls -d "$BUILD_ROOT"/lane-* 2>/dev/null | wc -l)"
 timeout 300 "$LANE_ROOT/bin/rustc" --target "$LANE_TARGET" --print cfg | grep -E '^target_(arch|abi)='
 printf 'verify_exit\t%s\n' "$?"
+# The LLVM lane reaches the PolyASM lowering through a program, because rustc
+# links its own LLVM statically and the frontend links the system one, and two
+# of them in one address space abort on the first duplicate
+# system's, and two of them in one address space abort on the first duplicate
+# option registration. `rustc_codegen_llvm` therefore runs this binary, and it
+# has to sit in the same sysroot as the rustc that runs it so a lane is one
+# thing that can be copied and linked rather than two.
+printf '\n=== 7/7 installing the PolyASM LLVM emitter ===\n'
+EMITTER_TARGET="$BUILD_ROOT/emitter"
+timeout 3600 env CARGO_TARGET_DIR="$EMITTER_TARGET" RUSTC_BOOTSTRAP=1 cargo build --release --manifest-path "$REPO_ROOT/Cargo.toml" -p polytime-frontend-llvm --bin polyasm-llvm-emit --features std
+printf 'emitter_build_exit\t%s\n' "$?"
+timeout 300 install -m 0755 "$EMITTER_TARGET/release/polyasm-llvm-emit" "$LANE_ROOT/bin/polyasm-llvm-emit"
+printf 'emitter_installed\t%s\n' "$?"
+printf 'emitter\t'
+timeout 60 ls -la --time-style=+%m-%d.%H:%M "$LANE_ROOT/bin/polyasm-llvm-emit"

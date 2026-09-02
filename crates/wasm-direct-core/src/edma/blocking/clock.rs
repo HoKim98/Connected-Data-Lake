@@ -13,7 +13,6 @@ const RANDOM_CHUNK_SIZE: usize = 256;
 
 impl crate::builtins::clock::Clock for super::Blocking {
     const __FILL_RANDOM_RAW_OPTIONS: LinkOptions = LinkOptions::FORCE_BLOCKING;
-
     const __WALL_CLOCK_NOW_RAW_OPTIONS: LinkOptions =
         LinkOptions::FORCE_BLOCKING;
 
@@ -122,7 +121,7 @@ pub(crate) unsafe fn fill_random_raw(
     // SAFETY: impl u8: Copy
     unsafe { CURRENT_GUEST.map_slice_with_ptr(dst_ptr, dst_len)? };
 
-    // SAFETY: The guest memory boundary and length were validated above.
+    // SAFETY: The guest memory boundary and length are validated above.
     let dst = unsafe { slice::from_raw_parts_mut(dst_ptr, dst_len) };
     fill_random(dst)
 }

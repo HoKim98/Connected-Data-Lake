@@ -2,6 +2,8 @@
 
 mod support;
 
+use ::wasm_direct_core::primitive::{Primitive, SignedPrimitive};
+
 use ::polytime_frontend_c::{CFrontend, Frontend, Options, Shape};
 
 use self::support::run_c;
@@ -118,7 +120,7 @@ int probe(int value) {
     for value in 0..4_u64 {
         assert_eq!(run_c(source, "probe", &[value]), 100 + value);
     }
-    assert_eq!(run_c(source, "probe", &[9]), (-1_i64) as u64);
+    assert_eq!(run_c(source, "probe", &[9]), (-1_i64).to_unsigned());
     assert_eq!(
         shape(source, "probe").tables,
         1,

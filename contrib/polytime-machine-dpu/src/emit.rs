@@ -9,7 +9,11 @@
 //! Nothing here decides what an operand looks like; the shape of every step
 //! is read off the tag the registry published.
 
-use ::polyasm_format::executable::{AtomicOperation, Opcode, OperandLayout};
+use ::num_enum::{IntoPrimitive, TryFromPrimitive};
+use ::polyasm_format::{
+    access::{AddressFamily, Direction, Value},
+    executable::{AtomicOperation, ByteOrder, Opcode, OperandLayout},
+};
 use ::polytime_core::Result;
 use ::wasm_direct_core::{
     error::{bail, error},
@@ -18,8 +22,8 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{
-        BASE, BODY, FRAME_POINTER, IMMEDIATE_CEILING, REGISTERS, SCRATCH,
-        SECOND,
+        ADDRESSED_BYTES, BASE, BODY, FRAME_POINTER, IMMEDIATE_CEILING,
+        REGISTERS, SCRATCH, SECOND,
     },
     options::DpuMachineOptions,
     sink::Sink,
@@ -51,181 +55,433 @@ pub fn admits(registers: u32, register: u8) -> Result<()> {
     Ok(())
 }
 
-/// What one arithmetic opcode becomes.
+/// The register spelling one step reads and writes.
+///
+/// AArch64 names the low thirty-two bits of a register and the whole of it
+/// with two different letters, and which one an instruction takes is part of
+/// what the instruction means. A `bool` said this on an arithmetic step, a
+/// second one said it on a comparison and a third is computed from an access
+/// width, and nothing tied the three to the writer that spells the letter.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Width {
+    /// The low thirty-two bits, spelled `w`.
+    Narrow,
+
+    /// The whole sixty-four bits, spelled `x`.
+    Wide,
+}
+
+/// The condition one comparison is read on.
+///
+/// The discriminants are AArch64's own four-bit condition field, so the name
+/// and the value the encoding carries stand in one place and nothing that
+/// encodes an instruction needs a second table beside this one. That is what
+/// `#[repr(u8)]` names here, and `num_enum` lays the two paths across it so
+/// they grow with the variants instead of behind them.
+///
+/// A `&'static str` said this before. Ten spellings reached the writer with
+/// nothing naming the set, and the conditions an arithmetic comparison draws
+/// from and the conditions a branch draws from could come to differ without a
+/// word being said about it.
+#[repr(u8)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
+)]
+pub enum Condition {
+    /// The operands are equal.
+    Equal = 0b0000,
+
+    /// The operands differ.
+    NotEqual = 0b0001,
+
+    /// The left operand is at or above the right one, unsigned.
+    AboveOrEqual = 0b0010,
+
+    /// The left operand is below the right one, unsigned.
+    Below = 0b0011,
+
+    /// The left operand is above the right one, unsigned.
+    Above = 0b1000,
+
+    /// The left operand is at or below the right one, unsigned.
+    BelowOrEqual = 0b1001,
+
+    /// The left operand is at or above the right one, signed.
+    GreaterOrEqual = 0b1010,
+
+    /// The left operand is below the right one, signed.
+    Less = 0b1011,
+
+    /// The left operand is above the right one, signed.
+    Greater = 0b1100,
+
+    /// The left operand is at or below the right one, signed.
+    LessOrEqual = 0b1101,
+}
+
+impl Condition {
+    /// The suffix AArch64 spells this condition with.
+    #[inline]
+    pub const fn mnemonic(self) -> &'static str {
+        match self {
+            Self::Equal => "eq",
+            Self::NotEqual => "ne",
+            Self::AboveOrEqual => "hs",
+            Self::Below => "lo",
+            Self::Above => "hi",
+            Self::BelowOrEqual => "ls",
+            Self::GreaterOrEqual => "ge",
+            Self::Less => "lt",
+            Self::Greater => "gt",
+            Self::LessOrEqual => "le",
+        }
+    }
+}
+
+/// The AArch64 instruction one arithmetic opcode is spelled with.
+///
+/// Naming the instruction rather than carrying its spelling is what lets
+/// [`Arithmetic::folds_immediate`] be asked of it. That question is a
+/// comparison against the two string literals `"add"` and `"sub"`, which is a
+/// second statement of this set that no compiler read.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Arithmetic {
+    /// `add`.
+    Add,
+
+    /// `sub`.
+    Subtract,
+
+    /// `mul`.
+    Multiply,
+
+    /// `and`.
+    And,
+
+    /// `orr`.
+    Or,
+
+    /// `eor`.
+    ExclusiveOr,
+
+    /// `sdiv`.
+    SignedDivide,
+
+    /// `udiv`.
+    UnsignedDivide,
+
+    /// `lsl`.
+    ShiftLeft,
+
+    /// `lsr`.
+    ShiftRightLogical,
+
+    /// `asr`.
+    ShiftRightArithmetic,
+}
+
+impl Arithmetic {
+    /// The AArch64 mnemonic.
+    #[inline]
+    pub const fn mnemonic(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Subtract => "sub",
+            Self::Multiply => "mul",
+            Self::And => "and",
+            Self::Or => "orr",
+            Self::ExclusiveOr => "eor",
+            Self::SignedDivide => "sdiv",
+            Self::UnsignedDivide => "udiv",
+            Self::ShiftLeft => "lsl",
+            Self::ShiftRightLogical => "lsr",
+            Self::ShiftRightArithmetic => "asr",
+        }
+    }
+
+    /// Whether this instruction carries its right operand as an immediate.
+    ///
+    /// Only `add` and `sub` do, with twelve unsigned bits. Everything else
+    /// takes two registers and a constant reaches it through
+    /// [`crate::consts::SCRATCH`].
+    #[inline]
+    pub const fn folds_immediate(self) -> bool {
+        matches!(self, Self::Add | Self::Subtract)
+    }
+}
+
+/// The divide one remainder is spelled from.
+///
+/// A remainder is a divide and a multiply-subtract, and the only thing that
+/// separates the signed remainder from the unsigned one is which divide the
+/// first of the two is. Naming that rather than reusing [`Arithmetic`] is what
+/// keeps a remainder of a shift from being expressible.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Divide {
+    /// `sdiv`.
+    Signed,
+
+    /// `udiv`.
+    Unsigned,
+}
+
+impl Divide {
+    /// The arithmetic step this divide is, so its mnemonic is stated once.
+    #[inline]
+    pub const fn arithmetic(self) -> Arithmetic {
+        match self {
+            Self::Signed => Arithmetic::SignedDivide,
+            Self::Unsigned => Arithmetic::UnsignedDivide,
+        }
+    }
+}
+
+/// What one arithmetic opcode becomes, apart from its width.
+///
+/// Three shapes, and they are an `Option` and a `bool` beside a mnemonic:
+/// four states for three meanings, with a comparison carrying a mnemonic it
+/// never wrote and a remainder carrying a condition it never had.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// A comparison, whose answer is set into the destination register.
+    Compare(Condition),
+
+    /// One instruction over the operands as they stand.
+    Plain(Arithmetic),
+
+    /// A divide and a multiply-subtract, which is what a remainder is.
+    Remainder(Divide),
+}
+
+/// What one arithmetic or comparison opcode becomes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Operation {
-    /// The condition a comparison sets, where this step is one.
-    pub condition: Option<&'static str>,
+    /// What the step is spelled as.
+    pub form: Form,
 
-    /// The AArch64 mnemonic.
-    pub mnemonic: &'static str,
-
-    /// Whether the step is a remainder, which is a divide and a subtract.
-    pub remainder: bool,
-
-    /// Whether the step reads and writes the whole register.
-    pub wide: bool,
+    /// The width the step reads and writes.
+    pub width: Width,
 }
 
 /// Answers what one arithmetic or comparison opcode becomes.
 pub fn operation(operation: u32) -> Result<Operation> {
-    let plain = |mnemonic, wide| Operation {
-        condition: None,
-        mnemonic,
-        remainder: false,
-        wide,
+    let plain = |arithmetic, width| Operation {
+        form: Form::Plain(arithmetic),
+        width,
     };
-    let rest = |mnemonic, wide| Operation {
-        condition: None,
-        mnemonic,
-        remainder: true,
-        wide,
+    let rest = |divide, width| Operation {
+        form: Form::Remainder(divide),
+        width,
     };
-    let compare = |condition, wide| Operation {
-        condition: Some(condition),
-        mnemonic: "cmp",
-        remainder: false,
-        wide,
+    let compare = |condition, width| Operation {
+        form: Form::Compare(condition),
+        width,
     };
     let answer = match named(operation)? {
         Opcode::Xadd32 | Opcode::Xadd32U8 | Opcode::Xadd32U32 => {
-            plain("add", false)
+            plain(Arithmetic::Add, Width::Narrow)
         }
         Opcode::Xadd64 | Opcode::Xadd64U8 | Opcode::Xadd64U32 => {
-            plain("add", true)
+            plain(Arithmetic::Add, Width::Wide)
         }
         Opcode::Xsub32 | Opcode::Xsub32U8 | Opcode::Xsub32U32 => {
-            plain("sub", false)
+            plain(Arithmetic::Subtract, Width::Narrow)
         }
         Opcode::Xsub64 | Opcode::Xsub64U8 | Opcode::Xsub64U32 => {
-            plain("sub", true)
+            plain(Arithmetic::Subtract, Width::Wide)
         }
         Opcode::XMul32 | Opcode::Xmul32S8 | Opcode::Xmul32S32 => {
-            plain("mul", false)
+            plain(Arithmetic::Multiply, Width::Narrow)
         }
         Opcode::XMul64 | Opcode::Xmul64S8 | Opcode::Xmul64S32 => {
-            plain("mul", true)
+            plain(Arithmetic::Multiply, Width::Wide)
         }
         Opcode::XBand32 | Opcode::Xband32S8 | Opcode::Xband32S32 => {
-            plain("and", false)
+            plain(Arithmetic::And, Width::Narrow)
         }
         Opcode::XBand64 | Opcode::Xband64S8 | Opcode::Xband64S32 => {
-            plain("and", true)
+            plain(Arithmetic::And, Width::Wide)
         }
         Opcode::XBor32 | Opcode::Xbor32S8 | Opcode::Xbor32S32 => {
-            plain("orr", false)
+            plain(Arithmetic::Or, Width::Narrow)
         }
         Opcode::XBor64 | Opcode::Xbor64S8 | Opcode::Xbor64S32 => {
-            plain("orr", true)
+            plain(Arithmetic::Or, Width::Wide)
         }
         Opcode::XBxor32 | Opcode::Xbxor32S8 | Opcode::Xbxor32S32 => {
-            plain("eor", false)
+            plain(Arithmetic::ExclusiveOr, Width::Narrow)
         }
         Opcode::XBxor64 | Opcode::Xbxor64S8 | Opcode::Xbxor64S32 => {
-            plain("eor", true)
+            plain(Arithmetic::ExclusiveOr, Width::Wide)
         }
-        Opcode::XDiv32S => plain("sdiv", false),
-        Opcode::XDiv32U => plain("udiv", false),
-        Opcode::XDiv64S => plain("sdiv", true),
-        Opcode::XDiv64U => plain("udiv", true),
-        Opcode::XRem32S => rest("sdiv", false),
-        Opcode::XRem32U => rest("udiv", false),
-        Opcode::XRem64S => rest("sdiv", true),
-        Opcode::XRem64U => rest("udiv", true),
-        Opcode::Xshl32 | Opcode::Xshl32U6 => plain("lsl", false),
-        Opcode::Xshl64 | Opcode::Xshl64U6 => plain("lsl", true),
-        Opcode::Xshr32S | Opcode::Xshr32SU6 => plain("asr", false),
-        Opcode::Xshr32U | Opcode::Xshr32UU6 => plain("lsr", false),
-        Opcode::Xshr64S | Opcode::Xshr64SU6 => plain("asr", true),
-        Opcode::Xshr64U | Opcode::Xshr64UU6 => plain("lsr", true),
-        Opcode::Xeq32 => compare("eq", false),
-        Opcode::Xeq64 => compare("eq", true),
-        Opcode::Xneq32 => compare("ne", false),
-        Opcode::Xneq64 => compare("ne", true),
-        Opcode::Xslt32 => compare("lt", false),
-        Opcode::Xslt64 => compare("lt", true),
-        Opcode::Xslteq32 => compare("le", false),
-        Opcode::Xslteq64 => compare("le", true),
-        Opcode::Xult32 => compare("lo", false),
-        Opcode::Xult64 => compare("lo", true),
-        Opcode::Xulteq32 => compare("ls", false),
-        Opcode::Xulteq64 => compare("ls", true),
+        Opcode::XDiv32S => plain(Arithmetic::SignedDivide, Width::Narrow),
+        Opcode::XDiv32U => plain(Arithmetic::UnsignedDivide, Width::Narrow),
+        Opcode::XDiv64S => plain(Arithmetic::SignedDivide, Width::Wide),
+        Opcode::XDiv64U => plain(Arithmetic::UnsignedDivide, Width::Wide),
+        Opcode::XRem32S => rest(Divide::Signed, Width::Narrow),
+        Opcode::XRem32U => rest(Divide::Unsigned, Width::Narrow),
+        Opcode::XRem64S => rest(Divide::Signed, Width::Wide),
+        Opcode::XRem64U => rest(Divide::Unsigned, Width::Wide),
+        Opcode::Xshl32 | Opcode::Xshl32U6 => {
+            plain(Arithmetic::ShiftLeft, Width::Narrow)
+        }
+        Opcode::Xshl64 | Opcode::Xshl64U6 => {
+            plain(Arithmetic::ShiftLeft, Width::Wide)
+        }
+        Opcode::Xshr32S | Opcode::Xshr32SU6 => {
+            plain(Arithmetic::ShiftRightArithmetic, Width::Narrow)
+        }
+        Opcode::Xshr32U | Opcode::Xshr32UU6 => {
+            plain(Arithmetic::ShiftRightLogical, Width::Narrow)
+        }
+        Opcode::Xshr64S | Opcode::Xshr64SU6 => {
+            plain(Arithmetic::ShiftRightArithmetic, Width::Wide)
+        }
+        Opcode::Xshr64U | Opcode::Xshr64UU6 => {
+            plain(Arithmetic::ShiftRightLogical, Width::Wide)
+        }
+        Opcode::Xeq32 => compare(Condition::Equal, Width::Narrow),
+        Opcode::Xeq64 => compare(Condition::Equal, Width::Wide),
+        Opcode::Xneq32 => compare(Condition::NotEqual, Width::Narrow),
+        Opcode::Xneq64 => compare(Condition::NotEqual, Width::Wide),
+        Opcode::Xslt32 => compare(Condition::Less, Width::Narrow),
+        Opcode::Xslt64 => compare(Condition::Less, Width::Wide),
+        Opcode::Xslteq32 => compare(Condition::LessOrEqual, Width::Narrow),
+        Opcode::Xslteq64 => compare(Condition::LessOrEqual, Width::Wide),
+        Opcode::Xult32 => compare(Condition::Below, Width::Narrow),
+        Opcode::Xult64 => compare(Condition::Below, Width::Wide),
+        Opcode::Xulteq32 => compare(Condition::BelowOrEqual, Width::Narrow),
+        Opcode::Xulteq64 => compare(Condition::BelowOrEqual, Width::Wide),
         opcode => bail!(Unsupported, "this unit spells no {opcode:?}"),
     };
     Ok(answer)
+}
+
+/// What one branch compares its left operand against.
+///
+/// Two `bool`s said this, which is four states for three meanings, and the
+/// state where both are set had no reading at all: the writer took the
+/// second register and the immediate is dropped without a word. The same
+/// pair of `bool`s over the same three meanings is found in the synthesised
+/// design's machine, where the two readers of it had already come to disagree.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Right {
+    /// The step's own immediate.
+    Immediate,
+
+    /// A second register the step names.
+    Second,
+
+    /// Zero, which is what a branch on a register's own truth compares
+    /// against.
+    Zero,
 }
 
 /// The comparison one branch tag carries.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Comparison {
     /// The condition the branch is taken on.
-    pub condition: &'static str,
+    pub condition: Condition,
 
-    /// Whether the right operand is the step's own immediate.
-    pub immediate: bool,
+    /// What the left operand is compared against.
+    pub right: Right,
 
-    /// Whether the right operand is a second register.
-    pub second: bool,
-
-    /// Whether the comparison reads the whole register.
-    pub wide: bool,
+    /// The width the comparison reads.
+    pub width: Width,
 }
 
 /// Answers the comparison one branch tag carries.
 pub fn comparison(operation: u32) -> Result<Comparison> {
-    let one = |condition, wide| Comparison {
+    let one = |condition, width| Comparison {
         condition,
-        immediate: false,
-        second: false,
-        wide,
+        right: Right::Zero,
+        width,
     };
-    let two = |condition, wide| Comparison {
+    let two = |condition, width| Comparison {
         condition,
-        immediate: false,
-        second: true,
-        wide,
+        right: Right::Second,
+        width,
     };
-    let with = |condition, wide| Comparison {
+    let with = |condition, width| Comparison {
         condition,
-        immediate: true,
-        second: false,
-        wide,
+        right: Right::Immediate,
+        width,
     };
     let answer = match named(operation)? {
-        Opcode::BrIf => one("ne", true),
-        Opcode::BrIfNot => one("eq", true),
-        Opcode::BrIfXeq32 => two("eq", false),
-        Opcode::BrIfXneq32 => two("ne", false),
-        Opcode::BrIfXslt32 => two("lt", false),
-        Opcode::BrIfXslteq32 => two("le", false),
-        Opcode::BrIfXult32 => two("lo", false),
-        Opcode::BrIfXulteq32 => two("ls", false),
-        Opcode::BrIfXeq64 => two("eq", true),
-        Opcode::BrIfXneq64 => two("ne", true),
-        Opcode::BrIfXslt64 => two("lt", true),
-        Opcode::BrIfXslteq64 => two("le", true),
-        Opcode::BrIfXult64 => two("lo", true),
-        Opcode::BrIfXulteq64 => two("ls", true),
-        Opcode::BrIfXeq32I8 | Opcode::BrIfXeq32I32 => with("eq", false),
-        Opcode::BrIfXneq32I8 | Opcode::BrIfXneq32I32 => with("ne", false),
-        Opcode::BrIfXslt32I8 | Opcode::BrIfXslt32I32 => with("lt", false),
-        Opcode::BrIfXsgt32I8 | Opcode::BrIfXsgt32I32 => with("gt", false),
-        Opcode::BrIfXslteq32I8 | Opcode::BrIfXslteq32I32 => with("le", false),
-        Opcode::BrIfXsgteq32I8 | Opcode::BrIfXsgteq32I32 => with("ge", false),
-        Opcode::BrIfXult32U8 | Opcode::BrIfXult32U32 => with("lo", false),
-        Opcode::BrIfXugt32U8 | Opcode::BrIfXugt32U32 => with("hi", false),
-        Opcode::BrIfXulteq32U8 | Opcode::BrIfXulteq32U32 => with("ls", false),
-        Opcode::BrIfXugteq32U8 | Opcode::BrIfXugteq32U32 => with("hs", false),
-        Opcode::BrIfXeq64I8 | Opcode::BrIfXeq64I32 => with("eq", true),
-        Opcode::BrIfXneq64I8 | Opcode::BrIfXneq64I32 => with("ne", true),
-        Opcode::BrIfXslt64I8 | Opcode::BrIfXslt64I32 => with("lt", true),
-        Opcode::BrIfXsgt64I8 | Opcode::BrIfXsgt64I32 => with("gt", true),
-        Opcode::BrIfXslteq64I8 | Opcode::BrIfXslteq64I32 => with("le", true),
-        Opcode::BrIfXsgteq64I8 | Opcode::BrIfXsgteq64I32 => with("ge", true),
-        Opcode::BrIfXult64U8 | Opcode::BrIfXult64U32 => with("lo", true),
-        Opcode::BrIfXugt64U8 | Opcode::BrIfXugt64U32 => with("hi", true),
-        Opcode::BrIfXulteq64U8 | Opcode::BrIfXulteq64U32 => with("ls", true),
-        Opcode::BrIfXugteq64U8 | Opcode::BrIfXugteq64U32 => with("hs", true),
+        Opcode::BrIf => one(Condition::NotEqual, Width::Wide),
+        Opcode::BrIfNot => one(Condition::Equal, Width::Wide),
+        Opcode::BrIfXeq32 => two(Condition::Equal, Width::Narrow),
+        Opcode::BrIfXneq32 => two(Condition::NotEqual, Width::Narrow),
+        Opcode::BrIfXslt32 => two(Condition::Less, Width::Narrow),
+        Opcode::BrIfXslteq32 => two(Condition::LessOrEqual, Width::Narrow),
+        Opcode::BrIfXult32 => two(Condition::Below, Width::Narrow),
+        Opcode::BrIfXulteq32 => two(Condition::BelowOrEqual, Width::Narrow),
+        Opcode::BrIfXeq64 => two(Condition::Equal, Width::Wide),
+        Opcode::BrIfXneq64 => two(Condition::NotEqual, Width::Wide),
+        Opcode::BrIfXslt64 => two(Condition::Less, Width::Wide),
+        Opcode::BrIfXslteq64 => two(Condition::LessOrEqual, Width::Wide),
+        Opcode::BrIfXult64 => two(Condition::Below, Width::Wide),
+        Opcode::BrIfXulteq64 => two(Condition::BelowOrEqual, Width::Wide),
+        Opcode::BrIfXeq32I8 | Opcode::BrIfXeq32I32 => {
+            with(Condition::Equal, Width::Narrow)
+        }
+        Opcode::BrIfXneq32I8 | Opcode::BrIfXneq32I32 => {
+            with(Condition::NotEqual, Width::Narrow)
+        }
+        Opcode::BrIfXslt32I8 | Opcode::BrIfXslt32I32 => {
+            with(Condition::Less, Width::Narrow)
+        }
+        Opcode::BrIfXsgt32I8 | Opcode::BrIfXsgt32I32 => {
+            with(Condition::Greater, Width::Narrow)
+        }
+        Opcode::BrIfXslteq32I8 | Opcode::BrIfXslteq32I32 => {
+            with(Condition::LessOrEqual, Width::Narrow)
+        }
+        Opcode::BrIfXsgteq32I8 | Opcode::BrIfXsgteq32I32 => {
+            with(Condition::GreaterOrEqual, Width::Narrow)
+        }
+        Opcode::BrIfXult32U8 | Opcode::BrIfXult32U32 => {
+            with(Condition::Below, Width::Narrow)
+        }
+        Opcode::BrIfXugt32U8 | Opcode::BrIfXugt32U32 => {
+            with(Condition::Above, Width::Narrow)
+        }
+        Opcode::BrIfXulteq32U8 | Opcode::BrIfXulteq32U32 => {
+            with(Condition::BelowOrEqual, Width::Narrow)
+        }
+        Opcode::BrIfXugteq32U8 | Opcode::BrIfXugteq32U32 => {
+            with(Condition::AboveOrEqual, Width::Narrow)
+        }
+        Opcode::BrIfXeq64I8 | Opcode::BrIfXeq64I32 => {
+            with(Condition::Equal, Width::Wide)
+        }
+        Opcode::BrIfXneq64I8 | Opcode::BrIfXneq64I32 => {
+            with(Condition::NotEqual, Width::Wide)
+        }
+        Opcode::BrIfXslt64I8 | Opcode::BrIfXslt64I32 => {
+            with(Condition::Less, Width::Wide)
+        }
+        Opcode::BrIfXsgt64I8 | Opcode::BrIfXsgt64I32 => {
+            with(Condition::Greater, Width::Wide)
+        }
+        Opcode::BrIfXslteq64I8 | Opcode::BrIfXslteq64I32 => {
+            with(Condition::LessOrEqual, Width::Wide)
+        }
+        Opcode::BrIfXsgteq64I8 | Opcode::BrIfXsgteq64I32 => {
+            with(Condition::GreaterOrEqual, Width::Wide)
+        }
+        Opcode::BrIfXult64U8 | Opcode::BrIfXult64U32 => {
+            with(Condition::Below, Width::Wide)
+        }
+        Opcode::BrIfXugt64U8 | Opcode::BrIfXugt64U32 => {
+            with(Condition::Above, Width::Wide)
+        }
+        Opcode::BrIfXulteq64U8 | Opcode::BrIfXulteq64U32 => {
+            with(Condition::BelowOrEqual, Width::Wide)
+        }
+        Opcode::BrIfXugteq64U8 | Opcode::BrIfXugteq64U32 => {
+            with(Condition::AboveOrEqual, Width::Wide)
+        }
         opcode => {
             bail!(Unsupported, "{opcode:?} is not a transfer this unit takes")
         }
@@ -233,61 +489,161 @@ pub fn comparison(operation: u32) -> Result<Comparison> {
     Ok(answer)
 }
 
-/// The access one memory opcode names.
+/// The AArch64 transfer one memory opcode becomes.
+///
+/// One variant per instruction this convention writes, because the register
+/// spelling an instruction takes is the instruction's and not a width the
+/// writer may recompute. A mnemonic string beside a `narrow` flag said this
+/// before, and the writer decided the letter from the two by comparing the
+/// mnemonic against the literal `"ldr"`: every other narrow load is handed an
+/// `x` register, which is what `ldrb` and `ldrh` do not have and what an
+/// AArch64 assembler refuses outright.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Access {
-    /// Whether the step reads memory rather than writing it.
-    pub load: bool,
+pub enum Transfer {
+    /// `ldrsb`, one byte, sign extended.
+    LoadSignedByte,
 
+    /// `ldrsh`, two bytes, sign extended.
+    LoadSignedHalf,
+
+    /// `ldrb`, one byte, zero extended.
+    LoadByte,
+
+    /// `ldrh`, two bytes, zero extended.
+    LoadHalf,
+
+    /// `ldr`, four bytes, zero extended.
+    LoadWord,
+
+    /// `ldr`, eight bytes.
+    LoadDouble,
+
+    /// `strb`, one byte.
+    StoreByte,
+
+    /// `strh`, two bytes.
+    StoreHalf,
+
+    /// `str`, four bytes.
+    StoreWord,
+
+    /// `str`, eight bytes.
+    StoreDouble,
+}
+
+impl Transfer {
     /// The AArch64 mnemonic, sign and width included.
-    pub mnemonic: &'static str,
+    #[inline]
+    pub const fn mnemonic(self) -> &'static str {
+        match self {
+            Self::LoadSignedByte => "ldrsb",
+            Self::LoadSignedHalf => "ldrsh",
+            Self::LoadByte => "ldrb",
+            Self::LoadHalf => "ldrh",
+            Self::LoadWord | Self::LoadDouble => "ldr",
+            Self::StoreByte => "strb",
+            Self::StoreHalf => "strh",
+            Self::StoreWord | Self::StoreDouble => "str",
+        }
+    }
 
-    /// Whether the destination is the narrow view of the register.
-    pub narrow: bool,
+    /// Whether the transfer reads memory rather than writing it.
+    #[inline]
+    pub const fn loads(self) -> bool {
+        matches!(
+            self,
+            Self::LoadSignedByte
+                | Self::LoadSignedHalf
+                | Self::LoadByte
+                | Self::LoadHalf
+                | Self::LoadWord
+                | Self::LoadDouble
+        )
+    }
 
-    /// How many bytes the access moves.
-    pub width: u32,
+    /// How many bytes the transfer moves.
+    #[inline]
+    pub const fn bytes(self) -> u8 {
+        match self {
+            Self::LoadSignedByte | Self::LoadByte | Self::StoreByte => 1,
+            Self::LoadSignedHalf | Self::LoadHalf | Self::StoreHalf => 2,
+            Self::LoadWord | Self::StoreWord => 4,
+            Self::LoadDouble | Self::StoreDouble => 8,
+        }
+    }
+
+    /// The register spelling this transfer's value operand takes.
+    ///
+    /// `ldrb`, `ldrh`, `strb` and `strh` name a `w` register and nothing
+    /// else. The byte and the halfword are zero extended to the whole
+    /// register by the instruction itself, so an `x` operand is not a wider
+    /// form of them: it is text the assembler refuses. The signed loads are
+    /// the opposite case and have both spellings, and the `x` one is what
+    /// carries the sign into the whole register.
+    #[inline]
+    pub const fn register(self) -> Width {
+        match self {
+            Self::LoadSignedByte
+            | Self::LoadSignedHalf
+            | Self::LoadDouble
+            | Self::StoreDouble => Width::Wide,
+            Self::LoadByte
+            | Self::LoadHalf
+            | Self::LoadWord
+            | Self::StoreByte
+            | Self::StoreHalf
+            | Self::StoreWord => Width::Narrow,
+        }
+    }
 }
 
 /// Answers the access one load or store tag names.
 ///
-/// The two register-plus-offset families sit in one run of tags, ten wide
-/// each, so the shape is read by position within that run rather than out of
-/// a table this crate would have to keep agreeing with the registry.
-pub fn access(operation: u32) -> Result<Access> {
+/// What an opcode touches is `polyasm_format`'s answer and is read from it
+/// rather than derived here from the tag's position in the registry's run.
+/// Deriving it is a second statement of that layout, and it would have gone
+/// quietly wrong the first time the run grew, which it since has.
+///
+/// The mnemonic is this crate's own, because only the emitted text needs it,
+/// and it follows from the direction, the width and the sign.
+pub fn access(operation: u32) -> Result<Transfer> {
     let opcode = named(operation)?;
-    let tag = opcode.tag();
-    let first = Opcode::XLoad8U32O32.tag();
-    let last = Opcode::XLoad8U32G32.tag();
-    if tag < first || tag >= last {
+    let Some(shape) =
+        ::polyasm_format::access::access(opcode).filter(|shape| {
+            shape.atomic.is_none()
+                && shape.address_bytes == ADDRESSED_BYTES
+                && !matches!(shape.family, AddressFamily::Guarded)
+                && matches!(shape.value, Value::Integer { .. })
+                && !matches!(shape.order, Some(ByteOrder::Big))
+        })
+    else {
         bail!(
             Unsupported,
             "{opcode:?} is not an access this unit addresses: a guarded one \
-             carries a bound this convention checks nowhere"
+             carries a bound this convention checks nowhere, and an \
+             eight-byte address is not the one it forms"
         )
-    }
-    let local = (tag - first) % 10;
-    Ok(Access {
-        load: local < 6,
-        mnemonic: match local {
-            0 => "ldrb",
-            1 => "ldrsb",
-            2 => "ldrh",
-            3 => "ldrsh",
-            4 => "ldr",
-            5 => "ldr",
-            6 => "strb",
-            7 => "strh",
-            _ => "str",
-        },
-        narrow: matches!(local, 0 | 1 | 2 | 3 | 4 | 6 | 7 | 8),
-        width: match local {
-            0 | 1 | 6 => 1,
-            2 | 3 | 7 => 2,
-            4 | 8 => 4,
-            _ => 8,
-        },
-    })
+    };
+    let reads = matches!(shape.direction, Direction::Read);
+    let signed = matches!(shape.value, Value::Integer { signed: true });
+    let answer = match (reads, signed, shape.width) {
+        (true, true, 1) => Transfer::LoadSignedByte,
+        (true, true, 2) => Transfer::LoadSignedHalf,
+        (true, false, 1) => Transfer::LoadByte,
+        (true, false, 2) => Transfer::LoadHalf,
+        (true, false, 4) => Transfer::LoadWord,
+        (true, false, 8) => Transfer::LoadDouble,
+        (false, _, 1) => Transfer::StoreByte,
+        (false, _, 2) => Transfer::StoreHalf,
+        (false, _, 4) => Transfer::StoreWord,
+        (false, _, 8) => Transfer::StoreDouble,
+        (_, _, width) => bail!(
+            Unsupported,
+            "{opcode:?} moves {width} bytes at that sign, which this \
+             convention has no transfer for"
+        ),
+    };
+    Ok(answer)
 }
 
 /// Writes the head of the emitted image.
@@ -371,12 +727,11 @@ pub fn moved(sink: &mut Sink<'_>, into: u8, from: u8) -> Result<()> {
     sink.newline()
 }
 
-/// Writes one register of the width the step reads.
-fn operand(sink: &mut Sink<'_>, register: u8, wide: bool) -> Result<()> {
-    if wide {
-        sink.wide(register)
-    } else {
-        sink.narrow(register)
+/// Writes one register in the spelling the step reads it at.
+fn operand(sink: &mut Sink<'_>, register: u8, width: Width) -> Result<()> {
+    match width {
+        Width::Narrow => sink.narrow(register),
+        Width::Wide => sink.wide(register),
     }
 }
 
@@ -388,49 +743,53 @@ pub fn binary(
     left: u8,
     right: u8,
 ) -> Result<()> {
-    if let Some(condition) = shape.condition {
-        sink.indent(BODY)?;
-        sink.text("cmp ")?;
-        operand(sink, left, shape.wide)?;
-        sink.text(", ")?;
-        operand(sink, right, shape.wide)?;
-        sink.newline()?;
-        sink.indent(BODY)?;
-        sink.text("cset ")?;
-        sink.wide(into)?;
-        sink.text(", ")?;
-        sink.text(condition)?;
-        return sink.newline();
-    }
-    if shape.remainder {
-        sink.indent(BODY)?;
-        sink.text(shape.mnemonic)?;
-        sink.text(" ")?;
-        operand(sink, SCRATCH, shape.wide)?;
-        sink.text(", ")?;
-        operand(sink, left, shape.wide)?;
-        sink.text(", ")?;
-        operand(sink, right, shape.wide)?;
-        sink.newline()?;
-        sink.indent(BODY)?;
-        sink.text("msub ")?;
-        operand(sink, into, shape.wide)?;
-        sink.text(", ")?;
-        operand(sink, SCRATCH, shape.wide)?;
-        sink.text(", ")?;
-        operand(sink, right, shape.wide)?;
-        sink.text(", ")?;
-        operand(sink, left, shape.wide)?;
-        return sink.newline();
-    }
+    let arithmetic = match shape.form {
+        Form::Compare(condition) => {
+            sink.indent(BODY)?;
+            sink.text("cmp ")?;
+            operand(sink, left, shape.width)?;
+            sink.text(", ")?;
+            operand(sink, right, shape.width)?;
+            sink.newline()?;
+            sink.indent(BODY)?;
+            sink.text("cset ")?;
+            sink.wide(into)?;
+            sink.text(", ")?;
+            sink.text(condition.mnemonic())?;
+            return sink.newline();
+        }
+        Form::Remainder(divide) => {
+            let arithmetic = divide.arithmetic();
+            sink.indent(BODY)?;
+            sink.text(arithmetic.mnemonic())?;
+            sink.text(" ")?;
+            operand(sink, SCRATCH, shape.width)?;
+            sink.text(", ")?;
+            operand(sink, left, shape.width)?;
+            sink.text(", ")?;
+            operand(sink, right, shape.width)?;
+            sink.newline()?;
+            sink.indent(BODY)?;
+            sink.text("msub ")?;
+            operand(sink, into, shape.width)?;
+            sink.text(", ")?;
+            operand(sink, SCRATCH, shape.width)?;
+            sink.text(", ")?;
+            operand(sink, right, shape.width)?;
+            sink.text(", ")?;
+            operand(sink, left, shape.width)?;
+            return sink.newline();
+        }
+        Form::Plain(arithmetic) => arithmetic,
+    };
     sink.indent(BODY)?;
-    sink.text(shape.mnemonic)?;
+    sink.text(arithmetic.mnemonic())?;
     sink.text(" ")?;
-    operand(sink, into, shape.wide)?;
+    operand(sink, into, shape.width)?;
     sink.text(", ")?;
-    operand(sink, left, shape.wide)?;
+    operand(sink, left, shape.width)?;
     sink.text(", ")?;
-    operand(sink, right, shape.wide)?;
+    operand(sink, right, shape.width)?;
     sink.newline()
 }
 
@@ -439,7 +798,7 @@ pub fn binary(
 /// An `add` or a `sub` carries twelve unsigned bits and everything else
 /// carries none at all, so a constant that does not fit the instruction is
 /// materialised into the scratch register and the step is written over two
-/// registers. That is an instruction rather than a refusal, which is why this
+/// registers. That is an instruction and never a refusal, which is why this
 /// machine answers that it folds.
 pub fn binary_constant(
     sink: &mut Sink<'_>,
@@ -448,24 +807,26 @@ pub fn binary_constant(
     left: u8,
     immediate: i64,
 ) -> Result<()> {
-    if shape.condition.is_some() {
-        bail!(
+    let folded = match shape.form {
+        Form::Compare(_) => bail!(
             Unsupported,
             "a comparison carries no folded constant in this convention"
-        )
-    }
-    let folds = matches!(shape.mnemonic, "add" | "sub")
-        && (0..=IMMEDIATE_CEILING).contains(&immediate);
-    if !folds {
+        ),
+        Form::Remainder(_) => None,
+        Form::Plain(arithmetic) => Some(arithmetic)
+            .filter(|arithmetic| arithmetic.folds_immediate())
+            .filter(|_| (0..=IMMEDIATE_CEILING).contains(&immediate)),
+    };
+    let Some(arithmetic) = folded else {
         constant(sink, SCRATCH, immediate.to_unsigned())?;
         return binary(sink, shape, into, left, SCRATCH);
-    }
+    };
     sink.indent(BODY)?;
-    sink.text(shape.mnemonic)?;
+    sink.text(arithmetic.mnemonic())?;
     sink.text(" ")?;
-    operand(sink, into, shape.wide)?;
+    operand(sink, into, shape.width)?;
     sink.text(", ")?;
-    operand(sink, left, shape.wide)?;
+    operand(sink, left, shape.width)?;
     sink.text(", #")?;
     sink.decimal(immediate.to_unsigned())?;
     sink.newline()
@@ -483,27 +844,19 @@ fn address(sink: &mut Sink<'_>, base: u8) -> Result<()> {
     sink.newline()
 }
 
-/// Writes one access of the window this unit was handed.
+/// Writes one access of the window this unit is handed.
 pub fn memory(
     sink: &mut Sink<'_>,
-    shape: Access,
+    shape: Transfer,
     register: u8,
     base: u8,
     offset: i64,
 ) -> Result<()> {
     address(sink, base)?;
     sink.indent(BODY)?;
-    sink.text(shape.mnemonic)?;
+    sink.text(shape.mnemonic())?;
     sink.text(" ")?;
-    if shape.narrow && shape.load && shape.mnemonic == "ldr" {
-        sink.narrow(register)?;
-    } else if shape.narrow && !shape.load {
-        sink.narrow(register)?;
-    } else if shape.narrow && shape.load {
-        sink.wide(register)?;
-    } else {
-        sink.wide(register)?;
-    }
+    operand(sink, register, shape.register())?;
     sink.text(", [")?;
     sink.wide(SCRATCH)?;
     if offset != 0 {
@@ -538,28 +891,29 @@ pub fn branch(
 ) -> Result<()> {
     sink.indent(BODY)?;
     sink.text("cmp ")?;
-    operand(sink, left, shape.wide)?;
+    operand(sink, left, shape.width)?;
     sink.text(", ")?;
-    if shape.second {
-        operand(sink, right, shape.wide)?;
-    } else if shape.immediate && (0..=IMMEDIATE_CEILING).contains(&immediate) {
-        sink.text("#")?;
-        sink.decimal(immediate.to_unsigned())?;
-    } else if shape.immediate {
-        sink.newline()?;
-        constant(sink, SECOND, immediate.to_unsigned())?;
-        sink.indent(BODY)?;
-        sink.text("cmp ")?;
-        operand(sink, left, shape.wide)?;
-        sink.text(", ")?;
-        operand(sink, SECOND, shape.wide)?;
-    } else {
-        sink.text("#0")?;
+    match shape.right {
+        Right::Second => operand(sink, right, shape.width)?,
+        Right::Immediate if (0..=IMMEDIATE_CEILING).contains(&immediate) => {
+            sink.text("#")?;
+            sink.decimal(immediate.to_unsigned())?;
+        }
+        Right::Immediate => {
+            sink.newline()?;
+            constant(sink, SECOND, immediate.to_unsigned())?;
+            sink.indent(BODY)?;
+            sink.text("cmp ")?;
+            operand(sink, left, shape.width)?;
+            sink.text(", ")?;
+            operand(sink, SECOND, shape.width)?;
+        }
+        Right::Zero => sink.text("#0")?,
     }
     sink.newline()?;
     sink.indent(BODY)?;
     sink.text("b.")?;
-    sink.text(shape.condition)?;
+    sink.text(shape.condition.mnemonic())?;
     sink.text(" ")?;
     sink.label(&options.module_prefix, target)?;
     sink.newline()
@@ -615,8 +969,8 @@ pub fn call(
 /// A register holds an ordinal and a branch needs an address, so the ordinal
 /// indexes the table this crate writes after the last record. It is the one
 /// thing this machine can do that neither the kernel program nor the design
-/// can, and it is here because it is a real address space rather than a
-/// verified one.
+/// can, and it is here because this address space is a real one, with no
+/// verifier over it.
 pub fn call_indirect(
     sink: &mut Sink<'_>,
     options: &DpuMachineOptions,
@@ -713,34 +1067,34 @@ pub fn unary(
     from: u8,
 ) -> Result<()> {
     let opcode = named(operation)?;
-    let (mnemonic, wide, extra) = match opcode {
-        Opcode::Xneg32 => ("neg", false, None),
-        Opcode::Xneg64 => ("neg", true, None),
-        Opcode::XBnot32 => ("mvn", false, None),
-        Opcode::XBnot64 => ("mvn", true, None),
-        Opcode::Sext8 => ("sxtb", true, None),
-        Opcode::Sext16 => ("sxth", true, None),
-        Opcode::Sext32 => ("sxtw", true, None),
-        Opcode::Zext8 => ("and", true, Some("#255")),
-        Opcode::Zext16 => ("and", true, Some("#65535")),
-        Opcode::Zext32 => ("and", true, Some("#4294967295")),
-        Opcode::Xclz32 => ("clz", false, None),
-        Opcode::Xclz64 => ("clz", true, None),
+    let (mnemonic, width, mask) = match opcode {
+        Opcode::Xneg32 => ("neg", Width::Narrow, None),
+        Opcode::Xneg64 => ("neg", Width::Wide, None),
+        Opcode::XBnot32 => ("mvn", Width::Narrow, None),
+        Opcode::XBnot64 => ("mvn", Width::Wide, None),
+        Opcode::Sext8 => ("sxtb", Width::Wide, None),
+        Opcode::Sext16 => ("sxth", Width::Wide, None),
+        Opcode::Sext32 => ("sxtw", Width::Wide, None),
+        Opcode::Zext8 => ("and", Width::Wide, Some(u64::from(u8::MAX))),
+        Opcode::Zext16 => ("and", Width::Wide, Some(u64::from(u16::MAX))),
+        Opcode::Zext32 => ("and", Width::Wide, Some(u64::from(u32::MAX))),
+        Opcode::Xclz32 => ("clz", Width::Narrow, None),
+        Opcode::Xclz64 => ("clz", Width::Wide, None),
         opcode => bail!(Unsupported, "this unit spells no {opcode:?}"),
     };
     sink.indent(BODY)?;
     sink.text(mnemonic)?;
     sink.text(" ")?;
-    operand(sink, into, wide)?;
+    operand(sink, into, width)?;
     sink.text(", ")?;
     if matches!(opcode, Opcode::Sext8 | Opcode::Sext16 | Opcode::Sext32) {
         sink.narrow(from)?;
     } else {
-        operand(sink, from, wide)?;
+        operand(sink, from, width)?;
     }
-    if let Some(extra) = extra {
-        sink.text(", ")?;
-        sink.text(extra)?;
+    if let Some(mask) = mask {
+        sink.text(", #")?;
+        sink.decimal(mask)?;
     }
     sink.newline()
 }
@@ -770,7 +1124,7 @@ pub fn table(
     records: &[u32],
 ) -> Result<()> {
     if records.is_empty() {
-        bail!(InvalidInput, "no record has been emitted")
+        bail!(InvalidInput, "no record is emitted")
     }
     sink.text(".section .rodata\n.balign 8\n.globl ")?;
     sink.text(&options.module_prefix)?;

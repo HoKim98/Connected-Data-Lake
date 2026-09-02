@@ -3,33 +3,16 @@
 //! An ahead-of-time image is every record's compiled body laid down at once,
 //! so the object is an index over those bodies plus the call graph that
 //! joining them produced. The graph is the part a lazy backend cannot write:
-//! it says, for every call site, whether the callee was already present and
-//! the call was therefore bound straight to it, or whether it was left to a
+//! it says, for every call site, whether the callee is already present and
+//! the call is therefore bound straight to it, or whether it is left to a
 //! host trampoline.
 
 use ::polytime_core::Result;
 use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
-/// The object magic.
-pub const MAGIC: [u8; 4] = *b"PAOT";
-
-/// Fixed byte size of the object header.
-pub const HEADER_BYTES: usize = 24;
-
-/// Fixed byte size of one record index entry.
-pub const RECORD_BYTES: usize = 12;
-
-/// Fixed byte size of one call-graph edge.
-pub const EDGE_BYTES: usize = 12;
-
-/// The callee an edge carries on disk where it reached no record.
-///
-/// This one is the object format's, not the program's: an edge occupies a
-/// fixed [`EDGE_BYTES`] on disk and its callee field is four bytes wide
-/// whether or not a record was bound, so the absent case has to have a
-/// spelling in those four bytes. In memory it is [`Edge::callee`], an
-/// `Option`, and the sentinel exists only between [`emit`] and [`shape`].
-pub const NO_RECORD: u32 = u32::MAX;
+pub use crate::consts::{
+    EDGE_BYTES, HEADER_BYTES, MAGIC, NO_RECORD, RECORD_BYTES,
+};
 
 /// Where one record's compiled body sits in the object.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -38,7 +21,7 @@ pub struct Placed {
     pub length: u32,
     /// Byte offset from the start of the object.
     pub offset: u32,
-    /// The record this body was compiled from.
+    /// The record this body is compiled from.
     pub record: u32,
 }
 
@@ -65,7 +48,7 @@ impl Edge {
     }
 }
 
-/// What one emitted object turned out to be.
+/// What one emitted object is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AotShape {
     /// Call sites, in caller order.
@@ -79,13 +62,13 @@ pub struct AotShape {
 }
 
 impl AotShape {
-    /// Answers how many call sites were bound straight to a record.
+    /// Answers how many call sites are bound straight to a record.
     #[inline]
     pub fn bound(&self) -> usize {
         self.edges.iter().filter(|edge| edge.is_bound()).count()
     }
 
-    /// Answers how many call sites were left to a host trampoline.
+    /// Answers how many call sites are left to a host trampoline.
     #[inline]
     pub fn trampolines(&self) -> usize {
         self.edges.iter().filter(|edge| !edge.is_bound()).count()
@@ -162,9 +145,9 @@ impl<'a> Writer<'a> {
 ///
 /// The bodies themselves are not written here and never could be: a body is
 /// whatever machine emitted it, and this crate spells no instruction. What is
-/// written is what joining the records produced -- where each body was placed
-/// and what every call site bound to -- so a reader learns from the object
-/// what would otherwise have to be timed.
+/// written is what joining the records produced (where each body is placed and
+/// what every call site bound to), so a reader learns from the object what
+/// would otherwise have to be timed.
 ///
 /// `code_start` and `code_bytes` describe the span the machine's bodies
 /// occupy, so a loader can map the code without walking the index first.

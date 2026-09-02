@@ -466,7 +466,7 @@ one completed execution on every tier-1 lane from one guest:
 
 ```bash
 cargo test --locked \
-    -p polytime-runtime \
+    -p polytime \
     --no-default-features \
     --features linux-kernel \
     --test mixed_function_offload \

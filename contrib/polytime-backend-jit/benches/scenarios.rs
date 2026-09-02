@@ -1,20 +1,22 @@
 //! What every scenario costs this backend, measured in directives.
 //!
-//! A wall clock says a machine was busy; it does not say what was directed.
-//! This measures the one thing a hardware-neutral backend decides -- how many
-//! directives a body becomes -- and refuses a run where a scenario came out
+//! A wall clock says a machine is busy; it does not say what is directed.
+//! This measures the one thing a hardware-neutral backend decides (how many
+//! directives a body becomes), and refuses a run where a scenario came out
 //! costing more than the shaping that decided nothing. Nothing here prints: a
-//! regression is a refusal, and the numbers travel through `tracing` behind
-//! the `tracing` feature.
+//! regression is a refusal, and the numbers travel through `tracing` behind the
+//! `tracing` feature.
 
-use ::polytime_analysis::{
+use ::wasm_direct_core::primitive::Primitive;
+
+use ::polytime_backend_jit::analysis::{
     Metrics, ShapeOptions,
     recording::{Directive, RecordingMachine},
     scenarios::{self, Scenario},
     shape,
 };
 use ::polytime_backend_jit::{
-    Backend, Capabilities, JitBackend, JitOptions, Reach,
+    Capabilities, JitBackend, JitOptions, Reach, Reacher,
 };
 
 const REGISTERS: usize = 32;
@@ -44,28 +46,29 @@ fn record_of(scenario: &Scenario) -> u32 {
 fn measure(scenario: &Scenario) -> Measured {
     let record = record_of(scenario);
     let reach = Reach::Entered(record);
-    let asked = JitBackend::default();
+    let asked: JitBackend = JitBackend::default();
     let mut machine =
         RecordingMachine::<REGISTERS>::new(Capabilities::NATIVE, 0);
-    asked
-        .reach::<(), _, _>(&scenario.program, reach, &(), &mut machine)
+    Reacher::reach(&asked, &scenario.program, reach, &(), &mut machine)
         .expect("the backend refused a body it should direct");
-    let directives = machine.directives().len() as u32;
+    let directives = u32::try_from_usize(machine.directives().len())
+        .expect("the directive count fits");
 
-    let inert = JitBackend::new(JitOptions {
+    let inert: JitBackend = JitBackend::new(JitOptions {
         shape: ShapeOptions::inert(),
         ..JitOptions::default()
     });
     let mut plain = RecordingMachine::<REGISTERS>::new(Capabilities::NATIVE, 0);
     inert
-        .reach::<(), _, _>(&scenario.program, reach, &(), &mut plain)
+        .reach(&scenario.program, reach, &(), &mut plain)
         .expect("the backend refused a body it should direct");
 
     let body = machine.record(record).expect("no such record");
     Measured {
         name: scenario.name,
         directives,
-        inert: plain.directives().len() as u32,
+        inert: u32::try_from_usize(plain.directives().len())
+            .expect("the directive count fits"),
         frames: body
             .iter()
             .filter(|directive| {
@@ -136,7 +139,7 @@ fn main() {
     assert!(directives > 0, "the scenario set directed nothing");
     assert!(
         saved >= 40,
-        "the scenario set saved {saved} directives, fewer than it used to",
+        "the scenario set saved {saved} directives, short of the forty expected",
     );
     #[cfg(feature = "tracing")]
     ::tracing::info!(directives, saved, "measured every scenario");

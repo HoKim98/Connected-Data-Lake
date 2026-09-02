@@ -1,24 +1,24 @@
 //! What a body becomes when something emits it for a GPU.
 //!
 //! One record becomes one PTX `.func`, its guest registers become virtual
-//! `.b64` registers, and every directive becomes one or two PTX instructions.
-//! A separate `.entry` is written once every record has been closed, and it
-//! is what a launch reaches -- a record cannot be launched directly, because
-//! a record is a body and a launch needs a geometry the body does not carry.
+//! `.b64` registers, and every directive becomes one or two PTX instructions. A
+//! separate `.entry` is written once every record is closed, and it is
+//! what a launch reaches, a record cannot be launched directly, because a
+//! record is a body and a launch needs a geometry the body does not carry.
 //!
 //! # What a GPU cannot be asked for through this trait
 //!
 //! Three refusals here are properties of the target and one is a property of
 //! the trait.
 //!
-//! There is no host call: a kernel that is running cannot ask the process
-//! that launched it for anything, and the answer -- end the kernel, serve the
-//! call, launch the rest -- is a second kernel, which is not something a
-//! directive can become. There is no indirect call without a prototype the
-//! trait has no way to hand over. And there is no vector step, not because
-//! the hardware lacks width but because the width is the *threads*: a
-//! PolyASM vector directive asks for one lane to do four things at once,
-//! which is the opposite of how this machine is fast.
+//! There is no host call: a kernel that is running cannot ask the process that
+//! launched it for anything, and the answer (end the kernel, serve the call,
+//! launch the rest) is a second kernel, which is not something a directive can
+//! become. There is no indirect call without a prototype the trait has no way
+//! to hand over. And there is no vector step, not because the hardware lacks
+//! width but because the width is the *threads*: a PolyASM vector directive
+//! asks for one lane to do four things at once, which is the opposite of how
+//! this machine is fast.
 //!
 //! The fourth is the one worth naming. A transfer here is written as though
 //! the lanes of a warp may disagree about it, because nothing in a
@@ -28,12 +28,18 @@
 //! *values* flowing through the branch across the whole warp, and the trait
 //! hands one step at a time for one thread.
 
-use ::polyasm_format::executable::{AtomicOperation, Opcode, OperandLayout};
+use ::polyasm_format::{
+    access::{AddressFamily, Direction, Value},
+    executable::{AtomicOperation, ByteOrder, Opcode, OperandLayout},
+};
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::{bail, error};
 
 use crate::{
-    consts::{ADDRESS, BASE, BODY, NARROW, POINTER, PREDICATES},
+    consts::{
+        ADDRESS, ADDRESSED_BYTES, ANSWER, BASE, BODY, FRAME, MEMORY, NARROW,
+        POINTER, PREDICATES,
+    },
     options::GpuMachineOptions,
     sink::Sink,
 };
@@ -44,6 +50,23 @@ fn named(operation: u32) -> Result<Opcode> {
         .ok()
         .and_then(Opcode::from_tag)
         .ok_or_else(|| error!(Unsupported, "no opcode is tagged {operation}"))
+}
+
+/// Refuses a register the emitted file has no room for.
+///
+/// A body declares `%r<REGISTERS>` and PTX has no register past that, so a
+/// step naming one would be text the assembler refuses. It is asked here so
+/// the refusal names the guest register, well before an assembler
+/// diagnostic about a body nobody wrote by hand.
+#[inline]
+pub fn admits(registers: u32, register: u8) -> Result<()> {
+    if u32::from(register) >= registers {
+        bail!(
+            InvalidInput,
+            "%r{register} is past the {registers} registers this body declares"
+        )
+    }
+    Ok(())
 }
 
 /// What one arithmetic opcode becomes.
@@ -69,6 +92,20 @@ pub struct Operation {
     /// predicate, so a comparison is a `setp` and a `selp` rather than one
     /// instruction.
     pub predicate: Option<&'static str>,
+}
+
+impl Operation {
+    /// Answers whether this step reads and writes the whole register.
+    ///
+    /// Read off the mnemonic, which is the type suffix PTX will be handed and
+    /// therefore the only statement of the width that cannot drift from what
+    /// is emitted. A second `wide` field beside it would be a copy of the
+    /// same fact, and the two would part company the first time a row is
+    /// added.
+    #[inline]
+    pub fn wide(&self) -> bool {
+        self.mnemonic.ends_with("64")
+    }
 }
 
 /// Answers what one arithmetic or comparison opcode becomes.
@@ -241,38 +278,47 @@ pub struct Access {
 
 /// Answers the access one load or store tag names.
 ///
-/// The two register-plus-offset families sit in one run of tags, ten wide
-/// each, so the shape is read by position within that run rather than out of
-/// a table this crate would have to keep agreeing with the registry.
+/// What an opcode touches is `polyasm_format`'s answer and is read from it;
+/// an earlier form of this crate derived it by position within the
+/// registry's run of tags, which is a second statement of that layout and
+/// would have gone quietly wrong the first time the run moved.
+///
+/// The PTX type is this crate's own, because only the emitted text needs it,
+/// and it follows from the width and the sign: a load that is widened by its
+/// own top bit is signed and every other access is unsigned.
 pub fn access(operation: u32) -> Result<Access> {
     let opcode = named(operation)?;
-    let tag = opcode.tag();
-    let first = Opcode::XLoad8U32O32.tag();
-    let last = Opcode::XLoad8U32G32.tag();
-    if tag < first || tag >= last {
+    let Some(shape) =
+        ::polyasm_format::access::access(opcode).filter(|shape| {
+            shape.atomic.is_none()
+                && shape.address_bytes == ADDRESSED_BYTES
+                && !matches!(shape.family, AddressFamily::Guarded)
+                && matches!(shape.value, Value::Integer { .. })
+                && !matches!(shape.order, Some(ByteOrder::Big))
+        })
+    else {
         bail!(
             Unsupported,
             "{opcode:?} is not an access this machine addresses: a guarded \
-             one carries a bound no PTX instruction checks"
+             one carries a bound no PTX instruction checks, and an eight-byte \
+             address is not the one this module forms"
         )
-    }
-    let local = (tag - first) % 10;
+    };
+    let signed = matches!(shape.value, Value::Integer { signed: true });
+    let kind = match (signed, shape.width) {
+        (true, 1) => "s8",
+        (true, 2) => "s16",
+        (true, 4) => "s32",
+        (true, _) => "s64",
+        (false, 1) => "u8",
+        (false, 2) => "u16",
+        (false, 4) => "u32",
+        (false, _) => "u64",
+    };
     Ok(Access {
-        load: local < 6,
-        kind: match local {
-            0 | 6 => "u8",
-            1 => "s8",
-            2 | 7 => "u16",
-            3 => "s16",
-            4 | 8 => "u32",
-            _ => "u64",
-        },
-        width: match local {
-            0 | 1 | 6 => 1,
-            2 | 3 | 7 => 2,
-            4 | 8 => 4,
-            _ => 8,
-        },
+        load: matches!(shape.direction, Direction::Read),
+        kind,
+        width: u32::from(shape.width),
     })
 }
 
@@ -291,14 +337,14 @@ pub fn open(
     registers: u32,
 ) -> Result<()> {
     sink.text(".visible .func (.param .b64 ")?;
-    name(sink, options, record)?;
-    sink.text("_answer) ")?;
+    sink.text(ANSWER)?;
+    sink.text(") ")?;
     name(sink, options, record)?;
     sink.text(" (\n")?;
     sink.indent(BODY)?;
     sink.text(".param .b64 ")?;
-    name(sink, options, record)?;
-    sink.text("_memory\n)\n{\n")?;
+    sink.text(MEMORY)?;
+    sink.text("\n)\n{\n")?;
     sink.indent(BODY)?;
     sink.text(".reg .b64 %r<")?;
     sink.decimal(u64::from(registers))?;
@@ -320,22 +366,22 @@ pub fn open(
     }
     sink.indent(BODY)?;
     sink.text(".local .align 8 .b8 ")?;
-    name(sink, options, record)?;
-    sink.text("_frame[")?;
+    sink.text(FRAME)?;
+    sink.text("[")?;
     sink.decimal(u64::from(options.frame_bytes))?;
     sink.text("];\n")?;
     sink.indent(BODY)?;
     sink.text("ld.param.u64 ")?;
     sink.text(BASE)?;
     sink.text(", [")?;
-    name(sink, options, record)?;
-    sink.text("_memory];\n")?;
+    sink.text(MEMORY)?;
+    sink.text("];\n")?;
     sink.indent(BODY)?;
     sink.text("cvta.local.u64 ")?;
     sink.text(POINTER)?;
     sink.text(", ")?;
-    name(sink, options, record)?;
-    sink.text("_frame;\n")?;
+    sink.text(FRAME)?;
+    sink.text(";\n")?;
     sink.indent(BODY)?;
     sink.text("add.s64 ")?;
     sink.text(POINTER)?;
@@ -735,15 +781,17 @@ pub fn unary(
 }
 
 /// Writes one answer out of a record's function.
-pub fn ret(
-    sink: &mut Sink<'_>,
-    options: &GpuMachineOptions,
-    record: u32,
-) -> Result<()> {
+///
+/// The parameter it stores into is named without the record, because a PTX
+/// parameter is scoped to the function that declares it and needed no wider
+/// name. Carrying the ordinal in it made this directive (and the load of the
+/// window, and the frame array) ask for a record that the text does not
+/// otherwise need, and a selection is handed none.
+pub fn ret(sink: &mut Sink<'_>) -> Result<()> {
     sink.indent(BODY)?;
     sink.text("st.param.b64 [")?;
-    name(sink, options, record)?;
-    sink.text("_answer], ")?;
+    sink.text(ANSWER)?;
+    sink.text("], ")?;
     sink.register(0)?;
     sink.text(";")?;
     sink.newline()?;
@@ -763,20 +811,33 @@ fn name(
     sink.decimal(u64::from(record))
 }
 
-/// Writes the entry a launch reaches, once every record has been closed.
+/// Writes the entry a launch reaches, once every record is closed.
 ///
 /// It exists because a record cannot be launched. A launch needs a geometry
-/// -- how many threads, in how many blocks -- and a PolyASM record is a
-/// sequence of steps for one thread and carries none of it. So the geometry
-/// is named here, out of the options a caller set, and this is the one place
-/// in the emitted image whose content did not come from the program.
+/// (how many threads, in how many blocks), and a PolyASM record is a sequence
+/// of steps for one thread and carries none of it. So the geometry is named
+/// here, out of the options a caller set, and this is the one place in the
+/// emitted image whose content did not come from the program.
+///
+/// # Why the answer is a parameter
+///
+/// A kernel returns nothing. `Ret` answers through a register, and a record
+/// reached from here answers into a call parameter, and neither of those
+/// outlives the launch, so an entry that only called the record would compute
+/// the body and throw it away. An assembler is entitled to notice that and
+/// delete the whole body, and it does: without this parameter the machine code
+/// for a body holding a load and a store held neither.
+///
+/// So the answer leaves through global memory, which is the only thing a
+/// host and a kernel share. The caller hands in where to put it and the
+/// record's answer is stored there before the entry returns.
 pub fn entry(
     sink: &mut Sink<'_>,
     options: &GpuMachineOptions,
     records: u32,
 ) -> Result<()> {
     if records == 0 {
-        bail!(InvalidInput, "no record has been emitted")
+        bail!(InvalidInput, "no record is emitted")
     }
     sink.text(".visible .entry ")?;
     sink.text(&options.module_prefix)?;
@@ -784,7 +845,9 @@ pub fn entry(
     sink.indent(BODY)?;
     sink.text(".param .b64 memory,\n")?;
     sink.indent(BODY)?;
-    sink.text(".param .u32 record\n)\n")?;
+    sink.text(".param .u32 record,\n")?;
+    sink.indent(BODY)?;
+    sink.text(".param .b64 answer\n)\n")?;
     sink.indent(BODY)?;
     sink.text(".maxntid ")?;
     sink.decimal(u64::from(options.threads))?;
@@ -796,9 +859,15 @@ pub fn entry(
     sink.indent(BODY)?;
     sink.text(".reg .pred %q;\n")?;
     sink.indent(BODY)?;
+    sink.text(".reg .b64 %out;\n")?;
+    sink.indent(BODY)?;
+    sink.text(".reg .b64 %got;\n")?;
+    sink.indent(BODY)?;
     sink.text("ld.param.u64 %m, [memory];\n")?;
     sink.indent(BODY)?;
     sink.text("ld.param.u32 %which, [record];\n")?;
+    sink.indent(BODY)?;
+    sink.text("ld.param.u64 %out, [answer];\n")?;
     for record in 0..records {
         sink.indent(BODY)?;
         sink.text("setp.ne.u32 %q, %which, ")?;
@@ -820,6 +889,12 @@ pub fn entry(
         sink.text("call.uni (%answer), ")?;
         name(sink, options, record)?;
         sink.text(", (%given);")?;
+        sink.newline()?;
+        sink.indent(BODY + 1)?;
+        sink.text("ld.param.b64 %got, [%answer];")?;
+        sink.newline()?;
+        sink.indent(BODY + 1)?;
+        sink.text("st.global.u64 [%out], %got;")?;
         sink.newline()?;
         sink.indent(BODY)?;
         sink.text("}")?;

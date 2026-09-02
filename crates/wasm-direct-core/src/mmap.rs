@@ -383,7 +383,7 @@ impl MmapBuilder {
             return Err(Error::last_os_error());
         }
 
-        // From the next step onwards, if an error occurs,
+        // From the step after this onwards, if an error occurs,
         // the memory space must be freed.
         let unmap = || {
             // SAFETY: Valid address and length

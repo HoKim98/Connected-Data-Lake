@@ -1,7 +1,9 @@
 use polyasm_format::stable_enum;
 
-use crate::consts::{EDMA_PARAMETERS, EPIPE_PARAMETERS};
-pub use crate::consts::{INSTRUCTION_SIZE, UNUSED_REGISTER};
+use crate::consts::{
+    EDMA_ARITY, EDMA_PARAMETERS, EPIPE_ARITY, EPIPE_PARAMETERS,
+};
+pub use polyasm_format::record::{INSTRUCTION_SIZE, UNUSED_REGISTER};
 
 /// A PolyASM virtual register index.
 pub type Register = u16;
@@ -15,7 +17,94 @@ macro_rules! value_types {
             pub enum ValueType: u8 {
                 $($variant = $tag),+
             }
-            from_byte(u8), "Decodes a stable bytecode type tag."
+            from_byte(u8), "Decodes a stable bytecode type tag.",
+            to_byte() -> u8, "Encodes this type as its stable tag."
+
+            /// An explicit byte order for observable scalar-memory conversions.
+            ///
+            /// PolyASM intentionally has no native-endian variant. Every guest memory
+            /// operation must select one of these two portable orders.
+            #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+            pub enum ByteOrder: u8 {
+                Little = 0,
+                Big = 1
+            }
+            from_byte(u8), "Decodes a stable explicit byte-order tag.",
+            to_byte() -> u8, "Encodes this byte order as its stable tag."
+
+            /// A stable PolyASM opcode.
+            #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+            pub enum Opcode: u8 {
+                Nop = 0x00,
+                Const = 0x01,
+                Move = 0x02,
+                Neg = 0x03,
+                Not = 0x04,
+                ReinterpretLittle = 0x05,
+                ReinterpretBig = 0x06,
+                Add = 0x10,
+                And = 0x11,
+                Div = 0x12,
+                Mul = 0x13,
+                Or = 0x14,
+                Rem = 0x15,
+                ShiftLeft = 0x16,
+                ShiftRight = 0x17,
+                Sub = 0x18,
+                Xor = 0x19,
+                CompareEq = 0x20,
+                CompareGe = 0x21,
+                CompareGt = 0x22,
+                CompareLe = 0x23,
+                CompareLt = 0x24,
+                CompareNe = 0x25,
+                Select = 0x26,
+                LoadLittle = 0x30,
+                StoreLittle = 0x33,
+                LoadBig = 0x34,
+                StoreBig = 0x35,
+                AtomicAddLittle = 0x38,
+                AtomicAndLittle = 0x39,
+                AtomicExchangeLittle = 0x3a,
+                AtomicOrLittle = 0x3b,
+                AtomicXorLittle = 0x3c,
+                AtomicLoadLittle = 0x3d,
+                AtomicStoreLittle = 0x3e,
+                Branch = 0x40,
+                BranchIf = 0x41,
+                Call = 0x42,
+                Return = 0x43,
+                Syscall = 0x44,
+                Trap = 0x45,
+                PortableFallback = 0x46,
+                AtomicAddBig = 0x50,
+                AtomicAndBig = 0x51,
+                AtomicExchangeBig = 0x52,
+                AtomicOrBig = 0x53,
+                AtomicXorBig = 0x54,
+                AtomicLoadBig = 0x55,
+                AtomicStoreBig = 0x56,
+                VectorSplat8 = 0x60,
+                VectorLoad = 0x61,
+                VectorStore = 0x62,
+                VectorCompareEq8 = 0x63,
+                VectorAnd = 0x64,
+                VectorOr = 0x65,
+                VectorBitmask8 = 0x66,
+            }
+            from_byte(u8), "Decodes a stable bytecode opcode.",
+            to_byte() -> u8, "Encodes this opcode as its stable tag."
+
+            /// A host operation replacing dynamic imports and exports.
+            #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+            pub enum Syscall: u16 {
+                EdmaRead = 0x0100,
+                EdmaWrite = 0x0101,
+                EpipeReceive = 0x0200,
+                EpipeSend = 0x0201,
+            }
+            from_number(u16), "Decodes a stable syscall number.",
+            to_number() -> u16, "Encodes this host operation as its stable number."
         }
 
         impl ValueType {
@@ -49,7 +138,7 @@ macro_rules! value_types {
                 }
             }
 
-            /// Returns whether `source` may be bit-reinterpreted as this type.
+            /// Returns whether `source` can be bit-reinterpreted as this type.
             #[inline]
             pub const fn reinterprets(self, source: Self) -> bool {
                 matches!(
@@ -76,97 +165,6 @@ value_types! {
     V512 = 8: 64, false, false,
 }
 
-stable_enum! {
-    /// An explicit byte order for observable scalar-memory conversions.
-    ///
-    /// PolyASM intentionally has no native-endian variant. Every guest memory
-    /// operation must select one of these two portable orders.
-    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    pub enum ByteOrder: u8 {
-        Little = 0,
-        Big = 1
-    }
-    from_byte(u8), "Decodes a stable explicit byte-order tag."
-}
-
-stable_enum! {
-    /// A stable PolyASM opcode.
-    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    pub enum Opcode: u8 {
-        Nop = 0x00,
-        Const = 0x01,
-        Move = 0x02,
-        Neg = 0x03,
-        Not = 0x04,
-        ReinterpretLittle = 0x05,
-        ReinterpretBig = 0x06,
-        Add = 0x10,
-        And = 0x11,
-        Div = 0x12,
-        Mul = 0x13,
-        Or = 0x14,
-        Rem = 0x15,
-        ShiftLeft = 0x16,
-        ShiftRight = 0x17,
-        Sub = 0x18,
-        Xor = 0x19,
-        CompareEq = 0x20,
-        CompareGe = 0x21,
-        CompareGt = 0x22,
-        CompareLe = 0x23,
-        CompareLt = 0x24,
-        CompareNe = 0x25,
-        Select = 0x26,
-        LoadLittle = 0x30,
-        MemoryGrow = 0x31,
-        MemorySize = 0x32,
-        StoreLittle = 0x33,
-        LoadBig = 0x34,
-        StoreBig = 0x35,
-        AtomicAddLittle = 0x38,
-        AtomicAndLittle = 0x39,
-        AtomicExchangeLittle = 0x3a,
-        AtomicOrLittle = 0x3b,
-        AtomicXorLittle = 0x3c,
-        AtomicLoadLittle = 0x3d,
-        AtomicStoreLittle = 0x3e,
-        Branch = 0x40,
-        BranchIf = 0x41,
-        Call = 0x42,
-        Return = 0x43,
-        Syscall = 0x44,
-        Trap = 0x45,
-        PortableFallback = 0x46,
-        AtomicAddBig = 0x50,
-        AtomicAndBig = 0x51,
-        AtomicExchangeBig = 0x52,
-        AtomicOrBig = 0x53,
-        AtomicXorBig = 0x54,
-        AtomicLoadBig = 0x55,
-        AtomicStoreBig = 0x56,
-        VectorSplat8 = 0x60,
-        VectorLoad = 0x61,
-        VectorStore = 0x62,
-        VectorCompareEq8 = 0x63,
-        VectorAnd = 0x64,
-        VectorOr = 0x65,
-        VectorBitmask8 = 0x66,
-    }
-    from_byte(u8), "Decodes a stable bytecode opcode."
-}
-
-stable_enum! {
-    /// A host operation replacing dynamic imports and exports.
-    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    pub enum Syscall: u16 {
-        EdmaRead = 0x0100,
-        EdmaWrite = 0x0101,
-        EpipeReceive = 0x0200,
-        EpipeSend = 0x0201,
-    }
-    from_number(u16), "Decodes a stable syscall number."
-}
-
 impl Syscall {
     /// Returns `(memory_offset, length)` parameter indices.
     #[inline]
@@ -187,6 +185,20 @@ impl Syscall {
         match self {
             Self::EdmaRead | Self::EdmaWrite => &EDMA_PARAMETERS,
             Self::EpipeReceive | Self::EpipeSend => &EPIPE_PARAMETERS,
+        }
+    }
+
+    /// Returns how many argument registers this operation reads.
+    ///
+    /// Answered in the width the instruction's operand field carries rather
+    /// than as the parameter slice's length, because a length is a `usize`
+    /// and narrowing one in a `const fn` has no spelling that refuses. The
+    /// two are held together by the assertion below this item.
+    #[inline]
+    pub const fn arity(self) -> u16 {
+        match self {
+            Self::EdmaRead | Self::EdmaWrite => EDMA_ARITY,
+            Self::EpipeReceive | Self::EpipeSend => EPIPE_ARITY,
         }
     }
 
@@ -290,7 +302,7 @@ impl Instruction {
             UNUSED_REGISTER,
             UNUSED_REGISTER,
             UNUSED_REGISTER,
-            target as i64,
+            i64::from(target),
         )
     }
 
@@ -303,7 +315,7 @@ impl Instruction {
             UNUSED_REGISTER,
             condition,
             UNUSED_REGISTER,
-            target as i64,
+            i64::from(target),
         )
     }
 
@@ -321,7 +333,14 @@ impl Instruction {
         } else {
             first_arg
         };
-        Self::new(Opcode::Call, ty, dst, first_arg, arg_count, function as i64)
+        Self::new(
+            Opcode::Call,
+            ty,
+            dst,
+            first_arg,
+            arg_count,
+            i64::from(function),
+        )
     }
 
     /// Creates a typed constant.
@@ -383,7 +402,7 @@ impl Instruction {
             UNUSED_REGISTER,
             UNUSED_REGISTER,
             UNUSED_REGISTER,
-            function as i64,
+            i64::from(function),
         )
     }
 
@@ -436,8 +455,8 @@ impl Instruction {
             syscall.result(),
             dst,
             first_arg,
-            syscall.parameters().len() as u16,
-            syscall as u16 as i64,
+            syscall.arity(),
+            i64::from(syscall.to_number()),
         )
     }
 
@@ -524,9 +543,9 @@ mod tests {
     };
 
     /// Byte order is part of the opcode here and not a flag beside it, so a
-    /// builder must select a different opcode for each order. This pins
-    /// that, and pins that the unused register slot is left at the sentinel
-    /// -- both are what keep an instruction single-encoded.
+    /// builder must select a different opcode for each order. This pins that,
+    /// and pins that the unused register slot is left at the sentinel, both are
+    /// what keep an instruction single-encoded.
     #[test]
     fn atomic_memory_instructions_carry_explicit_byte_order() {
         let little = Instruction::atomic_load(
@@ -552,8 +571,8 @@ mod tests {
     }
 
     /// The same rule for plain loads and stores, plus the negative case: an
-    /// arithmetic opcode has no byte order and must answer `None` rather than a
-    /// default, or a consumer would read an order into an instruction that has
+    /// arithmetic opcode has no byte order and must answer `None`, because a
+    /// default would let a consumer read an order into an instruction that has
     /// none.
     #[test]
     fn guest_memory_instructions_carry_explicit_byte_order() {
@@ -569,8 +588,8 @@ mod tests {
     }
 
     /// Reinterpretation is where a byte-order mistake is invisible at run time
-    /// -- the bits are simply read as the other type -- so the order has to
-    /// be fixed by the opcode and checked here rather than trusted.
+    /// (the bits are simply read as the other type), so the order has to be
+    /// fixed by the opcode and checked here rather than trusted.
     #[test]
     fn reinterpret_instructions_carry_order_and_exact_pair_authority() {
         let little =

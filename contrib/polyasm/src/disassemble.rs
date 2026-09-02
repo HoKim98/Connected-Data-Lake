@@ -52,37 +52,27 @@ pub fn disassemble(module: &Module) -> String {
     let _ = writeln!(
         output,
         "poly.module memory={} entry={} functions={} sources={}",
-        module.memory_pages(),
+        module.memory_bytes(),
         Named(module.entry()),
         module.functions().len(),
         module.sources().len(),
     );
 
     for section in module.sections() {
-        match section.standardized_kind() {
-            Some(SectionKind::PolytimeExecutable) => {
-                if let Ok(image) = crate::executable::decode(section) {
-                    let _ = writeln!(
-                        output,
-                        "poly.executable version={} isa={} abi={} relocations={} entry={} functions={} data={}",
-                        crate::executable::EXECUTABLE_VERSION,
-                        crate::executable::ISA_VERSION,
-                        crate::executable::ABI_VERSION,
-                        crate::executable::RELOCATION_VERSION,
-                        Named(image.entry()),
-                        image.functions().len(),
-                        image.data().len(),
-                    );
-                    executable_image(&mut output, &image);
-                } else {
-                    output.push_str("poly.executable invalid\n");
-                }
-            }
-            Some(SectionKind::ReservedLegacyExecutable1) => {
-                output
-                    .push_str("poly.executable rejected-legacy-interchange\n");
-            }
-            _ => {}
+        if section.standardized_kind() != SectionKind::PolytimeExecutable {
+            continue;
+        }
+        if let Ok(image) = crate::executable::decode(section) {
+            let _ = writeln!(
+                output,
+                "poly.executable entry={} functions={} data={}",
+                Named(image.entry()),
+                image.functions().len(),
+                image.data().len(),
+            );
+            executable_image(&mut output, &image);
+        } else {
+            output.push_str("poly.executable invalid\n");
         }
     }
 
@@ -134,14 +124,14 @@ pub fn disassemble(module: &Module) -> String {
         }
         let mut locations = function.locations().iter().peekable();
         for (pc, instruction) in function.code().iter().enumerate() {
-            while locations
-                .peek()
-                .is_some_and(|location| location.pc < pc as u32)
-            {
+            let counter = u32::try_from(pc).ok();
+            while locations.peek().is_some_and(|location| {
+                counter.is_some_and(|pc| location.pc < pc)
+            }) {
                 locations.next();
             }
-            while let Some(location) = locations
-                .next_if(|location| location.pc == pc as u32)
+            while let Some(location) =
+                locations.next_if(|location| counter == Some(location.pc))
             {
                 let _ = writeln!(
                     output,
@@ -167,13 +157,13 @@ pub fn disassemble(module: &Module) -> String {
                     let _ =
                         write!(output, " function={}", instruction.immediate);
                 }
-                Opcode::Const | Opcode::MemorySize => {
+                Opcode::Const => {
                     register(&mut output, instruction.dst);
                     let _ = write!(
                         output,
                         " {} 0x{:016x}",
                         type_name(instruction.ty),
-                        instruction.immediate as u64,
+                        instruction.immediate.cast_unsigned(),
                     );
                 }
                 Opcode::Move | Opcode::Neg | Opcode::Not => {
@@ -229,7 +219,11 @@ pub fn disassemble(module: &Module) -> String {
                     register(&mut output, instruction.dst);
                     register(&mut output, instruction.src0);
                     register(&mut output, instruction.src1);
-                    register(&mut output, instruction.immediate as u16);
+                    register(
+                        &mut output,
+                        u16::try_from(instruction.immediate)
+                            .unwrap_or(UNUSED_REGISTER),
+                    );
                     let _ = write!(output, " {}", type_name(instruction.ty));
                 }
                 Opcode::AtomicLoadLittle
@@ -244,10 +238,6 @@ pub fn disassemble(module: &Module) -> String {
                         instruction.immediate,
                         type_name(instruction.ty),
                     );
-                }
-                Opcode::MemoryGrow => {
-                    register(&mut output, instruction.dst);
-                    register(&mut output, instruction.src0);
                 }
                 Opcode::AtomicStoreLittle
                 | Opcode::AtomicStoreBig
@@ -367,13 +357,13 @@ mod tests {
     use super::*;
     use crate::{Function, Instruction};
 
-    /// Pins the two things a reader orients by -- which function is the entry
-    /// and which registers an instruction touches -- because a disassembly
-    /// that gets either wrong is worse than none.
+    /// Pins the two things a reader orients by (which function is the entry and
+    /// which registers an instruction touches), because a disassembly that gets
+    /// either wrong is worse than none.
     #[test]
     fn disassembly_names_registers_and_entry() {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        let _ = module.push_function(Function::new(
             "add",
             vec![ValueType::I64, ValueType::I64],
             Some(ValueType::I64),
@@ -395,11 +385,13 @@ mod tests {
     #[test]
     fn disassembly_correlates_program_counters_with_source_locations() {
         let mut module = Module::new(1);
-        let source = module.push_source(crate::Source::new(
-            crate::SourceLanguage::Rust,
-            "main.rs",
-            b"fn answer() -> i64 { 42 }".as_slice(),
-        ));
+        let source = module
+            .push_source(crate::Source::new(
+                crate::SourceLanguage::Rust,
+                "main.rs",
+                b"fn answer() -> i64 { 42 }".as_slice(),
+            ))
+            .expect("a fresh module has room for one source");
         let mut function = Function::new(
             "answer",
             vec![],
@@ -412,7 +404,7 @@ mod tests {
         );
         function.set_source(Some(source));
         function.push_location(crate::DebugLocation::new(0, source, 1, 22));
-        module.push_function(function);
+        let _ = module.push_function(function);
 
         let text = disassemble(&module);
         assert!(text.contains(".loc source=0 line=1 column=22\n  0000: Const"));

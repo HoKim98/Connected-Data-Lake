@@ -78,7 +78,7 @@ pub trait Socket {
             unsafe { self.recv_raw(src, dst_ptr, count, nonblock).await? };
 
         // Truncate
-        // SAFETY: The data was filled.
+        // SAFETY: The data is filled.
         unsafe {
             let new_len = len.saturating_add(read);
             dst.set_len(new_len.to_usize_or_max())
@@ -135,7 +135,7 @@ pub trait Socket {
                 "recv mismatch: expected {count} bytes, but received {read} bytes"
             )
         }
-        // SAFETY: The data was filled.
+        // SAFETY: The data is filled.
         unsafe {
             let new_len = read;
             dst.set_len(new_len.to_usize_or_max())
@@ -165,7 +165,7 @@ pub trait Socket {
         }
 
         // Complete
-        // SAFETY: The data was filled.
+        // SAFETY: The data is filled.
         Ok(unsafe { dst.assume_init() })
     }
 

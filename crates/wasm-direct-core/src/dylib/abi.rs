@@ -43,7 +43,7 @@ where
     }
 }
 
-/// Confirms that the corresponding value has been mapped to the host.
+/// Confirms that the corresponding value is mapped to the host.
 #[derive(Copy, Clone)]
 #[repr(transparent)]
 pub struct AssertHost<T>(pub T);
@@ -229,8 +229,8 @@ where
     /// # Safety
     ///
     /// **This method must be called on guest!** If `to_guest` is called on host
-    /// and then `to_host` is called again, the pointer that was pointing to
-    /// host may be mapped back, which causes unexpected behavior.
+    /// and then `to_host` is called again, the pointer that is pointing to
+    /// host can be mapped back, which causes unexpected behavior.
     #[inline]
     pub const unsafe fn to_guest(&self) -> GuestSlice<T, U> {
         let &Self { item, data, len } = self;

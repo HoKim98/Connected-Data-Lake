@@ -109,7 +109,7 @@ impl<'de> ::serde::de::Deserialize<'de> for PciBusAddr {
 
             #[inline]
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                write!(f, "an unexpected error has been occurred")
+                write!(f, "an unexpected error is occurred")
             }
 
             #[inline]

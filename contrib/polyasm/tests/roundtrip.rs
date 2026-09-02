@@ -1,18 +1,20 @@
 use polyasm::{
     AlwaysScope, AlwaysScopeKind, ByteOrder, DebugLocation, DebugProjection,
-    DebugRange, DebugScope, DebugVariable, ErrorKind, FORMAT_VERSION, Function,
-    Hint, HintKind, Instruction, Module, Opcode, Source, SourceLanguage,
-    Syscall, ValueType, decode, disassemble, encode, limits::MAX_PATH_BYTES,
-    verify,
+    DebugRange, DebugScope, DebugVariable, ErrorKind, Function, Hint, HintKind,
+    Instruction, Module, Opcode, Source, SourceLanguage, Syscall, ValueType,
+    decode, disassemble, encode, limits::MAX_PATH_BYTES, verify,
 };
+use polyasm_format::CONTAINER_HEADER_SIZE;
 
 fn module() -> Module {
     let mut module = Module::new(2);
-    let source = module.push_source(Source::new(
-        SourceLanguage::Rust,
-        "sum.rs",
-        b"pub fn sum(a: i64, b: i64) -> i64 { a + b }".to_vec(),
-    ));
+    let source = module
+        .push_source(Source::new(
+            SourceLanguage::Rust,
+            "sum.rs",
+            b"pub fn sum(a: i64, b: i64) -> i64 { a + b }".to_vec(),
+        ))
+        .expect("a fresh module has room for one source");
     let mut function = Function::new(
         "sum",
         vec![ValueType::I64, ValueType::I64],
@@ -24,10 +26,8 @@ fn module() -> Module {
         ],
     );
     function.set_source(Some(source));
-    function.push_always_scope(AlwaysScope::new(
+    function.push_always_scope(AlwaysScope::root(
         AlwaysScopeKind::Function,
-        u32::MAX,
-        u32::MAX,
         0x01ff,
     ));
     function.push_always_scope(AlwaysScope::new(
@@ -74,7 +74,7 @@ fn module() -> Module {
         vec![],
         vec![DebugRange::new(1, 2)],
     ));
-    module.push_function(function);
+    let _ = module.push_function(function);
     module
 }
 
@@ -148,7 +148,7 @@ fn typed_debug_shadowing_and_places_roundtrip() {
 #[test]
 fn explicit_byte_order_roundtrips() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    let _ = module.push_function(Function::new(
         "ordered_memory",
         vec![ValueType::U32, ValueType::U32],
         Some(ValueType::U32),
@@ -228,7 +228,7 @@ fn explicit_byte_order_roundtrips() {
 #[test]
 fn typed_reinterpret_roundtrips_and_rejects_invalid_pairs() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    let _ = module.push_function(Function::new(
         "reinterpret",
         vec![ValueType::F32, ValueType::U64],
         Some(ValueType::F64),
@@ -258,9 +258,8 @@ fn typed_reinterpret_roundtrips_and_rejects_invalid_pairs() {
 
 #[test]
 fn bytecode_container_is_wasm_little_endian() {
-    assert_eq!(FORMAT_VERSION, 6);
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    let _ = module.push_function(Function::new(
         "bits",
         vec![],
         Some(ValueType::U64),
@@ -272,8 +271,8 @@ fn bytecode_container_is_wasm_little_endian() {
     ));
 
     let bytes = encode(&module).unwrap();
-    assert_eq!(&bytes[4..6], &FORMAT_VERSION.to_le_bytes());
-    let instruction = 28 + 36 + "bits".len() + 1;
+    assert_eq!(&bytes[..4], b"POLY");
+    let instruction = CONTAINER_HEADER_SIZE + 36 + "bits".len() + 1;
     assert_eq!(
         &bytes[instruction + 8..instruction + 16],
         &0x0102_0304_0506_0708_i64.to_le_bytes(),
@@ -281,13 +280,10 @@ fn bytecode_container_is_wasm_little_endian() {
 }
 
 #[test]
-fn legacy_unordered_memory_bytecode_is_rejected() {
+fn a_container_that_is_not_a_poly_is_rejected() {
     let mut bytes = encode(&module()).unwrap();
-    bytes[4..6].copy_from_slice(&2_u16.to_le_bytes());
-    assert_eq!(
-        decode(&bytes).unwrap_err().kind(),
-        ErrorKind::UnsupportedVersion,
-    );
+    bytes[0] ^= 0x80;
+    assert_eq!(decode(&bytes).unwrap_err().kind(), ErrorKind::InvalidMagic);
 }
 
 #[test]
@@ -438,7 +434,7 @@ fn verifier_rejects_out_of_range_debug_references() {
 #[test]
 fn encoder_and_verifier_share_public_limits() {
     let mut module = module();
-    module.push_source(Source::new(
+    let _ = module.push_source(Source::new(
         SourceLanguage::Rust,
         "x".repeat(MAX_PATH_BYTES + 1),
         Vec::new(),
@@ -456,7 +452,7 @@ fn encoder_and_verifier_share_public_limits() {
 #[test]
 fn syscall_abi_is_exactly_typed() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    let _ = module.push_function(Function::new(
         "read",
         vec![ValueType::U64; 4],
         Some(ValueType::U64),

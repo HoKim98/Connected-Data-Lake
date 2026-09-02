@@ -5,7 +5,7 @@
 //! comes from [`::polyasm_format::executable::Opcode`]: the bytecode spec owns
 //! the registry and this crate imports it rather than restating a tag.
 //!
-//! An opcode the registry adds after this table was written prices as
+//! An opcode the registry adds after this table is written prices as
 //! [`CostClass::Scalar`], which is the cheapest class a body can be charged
 //! for, so a new instruction can never make a body look more expensive than
 //! it is.
@@ -42,7 +42,7 @@ pub enum CostClass {
 }
 
 impl CostClass {
-    /// Names this class, so a refusal can say what was being priced.
+    /// Names this class, so a refusal can say what is being priced.
     #[inline]
     pub const fn name(self) -> &'static str {
         match self {

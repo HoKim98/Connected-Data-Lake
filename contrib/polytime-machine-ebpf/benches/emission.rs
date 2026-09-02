@@ -8,7 +8,7 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use polyasm_format::executable::Opcode;
-use polytime_machine_ebpf::{BpfMachine, BpfMachineOptions, Machine};
+use polytime_machine_ebpf::{BpfMachine, BpfMachineOptions, Emitter};
 
 /// How wide a guest register file the benchmarked machine carries.
 const REGISTERS: usize = 8;
@@ -28,46 +28,53 @@ fn emission(criterion: &mut Criterion) {
     group.bench_function("one-record", |bencher| {
         bencher.iter(|| {
             machine.forget();
-            let _ = black_box(machine.open(0));
+            let _ = black_box(Emitter::open(&mut machine, 0));
             for step in 0..DIRECTIVES {
-                let _ = black_box(machine.emit_const(1, u64::from(step)));
+                let _ = black_box(Emitter::emit_const(
+                    &mut machine,
+                    u32::from(Opcode::Xconst64.tag()),
+                    1,
+                    u128::from(step),
+                ));
             }
-            black_box(machine.close())
+            black_box(Emitter::close(&mut machine))
         })
     });
     group.bench_function("one-arithmetic-directive", |bencher| {
         machine.forget();
-        let _ = machine.open(0);
+        let _ = Emitter::open(&mut machine, 0);
         bencher.iter(|| {
             if machine.instructions().len() + 4 >= SLOTS {
                 machine.forget();
-                let _ = machine.open(0);
+                let _ = Emitter::open(&mut machine, 0);
             }
-            black_box(machine.emit_binary(
+            black_box(Emitter::emit_binary(
+                &mut machine,
                 black_box(u32::from(Opcode::Xadd64.tag())),
                 1,
                 1,
                 2,
             ))
         });
-        let _ = machine.close();
+        let _ = Emitter::close(&mut machine);
     });
     group.bench_function("one-staged-directive", |bencher| {
         machine.forget();
-        let _ = machine.open(0);
+        let _ = Emitter::open(&mut machine, 0);
         bencher.iter(|| {
             if machine.instructions().len() + 4 >= SLOTS {
                 machine.forget();
-                let _ = machine.open(0);
+                let _ = Emitter::open(&mut machine, 0);
             }
-            black_box(machine.emit_binary(
+            black_box(Emitter::emit_binary(
+                &mut machine,
                 black_box(u32::from(Opcode::Xsub64.tag())),
                 3,
                 1,
                 2,
             ))
         });
-        let _ = machine.close();
+        let _ = Emitter::close(&mut machine);
     });
     group.finish()
 }

@@ -1,11 +1,11 @@
 //! The check that prices what a body does.
 //!
-//! Reached through [`::polytime_core::plugin::Guard`] like every other
-//! check, and never linked into a benchmark: a measurement that carries a
-//! price is measuring the price. Nothing here may appear in a benchmark
-//! target, in `benches/`, or in `benchmarks/progressing`, in any form and
-//! behind any feature — a build that would run for a number must not be able
-//! to reach this crate at all.
+//! Reached through [`::polytime_core::plugin::Guard`] like every other check,
+//! and never linked into a benchmark: a measurement that carries a price is
+//! measuring the price. Nothing here may appear in a benchmark target, in
+//! `benches/`, or in `benchmarks/progressing`, in any form and behind any
+//! feature, a build that would run for a number must not be able to reach this
+//! crate at all.
 //!
 //! Pricing is one table and one ledger. [`CostClass`] is what an opcode from
 //! the PolyASM registry is priced under, [`CostOptions`] is what each class

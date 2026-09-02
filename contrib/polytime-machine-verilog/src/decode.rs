@@ -6,11 +6,19 @@
 //! one the opcode registry publishes, so nothing here decides what an
 //! operand looks like; it only reads the shape the format already named.
 
-use ::polyasm_format::executable::{
-    Instruction, Instructions, Opcode, OperandLayout, instructions,
+use ::polyasm_format::{
+    access::{AddressFamily, Direction, Value},
+    executable::{
+        ByteOrder, Instruction, Instructions, Opcode, OperandLayout,
+        instructions,
+    },
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::{bail, error};
+
+use crate::consts::{
+    DRIVEN_ADDRESS_BYTES, PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
+};
 
 /// The operands one instruction carries, as the wires the datapath reads.
 #[derive(Copy, Clone, Debug, Default)]
@@ -52,17 +60,33 @@ pub struct Comparison {
     /// How many bits of each operand the comparison reads.
     pub bits: u32,
 
-    /// Whether the right operand is the step's own immediate.
-    pub immediate: bool,
-
     /// Which relation decides the transfer.
     pub relation: Relation,
 
-    /// Whether the right operand is a second register.
-    pub second: bool,
+    /// Where the right operand comes from.
+    pub right: Right,
 
     /// Whether both operands are read as signed.
     pub signed: bool,
+}
+
+/// Where a comparison reads its right operand.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Right {
+    /// The step's own immediate.
+    Immediate,
+
+    /// The second register the step names.
+    Second,
+
+    /// Nothing, so the comparison stands against zero.
+    ///
+    /// `BrIf` and `BrIfNot` test one register, and the relation they carry
+    /// reads a right operand all the same, so the operand they are compared
+    /// against is named here rather than left to each reader to supply. Two
+    /// booleans spelled these three answers in four states, and the writer
+    /// and the walker filled the fourth differently.
+    Zero,
 }
 
 /// The relation one comparison tests.
@@ -135,7 +159,7 @@ impl<'a> Operands<'a> {
     fn u16(&mut self) -> Result<u16> {
         let bytes = self.take(size_of::<u16>())?;
         Ok(u16::from_le_bytes(bytes.try_into().map_err(|_| {
-            error!(InvalidData, "operand was not two bytes wide")
+            error!(InvalidData, "operand is not two bytes wide")
         })?))
     }
 
@@ -143,7 +167,7 @@ impl<'a> Operands<'a> {
     fn i32(&mut self) -> Result<i32> {
         let bytes = self.take(size_of::<i32>())?;
         Ok(i32::from_le_bytes(bytes.try_into().map_err(|_| {
-            error!(InvalidData, "operand was not four bytes wide")
+            error!(InvalidData, "operand is not four bytes wide")
         })?))
     }
 
@@ -151,13 +175,13 @@ impl<'a> Operands<'a> {
     fn i64(&mut self) -> Result<i64> {
         let bytes = self.take(size_of::<i64>())?;
         Ok(i64::from_le_bytes(bytes.try_into().map_err(|_| {
-            error!(InvalidData, "operand was not eight bytes wide")
+            error!(InvalidData, "operand is not eight bytes wide")
         })?))
     }
 
     #[inline]
     fn u32(&mut self) -> Result<u32> {
-        Ok(self.i32()? as u32)
+        Ok(self.i32()?.cast_unsigned())
     }
 }
 
@@ -168,7 +192,7 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
     let target = |operands: &mut Operands<'_>| -> Result<u32> {
         let offset = i64::from(operands.i32()?);
         u32::try_from(i64::from(pc) + offset).map_err(|_| {
-            error!(InvalidData, "a transfer left the record it was in")
+            error!(InvalidData, "a transfer left the record it is in")
         })
     };
     match frame.opcode().operand_layout() {
@@ -194,9 +218,9 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
         OperandLayout::PackedRegisters => {
             let bits = operands.u16()?;
             fields.regs = [
-                (bits & 0x1f) as u8,
-                ((bits >> 5) & 0x1f) as u8,
-                ((bits >> 10) & 0x1f) as u8,
+                packed_register(bits, 0)?,
+                packed_register(bits, PACKED_REGISTER_BITS)?,
+                packed_register(bits, PACKED_REGISTER_BITS * 2)?,
             ];
         }
         OperandLayout::Target => fields.target = target(&mut operands)?,
@@ -229,7 +253,7 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
             fields.regs[0] = operands.register()?;
             let byte = operands.byte()?;
             fields.immediate = if signed {
-                i64::from(byte as i8)
+                i64::from(byte.cast_signed())
             } else {
                 i64::from(byte)
             };
@@ -243,7 +267,7 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
             fields.immediate = if signed {
                 i64::from(word)
             } else {
-                i64::from(word as u32)
+                i64::from(word.cast_unsigned())
             };
             fields.target = target(&mut operands)?;
         }
@@ -256,29 +280,29 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
 
 /// Answers the access one load or store tag names.
 ///
-/// The two register-plus-offset families sit in one run of tags, ten wide
-/// each, so the shape is read by position within that run rather than by a
-/// table this crate would have to keep agreeing with the registry. The
-/// guarded families are not answered: they carry a bound this design has no
-/// port to check, so they are refused where they are met rather than
-/// silently spelled as an unguarded access.
+/// What an opcode touches is `polyasm_format`'s answer and is read from it;
+/// an earlier form of this crate derived it by position within the
+/// registry's run of tags, which is a second statement of that layout and
+/// would have gone quietly wrong the first time the run moved.
+///
+/// What stays this design's own is which answers it will drive. Only the
+/// families whose address is a base register and a four-byte displacement are
+/// answered: a guarded access carries a bound this design has no port to
+/// check, and an eight-byte address is wider than the port it would drive, so
+/// both are refused where they are met rather than silently spelled as an
+/// access this design can make.
 pub fn access(opcode: Opcode) -> Option<Access> {
-    let tag = opcode.tag();
-    let first = Opcode::XLoad8U32O32.tag();
-    let last = Opcode::XLoad8U32G32.tag();
-    if tag < first || tag >= last {
-        return None;
-    }
-    let local = (tag - first) % 10;
+    let shape = ::polyasm_format::access::access(opcode).filter(|shape| {
+        shape.atomic.is_none()
+            && shape.address_bytes == DRIVEN_ADDRESS_BYTES
+            && !matches!(shape.family, AddressFamily::Guarded)
+            && matches!(shape.value, Value::Integer { .. })
+            && !matches!(shape.order, Some(ByteOrder::Big))
+    })?;
     Some(Access {
-        load: local < 6,
-        signed: local == 1 || local == 3,
-        width: match local {
-            0 | 1 | 6 => 1,
-            2 | 3 | 7 => 2,
-            4 | 8 => 4,
-            _ => 8,
-        },
+        load: matches!(shape.direction, Direction::Read),
+        signed: matches!(shape.value, Value::Integer { signed: true }),
+        width: u32::from(shape.width),
     })
 }
 
@@ -291,23 +315,20 @@ pub fn access(opcode: Opcode) -> Option<Access> {
 pub fn comparison(opcode: Opcode) -> Option<Comparison> {
     let one = |relation, bits| Comparison {
         bits,
-        immediate: false,
         relation,
-        second: false,
+        right: Right::Zero,
         signed: false,
     };
     let two = |relation, bits, signed| Comparison {
         bits,
-        immediate: false,
         relation,
-        second: true,
+        right: Right::Second,
         signed,
     };
     let with = |relation, bits, signed| Comparison {
         bits,
-        immediate: true,
         relation,
-        second: false,
+        right: Right::Immediate,
         signed,
     };
     Some(match opcode {
@@ -436,4 +457,18 @@ pub fn seek(
         bail!(InvalidData, "a transfer landed between two instructions")
     }
     Ok(cursor)
+}
+
+/// Answers one register out of a packed-register operand.
+///
+/// Three register numbers share one sixteen-bit operand, each
+/// [`PACKED_REGISTER_BITS`] wide. The mask is applied before the narrowing so
+/// the narrowing cannot lose anything, and it refuses rather than truncating
+/// because a field wider than a register number means the operand is not the
+/// one this layout describes.
+fn packed_register(bits: u16, shift: u32) -> Result<u8> {
+    let field = (bits >> shift) & PACKED_REGISTER_MASK;
+    u8::try_from(field).map_err(|_| {
+        error!(InvalidData, "a packed register operand names no register")
+    })
 }

@@ -66,7 +66,10 @@ fn scratch(options: &LlvmFrontendOptions) -> Result<[u8; 3]> {
     let mut register = options.first_allocatable();
     while filled < taken.len() && register < options.registers {
         if usize::from(register) != STACK_POINTER {
-            taken[filled] = register;
+            let Some(slot) = taken.get_mut(filled) else {
+                break;
+            };
+            *slot = register;
             filled += 1;
         }
         register += 1;
@@ -77,7 +80,7 @@ fn scratch(options: &LlvmFrontendOptions) -> Result<[u8; 3]> {
     Ok(taken)
 }
 
-use ::polytime_portable::portable::abi::STACK_POINTER;
+use ::polytime_core::portable::abi::STACK_POINTER;
 
 /// Builds one helper's body.
 ///

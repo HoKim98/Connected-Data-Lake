@@ -476,10 +476,10 @@ impl<const MODE: AccessMode> EPipeBufQueue<MODE> {
     ///
     /// This is the producer side of a cross-process zero-copy handoff: the
     /// `region` is a piece of shared memory (e.g. a CXL `/dev/dax` mapping)
-    /// that another process [`attach`](Self::attach)es to. Because the
-    /// header and metadata live in the region itself, both processes
-    /// observe the same allocation state, and the chunk data lives in the
-    /// shared pages — buffers are exchanged by *index*, never copied.
+    /// that another process [`attach`](Self::attach)es to. Because the header
+    /// and metadata live in the region itself, both processes observe the same
+    /// allocation state, and the chunk data lives in the shared pages, buffers
+    /// are exchanged by *index*, never copied.
     ///
     /// Each process derives the pool's data `base` from its own mapping. The
     /// creator's absolute address is never required by
@@ -534,10 +534,10 @@ impl<const MODE: AccessMode> EPipeBufQueue<MODE> {
         Ok(Self(pool))
     }
 
-    /// Attaches to a shared `ePipe` buffer pool previously published by
-    /// [`create_in`](Self::create_in) **without reformatting it** — the
-    /// existing [`RawSlabAlloc`] header and refcount metadata in `region` are
-    /// reused as-is, so allocation state is shared with the creating process.
+    /// Attaches to a shared `ePipe` buffer pool already published by
+    /// [`create_in`](Self::create_in) **without reformatting it**, the existing
+    /// [`RawSlabAlloc`] header and refcount metadata in `region` are reused
+    /// as-is, so allocation state is shared with the creating process.
     ///
     /// `chunk_size`/`queue_size` must match the values passed to `create_in`;
     /// they are used only to validate the region layout, not to re-derive the
@@ -729,7 +729,7 @@ mod shared_mapping_tests {
                 MIN_CHUNKS,
             )
         } {
-            Ok(_) => panic!("misaligned local slab base was accepted"),
+            Ok(_) => panic!("misaligned local slab base is accepted"),
             Err(error) => error,
         };
         assert_eq!(error.kind(), &crate::error::ErrorKind::InvalidData);

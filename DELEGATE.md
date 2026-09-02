@@ -56,10 +56,10 @@ criterion 중앙값이며 `wasm-direct bench` 가 낸 값이다. 대괄호는 cr
 /home/h/Library/Connected-Data-Lake/contrib/polytime-interpreter
 /home/h/Library/Connected-Data-Lake/contrib/polytime-jit
 /home/h/Library/Connected-Data-Lake/contrib/polytime-portable
-/home/h/Library/Connected-Data-Lake/contrib/polytime-runtime
+/home/h/Library/Connected-Data-Lake/contrib/polytime
 ```
 
-`polytime-interpreter`, `polytime-jit`, `polytime-portable` 은 `polytime-runtime` 에서 갈라져 나온 크레이트다. `portable/memory.rs` 와 `portable/decode.rs` 는 `polytime-portable` 에 있고, CLIF 로워링은 `polytime-jit` 에 있다.
+`polytime-interpreter`, `polytime-jit`, `polytime-portable` 은 `polytime` 에서 갈라져 나온 크레이트다. `portable/memory.rs` 와 `portable/decode.rs` 는 `polytime-portable` 에 있고, CLIF 로워링은 `polytime-jit` 에 있다.
 
 절대 금지:
 
@@ -109,7 +109,7 @@ criterion 중앙값이며 `wasm-direct bench` 가 낸 값이다. 대괄호는 cr
 | `virtual_memory.rs` | `reserve` / `reserve_at` / `commit_at` / `release_at` / `lock_at` / `protect_read_at`. `PROT_NONE` + `MAP_NORESERVE` 예약에 `mprotect` 로 창을 연다 |
 | `fixed.rs` | `FixedMemory::is_reserved`, `MemoryLayout::is_reserved` |
 
-**`/home/h/Library/Connected-Data-Lake/contrib/polytime-runtime/src/`**
+**`/home/h/Library/Connected-Data-Lake/contrib/polytime/src/`**
 
 | 파일 | 무엇 |
 |---|---|

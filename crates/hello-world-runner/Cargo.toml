@@ -21,13 +21,12 @@ workspace = true
 
 [features]
 default = []
-polytime = ["dep:polytime-host", "dep:polytime-runtime"]
+polytime = ["dep:wasm-direct-dylib-polytime", "dep:polytime"]
 wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
 
 [dependencies]
-polytime-host = { workspace = true, optional = true, features = ["host-linux"] }
-polytime-runtime = { workspace = true, optional = true, features = [
-    "host-linux",
+wasm-direct-dylib-polytime = { workspace = true, optional = true }
+polytime = { workspace = true, optional = true, features = [
     "runtime-portable",
 ] }
 wasm-direct-core = { workspace = true, features = [

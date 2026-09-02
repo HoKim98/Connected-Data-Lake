@@ -153,7 +153,7 @@ where
             );
         }
 
-        // SAFETY: The field has been filled
+        // SAFETY: The field is filled
         Ok(unsafe { self.identity.as_ref().unwrap_unchecked() })
     }
 

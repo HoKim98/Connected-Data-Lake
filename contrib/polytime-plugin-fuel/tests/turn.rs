@@ -77,7 +77,7 @@ fn the_charge_names_no_record() {
 #[test]
 fn a_turn_ends_at_its_depth_limit() {
     let fuel = FuelPlugin {
-        turn_depth_limit: 4,
+        turn_depth_limit: Some(4),
         ..unnamed()
     };
     assert!(Guard::admits_depth(&fuel, 0));
@@ -86,20 +86,20 @@ fn a_turn_ends_at_its_depth_limit() {
     assert!(!Guard::admits_depth(&fuel, u32::MAX));
 }
 
-/// The widest limit names no limit, so only its own value is out of reach.
+/// No limit named admits every depth, the widest one included.
 #[test]
 fn an_unnamed_depth_limit_admits_every_reachable_depth() {
     let fuel = unnamed();
     assert!(Guard::admits_depth(&fuel, 0));
     assert!(Guard::admits_depth(&fuel, u32::MAX - 1));
-    assert!(!Guard::admits_depth(&fuel, u32::MAX));
+    assert!(Guard::admits_depth(&fuel, u32::MAX));
 }
 
 /// A body asks once and reads the refusals out of its own slice.
 #[test]
 fn refused_depths_answers_the_indices_it_wrote() {
     let fuel = FuelPlugin {
-        turn_depth_limit: 2,
+        turn_depth_limit: Some(2),
         ..unnamed()
     };
     let depths = [0_u32, 5, 1, 2, 9];
@@ -113,7 +113,7 @@ fn refused_depths_answers_the_indices_it_wrote() {
 #[test]
 fn refused_depths_stops_at_the_end_of_the_answer() {
     let fuel = FuelPlugin {
-        turn_depth_limit: 1,
+        turn_depth_limit: Some(1),
         ..unnamed()
     };
     let depths = [7_u32, 8, 9, 10];
@@ -174,7 +174,10 @@ fn a_refusal_of_another_checks_question_is_not_answered_here() {
 /// The check says its own name so a refusal can say which one refused.
 #[test]
 fn the_check_names_itself() {
-    assert_eq!(Guard::name(&unnamed()), "fuel");
+    assert_eq!(
+        Guard::name(&unnamed()),
+        ::polyasm_format::plugin::Role::Fuel
+    );
 }
 
 /// A pair reads as one check and the charge still decides the charge.
@@ -182,22 +185,25 @@ fn the_check_names_itself() {
 fn a_pair_carries_the_charge_through() {
     let chained = ChainPlugin::new(charged(), ());
     assert!(!Guard::admits_unmetered(&chained, 0));
-    assert_eq!(Guard::name(&chained), "fuel");
+    assert_eq!(Guard::name(&chained), ::polyasm_format::plugin::Role::Fuel);
 
     let other_way = ChainPlugin::new((), charged());
     assert!(!Guard::admits_unmetered(&other_way, 0));
-    assert_eq!(Guard::name(&other_way), "noop");
+    assert_eq!(
+        Guard::name(&other_way),
+        ::polyasm_format::plugin::Role::Noop
+    );
 }
 
 /// Two turns in a pair admit only what both admit.
 #[test]
 fn a_pair_of_turns_admits_the_narrower_depth() {
     let wide = FuelPlugin {
-        turn_depth_limit: 9,
+        turn_depth_limit: Some(9),
         ..unnamed()
     };
     let narrow = FuelPlugin {
-        turn_depth_limit: 3,
+        turn_depth_limit: Some(3),
         ..unnamed()
     };
     let chained = ChainPlugin::new(wide, narrow);

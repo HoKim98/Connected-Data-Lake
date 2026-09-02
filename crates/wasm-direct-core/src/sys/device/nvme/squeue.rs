@@ -191,7 +191,7 @@ bitflags! {
 
     impl NvmeCommandFlags: u8 {
         /*
-            * Lowest two bits of our flags field (FUSE field in the spec):
+            * Lowest two bits of the flags field (FUSE field in the spec):
         */
 
         /// Fused Operation, first command
@@ -201,7 +201,7 @@ bitflags! {
         const FUSE_SECOND = 1 << 1;
 
         /*
-            * Highest two bits in our flags field (PSDT field in the spec):
+            * Highest two bits in the flags field (PSDT field in the spec):
         */
 
         /// Use SGLS for this transfer,

@@ -94,20 +94,23 @@ where
     /// Builds a callable from evidence the compiler already issued.
     ///
     /// `pub(super)` and not public: the only legitimate caller is the binding
-    /// path that holds a `CompilerStaticClockEvidence` obligation, and a
-    /// public constructor would let anyone attach any schedule to any body
-    /// -- which is precisely what the whole type exists to prevent.
+    /// path that holds a `CompilerStaticClockEvidence` obligation, and a public
+    /// constructor would let anyone attach any schedule to any body, which is
+    /// precisely what the whole type exists to prevent.
     ///
     /// The schedule is rebuilt from `CYCLES` and the architecture's registered
-    /// clock rather than accepted as a parameter, so the two halves cannot
-    /// disagree. A zero frequency is `unreachable!` rather than an error
-    /// because the clock came from a sealed board record: reaching it would
-    /// mean the ABI data itself is wrong, which no caller could repair.
+    /// clock, and never accepted as a parameter, so the two halves cannot
+    /// disagree. Both are constants, so the rebuilding happens where they are,
+    /// at compile time: a board record with a zero clock stops the build that
+    /// names it rather than reaching a caller who could not repair it.
     pub(super) fn from_compiler(function: F) -> Self {
-        let Some(schedule) = ClockSchedule::new(CYCLES, Arch::CLOCK_HZ) else {
-            unreachable!(
-                "compiler evidence never permits a zero-frequency static clock"
-            )
+        let schedule = const {
+            match ClockSchedule::new(CYCLES, Arch::CLOCK_HZ) {
+                Some(schedule) => schedule,
+                None => panic!(
+                    "compiler evidence never permits a zero-frequency static clock"
+                ),
+            }
         };
         // SAFETY: This constructor is private to the compiler-bound marker
         // whose lang-item obligations prove this exact callable and schedule.
@@ -134,7 +137,7 @@ where
 /// time.
 ///
 /// Both the callable types and the architectures are free, so a closure proven
-/// on an Agilex board can be compared against one proven on a Zynq -- which is
+/// on an Agilex board can be compared against one proven on a Zynq, which is
 /// the comparison a placement actually makes. The cycle counts differ as const
 /// parameters, so two callables with different counts are different types and
 /// the comparison still has to go through the schedules.
@@ -151,10 +154,10 @@ where
     LhsArch: StaticClockArchitecture,
     RhsArch: StaticClockArchitecture,
 {
-    /// The architecture the left body was proven on, carried so a caller can
+    /// The architecture the left body is proven on, carried so a caller can
     /// name which side of a comparison came from which board.
     type LhsArch = LhsArch;
-    /// The architecture the right body was proven on.
+    /// The architecture the right body is proven on.
     type RhsArch = RhsArch;
 
     /// Compares the attached schedules rather than the cycle counts.
@@ -221,14 +224,14 @@ where
     }
 }
 
-/// Binds compiler-produced evidence to the callable that was analyzed.
+/// Binds compiler-produced evidence to the callable that is analyzed.
 ///
 /// The type-level schedule must exactly match the verified value, preventing
 /// a caller from selecting a faster path by merely understating its ticks.
 ///
 /// # Safety
 ///
-/// `proof` must have been produced by analyzing this exact function or
+/// `proof` must be produced by analyzing this exact function or
 /// closure body. It must not be moved between callables, even when their
 /// signatures or schedules happen to match. This boundary is unsafe because
 /// Rust cannot name the compiler graph identity in a stable source type.
@@ -428,9 +431,9 @@ where
 ///
 /// The PolyASM compiler erases this marker and emits one direct call edge to
 /// the selected body; the rejected body is never lowered. An ordinary Rust
-/// target has no authoritative normalized timing graph, so reaching this
-/// marker there answers `InvalidProof` rather than guessing -- the selection
-/// is the compiler's to make, and a target that cannot make it says so.
+/// target has no authoritative normalized timing graph, so reaching this marker
+/// there answers `InvalidProof` rather than guessing, the selection is the
+/// compiler's to make, and a target that cannot make it says so.
 ///
 /// # Errors
 ///
@@ -536,8 +539,8 @@ mod tests {
     /// Builds a schedule proof from literal cycles and hertz, for tests only.
     ///
     /// `const` so the callables below can be built at compile time. It panics
-    /// rather than answering `None`: a fixture with an invalid clock should
-    /// fail to compile rather than become a proof nobody checked.
+    /// on an invalid clock, with no `None` to answer: a fixture with an invalid
+    /// clock should fail to compile rather than become a proof nobody checked.
     const fn proof<Arch: Architecture>(
         cycles: u64,
         clock_hz: u64,
@@ -586,7 +589,7 @@ mod tests {
         architecture: PhantomData,
     };
 
-    /// Three cycles at 100 MHz, thirty nanoseconds, and on a different board --
+    /// Three cycles at 100 MHz, thirty nanoseconds, and on a different board,
     /// so the comparison has to hold with the two architectures differing.
     const SLOW_CALLABLE: StaticCallable<
         fn() -> u32,
@@ -605,8 +608,7 @@ mod tests {
         FAST_CALLABLE.clock_cmp(&SLOW_CALLABLE);
 
     /// The exact difference between the two callables, settled at compile time
-    /// and reduced -- twenty nanoseconds, spelled as one over fifty
-    /// million.
+    /// and reduced, twenty nanoseconds, spelled as one over fifty million.
     const CALLABLE_DELTA: Option<ClockDelta> =
         FAST_CALLABLE.clock_delta(&SLOW_CALLABLE);
 
@@ -631,7 +633,7 @@ mod tests {
     }
 
     /// Reads back values computed at compile time, so the test body only checks
-    /// them: were the trait comparison unable to run in const evaluation this
+    /// them: are the trait comparison unable to run in const evaluation this
     /// file would not build. The delta is asserted as an exact reduced
     /// fraction because that is what rounding would destroy.
     #[test]
@@ -644,7 +646,7 @@ mod tests {
     /// The whole point of a compile-time selection is that the losing body
     /// never runs. Counting calls is the only way to see that: a test that
     /// checked only the returned value would pass just as well if both
-    /// closures had been invoked and one result discarded.
+    /// closures is invoked and one result discarded.
     #[test]
     fn static_selection_never_invokes_the_slower_closure() {
         let fast_calls = Cell::new(0_u32);
@@ -678,9 +680,8 @@ mod tests {
 
     /// On a host without PolyASM's own timing, the selection must fail closed
     /// rather than pick a side. A guess here would be a placement decision made
-    /// with no evidence behind it, which is worse than refusing -- so the
-    /// refusal is the specified behaviour and the test pins the kind it
-    /// answers.
+    /// with no evidence behind it, which is worse than refusing, so the refusal
+    /// is the specified behaviour and the test pins the kind it answers.
     #[test]
     fn architecture_relative_selection_never_guesses_on_an_ordinary_host() {
         let answer = invoke_static_faster_on::<_, _, arch::Current, _>(
@@ -738,8 +739,8 @@ mod tests {
     }
 
     /// The runtime path selects on measured ticks rather than on a proof, and
-    /// must reach the same kind of answer -- run one body, not both. Paired
-    /// with the static selection test so the two paths cannot drift apart.
+    /// must reach the same kind of answer, run one body, not both. Paired with
+    /// the static selection test so the two paths cannot drift apart.
     #[test]
     fn runtime_selection_uses_observed_ticks() {
         let left_calls = Cell::new(0_u32);
@@ -768,8 +769,8 @@ mod tests {
     ///
     /// This is the attack the binding exists to stop: understating a cycle
     /// count would make a body win every comparison it should lose. The
-    /// refusal is a `None` rather than a panic because a caller can handle
-    /// it, and it happens at binding time rather than at comparison time so
+    /// refusal is a `None`, because a caller can handle
+    /// it, and it happens at binding time, well before comparison time, so
     /// the forged value never reaches a schedule at all.
     #[test]
     fn binding_rejects_a_forged_type_level_schedule() {

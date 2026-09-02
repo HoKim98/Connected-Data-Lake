@@ -1,10 +1,10 @@
 //! What a compilation asks of a source frontend.
 //!
-//! A [`Frontend`] turns Rust, C, or PolyASM source -- or another bytecode --
-//! into a PolyASM program. That is the whole of its job, and it is the only
-//! thing that produces PolyASM: a [`crate::backend::Backend`] accepts PolyASM
-//! and never anything else, so where a program came from is settled before a
-//! backend ever sees it.
+//! A [`Frontend`] turns Rust, C, or PolyASM source (or another bytecode) into a
+//! PolyASM program. That is the whole of its job, and it is the only thing that
+//! produces PolyASM: a [`crate::backend::Backend`] accepts PolyASM and never
+//! anything else, so where a program came from is settled before a backend ever
+//! sees it.
 //!
 //! # Why it answers a program and not bytes
 //!
@@ -35,9 +35,9 @@ pub trait Frontend {
     ///
     /// The bound is the whole contract. A frontend whose IR does not implement
     /// [`Program`] does not compile, which is the fourth principle of the
-    /// design stated in the type system rather than in prose -- there is no
-    /// way to write a conforming frontend that produces something the rest of
-    /// the pipeline cannot read.
+    /// design stated in the type system rather than in prose. There is no way
+    /// to write a conforming frontend that produces something the rest of the
+    /// pipeline cannot read.
     ///
     /// It is the frontend's to choose and not the caller's because only the
     /// frontend knows what shape its output is cheapest to hold in: one that
@@ -52,11 +52,11 @@ pub trait Frontend {
 
     /// Names the language this frontend accepts.
     ///
-    /// A string rather than an enum because the set of languages is open --
-    /// a frontend added out of tree names itself here without this crate
-    /// having to learn about it first. `None` is the frontend that accepts no
-    /// language at all, so a caller dispatching on the name never routes a
-    /// source unit to a frontend that would discard it.
+    /// A string, because the set of languages is open, a
+    /// frontend added out of tree names itself here without this crate having
+    /// to learn about it first. `None` is the frontend that accepts no language
+    /// at all, so a caller dispatching on the name never routes a source unit
+    /// to a frontend that would discard it.
     fn language(&self) -> Option<&str>;
 
     /// Answers the PolyASM program one source unit means.
@@ -70,7 +70,7 @@ pub trait Frontend {
 
 /// The frontend that accepts nothing.
 ///
-/// Stands where no frontend has been turned on, so nothing above needs a
+/// Stands where no frontend is turned on, so nothing above needs a
 /// `cfg` to ask whether one exists. The unit type is that frontend, as it is
 /// the empty program, the identity of plugin chaining, and the placement that
 /// moves nothing.
@@ -83,8 +83,8 @@ impl Frontend for () {
     type Output = ();
 
     /// Answers `None`, because a frontend that accepts no language must not
-    /// claim one -- a caller matching on the name would otherwise route a
-    /// source unit to a frontend that will discard it.
+    /// claim one, a caller matching on the name would otherwise route a source
+    /// unit to a frontend that will discard it.
     #[inline]
     fn language(&self) -> Option<&str> {
         None
@@ -92,7 +92,7 @@ impl Frontend for () {
 
     /// Answers the empty program rather than refusing, so that a pipeline
     /// assembled without a frontend fails where the program is run and not
-    /// where it is built -- the same choice the backend that reaches nothing
+    /// where it is built, the same choice the backend that reaches nothing
     /// makes.
     #[inline]
     fn translate(&self, _source: &[u8]) -> Result<Self::Output> {

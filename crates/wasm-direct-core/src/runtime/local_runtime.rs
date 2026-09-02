@@ -97,7 +97,7 @@ pub struct LocalRuntimeGuard<'a> {
 impl Drop for LocalRuntimeGuard<'_> {
     #[inline]
     fn drop(&mut self) {
-        // SAFETY: The runtime must had been entered.
+        // SAFETY: The runtime must is entered.
         unsafe { LOCAL_RUNTIME.exit() }
     }
 }
@@ -193,11 +193,11 @@ impl LocalRuntime {
         F: Future,
     {
         // Enter
-        // SAFETY: The guard's lifetime was bound to the closure.
+        // SAFETY: The guard's lifetime is bound to the closure.
         let guard = unsafe { self.enter_unchecked() };
 
         // Poll
-        // SAFETY: The runtime was entered.
+        // SAFETY: The runtime is entered.
         let output = unsafe { self.block_on_inner(future) };
 
         // Exit by order
@@ -221,7 +221,7 @@ impl LocalRuntime {
         LOCAL_RUNTIME.with(|rt| unsafe { rt.block_on_inner(future) })
     }
 
-    /// Informs the current thread that the runtime has been initialized and
+    /// Informs the current thread that the runtime is initialized and
     /// can be entered.
     #[inline]
     #[track_caller]
@@ -239,11 +239,11 @@ impl LocalRuntime {
     #[inline]
     pub fn poll(&self) {
         // Enter
-        // SAFETY: The guard's lifetime was bound to the closure.
+        // SAFETY: The guard's lifetime is bound to the closure.
         let guard = unsafe { self.enter_unchecked() };
 
         // Poll
-        // SAFETY: The runtime was entered.
+        // SAFETY: The runtime is entered.
         unsafe { self.poll_unchecked() };
 
         // Exit by order
@@ -298,7 +298,6 @@ where
     WQ: WorkQueue + ?Sized,
 {
     const NUM_BUILTIN_WORKS: RawWorkId = RawWorkId::THREE;
-
     const WORK_ID_IDLE: WorkId = WorkId(RawWorkId::ZERO);
     const WORK_ID_INIT: WorkId = WorkId(RawWorkId::ONE);
     const WORK_ID_RUNTIME: WorkId = WorkId(RawWorkId::TWO);
@@ -318,7 +317,7 @@ impl<WQ> LocalRuntime<WQ>
 where
     WQ: ?Sized,
 {
-    /// Informs the current thread that the runtime has been initialized and
+    /// Informs the current thread that the runtime is initialized and
     /// can be entered, without any verification.
     ///
     /// # Safety
@@ -363,14 +362,14 @@ where
             #[inline]
             fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
                 LOCAL_RUNTIME.with(|rt| {
-                    // SAFETY: The handle was pinned in a closure.
+                    // SAFETY: The handle is pinned in a closure.
                     let poll = rt.with_init(|handle| unsafe {
                         Pin::new_unchecked(handle).poll(cx)
                     });
 
                     // terminate
                     if poll.is_ready() {
-                        // SAFETY: The work has been terminated.
+                        // SAFETY: The work is terminated.
                         unsafe {
                             *rt.init.as_mut_unchecked() = None;
                         }
@@ -398,7 +397,7 @@ where
         impl WorkHandle for LocalRuntime {}
 
         // Get the idle work queue state
-        // SAFETY: The pointer's lifetime was bound as 'static, so pinned.
+        // SAFETY: The pointer's lifetime is bound as 'static, so pinned.
         let mut work_tree = WorkTree::default();
 
         // Spawn 'idle` work as PID `0`
@@ -479,12 +478,12 @@ where
         // Construct a new work
         let mut ret = None;
         let mut future = {
-            // SAFETY: The lifetime was bound to the closure.
+            // SAFETY: The lifetime is bound to the closure.
             // SAFETY: No data race.
             let ret = unsafe { super::utils::erase_lifetime_mut(&mut ret) };
             BlockedFuture { future, ret }
         };
-        // SAFETY: The lifetime was bound to the closure.
+        // SAFETY: The lifetime is bound to the closure.
         let handle = unsafe {
             mem::transmute::<
                 &mut dyn Future<Output = ()>,
@@ -497,7 +496,7 @@ where
             .expect("cannot call over another `block_on`");
 
         // Wait
-        // SAFETY: The runtime was entered.
+        // SAFETY: The runtime is entered.
         unsafe {
             while ret.is_none() {
                 self.poll_unchecked()
@@ -522,7 +521,7 @@ where
     /// The runtime should be entered. The work should be not in the queue.
     #[inline]
     unsafe fn enqueue(&self, id: WorkId) {
-        // SAFETY: The runtime was entered. The work is not in the queue yet.
+        // SAFETY: The runtime is entered. The work is not in the queue yet.
         // This means that there is at least one free space.
         self.with_work_queue_mut(|wq| unsafe { wq.enqueue_unchecked(id) });
     }
@@ -567,7 +566,7 @@ where
         #[cfg(feature = "tracing-debug")]
         ::tracing::debug!("entered");
 
-        // SAFETY: The work's lifetime was bound to the closure.
+        // SAFETY: The work's lifetime is bound to the closure.
         let work = match self
             .with_work_tree(|work_tree| unsafe { work_tree.get(id) })
         {
@@ -578,7 +577,7 @@ where
             Some(work) => work,
         };
 
-        // SAFETY: The runtime was entered.
+        // SAFETY: The runtime is entered.
         let state = unsafe { self.poll_work(work, blocking) };
         match state {
             WorkState::Pending => {
@@ -599,7 +598,7 @@ where
                 work.wake();
 
                 // Enqueue the work
-                // SAFETY: The runtime was entered and the work is not in
+                // SAFETY: The runtime is entered and the work is not in
                 // the queue yet.
                 unsafe { self.enqueue(id) }
             }
@@ -671,7 +670,7 @@ where
                         // Wake up the parent
                         'wake_parent: {
                             if let Some(parent) = work_tree.get_parent(id) {
-                                // Do nothing if the parent work was already
+                                // Do nothing if the parent work is already
                                 // queued.
                                 if !parent.is_spawned() || parent.is_queued() {
                                     break 'wake_parent;
@@ -681,7 +680,7 @@ where
                                 parent.wake();
 
                                 // Enqueue the target work
-                                // SAFETY: The runtime was entered and the work
+                                // SAFETY: The runtime is entered and the work
                                 // is not in the
                                 // queue.
                                 unsafe { self.enqueue(parent.work_id()) }
@@ -857,7 +856,7 @@ where
         F: FnOnce(&mut dyn Future<Output = ()>) -> Poll<()>,
     {
         match unsafe { *self.init.as_mut_unchecked() } {
-            // SAFETY: The handle was pinned in a closure.
+            // SAFETY: The handle is pinned in a closure.
             Some(handle) => unsafe { f(handle.as_mut_unchecked()) },
             None => Poll::Pending,
         }
@@ -993,7 +992,7 @@ mod abi {
                 // SAFETY: The work should be exists.
                 let work = unsafe { work_tree.get(target).unwrap_unchecked() };
 
-                // Do nothing if the work was not spawned.
+                // Do nothing if the work is not spawned.
                 if !work.is_spawned() {
                     return;
                 }
@@ -1002,13 +1001,13 @@ mod abi {
                 let is_queued = work.is_queued();
                 work.abort();
 
-                // Do nothing if the work was already queued.
+                // Do nothing if the work is already queued.
                 if is_queued {
                     return;
                 }
 
                 // Enqueue the target work to start termination
-                // SAFETY: The runtime was entered and the work is not in the
+                // SAFETY: The runtime is entered and the work is not in the
                 // queue.
                 unsafe { rt.enqueue(target) }
             })
@@ -1023,7 +1022,7 @@ mod abi {
                 #[cfg(feature = "tracing-debug")]
                 ::tracing::debug!("abort-current: {}", bar.context.work_id());
 
-                // Do nothing if the work was not spawned.
+                // Do nothing if the work is not spawned.
                 if !bar.context.is_spawned() {
                     return;
                 }
@@ -1081,13 +1080,13 @@ mod abi {
             }
 
             rt.with_work_tree(|work_tree| {
-                // Do nothing if the target work was already terminated.
+                // Do nothing if the target work is already terminated.
                 let work = match unsafe { work_tree.get(target) } {
                     None => return,
                     Some(work) => work,
                 };
 
-                // Do nothing if the work was already queued.
+                // Do nothing if the work is already queued.
                 if !work.is_spawned() || work.is_queued() {
                     return;
                 }
@@ -1096,7 +1095,7 @@ mod abi {
                 work.wake();
 
                 // Enqueue the target work
-                // SAFETY: The runtime was entered and the work is not in the
+                // SAFETY: The runtime is entered and the work is not in the
                 // queue.
                 unsafe { rt.enqueue(target) }
             })

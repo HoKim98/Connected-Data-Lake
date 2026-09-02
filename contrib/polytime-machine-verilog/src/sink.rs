@@ -1,13 +1,16 @@
 //! The buffer emitted text is written into.
 //!
-//! A compilation answers a length rather than an image, so everything the
+//! A compilation answers a length, so everything the
 //! generator writes goes through one fail-closed writer over the caller's
 //! slice. Nothing here allocates, not even to spell a number.
 
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
 
-use crate::consts::DIGITS;
+use crate::consts::{
+    ASCII_DIGIT_ZERO, ASCII_LOWER_A, DECIMAL_DIGIT_COUNT, DECIMAL_RADIX,
+    DIGITS, HEXADECIMAL_RADIX,
+};
 
 /// One appending writer over a buffer the caller owns.
 pub struct Sink<'a> {
@@ -22,7 +25,7 @@ impl<'a> Sink<'a> {
         Self { bytes, written: 0 }
     }
 
-    /// Answers how many bytes have been written.
+    /// Answers how many bytes are written.
     #[inline]
     pub const fn written(&self) -> usize {
         self.written
@@ -30,13 +33,7 @@ impl<'a> Sink<'a> {
 
     /// Appends one string.
     pub fn text(&mut self, text: &str) -> Result<()> {
-        let end = self.written + text.len();
-        if end > self.bytes.len() {
-            bail!(StorageFull, "the object buffer is too small")
-        }
-        self.bytes[self.written..end].copy_from_slice(text.as_bytes());
-        self.written = end;
-        Ok(())
+        self.bytes_of(text.as_bytes())
     }
 
     /// Appends one decimal number.
@@ -46,13 +43,19 @@ impl<'a> Sink<'a> {
         let mut rest = value;
         loop {
             position -= 1;
-            digits[position] = b'0' + (rest % 10) as u8;
-            rest /= 10;
+            let Some(slot) = digits.get_mut(position) else {
+                bail!(OutOfMemory, "a decimal number outgrew its digit buffer")
+            };
+            *slot = ASCII_DIGIT_ZERO + lowest_byte(rest % DECIMAL_RADIX);
+            rest /= DECIMAL_RADIX;
             if rest == 0 {
                 break;
             }
         }
-        self.bytes_of(&digits[position..])
+        let Some(written) = digits.get(position..) else {
+            bail!(OutOfMemory, "a number outgrew its digit buffer")
+        };
+        self.bytes_of(written)
     }
 
     /// Appends one hexadecimal number.
@@ -62,17 +65,26 @@ impl<'a> Sink<'a> {
         let mut rest = value;
         loop {
             position -= 1;
-            let digit = (rest % 16) as u8;
-            digits[position] = match digit {
-                0..=9 => b'0' + digit,
-                digit => b'a' + digit - 10,
+            let digit = lowest_byte(rest % HEXADECIMAL_RADIX);
+            let Some(slot) = digits.get_mut(position) else {
+                bail!(
+                    OutOfMemory,
+                    "a hexadecimal number outgrew its digit buffer"
+                )
             };
-            rest /= 16;
+            *slot = match digit {
+                0..=9 => ASCII_DIGIT_ZERO + digit,
+                digit => ASCII_LOWER_A + digit - DECIMAL_DIGIT_COUNT,
+            };
+            rest /= HEXADECIMAL_RADIX;
             if rest == 0 {
                 break;
             }
         }
-        self.bytes_of(&digits[position..])
+        let Some(written) = digits.get(position..) else {
+            bail!(OutOfMemory, "a number outgrew its digit buffer")
+        };
+        self.bytes_of(written)
     }
 
     /// Appends one sized decimal literal, as `<width>'d<value>`.
@@ -115,12 +127,25 @@ impl<'a> Sink<'a> {
     }
 
     fn bytes_of(&mut self, bytes: &[u8]) -> Result<()> {
-        let end = self.written + bytes.len();
-        if end > self.bytes.len() {
+        let Some(end) = self.written.checked_add(bytes.len()) else {
             bail!(StorageFull, "the object buffer is too small")
-        }
-        self.bytes[self.written..end].copy_from_slice(bytes);
+        };
+        let Some(cell) = self.bytes.get_mut(self.written..end) else {
+            bail!(StorageFull, "the object buffer is too small")
+        };
+        cell.copy_from_slice(bytes);
         self.written = end;
         Ok(())
     }
+}
+
+/// The lowest byte of a register-wide value.
+///
+/// Every digit this sink writes is a remainder below its radix, so the byte
+/// is the whole of the value. Reading it out of the little-endian bytes says
+/// that where a cast would only truncate.
+#[inline]
+const fn lowest_byte(value: u64) -> u8 {
+    let [first, ..] = value.to_le_bytes();
+    first
 }

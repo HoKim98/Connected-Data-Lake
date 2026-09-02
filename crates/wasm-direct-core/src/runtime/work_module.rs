@@ -9,7 +9,7 @@ pub trait WorkModule: WorkHandle {
     /// Be aware that the work context is **NOT** ready yet.
     ///
     /// Returns [`Ok`] if the module has started. Returns [`Err`] if the module
-    /// has been failed to start.
+    /// is failed to start.
     #[inline]
     fn start(&mut self, id: WorkId) -> Result<()> {
         #[allow(clippy::let_underscore_future)]

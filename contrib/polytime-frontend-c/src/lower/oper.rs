@@ -3,10 +3,10 @@
 //! # Pointer arithmetic is scaling, and scaling is the only difference
 //!
 //! C says `p + n` moves `n` objects and `i + n` moves `n`, and the whole of
-//! that difference here is one shift or one multiply inserted before the
-//! add. Everything after it -- the add itself, the width the answer is
-//! brought back to, where it is stored -- is the same lowering, which is why
-//! there is one arithmetic path and not two.
+//! that difference here is one shift or one multiply inserted before the add.
+//! Everything after it (the add itself, the width the answer is brought back
+//! to, where it is stored) is the same lowering, which is why there is one
+//! arithmetic path and not two.
 //!
 //! # A call spills, because a call may write anything
 //!
@@ -19,7 +19,7 @@
 
 use ::alloc::vec::Vec;
 use ::polyasm_format::{executable::Opcode, syscall};
-use ::polytime_portable::portable::abi::INTEGER_ARGUMENT_REGISTERS;
+use ::polytime_core::portable::abi::INTEGER_ARGUMENT_REGISTERS;
 use ::wasm_direct_core::{error::bail, result::Result};
 
 use crate::{
@@ -29,6 +29,7 @@ use crate::{
         Callee,
         body::Body,
         expr::{Place, Value},
+        frame_displacement,
         regs::Bank,
     },
 };
@@ -384,10 +385,9 @@ impl Body<'_, '_> {
     ///
     /// An aggregate is copied bytewise and answers its own address, because C's
     /// assignment yields the object assigned to and an aggregate has no
-    /// register form. A scalar is converted to the destination's type first
-    /// -- the conversion belongs to the assignment, so `char c = 300;`
-    /// truncates here rather than storing a wider value into a narrower
-    /// home.
+    /// register form. A scalar is converted to the destination's type first,
+    /// the conversion belongs to the assignment, so `char c = 300;` truncates
+    /// here rather than storing a wider value into a narrower home.
     fn assign(&mut self, left: Cursor, right: Cursor) -> Result<Value> {
         let place = self.place(left)?;
         if let Shape::Aggregate { bytes, align } = place.shape() {
@@ -462,13 +462,24 @@ impl Body<'_, '_> {
         let carrier = self.registers.take(Bank::Integer)?;
         let mut moved = 0_u32;
         while moved < bytes {
-            #[expect(
-                clippy::cast_possible_wrap,
-                reason = "an aggregate is bounded by the inline copy limit"
-            )]
-            let step = moved as i32;
-            self.load(carrier, from_base, from_offset + step, scalar)?;
-            self.store(carrier, into_base, into_offset + step, scalar)?;
+            let Ok(step) = i32::try_from(moved) else {
+                bail!(
+                    Unsupported,
+                    "an inline copy reaches past the displacement a load can \
+                     carry",
+                )
+            };
+            let (Some(from), Some(into)) =
+                (from_offset.checked_add(step), into_offset.checked_add(step))
+            else {
+                bail!(
+                    Unsupported,
+                    "an inline copy reaches past the displacement a load can \
+                     carry",
+                )
+            };
+            self.load(carrier, from_base, from, scalar)?;
+            self.store(carrier, into_base, into, scalar)?;
             moved += width;
         }
         self.registers.release(Bank::Integer, carrier);
@@ -525,7 +536,7 @@ impl Body<'_, '_> {
 
     /// Lowers one `?:`.
     ///
-    /// Two arms and a branch rather than a select, because C promises that
+    /// Two arms and a branch, because C promises that
     /// only the taken arm is evaluated and a select evaluates both.
     ///
     /// # Errors
@@ -571,10 +582,10 @@ impl Body<'_, '_> {
     /// Lowers a binary arithmetic operator, pointer arithmetic included.
     ///
     /// Whether either side addresses is decided before anything is emitted,
-    /// because pointer arithmetic scales by the pointee's stride and
-    /// integer arithmetic does not -- and the two are the same operator in
-    /// the source. An array counts as addressing here for the same reason
-    /// it does in a subscript: it decays.
+    /// because pointer arithmetic scales by the pointee's stride and integer
+    /// arithmetic does not, and the two are the same operator in the source. An
+    /// array counts as addressing here for the same reason it does in a
+    /// subscript: it decays.
     fn arithmetic(
         &mut self,
         cursor: Cursor,
@@ -681,11 +692,12 @@ impl Body<'_, '_> {
         self.release(second);
         if stride > 1 {
             if stride.is_power_of_two() {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "a power of two below 2^32 shifts by under 32"
-                )]
-                let shift = stride.trailing_zeros() as u8;
+                let Ok(shift) = u8::try_from(stride.trailing_zeros()) else {
+                    bail!(
+                        Unsupported,
+                        "an element stride wider than a shift can name",
+                    )
+                };
                 self.emit(
                     Opcode::Xshr64SU6,
                     Self::pack(&[first.register, first.register, shift]),
@@ -1003,11 +1015,12 @@ impl Body<'_, '_> {
         self.place_arguments(&evaluated)?;
         let answer =
             shape_of(self.lowering.unit, self.lowering.unit.ty(cursor))?;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "the arity was checked against the argument registers"
-        )]
-        let arity = evaluated.len() as u8;
+        let Ok(arity) = u8::try_from(evaluated.len()) else {
+            bail!(
+                Unsupported,
+                "a call carries more arguments than the register file names",
+            )
+        };
         match resolved {
             Callee::Record(ordinal) => {
                 let opcode = match arity {
@@ -1081,7 +1094,7 @@ impl Body<'_, '_> {
 
     /// Moves evaluated arguments into the registers the call convention names.
     ///
-    /// Two paths, and the fast one is a real case rather than an optimisation:
+    /// Two paths, and the fast one is a real case:
     /// when no argument sits in a register another argument is destined
     /// for, the moves cannot clobber each other and each is a single
     /// transfer.
@@ -1093,15 +1106,17 @@ impl Body<'_, '_> {
     fn place_arguments(&mut self, evaluated: &[Value]) -> Result<()> {
         let direct = evaluated.iter().enumerate().all(|(index, value)| {
             usize::from(value.register) >= evaluated.len()
-                || value.register as usize == index
+                || usize::from(value.register) == index
         });
         if direct {
             for (index, value) in evaluated.iter().enumerate() {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "the arity was checked against the file width"
-                )]
-                let into = index as u8;
+                let Ok(into) = u8::try_from(index) else {
+                    bail!(
+                        Unsupported,
+                        "a call carries more arguments than the register file \
+                         names",
+                    )
+                };
                 self.transfer(value.bank(), into, value.register)?;
             }
             return Ok(());
@@ -1112,11 +1127,7 @@ impl Body<'_, '_> {
                 bail!(Other, "an argument register has no spill slot")
             };
             let stack = self.registers.stack();
-            #[expect(
-                clippy::cast_possible_wrap,
-                reason = "a spill offset is bounded by the frame"
-            )]
-            let displacement = offset as i32;
+            let displacement = frame_displacement(offset)?;
             self.store(value.register, stack, displacement, value.scalar)?;
         }
         for (index, value) in evaluated.iter().enumerate() {
@@ -1125,16 +1136,14 @@ impl Body<'_, '_> {
                 bail!(Other, "an argument register has no spill slot")
             };
             let stack = self.registers.stack();
-            #[expect(
-                clippy::cast_possible_wrap,
-                reason = "a spill offset is bounded by the frame"
-            )]
-            let displacement = offset as i32;
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "the arity was checked against the file width"
-            )]
-            let into = index as u8;
+            let displacement = frame_displacement(offset)?;
+            let Ok(into) = u8::try_from(index) else {
+                bail!(
+                    Unsupported,
+                    "a call carries more arguments than the register file \
+                     names",
+                )
+            };
             self.load(into, stack, displacement, value.scalar)?;
         }
         Ok(())
@@ -1147,11 +1156,7 @@ impl Body<'_, '_> {
                 continue;
             };
             let stack = self.registers.stack();
-            #[expect(
-                clippy::cast_possible_wrap,
-                reason = "a spill offset is bounded by the frame"
-            )]
-            let displacement = offset as i32;
+            let displacement = frame_displacement(offset)?;
             let scalar = match bank {
                 Bank::Integer => Scalar::Integer {
                     bytes: 8,

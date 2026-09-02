@@ -9,15 +9,15 @@
 //!
 //! # What is stepped and what is refused
 //!
-//! The whole integer core of PolyASM is stepped: constants, moves, the
-//! packed and immediate arithmetic families, the extensions and truncations,
-//! the displaced loads and stores, every branch the ISA fuses a comparison
-//! into, calls, returns, frames and host calls. What is refused, and refused
-//! by name, is a transfer through a register -- `XJump` and `CallIndirect`.
-//! Those name an address, and the step form deliberately has no addresses in
-//! it: a pass deletes steps, so a program counter would be a number about a
-//! body that no longer exists. That is a real limit of stepping the shaped
-//! form and it is stated rather than papered over.
+//! The whole integer core of PolyASM is stepped: constants, moves, the packed
+//! and immediate arithmetic families, the extensions and truncations, the
+//! displaced loads and stores, every branch the ISA fuses a comparison into,
+//! calls, returns, frames and host calls. What is refused, and refused by name,
+//! is a transfer through a register, `XJump` and `CallIndirect`. Those name an
+//! address, and the step form deliberately has no addresses in it: a pass
+//! deletes steps, so a program counter would be a number about a body that no
+//! longer exists. That is a real limit of stepping the shaped form and it is
+//! stated rather than papered over.
 //!
 //! Floating, vector and atomic steps are refused the same way and for a
 //! plainer reason: this crate is about whether the boundary can express
@@ -27,15 +27,23 @@
 extern crate alloc;
 
 use ::polyasm_format::executable::{Opcode, OperandLayout};
-use ::polytime_analysis::steps::{Bodies, Step};
+use ::polytime_backend_jit::analysis::steps::{Bodies, Step};
 use ::polytime_core::Result;
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{
+        BigPrimitive, Primitive, ShortPrimitive, SignedPrimitive, U64Primitive,
+        UnsignedPrimitive,
+    },
+};
+
+use crate::consts::{BYTE_WIDTH, HALF_WORD_WIDTH, WORD_WIDTH};
 
 /// What one host call is answered by.
 ///
 /// An interpreter reaches no [`::polytime_core::machine::Machine`], so the
 /// host it asks is its own. The shape is the machine trait's `call` and not
-/// an accident: a host call means the same thing whichever way a body was
+/// an accident: a host call means the same thing whichever way a body is
 /// reached.
 pub trait Host {
     /// Answers the host operation one ordinal names.
@@ -71,14 +79,17 @@ impl Host for SilentHost {
 /// How one run ended.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Status {
-    /// The body it was entered at returned.
+    /// The body it is entered at returned.
     Returned,
-    /// A refusal was reached, at the step named.
+    /// A refusal is reached, at the step named.
     Trapped {
         /// The step the refusal stood at.
         step: u32,
     },
-    /// The run reached the step limit it was given.
+    /// The run reached the step limit it is given.
+    ///
+    /// Only a run a caller bounded answers this. A run given no bound has no
+    /// count to reach and ends by returning or by refusing.
     Exhausted,
 }
 
@@ -89,7 +100,7 @@ enum Went {
     On,
     /// The body entered at has returned.
     Out,
-    /// A refusal was reached.
+    /// A refusal is reached.
     Stop,
 }
 
@@ -134,7 +145,7 @@ enum Against {
 /// The environment that reaches a body by stepping it.
 ///
 /// Every buffer is either a const-generic array or a slice the caller lent,
-/// so a run holds exactly what it was given and nothing grows underneath it.
+/// so a run holds exactly what it is given and nothing grows underneath it.
 #[derive(Debug)]
 pub struct Interpreter<'a, const REGISTERS: usize, const DEPTH: usize> {
     bodies: &'a Bodies,
@@ -147,12 +158,12 @@ pub struct Interpreter<'a, const REGISTERS: usize, const DEPTH: usize> {
     stack: u64,
     /// The step this run is at, absent before it has entered a record.
     ///
-    /// An `Option` rather than a reserved index because a reserved index is
+    /// An `Option`, because a reserved index is
     /// one `+ 1` away from naming a real step, and the one arithmetic this
     /// field takes part in is exactly `at + 1`.
     at: Option<u32>,
     taken: u64,
-    limit: u64,
+    limit: Option<u64>,
 }
 
 impl<'a, const REGISTERS: usize, const DEPTH: usize>
@@ -164,10 +175,9 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
         linear: &'a mut [u8],
         options: &crate::options::PulleyOptions,
     ) -> Self {
-        let top = if options.stack_top == 0 {
-            linear.len() as u64
-        } else {
-            options.stack_top
+        let top = match options.stack_top {
+            Some(top) => top,
+            None => u64::from_usize(linear.len()),
         };
         Self {
             bodies,
@@ -196,7 +206,7 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
         self.linear
     }
 
-    /// Answers how many steps have been performed.
+    /// Answers how many steps are performed.
     #[inline]
     pub const fn taken(&self) -> u64 {
         self.taken
@@ -211,10 +221,10 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
     /// Answers the guest stack pointer.
     ///
     /// This is also the frame pointer a body reads through `XmovFp`. PolyASM
-    /// opens a frame and then reserves its slack in two steps, and the
-    /// address a body takes of its own locals is where that slack begins --
-    /// which, on a stack that grows down, is exactly where the pointer stands
-    /// once the reservation has been made.
+    /// opens a frame and then reserves its slack in two steps, and the address
+    /// a body takes of its own locals is where that slack begins, which, on a
+    /// stack that grows down, is exactly where the pointer stands once the
+    /// reservation is made.
     #[inline]
     pub const fn stack(&self) -> u64 {
         self.stack
@@ -253,13 +263,13 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
         self.depth = 0;
         self.taken = 0;
         loop {
-            if self.limit != 0 && self.taken == self.limit {
+            if self.limit == Some(self.taken) {
                 return Ok(Status::Exhausted);
             }
             let Some(at) = self.at else {
                 bail!(InvalidData, "a run is at no step at all")
             };
-            let Some(step) = self.bodies.steps().get(at as usize) else {
+            let Some(step) = self.bodies.steps().get(at.to_usize()) else {
                 bail!(InvalidData, "a transfer reached past the program")
             };
             let step = step.clone();
@@ -273,7 +283,7 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
     }
 
     fn read(&self, register: u8) -> Result<u64> {
-        let Some(value) = self.registers.get(register as usize) else {
+        let Some(value) = self.registers.get(usize::from(register)) else {
             bail!(
                 InvalidData,
                 "a step reads register {register}, which this file has not \
@@ -284,7 +294,7 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
     }
 
     fn write(&mut self, register: u8, value: u64) -> Result<()> {
-        let Some(slot) = self.registers.get_mut(register as usize) else {
+        let Some(slot) = self.registers.get_mut(usize::from(register)) else {
             bail!(
                 InvalidData,
                 "a step writes register {register}, which this file has not \
@@ -316,7 +326,7 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
 
     fn address(&self, step: &Step) -> Result<usize> {
         let base = self.read(step.regs[1])?;
-        let address = base.wrapping_add(step.immediate as u64);
+        let address = base.wrapping_add(unsigned(step.immediate));
         let Ok(address) = usize::try_from(address) else {
             bail!(InvalidData, "an access names an address no memory has")
         };
@@ -328,7 +338,7 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
         let Some(cell) = self.linear.get(at..at + width) else {
             bail!(
                 InvalidData,
-                "an access of {width} bytes at {at} leaves the memory it was \
+                "an access of {width} bytes at {at} leaves the memory it is \
                  lent"
             )
         };
@@ -341,7 +351,7 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
         let Some(cell) = self.linear.get_mut(at..at + width) else {
             bail!(
                 InvalidData,
-                "a store of {width} bytes at {at} leaves the memory it was \
+                "a store of {width} bytes at {at} leaves the memory it is \
                  lent"
             )
         };
@@ -415,30 +425,30 @@ const fn branch_form(opcode: Opcode) -> Option<(Compare, bool, Against)> {
 }
 
 /// Answers whether one comparison holds.
-const fn holds(kind: Compare, left: u64, right: u64, wide: bool) -> bool {
+fn holds(kind: Compare, left: u64, right: u64, wide: bool) -> bool {
     if wide {
         match kind {
             Compare::Equal => left == right,
             Compare::Unequal => left != right,
-            Compare::SignedBelow => (left as i64) < (right as i64),
-            Compare::SignedNotAbove => (left as i64) <= (right as i64),
-            Compare::SignedAbove => (left as i64) > (right as i64),
-            Compare::SignedNotBelow => (left as i64) >= (right as i64),
+            Compare::SignedBelow => signed(left) < signed(right),
+            Compare::SignedNotAbove => signed(left) <= signed(right),
+            Compare::SignedAbove => signed(left) > signed(right),
+            Compare::SignedNotBelow => signed(left) >= signed(right),
             Compare::Below => left < right,
             Compare::NotAbove => left <= right,
             Compare::Above => left > right,
             Compare::NotBelow => left >= right,
         }
     } else {
-        let left = left as u32;
-        let right = right as u32;
+        let left = low(left);
+        let right = low(right);
         match kind {
             Compare::Equal => left == right,
             Compare::Unequal => left != right,
-            Compare::SignedBelow => (left as i32) < (right as i32),
-            Compare::SignedNotAbove => (left as i32) <= (right as i32),
-            Compare::SignedAbove => (left as i32) > (right as i32),
-            Compare::SignedNotBelow => (left as i32) >= (right as i32),
+            Compare::SignedBelow => left.to_signed() < right.to_signed(),
+            Compare::SignedNotAbove => left.to_signed() <= right.to_signed(),
+            Compare::SignedAbove => left.to_signed() > right.to_signed(),
+            Compare::SignedNotBelow => left.to_signed() >= right.to_signed(),
             Compare::Below => left < right,
             Compare::NotAbove => left <= right,
             Compare::Above => left > right,
@@ -479,9 +489,11 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             let left = self.read(step.regs[0])?;
             let right = match against {
                 Against::Register => self.read(step.regs[1])?,
-                Against::SignedByte => ((step.aux as u8) as i8) as i64 as u64,
+                Against::SignedByte => {
+                    unsigned(lowest_byte_of_word(step.aux).to_signed().to_i64())
+                }
                 Against::Byte => u64::from(step.aux),
-                Against::SignedWord => (step.aux as i32) as i64 as u64,
+                Against::SignedWord => unsigned(step.aux.to_signed().to_i64()),
                 Against::Word => u64::from(step.aux),
             };
             return if holds(kind, left, right, wide) {
@@ -498,7 +510,10 @@ impl<const REGISTERS: usize, const DEPTH: usize>
                     return Ok(Went::Out);
                 }
                 self.depth -= 1;
-                let resumed = self.suspended[self.depth];
+                let Some(resumed) = self.suspended.get(self.depth).copied()
+                else {
+                    bail!(InvalidData, "a return names no suspended call")
+                };
                 self.stack = resumed.stack;
                 self.frames = resumed.frames;
                 self.at = Some(resumed.at);
@@ -510,19 +525,20 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             | Opcode::Call2
             | Opcode::Call3
             | Opcode::Call4 => {
-                if self.depth == DEPTH {
+                let Some(resume) = self.bodies.live_at(Some(at + 1)) else {
+                    bail!(InvalidData, "a call sits at the end of its body")
+                };
+                let (stack, frames) = (self.stack, self.frames);
+                let Some(slot) = self.suspended.get_mut(self.depth) else {
                     bail!(
                         OutOfMemory,
                         "a call reached deeper than this run may hold"
                     )
-                }
-                let Some(resume) = self.bodies.live_at(Some(at + 1)) else {
-                    bail!(InvalidData, "a call sits at the end of its body")
                 };
-                self.suspended[self.depth] = Suspended {
+                *slot = Suspended {
                     at: resume,
-                    stack: self.stack,
-                    frames: self.frames,
+                    stack,
+                    frames,
                 };
                 self.depth += 1;
                 self.land(step.target)
@@ -539,7 +555,14 @@ impl<const REGISTERS: usize, const DEPTH: usize>
                 for (register, answer) in
                     answers.iter().take(written).enumerate()
                 {
-                    self.write(register as u8, *answer)?;
+                    let Some(register) = u8::try_from_usize(register) else {
+                        bail!(
+                            InvalidData,
+                            "a host call answered past the registers a file \
+                             can name"
+                        )
+                    };
+                    self.write(register, *answer)?;
                 }
                 self.onward(at)
             }
@@ -558,21 +581,22 @@ impl<const REGISTERS: usize, const DEPTH: usize>
                 }
             }
             Opcode::BrTable32 => {
-                let index = self.read(step.regs[0])? as usize;
+                let index = self.read(step.regs[0])?;
                 let arms = self.bodies.table(step);
-                match arms.get(index) {
+                match index.try_to_usize().and_then(|index| arms.get(index)) {
                     Some(arm) => self.land(*arm),
                     None => self.onward(at),
                 }
             }
             Opcode::PushFrame => {
-                if self.frames == DEPTH {
+                let stack = self.stack;
+                let Some(slot) = self.saved.get_mut(self.frames) else {
                     bail!(
                         OutOfMemory,
                         "a frame opened deeper than this run may hold"
                     )
-                }
-                self.saved[self.frames] = self.stack;
+                };
+                *slot = stack;
                 self.frames += 1;
                 self.onward(at)
             }
@@ -581,7 +605,10 @@ impl<const REGISTERS: usize, const DEPTH: usize>
                     bail!(InvalidData, "a frame closed with none open")
                 }
                 self.frames -= 1;
-                self.stack = self.saved[self.frames];
+                let Some(stack) = self.saved.get(self.frames).copied() else {
+                    bail!(InvalidData, "a frame closed with none saved")
+                };
+                self.stack = stack;
                 self.onward(at)
             }
             Opcode::StackAlloc32 => {
@@ -612,7 +639,7 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             | Opcode::Xconst16
             | Opcode::Xconst32
             | Opcode::Xconst64 => {
-                self.write(step.regs[0], step.immediate as u64)?;
+                self.write(step.regs[0], unsigned(step.immediate))?;
                 self.onward(at)
             }
             Opcode::Xmov => {
@@ -622,12 +649,13 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             }
             Opcode::XLoad8U32O32 => {
                 let bytes = self.load_bytes::<1>(step)?;
-                self.write(step.regs[0], u64::from(bytes[0]))?;
+                self.write(step.regs[0], u64::from(first_of(bytes)))?;
                 self.onward(at)
             }
             Opcode::XLoad8S32O32 => {
                 let bytes = self.load_bytes::<1>(step)?;
-                let value = i32::from(bytes[0] as i8) as u32;
+                let value =
+                    i32::from(first_of(bytes).to_signed()).to_unsigned();
                 self.write(step.regs[0], u64::from(value))?;
                 self.onward(at)
             }
@@ -638,7 +666,8 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             }
             Opcode::XLoad16LeS32O32 => {
                 let bytes = self.load_bytes::<2>(step)?;
-                let value = i32::from(u16::from_le_bytes(bytes) as i16) as u32;
+                let value = i32::from(u16::from_le_bytes(bytes).to_signed())
+                    .to_unsigned();
                 self.write(step.regs[0], u64::from(value))?;
                 self.onward(at)
             }
@@ -653,17 +682,17 @@ impl<const REGISTERS: usize, const DEPTH: usize>
                 self.onward(at)
             }
             Opcode::XStore8O32 => {
-                let value = self.read(step.regs[0])? as u8;
+                let value = lowest_byte(self.read(step.regs[0])?);
                 self.store(step, &[value])?;
                 self.onward(at)
             }
             Opcode::XStore16LeO32 => {
-                let value = self.read(step.regs[0])? as u16;
+                let value = lowest_half_word(self.read(step.regs[0])?);
                 self.store(step, &value.to_le_bytes())?;
                 self.onward(at)
             }
             Opcode::XStore32LeO32 => {
-                let value = self.read(step.regs[0])? as u32;
+                let value = low(self.read(step.regs[0])?);
                 self.store(step, &value.to_le_bytes())?;
                 self.onward(at)
             }
@@ -691,11 +720,10 @@ impl<const REGISTERS: usize, const DEPTH: usize>
     /// Every 32-bit family answers a 32-bit value widened by zeroes, which is
     /// what a machine holding a 32-bit result in a 64-bit register does.
     fn computed(&self, step: &Step) -> Result<u64> {
-        let wide = |value: u32| u64::from(value);
         Ok(match step.opcode {
             Opcode::Xadd32 => {
                 let (left, right) = self.operands(step)?;
-                wide((left as u32).wrapping_add(right as u32))
+                wide(low(left).wrapping_add(low(right)))
             }
             Opcode::Xadd64 => {
                 let (left, right) = self.operands(step)?;
@@ -703,7 +731,7 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             }
             Opcode::Xsub32 => {
                 let (left, right) = self.operands(step)?;
-                wide((left as u32).wrapping_sub(right as u32))
+                wide(low(left).wrapping_sub(low(right)))
             }
             Opcode::Xsub64 => {
                 let (left, right) = self.operands(step)?;
@@ -711,7 +739,7 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             }
             Opcode::XMul32 => {
                 let (left, right) = self.operands(step)?;
-                wide((left as u32).wrapping_mul(right as u32))
+                wide(low(left).wrapping_mul(low(right)))
             }
             Opcode::XMul64 => {
                 let (left, right) = self.operands(step)?;
@@ -719,7 +747,7 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             }
             Opcode::XBand32 => {
                 let (left, right) = self.operands(step)?;
-                wide((left as u32) & (right as u32))
+                wide(low(left) & low(right))
             }
             Opcode::XBand64 => {
                 let (left, right) = self.operands(step)?;
@@ -727,7 +755,7 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             }
             Opcode::XBor32 => {
                 let (left, right) = self.operands(step)?;
-                wide((left as u32) | (right as u32))
+                wide(low(left) | low(right))
             }
             Opcode::XBor64 => {
                 let (left, right) = self.operands(step)?;
@@ -735,7 +763,7 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             }
             Opcode::XBxor32 => {
                 let (left, right) = self.operands(step)?;
-                wide((left as u32) ^ (right as u32))
+                wide(low(left) ^ low(right))
             }
             Opcode::XBxor64 => {
                 let (left, right) = self.operands(step)?;
@@ -743,43 +771,43 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             }
             Opcode::Xshl32 => {
                 let (left, right) = self.operands(step)?;
-                wide((left as u32) << (right & 31))
+                wide(low(left).wrapping_shl(low(right)))
             }
             Opcode::Xshl64 => {
                 let (left, right) = self.operands(step)?;
-                left << (right & 63)
+                left.wrapping_shl(low(right))
             }
             Opcode::Xshr32U => {
                 let (left, right) = self.operands(step)?;
-                wide((left as u32) >> (right & 31))
+                wide(low(left).wrapping_shr(low(right)))
             }
             Opcode::Xshr64U => {
                 let (left, right) = self.operands(step)?;
-                left >> (right & 63)
+                left.wrapping_shr(low(right))
             }
             Opcode::Xshr32S => {
                 let (left, right) = self.operands(step)?;
-                wide(((left as i32) >> (right & 31)) as u32)
+                wide(signed_low(left).wrapping_shr(low(right)).to_unsigned())
             }
             Opcode::Xshr64S => {
                 let (left, right) = self.operands(step)?;
-                ((left as i64) >> (right & 63)) as u64
+                signed(left).wrapping_shr(low(right)).to_unsigned()
             }
             Opcode::Xrotl32 => {
                 let (left, right) = self.operands(step)?;
-                wide((left as u32).rotate_left(right as u32 & 31))
+                wide(low(left).rotate_left(low(right)))
             }
             Opcode::Xrotl64 => {
                 let (left, right) = self.operands(step)?;
-                left.rotate_left(right as u32 & 63)
+                left.rotate_left(low(right))
             }
             Opcode::Xrotr32 => {
                 let (left, right) = self.operands(step)?;
-                wide((left as u32).rotate_right(right as u32 & 31))
+                wide(low(left).rotate_right(low(right)))
             }
             Opcode::Xrotr64 => {
                 let (left, right) = self.operands(step)?;
-                left.rotate_right(right as u32 & 63)
+                left.rotate_right(low(right))
             }
             Opcode::XDiv32S
             | Opcode::XDiv32U
@@ -809,100 +837,110 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             | Opcode::Xslteq64
             | Opcode::Xult64
             | Opcode::Xulteq64 => self.tested(step)?,
-            Opcode::Xshl32U6 => {
-                wide((self.read(step.regs[1])? as u32) << (step.regs[2] & 31))
-            }
-            Opcode::Xshr32UU6 => {
-                wide((self.read(step.regs[1])? as u32) >> (step.regs[2] & 31))
-            }
-            Opcode::Xshr32SU6 => wide(
-                ((self.read(step.regs[1])? as i32) >> (step.regs[2] & 31))
-                    as u32,
+            Opcode::Xshl32U6 => wide(
+                low(self.read(step.regs[1])?)
+                    .wrapping_shl(u32::from(step.regs[2])),
             ),
-            Opcode::Xshl64U6 => self.read(step.regs[1])? << (step.regs[2] & 63),
-            Opcode::Xshr64UU6 => {
-                self.read(step.regs[1])? >> (step.regs[2] & 63)
-            }
-            Opcode::Xshr64SU6 => {
-                ((self.read(step.regs[1])? as i64) >> (step.regs[2] & 63))
-                    as u64
-            }
+            Opcode::Xshr32UU6 => wide(
+                low(self.read(step.regs[1])?)
+                    .wrapping_shr(u32::from(step.regs[2])),
+            ),
+            Opcode::Xshr32SU6 => wide(
+                signed_low(self.read(step.regs[1])?)
+                    .wrapping_shr(u32::from(step.regs[2]))
+                    .to_unsigned(),
+            ),
+            Opcode::Xshl64U6 => self
+                .read(step.regs[1])?
+                .wrapping_shl(u32::from(step.regs[2])),
+            Opcode::Xshr64UU6 => self
+                .read(step.regs[1])?
+                .wrapping_shr(u32::from(step.regs[2])),
+            Opcode::Xshr64SU6 => signed(self.read(step.regs[1])?)
+                .wrapping_shr(u32::from(step.regs[2]))
+                .to_unsigned(),
             Opcode::Xadd32U8 | Opcode::Xadd32U32 => wide(
-                (self.read(step.regs[1])? as u32)
-                    .wrapping_add(self.folded(step) as u32),
+                low(self.read(step.regs[1])?)
+                    .wrapping_add(low(self.folded(step))),
             ),
             Opcode::Xadd64U8 | Opcode::Xadd64U32 => {
                 self.read(step.regs[1])?.wrapping_add(self.folded(step))
             }
             Opcode::Xsub32U8 | Opcode::Xsub32U32 => wide(
-                (self.read(step.regs[1])? as u32)
-                    .wrapping_sub(self.folded(step) as u32),
+                low(self.read(step.regs[1])?)
+                    .wrapping_sub(low(self.folded(step))),
             ),
             Opcode::Xsub64U8 | Opcode::Xsub64U32 => {
                 self.read(step.regs[1])?.wrapping_sub(self.folded(step))
             }
             Opcode::Xmul32S8 | Opcode::Xmul32S32 => wide(
-                (self.read(step.regs[1])? as u32)
-                    .wrapping_mul(self.folded(step) as u32),
+                low(self.read(step.regs[1])?)
+                    .wrapping_mul(low(self.folded(step))),
             ),
             Opcode::Xmul64S8 | Opcode::Xmul64S32 => {
                 self.read(step.regs[1])?.wrapping_mul(self.folded(step))
             }
-            Opcode::Xband32S8 | Opcode::Xband32S32 => wide(
-                (self.read(step.regs[1])? as u32) & self.folded(step) as u32,
-            ),
+            Opcode::Xband32S8 | Opcode::Xband32S32 => {
+                wide(low(self.read(step.regs[1])?) & low(self.folded(step)))
+            }
             Opcode::Xband64S8 | Opcode::Xband64S32 => {
                 self.read(step.regs[1])? & self.folded(step)
             }
-            Opcode::Xbor32S8 | Opcode::Xbor32S32 => wide(
-                (self.read(step.regs[1])? as u32) | self.folded(step) as u32,
-            ),
+            Opcode::Xbor32S8 | Opcode::Xbor32S32 => {
+                wide(low(self.read(step.regs[1])?) | low(self.folded(step)))
+            }
             Opcode::Xbor64S8 | Opcode::Xbor64S32 => {
                 self.read(step.regs[1])? | self.folded(step)
             }
-            Opcode::Xbxor32S8 | Opcode::Xbxor32S32 => wide(
-                (self.read(step.regs[1])? as u32) ^ self.folded(step) as u32,
-            ),
+            Opcode::Xbxor32S8 | Opcode::Xbxor32S32 => {
+                wide(low(self.read(step.regs[1])?) ^ low(self.folded(step)))
+            }
             Opcode::Xbxor64S8 | Opcode::Xbxor64S32 => {
                 self.read(step.regs[1])? ^ self.folded(step)
             }
-            Opcode::Zext8 => u64::from(self.read(step.regs[1])? as u8),
-            Opcode::Zext16 => u64::from(self.read(step.regs[1])? as u16),
-            Opcode::Zext32 => u64::from(self.read(step.regs[1])? as u32),
-            Opcode::Sext8 => (self.read(step.regs[1])? as u8 as i8) as u64,
-            Opcode::Sext16 => (self.read(step.regs[1])? as u16 as i16) as u64,
-            Opcode::Sext32 => (self.read(step.regs[1])? as u32 as i32) as u64,
+            Opcode::Zext8 => u64::from(lowest_byte(self.read(step.regs[1])?)),
+            Opcode::Zext16 => {
+                u64::from(lowest_half_word(self.read(step.regs[1])?))
+            }
+            Opcode::Zext32 => u64::from(low(self.read(step.regs[1])?)),
+            Opcode::Sext8 => {
+                sign_extended(self.read(step.regs[1])?, BYTE_WIDTH)
+            }
+            Opcode::Sext16 => {
+                sign_extended(self.read(step.regs[1])?, HALF_WORD_WIDTH)
+            }
+            Opcode::Sext32 => {
+                sign_extended(self.read(step.regs[1])?, WORD_WIDTH)
+            }
             Opcode::Xneg32 => {
-                wide((self.read(step.regs[1])? as u32).wrapping_neg())
+                wide(low(self.read(step.regs[1])?).wrapping_neg())
             }
             Opcode::Xneg64 => self.read(step.regs[1])?.wrapping_neg(),
-            Opcode::XBnot32 => wide(!(self.read(step.regs[1])? as u32)),
+            Opcode::XBnot32 => wide(!low(self.read(step.regs[1])?)),
             Opcode::XBnot64 => !self.read(step.regs[1])?,
             Opcode::XAbs32 => {
-                wide((self.read(step.regs[1])? as i32).unsigned_abs())
+                wide(signed_low(self.read(step.regs[1])?).unsigned_abs())
             }
-            Opcode::XAbs64 => (self.read(step.regs[1])? as i64).unsigned_abs(),
+            Opcode::XAbs64 => signed(self.read(step.regs[1])?).unsigned_abs(),
             Opcode::Xclz32 => {
-                wide((self.read(step.regs[1])? as u32).leading_zeros())
+                wide(low(self.read(step.regs[1])?).leading_zeros())
             }
             Opcode::Xclz64 => {
                 u64::from(self.read(step.regs[1])?.leading_zeros())
             }
             Opcode::Xctz32 => {
-                wide((self.read(step.regs[1])? as u32).trailing_zeros())
+                wide(low(self.read(step.regs[1])?).trailing_zeros())
             }
             Opcode::Xctz64 => {
                 u64::from(self.read(step.regs[1])?.trailing_zeros())
             }
             Opcode::Xpopcnt32 => {
-                wide((self.read(step.regs[1])? as u32).count_ones())
+                wide(low(self.read(step.regs[1])?).count_ones())
             }
             Opcode::Xpopcnt64 => {
                 u64::from(self.read(step.regs[1])?.count_ones())
             }
-            Opcode::Bswap32 => {
-                wide((self.read(step.regs[1])? as u32).swap_bytes())
-            }
+            Opcode::Bswap32 => wide(low(self.read(step.regs[1])?).swap_bytes()),
             Opcode::Bswap64 => self.read(step.regs[1])?.swap_bytes(),
             _ => bail!(
                 Unsupported,
@@ -922,35 +960,43 @@ impl<const REGISTERS: usize, const DEPTH: usize>
     fn folded(&self, step: &Step) -> u64 {
         match step.opcode.operand_layout() {
             OperandLayout::TwoRegistersU32 => u64::from(step.aux),
-            _ => step.immediate as u64,
+            _ => unsigned(step.immediate),
         }
     }
 
     fn divided(&self, step: &Step) -> Result<u64> {
         let (left, right) = self.operands(step)?;
-        let wide = matches!(
+        let whole = matches!(
             step.opcode,
             Opcode::XDiv64S
                 | Opcode::XDiv64U
                 | Opcode::XRem64S
                 | Opcode::XRem64U
         );
-        let divisor = if wide { right } else { u64::from(right as u32) };
+        let divisor = if whole { right } else { u64::from(low(right)) };
         if divisor == 0 {
             bail!(InvalidData, "a division names a divisor of zero")
         }
         Ok(match step.opcode {
-            Opcode::XDiv32S => {
-                u64::from(((left as i32).wrapping_div(right as i32)) as u32)
+            Opcode::XDiv32S => wide(
+                signed_low(left)
+                    .wrapping_div(signed_low(right))
+                    .to_unsigned(),
+            ),
+            Opcode::XDiv32U => wide(low(left) / low(right)),
+            Opcode::XDiv64S => {
+                signed(left).wrapping_div(signed(right)).to_unsigned()
             }
-            Opcode::XDiv32U => u64::from((left as u32) / (right as u32)),
-            Opcode::XDiv64S => (left as i64).wrapping_div(right as i64) as u64,
             Opcode::XDiv64U => left / right,
-            Opcode::XRem32S => {
-                u64::from(((left as i32).wrapping_rem(right as i32)) as u32)
+            Opcode::XRem32S => wide(
+                signed_low(left)
+                    .wrapping_rem(signed_low(right))
+                    .to_unsigned(),
+            ),
+            Opcode::XRem32U => wide(low(left) % low(right)),
+            Opcode::XRem64S => {
+                signed(left).wrapping_rem(signed(right)).to_unsigned()
             }
-            Opcode::XRem32U => u64::from((left as u32) % (right as u32)),
-            Opcode::XRem64S => (left as i64).wrapping_rem(right as i64) as u64,
             _ => left % right,
         })
     }
@@ -958,18 +1004,20 @@ impl<const REGISTERS: usize, const DEPTH: usize>
     fn bounded(&self, step: &Step) -> Result<u64> {
         let (left, right) = self.operands(step)?;
         Ok(match step.opcode {
-            Opcode::Xmin32U => u64::from((left as u32).min(right as u32)),
-            Opcode::Xmax32U => u64::from((left as u32).max(right as u32)),
-            Opcode::Xmin32S => {
-                u64::from((left as i32).min(right as i32) as u32)
+            Opcode::Xmin32U => wide(Ord::min(low(left), low(right))),
+            Opcode::Xmax32U => wide(Ord::max(low(left), low(right))),
+            Opcode::Xmin32S => wide(
+                Ord::min(signed_low(left), signed_low(right)).to_unsigned(),
+            ),
+            Opcode::Xmax32S => wide(
+                Ord::max(signed_low(left), signed_low(right)).to_unsigned(),
+            ),
+            Opcode::Xmin64U => Ord::min(left, right),
+            Opcode::Xmax64U => Ord::max(left, right),
+            Opcode::Xmin64S => {
+                Ord::min(signed(left), signed(right)).to_unsigned()
             }
-            Opcode::Xmax32S => {
-                u64::from((left as i32).max(right as i32) as u32)
-            }
-            Opcode::Xmin64U => left.min(right),
-            Opcode::Xmax64U => left.max(right),
-            Opcode::Xmin64S => (left as i64).min(right as i64) as u64,
-            _ => (left as i64).max(right as i64) as u64,
+            _ => Ord::max(signed(left), signed(right)).to_unsigned(),
         })
     }
 
@@ -989,6 +1037,104 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             Opcode::Xult64 => (Compare::Below, true),
             _ => (Compare::NotAbove, true),
         };
-        Ok(u64::from(holds(kind, left, right, wide)))
+        Ok(held_by(holds(kind, left, right, wide)))
     }
+}
+
+/// The first byte of a fixed-width buffer a load filled.
+///
+/// A one-byte load answers a buffer of exactly one byte, so the read is total
+/// and is written as a pattern, where an index could be out of range if the
+/// width ever changed.
+#[inline]
+const fn first_of(bytes: [u8; 1]) -> u8 {
+    let [first] = bytes;
+    first
+}
+
+/// Answers whether one comparison's result in the width a register holds.
+///
+/// PolyASM's comparison steps write one or zero into a 64-bit register, so
+/// the two values are the whole of the answer.
+#[inline]
+fn held_by(holds: bool) -> u64 {
+    if holds { u64::ONE } else { u64::ZERO }
+}
+
+/// The low half of a register, which is the operand a 32-bit step reads.
+///
+/// A 32-bit step leaves the high half of its operand out of the operation
+/// entirely, so dropping it is the operation itself, and this is where that
+/// is said once for every step that does it.
+#[inline]
+const fn low(value: u64) -> u32 {
+    let [first, second, third, fourth, ..] = value.to_le_bytes();
+    u32::from_le_bytes([first, second, third, fourth])
+}
+
+/// The lowest byte of a register.
+#[inline]
+const fn lowest_byte(value: u64) -> u8 {
+    let [first, ..] = value.to_le_bytes();
+    first
+}
+
+/// The lowest byte of a 32-bit operand field.
+///
+/// A signed byte immediate is carried in a 32-bit auxiliary field and means
+/// only its lowest byte, so the other three are dropped here where that is
+/// visible.
+#[inline]
+const fn lowest_byte_of_word(value: u32) -> u8 {
+    let [first, ..] = value.to_le_bytes();
+    first
+}
+
+/// The lowest two bytes of a register.
+#[inline]
+const fn lowest_half_word(value: u64) -> u16 {
+    let [first, second, ..] = value.to_le_bytes();
+    u16::from_le_bytes([first, second])
+}
+
+/// A register read as signed.
+#[inline]
+fn signed(value: u64) -> i64 {
+    value.to_signed()
+}
+
+/// The low half of a register read as signed.
+#[inline]
+fn signed_low(value: u64) -> i32 {
+    low(value).to_signed()
+}
+
+/// Widens the low `width` bytes of a register as signed.
+///
+/// The extension steps all keep a narrow field and fill the rest from its
+/// sign, so the three of them are one operation named by how much it keeps.
+fn sign_extended(value: u64, width: u32) -> u64 {
+    match width {
+        BYTE_WIDTH => unsigned(lowest_byte(value).to_signed().to_i64()),
+        HALF_WORD_WIDTH => {
+            unsigned(lowest_half_word(value).to_signed().to_i64())
+        }
+        WORD_WIDTH => unsigned(signed_low(value).to_i64()),
+        _ => value,
+    }
+}
+
+/// A signed answer placed back into a register.
+#[inline]
+fn unsigned(value: i64) -> u64 {
+    value.to_unsigned()
+}
+
+/// A 32-bit answer placed back into a register, its high half cleared.
+///
+/// PolyASM's 32-bit steps define the high half of their result as zero, so
+/// the widening is part of the step's meaning and not a convenience.
+#[inline]
+fn wide(value: u32) -> u64 {
+    u64::from(value)
 }

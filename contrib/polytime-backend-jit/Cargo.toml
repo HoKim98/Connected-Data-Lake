@@ -20,29 +20,15 @@ workspace = true
 [features]
 default = []
 std = [
-    "polytime-analysis/std",
     "polytime-core/std",
     "wasm-direct-core/std",
-]
-tracing = [
-    "dep:tracing",
-    "polytime-analysis/tracing",
-    "polytime-core/tracing",
-    "wasm-direct-core/tracing",
-]
-tracing-debug = [
-    "tracing",
-    "polytime-analysis/tracing-debug",
-    "polytime-core/tracing-debug",
-    "wasm-direct-core/tracing-debug",
 ]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
-polytime-analysis = { workspace = true }
 polytime-core = { workspace = true }
-tracing = { workspace = true, optional = true }
+tracing = { workspace = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true }
 
 [[bench]]

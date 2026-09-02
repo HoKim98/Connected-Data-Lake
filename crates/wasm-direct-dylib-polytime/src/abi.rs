@@ -1,8 +1,9 @@
 use core::ffi::c_void;
 
+use crate::core_host::{CoreAbi, UnavailableCoreAbi};
 use polyasm_format::syscall::Id;
-use polytime_host::{CoreAbi, UnavailableCoreAbi};
-use polytime_runtime::{PortableGuestMemory, Result};
+use polytime_core::portable::error::Result;
+use polytime_machine_host::PortableGuestMemory;
 use wasm_direct_core::primitive::{
     Primitive, ShortPrimitive, UnsignedPrimitive,
 };
@@ -23,13 +24,15 @@ use wasm_direct_core::primitive::{
 macro_rules! linked_calls {
     ($($variant:ident, $symbol:literal, $($kind:ident)*;)+) => {
         /// Executes one link-stage call, or reports an unserved identity.
+        ///
+        /// Each arm declares its own symbol. The host process exports one
+        /// only while an eDMA module is linked, and refuses the call
+        /// otherwise, so a guest never reaches an absent operating-system
+        /// provider through a symbol that resolved to nothing.
         fn linked_call(id: Id, args: &[u64], window: Window) -> Option<i32> {
             let mut args = args.iter().copied();
             match id {
                 $(Id::$variant => {
-                    // The host process exports this symbol only while an eDMA
-                    // module is linked, and refuses the call otherwise, so the
-                    // guest never reaches an absent operating-system provider.
                     unsafe extern "C" {
                         #[link_name = $symbol]
                         unsafe fn call($(_: linked_calls!(@ty $kind)),*)
@@ -37,7 +40,7 @@ macro_rules! linked_calls {
                     }
 
                     // SAFETY: the arity and the scalar domain of every
-                    // argument were validated against the closed numeric
+                    // argument are validated against the closed numeric
                     // descriptor before this dispatch, so a slot declared
                     // thirty-two bits wide holds a value the guest already
                     // zero-extended and its upper half is clear, which is
@@ -137,7 +140,7 @@ impl Window {
             return None;
         }
 
-        // SAFETY: the offset was just proven to lie inside the memory.
+        // SAFETY: the offset is just proven to lie inside the memory.
         Some(unsafe { self.base.byte_add(offset).cast() })
     }
 }
@@ -149,10 +152,8 @@ fn target(args: &[u64], index: usize) -> Result<i32> {
         u32::try_from_usize(value.to_usize()).map(UnsignedPrimitive::to_signed)
     }) {
         Some(value) => Ok(value),
-        None => Err(::polytime_runtime::Error::new(
-            ::polytime_runtime::ErrorKind::InvalidArgument,
-            u32::MAX,
-            u32::MAX,
+        None => Err(::polytime_core::portable::error::Error::in_module(
+            ::polytime_core::portable::error::ErrorKind::InvalidArgument,
         )),
     }
 }
@@ -178,24 +179,24 @@ impl LinkedCoreAbi {
 }
 
 impl CoreAbi for LinkedCoreAbi {
+    /// Answers one core call against the symbols this process links.
+    ///
+    /// A work identity the guest holds is one this provider handed back from
+    /// a link-stage call, so aborting, waking and reading it all address the
+    /// same host work tree the operation is spawned onto. A nil identity is
+    /// the answer that says the result already reached the guest's slot.
     fn call(
         &mut self,
         id: Id,
         args: &[u64],
         memory: &mut dyn PortableGuestMemory,
-        function: u32,
-        pc: u32,
+        site: Option<::polytime_core::portable::site::Site>,
     ) -> Result<u64> {
-        #[cfg(feature = "tracing-debug")]
         ::tracing::debug!(
-            "Polytime guest raised a core call: id={id:?} args={} \
-             function={function} pc={pc}",
+            "Polytime guest raised a core call: id={id:?} args={} site={site:?}",
             args.len(),
         );
 
-        // A work identity the guest holds is one this provider handed back
-        // from a link-stage call, so aborting, waking and reading it all
-        // address the same host work tree the operation was spawned onto.
         unsafe extern "C" {
             #[link_name = "wasm-direct::runtime::abort"]
             safe fn abort(target: i32);
@@ -230,10 +231,8 @@ impl CoreAbi for LinkedCoreAbi {
                     len: memory.len(),
                 };
                 match self::linked_call(id, args, window) {
-                    // The identity is the guest's own work handle: a nil one
-                    // means the result already reached the guest's slot.
                     Some(work_id) => Ok(u64::from(work_id.cast_unsigned())),
-                    None => self.inner.call(id, args, memory, function, pc),
+                    None => self.inner.call(id, args, memory, site),
                 }
             }
         }
@@ -241,7 +240,6 @@ impl CoreAbi for LinkedCoreAbi {
 
     #[inline]
     fn supports(&self, id: Id) -> bool {
-        #[cfg(feature = "tracing")]
         ::tracing::debug!("Polytime module asks for a core call: {id:?}");
 
         matches!(

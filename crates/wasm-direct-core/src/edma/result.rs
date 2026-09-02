@@ -78,7 +78,7 @@ impl<T> Return<T> {
         self.with(::core::convert::identity)
     }
 
-    /// Returns `true` if the future has been completed.
+    /// Returns `true` if the future is completed.
     #[inline]
     fn is_closed(&self) -> bool {
         self.with(|inner| matches!(inner, Result::Closed))
@@ -158,7 +158,7 @@ where
                 self: Pin<&mut Self>,
                 cx: &mut Context<'_>,
             ) -> Poll<Self::Output> {
-                // SAFETY: the lifetime was bound to the closure.
+                // SAFETY: the lifetime is bound to the closure.
                 let result = match unsafe { self.ret.assume_init_ref() } {
                     Result::Pending => {
                         // wake the foreign waker
@@ -196,7 +196,7 @@ where
         {
             #[inline]
             fn drop(&mut self) {
-                // Do nothing if the future was already closed.
+                // Do nothing if the future is already closed.
                 if self.is_terminated() {
                     return;
                 }

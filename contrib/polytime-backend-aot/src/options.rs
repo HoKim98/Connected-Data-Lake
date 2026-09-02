@@ -1,6 +1,7 @@
 //! Every tuning choice the ahead-of-time backend makes, named once.
 
 use ::clap::{ArgAction, Parser};
+use ::polytime_backend_jit::analysis::ShapeOptions;
 
 use crate::consts;
 
@@ -69,8 +70,8 @@ pub struct AotBackendOptions {
 
     /// Names how this backend reaches a body, not what it reaches it on.
     ///
-    /// A backend is hardware-neutral, so what is named here is the policy --
-    /// every record before any is entered -- and never a target.
+    /// A backend is hardware-neutral, so what is named here is the policy
+    /// (every record before any is entered), and never a target.
     #[arg(
         long = "aot-name",
         env = "POLYTIME_AOT_NAME",
@@ -85,6 +86,15 @@ pub struct AotBackendOptions {
         default_value = consts::TRIPLE
     )]
     pub triple: String,
+
+    /// How the records are shaped before any of them is placed.
+    ///
+    /// A placement reads what each record demands, and what a record demands
+    /// is read off the body the passes leave rather than off the image. So
+    /// this backend states a shaping policy of its own: the lazy backend it
+    /// is built on is a boundary and its policy is not this crate's to read.
+    #[command(flatten)]
+    pub shape: ShapeOptions,
 }
 
 impl Default for AotBackendOptions {

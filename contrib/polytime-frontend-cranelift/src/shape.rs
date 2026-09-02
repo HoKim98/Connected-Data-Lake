@@ -1,11 +1,11 @@
-//! What the emitted PolyASM turned out to be.
+//! What the emitted PolyASM is.
 //!
 //! A test that wants to know whether an optimization happened has two poor
 //! choices and one good one. It can time the code, which measures the machine
 //! rather than the compiler; it can read the mid-end's own logs, which
 //! measures the mid-end rather than what survived into the image; or it can
-//! read the instructions that were actually emitted. This module is the third
-//! one. Every count here is taken from the framed bytes of a record that was
+//! read the instructions that are actually emitted. This module is the third
+//! one. Every count here is taken from the framed bytes of a record that is
 //! already encoded, so nothing it reports can be true of the IR and false of
 //! the image.
 
@@ -13,7 +13,7 @@ use ::polyasm_format::executable::{Function, Image, Opcode};
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
 
-/// The properties one emitted record turned out to have.
+/// The properties one emitted record proves to have.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shape {
     /// Branches whose target lies behind them, so one per loop kept a loop.
@@ -65,7 +65,7 @@ impl Shape {
     /// Whether this record ever named the stack pointer.
     ///
     /// A frontend that raised every local into SSA never does, so this is the
-    /// property that says a local was not given a frame cell.
+    /// property that says a local is not given a frame cell.
     #[inline]
     pub const fn takes_a_frame(&self) -> bool {
         self.frame_instructions != 0
@@ -170,7 +170,7 @@ const fn is_branch(opcode: Opcode) -> bool {
     matches!(opcode, Opcode::Jump | Opcode::BrIf | Opcode::BrIfNot)
 }
 
-/// Reads what one emitted record turned out to be.
+/// Reads what one emitted record is.
 pub fn of(function: &Function) -> Result<Shape> {
     let mut shape = Shape {
         relocations: function.relocations().len(),
@@ -213,7 +213,7 @@ pub fn of(function: &Function) -> Result<Shape> {
     Ok(shape)
 }
 
-/// Reads what every record in one image turned out to be.
+/// Reads what every record in one image is.
 ///
 /// The answers are written into `shapes` in record order and the count
 /// returned, so a caller with a fixed array never allocates to ask.
@@ -237,7 +237,7 @@ pub fn read(image: &Image, shapes: &mut [Shape]) -> Result<usize> {
     Ok(functions.len())
 }
 
-/// Reads what a whole image turned out to be.
+/// Reads what a whole image is.
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "clif_total_shape",
     level = tracing::Level::INFO,

@@ -1,47 +1,53 @@
 //! Every choice this execution environment lets a caller make.
 //!
-//! What a body is *shaped* into before anything reaches it is not decided
-//! here: those flags belong to `polytime-analysis`, which owns the passes,
-//! and they are flattened in so a caller names one policy rather than two.
-//! What is decided here is what stepping itself is allowed to do -- how far a
-//! run may go and where the guest's stack stands -- because those are the
-//! interpreter's alone and no compiling backend has them.
+//! What a body is *shaped* into before anything reaches it is not decided here:
+//! those flags belong to `polytime-analysis`, which owns the passes, and they
+//! are flattened in so a caller names one policy rather than two. What is
+//! decided here is what stepping itself is allowed to do (how far a run may go
+//! and where the guest's stack stands), because those are the interpreter's
+//! alone and no compiling backend has them.
 //!
 //! There is deliberately no triple here. A backend is hardware-neutral and an
 //! interpreting one emits for nothing at all, so there is no target for it to
 //! name.
 
-use alloc::string::String;
-
-use ::polytime_analysis::options::ShapeOptions;
+use ::polytime_backend_jit::analysis::options::ShapeOptions;
 
 /// The policy one interpreted run is asked for.
 #[derive(Clone, Debug, ::clap::Args)]
 pub struct PulleyOptions {
-    /// How many steps one run may take before it is stopped.
+    /// How many steps one run may take before it is stopped, where a caller
+    /// bounds it.
     ///
-    /// A guest loop that never leaves is a guest loop, not a fault, so an
-    /// interpreter that refuses to run forever needs a number to stop at.
-    /// Zero runs until the body returns, which is what a caller stepping a
-    /// body it wrote itself wants.
+    /// Absent by default, and absent is a run with no ceiling at all rather
+    /// than a run under a ceiling nothing reaches. A million stood here and
+    /// is the second: it is this crate's policy written as a number, and a
+    /// caller who wanted an unbounded run had no way to ask for one, because
+    /// every number is the number it says (zero included: a run allowed no
+    /// steps takes none) and no number spells absence. `None` spells it, and
+    /// the comparison it stands in disappears when nothing is named.
+    ///
+    /// A guest loop that never leaves is a guest loop and not a fault, so
+    /// bounding a run is a caller's decision about this run and never a
+    /// property of the body or of this backend.
     #[arg(
         long = "polytime-pulley-step-limit",
-        env = "POLYTIME_PULLEY_STEP_LIMIT",
-        default_value_t = 1_000_000
+        env = "POLYTIME_PULLEY_STEP_LIMIT"
     )]
-    pub step_limit: u64,
+    pub step_limit: Option<u64>,
 
     /// Where the guest's stack pointer stands when a run begins.
     ///
     /// The stack grows down from here, so this is an offset into the linear
-    /// memory the caller lent. Zero stands it at the top of that memory,
-    /// which is what a caller who has no opinion means.
+    /// memory the caller lent. A caller with no opinion names none, and the
+    /// stack then stands at the end of that memory; absence is the absence
+    /// itself, because zero is an offset the caller
+    /// could mean.
     #[arg(
         long = "polytime-pulley-stack-top",
-        env = "POLYTIME_PULLEY_STACK_TOP",
-        default_value_t = 0
+        env = "POLYTIME_PULLEY_STACK_TOP"
     )]
-    pub stack_top: u64,
+    pub stack_top: Option<u64>,
 
     /// What every pass is asked to do to a body before it is stepped.
     #[command(flatten)]
@@ -53,8 +59,8 @@ impl Default for PulleyOptions {
     fn default() -> Self {
         Self {
             shape: ShapeOptions::default(),
-            stack_top: 0,
-            step_limit: 1_000_000,
+            stack_top: None,
+            step_limit: None,
         }
     }
 }
