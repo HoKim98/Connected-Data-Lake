@@ -34,8 +34,8 @@
 //!
 //! * There is no vector step: `simd128` is a proposal, and a module naming a
 //!   `v128` instruction is refused whole by an engine without it.
-//! * There is no atomic step and no fence, because without the threads
-//!   proposal nothing runs beside the module.
+//! * There is no atomic step and no fence, because without the threads proposal
+//!   nothing runs beside the module.
 //! * There is no fused compare and branch: `br_if` reads a condition another
 //!   instruction produced.
 //! * There is no held register, because there are no registers.

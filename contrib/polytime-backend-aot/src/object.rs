@@ -22,7 +22,13 @@ pub const RECORD_BYTES: usize = 12;
 /// Fixed byte size of one call-graph edge.
 pub const EDGE_BYTES: usize = 12;
 
-/// The callee of an edge that reached no record in this image.
+/// The callee an edge carries on disk where it reached no record.
+///
+/// This one is the object format's, not the program's: an edge occupies a
+/// fixed [`EDGE_BYTES`] on disk and its callee field is four bytes wide
+/// whether or not a record was bound, so the absent case has to have a
+/// spelling in those four bytes. In memory it is [`Edge::callee`], an
+/// `Option`, and the sentinel exists only between [`emit`] and [`shape`].
 pub const NO_RECORD: u32 = u32::MAX;
 
 /// Where one record's compiled body sits in the object.
@@ -41,8 +47,12 @@ pub struct Placed {
 pub struct Edge {
     /// The record the call site lives in.
     pub caller: u32,
-    /// The record it reaches, or [`NO_RECORD`] for a host trampoline.
-    pub callee: u32,
+    /// The record it reaches, absent for a host trampoline.
+    ///
+    /// An `Option` in memory even though the object format spells the absent
+    /// case as [`NO_RECORD`]: a reader that forgot the comparison would
+    /// otherwise bind a trampoline to record four thousand million.
+    pub callee: Option<u32>,
     /// The call site's place in the caller's virtual code.
     pub site: u32,
 }
@@ -51,7 +61,7 @@ impl Edge {
     /// Answers whether this call reaches a record directly.
     #[inline]
     pub const fn is_bound(&self) -> bool {
-        self.callee != NO_RECORD
+        self.callee.is_some()
     }
 }
 
@@ -182,7 +192,7 @@ pub fn write(
     }
     for edge in edges {
         writer.u32(edge.caller)?;
-        writer.u32(edge.callee)?;
+        writer.u32(edge.callee.unwrap_or(NO_RECORD))?;
         writer.u32(edge.site)?;
     }
     Ok(writer.position())
@@ -223,7 +233,10 @@ pub fn shape(object: &[u8]) -> Result<AotShape> {
         };
         answer.edges.push(Edge {
             caller: read32(entry, 0)?,
-            callee: read32(entry, 4)?,
+            callee: match read32(entry, 4)? {
+                NO_RECORD => None,
+                record => Some(record),
+            },
             site: read32(entry, 8)?,
         });
         cursor += EDGE_BYTES;

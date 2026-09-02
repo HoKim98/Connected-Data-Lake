@@ -70,10 +70,7 @@ impl Contract {
 /// guest, so its signature is the runtime's to decide and not something to be
 /// read off the module. Every other record keeps the signature its own body
 /// declares.
-pub fn contract(
-    name: &str,
-    options: &LlvmFrontendOptions,
-) -> Option<Contract> {
+pub fn contract(name: &str, options: &LlvmFrontendOptions) -> Option<Contract> {
     if name == options.heap_alloc {
         return Some(Contract::HeapAlloc);
     }
@@ -117,8 +114,7 @@ pub fn section(
         let Some((prefix, role)) = label.rsplit_once("::") else {
             continue;
         };
-        let Some(slot) =
-            roles().iter().position(|(_, held)| *held == role)
+        let Some(slot) = roles().iter().position(|(_, held)| *held == role)
         else {
             continue;
         };
@@ -133,13 +129,8 @@ pub fn section(
     let mut seen = BTreeMap::new();
     for (label, roles) in &found {
         let [alloc, start, poll, drop, dealloc] = roles;
-        let (
-            Some(alloc),
-            Some(start),
-            Some(poll),
-            Some(drop),
-            Some(dealloc),
-        ) = (alloc, start, poll, drop, dealloc)
+        let (Some(alloc), Some(start), Some(poll), Some(drop), Some(dealloc)) =
+            (alloc, start, poll, drop, dealloc)
         else {
             bail!(
                 Unsupported,
@@ -173,7 +164,10 @@ pub fn section(
 
     let count = index_of.len();
     let Ok(count) = u32::try_from(count) else {
-        bail!(OutOfMemory, "an image carries more records than a table can");
+        bail!(
+            OutOfMemory,
+            "an image carries more records than a table can"
+        );
     };
     if let Err(error) = verify_functions(&table, count) {
         bail!(InvalidData, "the lifecycle names no such record: {error}");

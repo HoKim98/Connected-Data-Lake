@@ -50,6 +50,16 @@ pub const ATOMIC_FETCH: i32 = 0x01;
 /// the fetch bit.
 pub const ATOMIC_XCHG: i32 = 0xe1;
 
+/// Whether every loop in a body must be shown to end before it is taken.
+///
+/// True, and it is the whole of what a verifier is. The kernel walks every
+/// reachable path and refuses a program whose walk it cannot finish, so a body
+/// with a loop nobody bounded is refused at load. Stating it here rather than
+/// discovering it there is what makes a placement a decision instead of an
+/// attempt, and it is read into
+/// [`::polytime_core::capability::Capabilities::bounded_loops`].
+pub const BOUNDED_LOOPS: bool = true;
+
 /// How deep an eBPF program may call before the kernel verifier refuses it.
 ///
 /// Eight, which is `MAX_CALL_FRAMES`. It is a property of the verifier rather

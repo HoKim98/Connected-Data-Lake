@@ -17,15 +17,15 @@ pub extern crate polytime_compiler;
 pub extern crate wasm_direct_core;
 #[cfg(feature = "compiler-auto")]
 mod auto;
-mod global;
+mod consts;
 #[cfg(feature = "compiler-device")]
 mod device;
-mod consts;
 mod direct;
 #[cfg(feature = "compiler-ebpf")]
 mod ebpf;
 #[cfg(feature = "compiler-feedback")]
 mod feedback;
+mod global;
 #[cfg(feature = "compiler-hybrid")]
 mod hybrid;
 ::polyasm_format::polyasm_supported_host! { all(feature = "compiler-cranelift")
@@ -50,7 +50,26 @@ mod verilog;
 }
 #[cfg(feature = "compiler-wasm")]
 mod wasm;
-pub use self::plugin::{ChainPlugin, Plugin, SelectedPlugin};
+#[cfg(feature = "runtime-jit")]
+pub use ::polytime_jit::portable::native::LoweringOptions as JitLoweringOptions;
+/// The invocation budget a caller arms an instance with.
+///
+/// Re-exported because a caller that builds an executor has to name the type
+/// to call `set_limits`, and reaching for `polytime-portable` to do it would
+/// make the budget look like a detail of the portable lane rather than a
+/// property of the instance every lane shares.
+pub use ::polytime_portable::limits::Limits;
+
+pub(crate) use ::polytime_portable::{error, fixed, syscall, value};
+#[cfg(feature = "compiler-graph")]
+pub use polytime_compiler::{
+    ActivationIdentity, ActivationTelemetrySample, CandidateAvailability,
+    DemandEvidence, GlobalPlacementEvidence, MeasuredDemandSnapshot,
+    MeasuredRegionCounter, MetricStream, ModuleId, RegionTelemetryIdentity,
+    RegionTelemetrySample, Workload, WorkloadGeometry,
+    environment::PlacementEnvironment,
+};
+
 /// The automatic placement lane's public names.
 ///
 /// This re-export and every one below it carries the gate of the module it
@@ -104,6 +123,7 @@ pub use self::{
     fixed::{FixedMemory, GuestMemory, MemoryLayout},
     loopback::LoopbackHost,
     memory::{DefaultMemory, LINEAR_MEMORY_BASE, LinearMemory, PAGE_SIZE},
+    plugin::{ChainPlugin, Plugin, SelectedPlugin},
     portable::{
         HostAdapter as PortableHostAdapter, PORTABLE_MAX_MEMORY_PAGES,
         PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES, PolytimeWork,
@@ -113,17 +133,6 @@ pub use self::{
     },
     syscall::{Host, SyscallBuffer, SyscallRequest, UnsupportedHost},
     value::Value,
-};
-#[cfg(feature = "runtime-jit")]
-pub use ::polytime_jit::portable::native::LoweringOptions as JitLoweringOptions;
-pub(crate) use ::polytime_portable::{error, fixed, syscall, value};
-#[cfg(feature = "compiler-graph")]
-pub use polytime_compiler::{
-    ActivationIdentity, ActivationTelemetrySample, CandidateAvailability,
-    DemandEvidence, GlobalPlacementEvidence, MeasuredDemandSnapshot,
-    MeasuredRegionCounter, MetricStream, ModuleId, RegionTelemetryIdentity,
-    RegionTelemetrySample, Workload, WorkloadGeometry,
-    environment::PlacementEnvironment,
 };
 ::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
     pub use self::memory::PinnedMemory;

@@ -147,8 +147,7 @@ fn writes_a_comparison_as_the_three_step_run_a_branch_only_machine_needs() {
 
 #[test]
 fn refuses_a_comparison_when_it_was_told_not_to_synthesise_one() {
-    let mut machine =
-        Box::new(Narrow::new(BpfMachineOptions::literal()));
+    let mut machine = Box::new(Narrow::new(BpfMachineOptions::literal()));
     machine.open(0).expect("a record refused to open");
     assert!(machine.emit_binary(tag(Opcode::Xeq64), 3, 1, 2).is_err());
 }
@@ -338,7 +337,11 @@ fn refuses_every_step_the_instruction_set_has_not_got() {
     let mut machine = narrow();
     machine.open(0).expect("a record refused to open");
     assert!(machine.emit_call_indirect(1).is_err());
-    assert!(machine.emit_vector(tag(Opcode::VAddI8x16), 1, 2, 3).is_err());
+    assert!(
+        machine
+            .emit_vector(tag(Opcode::VAddI8x16), 1, 2, 3)
+            .is_err()
+    );
     assert!(machine.emit_memory(0, 1, 2, 3).is_err());
     assert!(machine.emit_binary(tag(Opcode::XDiv64S), 1, 1, 2).is_err());
     assert!(machine.emit_binary(tag(Opcode::Xrotl64), 1, 1, 2).is_err());
@@ -380,7 +383,7 @@ fn states_the_limits_the_target_has_rather_than_the_ones_it_would_like() {
     assert_eq!(capabilities.ground, Ground::Virtual);
     assert_eq!(capabilities.pointer_width, 32);
     assert_eq!(capabilities.word_bytes, 8);
-    assert!(!capabilities.paged);
+    assert_eq!(capabilities.page_bytes, None);
     assert!(!capabilities.heap);
     assert!(!capabilities.instructions.floating);
     assert!(!capabilities.instructions.vector128);
@@ -390,10 +393,7 @@ fn states_the_limits_the_target_has_rather_than_the_ones_it_would_like() {
     assert!(capabilities.instructions.fold_immediate);
     assert_eq!(capabilities.held_registers, 10);
     assert_eq!(capabilities.windows.linear_bytes, 0);
-    assert_eq!(
-        capabilities.windows.stack_bytes,
-        u64::from(MAX_STACK_BYTES)
-    );
+    assert_eq!(capabilities.windows.stack_bytes, u64::from(MAX_STACK_BYTES));
     assert_eq!(capabilities.windows.call_depth_limit, 8);
     capabilities
         .checked()

@@ -18,7 +18,7 @@
 //! nothing at the call and so spills nothing, which is the ordinary case.
 
 use ::alloc::vec::Vec;
-use ::polyasm_format::{executable::Opcode, ir::NO_STEP, syscall};
+use ::polyasm_format::{executable::Opcode, syscall};
 use ::polytime_portable::portable::abi::INTEGER_ARGUMENT_REGISTERS;
 use ::wasm_direct_core::{error::bail, result::Result};
 
@@ -133,7 +133,7 @@ impl Body<'_, '_> {
                     Self::pack(&[owned.register, owned.register]),
                     0,
                     0,
-                    NO_STEP,
+                    None,
                 )?;
                 self.normalize(owned.register, owned.scalar)?;
                 Ok(owned)
@@ -146,7 +146,7 @@ impl Body<'_, '_> {
                     Self::pack(&[owned.register, owned.register]),
                     0,
                     0,
-                    NO_STEP,
+                    None,
                 )?;
                 self.normalize(owned.register, owned.scalar)?;
                 Ok(owned)
@@ -162,7 +162,7 @@ impl Body<'_, '_> {
                     Self::pack(&[owned.register, owned.register, zero]),
                     0,
                     0,
-                    NO_STEP,
+                    None,
                 )?;
                 self.registers.release(Bank::Integer, zero);
                 Ok(Value {
@@ -195,6 +195,17 @@ impl Body<'_, '_> {
         }
     }
 
+    /// Lowers `++` and `--`, in both their prefix and postfix forms.
+    ///
+    /// All four are one function because they differ in exactly two bits: which
+    /// direction the step goes, and whether the answer is the value before or
+    /// after. Writing them separately is how the postfix forms come to differ
+    /// in some other way by accident.
+    ///
+    /// The postfix forms copy the old value into a register of their own before
+    /// stepping, because the place is about to be overwritten and the copy is
+    /// the only thing that survives it. The prefix forms take no copy,
+    /// which is why `held` is `None` there.
     fn step_by_one(
         &mut self,
         operand: Cursor,
@@ -240,7 +251,7 @@ impl Body<'_, '_> {
                     Self::pack(&[one]),
                     0,
                     u32::from_le_bytes(1.0_f32.to_le_bytes()),
-                    NO_STEP,
+                    None,
                 )?;
             } else {
                 self.emit(
@@ -248,7 +259,7 @@ impl Body<'_, '_> {
                     Self::pack(&[one]),
                     i64::from_le_bytes(1.0_f64.to_le_bytes()),
                     0,
-                    NO_STEP,
+                    None,
                 )?;
             }
             let opcode = match (scalar, adding) {
@@ -262,7 +273,7 @@ impl Body<'_, '_> {
                 Self::pack(&[before.register, before.register, one]),
                 0,
                 0,
-                NO_STEP,
+                None,
             )?;
             self.registers.release(Bank::Floating, one);
         } else {
@@ -276,7 +287,7 @@ impl Body<'_, '_> {
                 Self::pack(&[before.register, before.register]),
                 1,
                 0,
-                NO_STEP,
+                None,
             )?;
             self.normalize(before.register, scalar)?;
         }
@@ -310,13 +321,12 @@ impl Body<'_, '_> {
                 self.release(discarded);
                 self.value(right)
             }
-            BinaryOperator::LogicalAnd | BinaryOperator::LogicalOr => {
-                self.short_circuit(
+            BinaryOperator::LogicalAnd | BinaryOperator::LogicalOr => self
+                .short_circuit(
                     left,
                     right,
                     operator == BinaryOperator::LogicalAnd,
-                )
-            }
+                ),
             operator => self.arithmetic(cursor, operator, left, right),
         }
     }
@@ -344,32 +354,40 @@ impl Body<'_, '_> {
         let current = self.read(place)?;
         let current = self.working(place, current)?;
         let ty = self.lowering.unit.ty(parts[0]);
-        let answer = if matches!(
-            self.lowering.unit.type_kind(ty),
-            TypeKind::Pointer
-        ) && matches!(
-            *operator,
-            BinaryOperator::Add | BinaryOperator::Subtract
-        ) {
-            let stride = stride_of(self.lowering.unit, ty)?;
-            let step = self.value(parts[1])?;
-            self.scale(
-                current.register,
-                step,
-                stride,
-                *operator == BinaryOperator::Add,
-            )?;
-            current
-        } else {
-            let right = self.value(parts[1])?;
-            let right = self.convert(right, current.scalar)?;
-            self.apply(*operator, current, right, current.scalar)?
-        };
+        let answer =
+            if matches!(self.lowering.unit.type_kind(ty), TypeKind::Pointer)
+                && matches!(
+                    *operator,
+                    BinaryOperator::Add | BinaryOperator::Subtract
+                )
+            {
+                let stride = stride_of(self.lowering.unit, ty)?;
+                let step = self.value(parts[1])?;
+                self.scale(
+                    current.register,
+                    step,
+                    stride,
+                    *operator == BinaryOperator::Add,
+                )?;
+                current
+            } else {
+                let right = self.value(parts[1])?;
+                let right = self.convert(right, current.scalar)?;
+                self.apply(*operator, current, right, current.scalar)?
+            };
         self.write(place, answer)?;
         self.release_place(place);
         Ok(answer)
     }
 
+    /// Lowers `=`, for scalars and for aggregates alike.
+    ///
+    /// An aggregate is copied bytewise and answers its own address, because C's
+    /// assignment yields the object assigned to and an aggregate has no
+    /// register form. A scalar is converted to the destination's type first
+    /// -- the conversion belongs to the assignment, so `char c = 300;`
+    /// truncates here rather than storing a wider value into a narrower
+    /// home.
     fn assign(&mut self, left: Cursor, right: Cursor) -> Result<Value> {
         let place = self.place(left)?;
         if let Shape::Aggregate { bytes, align } = place.shape() {
@@ -413,15 +431,18 @@ impl Body<'_, '_> {
                 self.site.line,
             )
         }
-        let (Place::Memory {
-            base: into_base,
-            offset: into_offset,
-            ..
-        }, Place::Memory {
-            base: from_base,
-            offset: from_offset,
-            ..
-        }) = (into, from)
+        let (
+            Place::Memory {
+                base: into_base,
+                offset: into_offset,
+                ..
+            },
+            Place::Memory {
+                base: from_base,
+                offset: from_offset,
+                ..
+            },
+        ) = (into, from)
         else {
             bail!(Other, "an aggregate copy between registers")
         };
@@ -454,6 +475,17 @@ impl Body<'_, '_> {
         Ok(())
     }
 
+    /// Lowers `&&` and `||`, evaluating the right operand only when it matters.
+    ///
+    /// The two differ only in which way the early branch tests, which is the
+    /// `conjunction` flag. That the right side is emitted *after* that branch
+    /// is the whole semantics: C requires the second operand not to be
+    /// evaluated when the first decides, and an operand with a side effect
+    /// makes the difference observable.
+    ///
+    /// The answer is normalised to zero or one with a comparison rather than
+    /// left as the operand's own value, because C says these yield `int` 0
+    /// or 1 and not the operand.
     fn short_circuit(
         &mut self,
         left: Cursor,
@@ -479,7 +511,7 @@ impl Body<'_, '_> {
             Self::pack(&[answer, second.register, zero]),
             0,
             0,
-            NO_STEP,
+            None,
         )?;
         self.registers.release(Bank::Integer, zero);
         self.release(second);
@@ -504,9 +536,10 @@ impl Body<'_, '_> {
         if parts.len() < 3 {
             bail!(InvalidData, "a `?:` with fewer than three parts")
         }
-        let scalar = shape_of(self.lowering.unit, self.lowering.unit.ty(cursor))?
-            .scalar()
-            .unwrap_or(Scalar::Pointer);
+        let scalar =
+            shape_of(self.lowering.unit, self.lowering.unit.ty(cursor))?
+                .scalar()
+                .unwrap_or(Scalar::Pointer);
         let bank = if scalar.floating() {
             Bank::Floating
         } else {
@@ -535,6 +568,13 @@ impl Body<'_, '_> {
         })
     }
 
+    /// Lowers a binary arithmetic operator, pointer arithmetic included.
+    ///
+    /// Whether either side addresses is decided before anything is emitted,
+    /// because pointer arithmetic scales by the pointee's stride and
+    /// integer arithmetic does not -- and the two are the same operator in
+    /// the source. An array counts as addressing here for the same reason
+    /// it does in a subscript: it decays.
     fn arithmetic(
         &mut self,
         cursor: Cursor,
@@ -615,6 +655,12 @@ impl Body<'_, '_> {
         self.apply(operator, first, second, operand)
     }
 
+    /// Lowers pointer minus pointer, which answers a count of elements.
+    ///
+    /// The subtraction is done in bytes and then divided by the stride, which
+    /// is what makes `p - q` the number of elements between them rather
+    /// than the number of bytes. A power-of-two stride becomes a shift,
+    /// since this is the one division C's semantics guarantee is exact.
     fn difference(
         &mut self,
         left: Cursor,
@@ -630,7 +676,7 @@ impl Body<'_, '_> {
             Self::pack(&[first.register, first.register, second.register]),
             0,
             0,
-            NO_STEP,
+            None,
         )?;
         self.release(second);
         if stride > 1 {
@@ -642,28 +688,20 @@ impl Body<'_, '_> {
                 let shift = stride.trailing_zeros() as u8;
                 self.emit(
                     Opcode::Xshr64SU6,
-                    Self::pack(&[
-                        first.register,
-                        first.register,
-                        shift,
-                    ]),
+                    Self::pack(&[first.register, first.register, shift]),
                     0,
                     0,
-                    NO_STEP,
+                    None,
                 )?;
             } else {
                 let divisor = self.registers.take(Bank::Integer)?;
                 self.constant(divisor, i64::from(stride))?;
                 self.emit(
                     Opcode::XDiv64S,
-                    Self::pack(&[
-                        first.register,
-                        first.register,
-                        divisor,
-                    ]),
+                    Self::pack(&[first.register, first.register, divisor]),
                     0,
                     0,
-                    NO_STEP,
+                    None,
                 )?;
                 self.registers.release(Bank::Integer, divisor);
             }
@@ -731,21 +769,18 @@ impl Body<'_, '_> {
                 BinaryOperator::Equal => Opcode::Feq64,
                 BinaryOperator::NotEqual if single => Opcode::Fneq32,
                 BinaryOperator::NotEqual => Opcode::Fneq64,
-                BinaryOperator::Less | BinaryOperator::Greater
-                    if single =>
-                {
+                BinaryOperator::Less | BinaryOperator::Greater if single => {
                     Opcode::Flt32
                 }
-                BinaryOperator::Less | BinaryOperator::Greater => {
-                    Opcode::Flt64
-                }
+                BinaryOperator::Less | BinaryOperator::Greater => Opcode::Flt64,
                 BinaryOperator::LessEqual | BinaryOperator::GreaterEqual
                     if single =>
                 {
                     Opcode::Flteq32
                 }
-                BinaryOperator::LessEqual
-                | BinaryOperator::GreaterEqual => Opcode::Flteq64,
+                BinaryOperator::LessEqual | BinaryOperator::GreaterEqual => {
+                    Opcode::Flteq64
+                }
                 other => bail!(
                     Unsupported,
                     "no PolyASM spelling for `{other:?}` on a floating type \
@@ -760,7 +795,7 @@ impl Body<'_, '_> {
                     Self::pack(&[answer, first, second]),
                     0,
                     0,
-                    NO_STEP,
+                    None,
                 )?;
                 self.release(left);
                 self.release(right);
@@ -780,7 +815,7 @@ impl Body<'_, '_> {
                 Self::pack(&[destination, first, second]),
                 0,
                 0,
-                NO_STEP,
+                None,
             )?;
             self.release(right);
             return Ok(Value {
@@ -834,7 +869,7 @@ impl Body<'_, '_> {
             Self::pack(&[destination, first, second]),
             0,
             0,
-            NO_STEP,
+            None,
         )?;
         self.release(right);
         if compares {
@@ -893,12 +928,8 @@ impl Body<'_, '_> {
                             == CursorKind::CxxMethod
                     {
                         callee = Some(declaration);
-                        receiver = self
-                            .lowering
-                            .unit
-                            .parts(stripped)
-                            .first()
-                            .copied();
+                        receiver =
+                            self.lowering.unit.parts(stripped).first().copied();
                         arguments.remove(0);
                     }
                 }
@@ -970,10 +1001,8 @@ impl Body<'_, '_> {
             .collect();
         self.spill(&held, true)?;
         self.place_arguments(&evaluated)?;
-        let answer = shape_of(
-            self.lowering.unit,
-            self.lowering.unit.ty(cursor),
-        )?;
+        let answer =
+            shape_of(self.lowering.unit, self.lowering.unit.ty(cursor))?;
         #[expect(
             clippy::cast_possible_truncation,
             reason = "the arity was checked against the argument registers"
@@ -995,7 +1024,7 @@ impl Body<'_, '_> {
                     Self::pack(&registers),
                     i64::from(ordinal),
                     0,
-                    NO_STEP,
+                    None,
                 )?;
             }
             Callee::Host(id) => {
@@ -1011,7 +1040,7 @@ impl Body<'_, '_> {
                     [0; ::polyasm_format::ir::STEP_REGISTERS],
                     0,
                     u32::from(id),
-                    NO_STEP,
+                    None,
                 )?;
             }
         }
@@ -1050,9 +1079,21 @@ impl Body<'_, '_> {
         Ok(result)
     }
 
+    /// Moves evaluated arguments into the registers the call convention names.
+    ///
+    /// Two paths, and the fast one is a real case rather than an optimisation:
+    /// when no argument sits in a register another argument is destined
+    /// for, the moves cannot clobber each other and each is a single
+    /// transfer.
+    ///
+    /// Otherwise the arguments are spilled and reloaded. That is heavier than a
+    /// cycle-breaking shuffle, but it is correct for every permutation
+    /// including the cyclic ones, and a call site with that much register
+    /// pressure is already paying for the frame.
     fn place_arguments(&mut self, evaluated: &[Value]) -> Result<()> {
         let direct = evaluated.iter().enumerate().all(|(index, value)| {
-            usize::from(value.register) >= evaluated.len() || value.register as usize == index
+            usize::from(value.register) >= evaluated.len()
+                || value.register as usize == index
         });
         if direct {
             for (index, value) in evaluated.iter().enumerate() {
@@ -1066,8 +1107,7 @@ impl Body<'_, '_> {
             return Ok(());
         }
         for value in evaluated {
-            let Some(offset) =
-                self.frame.spill(value.bank(), value.register)
+            let Some(offset) = self.frame.spill(value.bank(), value.register)
             else {
                 bail!(Other, "an argument register has no spill slot")
             };
@@ -1080,8 +1120,7 @@ impl Body<'_, '_> {
             self.store(value.register, stack, displacement, value.scalar)?;
         }
         for (index, value) in evaluated.iter().enumerate() {
-            let Some(offset) =
-                self.frame.spill(value.bank(), value.register)
+            let Some(offset) = self.frame.spill(value.bank(), value.register)
             else {
                 bail!(Other, "an argument register has no spill slot")
             };

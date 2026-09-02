@@ -22,12 +22,12 @@
 //! here prints; anything said would be said through `tracing`, behind the
 //! `tracing` and `tracing-debug` features.
 
-mod global;
 pub mod analysis;
-pub mod helper;
-pub mod ir;
 mod consts;
 pub mod emit;
+mod global;
+pub mod helper;
+pub mod ir;
 mod lower;
 pub mod options;
 pub mod work;
@@ -56,18 +56,16 @@ use ::polyasm_format::{
     },
     syscall,
 };
+pub use ::polytime_core::{Result, frontend::Frontend};
 use ::polytime_portable::portable::abi::INTEGER_ARGUMENT_REGISTERS;
 use ::wasm_direct_core::error::bail;
-
-use crate::consts::{ANONYMOUS_GLOBAL_PREFIX, FIRST_RECORD};
-
-pub use ::polytime_core::{Result, frontend::Frontend};
 
 use self::{
     helper::Helper,
     lower::{Callee, Environment, Lowering, Placed},
     options::LlvmFrontendOptions,
 };
+use crate::consts::{ANONYMOUS_GLOBAL_PREFIX, FIRST_RECORD};
 
 /// The LLVM implementation of the source-to-PolyASM boundary.
 #[derive(Clone, Debug, Default)]
@@ -105,7 +103,9 @@ impl LlvmFrontend {
             env!("CARGO_PKG_NAME"),
         );
         let module = match context.create_module_from_ir(buffer) {
-            Err(error) => bail!(InvalidData, "LLVM refused the module: {error}"),
+            Err(error) => {
+                bail!(InvalidData, "LLVM refused the module: {error}")
+            }
             Ok(module) => module,
         };
         let declared = module.get_triple();
@@ -117,7 +117,8 @@ impl LlvmFrontend {
         let machine = self.machine(&triple)?;
         module.set_triple(&triple);
         if module.get_data_layout().as_str().to_bytes().is_empty() {
-            module.set_data_layout(&machine.get_target_data().get_data_layout());
+            module
+                .set_data_layout(&machine.get_target_data().get_data_layout());
         }
         self.optimize(&module, &machine)?;
         self.assemble(&module, &machine)
@@ -171,8 +172,8 @@ impl LlvmFrontend {
     /// Runs the LLVM pipeline this frontend was tuned for.
     ///
     /// The pipeline is named by the options rather than fixed, because which
-    /// optimizations ran is the whole subject of this lane and has to be movable
-    /// without editing the lowering.
+    /// optimizations ran is the whole subject of this lane and has to be
+    /// movable without editing the lowering.
     fn optimize(
         &self,
         module: &Module<'_>,
@@ -206,9 +207,9 @@ impl LlvmFrontend {
     /// Turns one optimized module into a finished PolyASM container.
     ///
     /// Everything that must agree across the whole image is decided here --
-    /// which names become records, which declarations are host operations, where
-    /// data sits and what the lifecycle table points at -- because a record
-    /// cannot be selected until its neighbours' indices are settled.
+    /// which names become records, which declarations are host operations,
+    /// where data sits and what the lifecycle table points at -- because a
+    /// record cannot be selected until its neighbours' indices are settled.
     fn assemble(
         &self,
         module: &Module<'_>,
@@ -330,8 +331,7 @@ impl LlvmFrontend {
                 .get(name)
                 .and_then(|llvm| module.get_function(llvm.as_str()))
                 .is_some_and(|function| function.count_basic_blocks() != 0);
-            if !carries_body
-                && let Some(helper) = Helper::named(name.as_str())
+            if !carries_body && let Some(helper) = Helper::named(name.as_str())
             {
                 let emitted = helper::body(helper, &self.options)?.finish()?;
                 let returns = helper
@@ -356,12 +356,15 @@ impl LlvmFrontend {
                 );
                 continue;
             }
-            let llvm = bodies.get(name).cloned().unwrap_or_else(|| name.clone());
+            let llvm =
+                bodies.get(name).cloned().unwrap_or_else(|| name.clone());
             match module.get_function(llvm.as_str()) {
                 None => bail!(InvalidData, "{name} left the module mid-flight"),
                 Some(function) if function.count_basic_blocks() == 0 => {
-                    let host =
-                        hosts.get(name).cloned().unwrap_or_else(|| name.clone());
+                    let host = hosts
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| name.clone());
 
                     let Some(descriptor) = syscall::DESCRIPTORS
                         .iter()
@@ -398,12 +401,12 @@ impl LlvmFrontend {
                         }
                         Err(error) => return Err(error),
                     };
-                    let (params, returns) = match work::contract(name.as_str(), &self.options)
-                    {
-                        Some(contract) => contract.signature(),
-                        None => signature(function, &layout)
-                            .unwrap_or_else(|_| (Vec::new(), Vec::new())),
-                    };
+                    let (params, returns) =
+                        match work::contract(name.as_str(), &self.options) {
+                            Some(contract) => contract.signature(),
+                            None => signature(function, &layout)
+                                .unwrap_or_else(|_| (Vec::new(), Vec::new())),
+                        };
                     image.push_function(
                         ::polyasm_format::executable::Function::defined(
                             name.as_str(),
@@ -411,7 +414,10 @@ impl LlvmFrontend {
                             CallingConvention::Fast,
                             params,
                             returns,
-                            self.options.record_align.max(1).next_power_of_two(),
+                            self.options
+                                .record_align
+                                .max(1)
+                                .next_power_of_two(),
                             emitted.stream,
                             emitted.relocations,
                         ),
@@ -429,19 +435,19 @@ impl LlvmFrontend {
             let mut relocations = Vec::new();
             for (offset, symbol, addend, width) in fixups {
                 let symbol = called_symbol(symbol);
-                let (target, index) =
-                    match (globals.get(&symbol), index_of.get(&symbol)) {
-                        (Some(placed), _) => {
-                            (RelocationTarget::Data, placed.index)
-                        }
-                        (None, Some(record)) => {
-                            (RelocationTarget::Function, *record)
-                        }
-                        (None, None) => bail!(
-                            Unsupported,
-                            "{name} names {symbol}, which the image defines nowhere"
-                        ),
-                    };
+                let (target, index) = match (
+                    globals.get(&symbol),
+                    index_of.get(&symbol),
+                ) {
+                    (Some(placed), _) => (RelocationTarget::Data, placed.index),
+                    (None, Some(record)) => {
+                        (RelocationTarget::Function, *record)
+                    }
+                    (None, None) => bail!(
+                        Unsupported,
+                        "{name} names {symbol}, which the image defines nowhere"
+                    ),
+                };
                 let kind = if width == 8 {
                     RelocationKind::Absolute64
                 } else {
@@ -525,8 +531,8 @@ impl Frontend for LlvmFrontend {
     /// Translates one module into the caller's buffer.
     ///
     /// The buffer is the caller's so that a frontend can run where nothing
-    /// allocates; a buffer too small is refused rather than truncated, because a
-    /// truncated image would decode as a shorter one.
+    /// allocates; a buffer too small is refused rather than truncated, because
+    /// a truncated image would decode as a shorter one.
     #[inline]
     fn translate(&self, source: &[u8]) -> Result<Self::Output> {
         ir::Image::new(self.image(source)?)
@@ -633,8 +639,8 @@ fn imported_name(
     let Some(function) = module.get_function(llvm) else {
         return record.into();
     };
-    let Some(import) =
-        function.get_string_attribute(AttributeLoc::Function, "wasm-import-name")
+    let Some(import) = function
+        .get_string_attribute(AttributeLoc::Function, "wasm-import-name")
     else {
         return record.into();
     };
@@ -833,11 +839,17 @@ fn write_constant(
         BasicValueEnum::IntValue(integer) => {
             let Some(bits) = integer.get_zero_extended_constant() else {
                 let width = integer.get_type().get_bit_width();
-                bail!(Unsupported, "no PolyASM data holds a {width}-bit constant");
+                bail!(
+                    Unsupported,
+                    "no PolyASM data holds a {width}-bit constant"
+                );
             };
             let held = bits.to_le_bytes();
             let Some(slice) = held.get(..size.min(held.len())) else {
-                bail!(InvalidData, "an integer initializer does not fit itself");
+                bail!(
+                    InvalidData,
+                    "an integer initializer does not fit itself"
+                );
             };
             out.extend_from_slice(slice);
             out.resize(start + size, 0);

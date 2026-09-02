@@ -4,17 +4,18 @@ use alloc::{format, vec::Vec};
 
 use polytime_compiler::graph::ValueType;
 
-use crate::Result;
-
-use crate::verilog::{
-    elaborate::support::{
-        EventKind, assignment_is, block_assignments, declaration,
-        declaration_count, expected_if, identifier, indexed_name,
-        indexed_register, invalid, plain_declaration, statement_assignment_is,
-        unique_always,
+use crate::{
+    Result,
+    verilog::{
+        elaborate::support::{
+            EventKind, assignment_is, block_assignments, declaration,
+            declaration_count, expected_if, identifier, indexed_name,
+            indexed_register, invalid, plain_declaration,
+            statement_assignment_is, unique_always,
+        },
+        model::EmittedInstruction,
+        syntax::{Item, Module, NetKind, Statement},
     },
-    model::EmittedInstruction,
-    syntax::{Item, Module, NetKind, Statement},
 };
 
 pub(super) fn validate_combinational_main(
@@ -325,9 +326,8 @@ fn valid_atomic_connections(
 mod tests {
     use alloc::{string::String, vec};
 
-    use crate::verilog::syntax::{Declaration, Expression};
-
     use super::*;
+    use crate::verilog::syntax::{Declaration, Expression};
 
     #[test]
     fn combinational_validation_is_independent_of_instruction_lowering() {

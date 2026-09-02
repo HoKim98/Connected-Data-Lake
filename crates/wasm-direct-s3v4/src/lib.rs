@@ -8,12 +8,12 @@ use alloc::{
     vec::Vec,
 };
 use core::str::FromStr;
-use itertools::Itertools;
-use ring::{digest, hmac};
-use wasm_direct_http::{HeaderMap, HttpMethod, Url};
 
+use itertools::Itertools;
 use jiff::{Timestamp, tz::TimeZone};
+use ring::{digest, hmac};
 use wasm_direct_core::{error::bail, result::Result};
+use wasm_direct_http::{HeaderMap, HttpMethod, Url};
 
 const LONG_DATETIME: &str = "%Y%m%dT%H%M%SZ";
 const SHORT_DATE: &str = "%Y%m%d";

@@ -3,15 +3,16 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use crate::{
+    emit::{
+        binary::push_u32_leb,
+        wasm::{
+            function::emit_function,
+            model::{AtomicMarker, CodeMarkers, ENTRY_SECTION, SyscallMarker},
+            value::{push_len, wasm_type},
+        },
+    },
     error::{Error, ErrorKind, Result},
     graph::Module,
-};
-
-use crate::emit::binary::push_u32_leb;
-use crate::emit::wasm::{
-    function::emit_function,
-    model::{AtomicMarker, CodeMarkers, ENTRY_SECTION, SyscallMarker},
-    value::{push_len, wasm_type},
 };
 
 pub(super) fn emit_type_section(

@@ -223,10 +223,9 @@ pub fn comparison(operation: u32) -> Result<Comparison> {
         Opcode::BrIfXugt64U8 | Opcode::BrIfXugt64U32 => with("hi", true),
         Opcode::BrIfXulteq64U8 | Opcode::BrIfXulteq64U32 => with("ls", true),
         Opcode::BrIfXugteq64U8 | Opcode::BrIfXugteq64U32 => with("hs", true),
-        opcode => bail!(
-            Unsupported,
-            "{opcode:?} is not a transfer this unit takes"
-        ),
+        opcode => {
+            bail!(Unsupported, "{opcode:?} is not a transfer this unit takes")
+        }
     };
     Ok(answer)
 }
@@ -540,9 +539,7 @@ pub fn branch(
     sink.text(", ")?;
     if shape.second {
         operand(sink, right, shape.wide)?;
-    } else if shape.immediate
-        && (0..=IMMEDIATE_CEILING).contains(&immediate)
-    {
+    } else if shape.immediate && (0..=IMMEDIATE_CEILING).contains(&immediate) {
         sink.text("#")?;
         sink.decimal(immediate as u64)?;
     } else if shape.immediate {
@@ -587,13 +584,13 @@ pub fn frame_pointer(sink: &mut Sink<'_>, into: u8) -> Result<()> {
 }
 
 /// Writes one move of the stack pointer.
-pub fn frame(
-    sink: &mut Sink<'_>,
-    bytes: u32,
-    opening: bool,
-) -> Result<()> {
+pub fn frame(sink: &mut Sink<'_>, bytes: u32, opening: bool) -> Result<()> {
     sink.indent(BODY)?;
-    sink.text(if opening { "sub sp, sp, #" } else { "add sp, sp, #" })?;
+    sink.text(if opening {
+        "sub sp, sp, #"
+    } else {
+        "add sp, sp, #"
+    })?;
     sink.decimal(u64::from(bytes))?;
     sink.newline()
 }

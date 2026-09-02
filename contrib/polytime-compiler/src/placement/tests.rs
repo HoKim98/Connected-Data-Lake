@@ -2,6 +2,7 @@ use alloc::{string::String, vec};
 
 use polyasm::{Instruction, Module as BytecodeModule, ValueType};
 
+use super::*;
 use crate::{
     cost::{LaneTargetCost, PaperIndis2026},
     environment::{
@@ -15,12 +16,11 @@ use crate::{
         Signature, Terminator,
     },
     lower::{explicit_function, lower_module},
+    placement::test_support::{
+        FPGA, environment, hints, mixed_guest, model, target_cost,
+        two_region_guest,
+    },
     target::Target,
-};
-
-use super::*;
-use crate::placement::test_support::{
-    FPGA, environment, hints, mixed_guest, model, target_cost, two_region_guest,
 };
 
 fn panic_loop(loop_bound: Option<u64>) -> GraphFunction {

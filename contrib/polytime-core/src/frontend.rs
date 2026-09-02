@@ -24,7 +24,6 @@ use ::alloc::boxed::Box;
 use ::polyasm_format::ir::Program;
 
 use crate::Result;
-
 pub use crate::consts::LANGUAGE_NONE;
 
 /// One source language, and the only thing that produces PolyASM.

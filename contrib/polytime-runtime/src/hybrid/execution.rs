@@ -5,6 +5,7 @@ mod tests;
 
 use alloc::{string::String, vec, vec::Vec};
 
+use ::polytime_portable::limits::Limits;
 use polytime_compiler::{
     Region,
     graph::{
@@ -13,24 +14,19 @@ use polytime_compiler::{
     target::Target,
 };
 
+pub(crate) use crate::consts::{BOUNDARY_ZERO, MAX_BOUNDARY_VALUES};
 use crate::{
     error::{Error, ErrorKind, Result},
+    hybrid::{
+        ExecutionIdentity, ExecutionScope, ExecutionStats, FallbackEngine,
+        HybridExecutor, RegionContext, RegionExecution, RegionExecutor,
+        RegionFailurePolicy, RegionRoute, execution_scope, invalid_module,
+        validate_outputs,
+    },
     memory::GuestMemory,
     syscall::Host,
     value::Value,
     wasm,
-};
-
-use crate::hybrid::{
-    ExecutionIdentity, ExecutionScope, ExecutionStats, FallbackEngine,
-    HybridExecutor, RegionContext, RegionExecution, RegionExecutor,
-    RegionFailurePolicy, RegionRoute, execution_scope, invalid_module,
-    validate_outputs,
-};
-use ::polytime_portable::limits::Limits;
-
-pub(crate) use crate::consts::{
-    BOUNDARY_ZERO, MAX_BOUNDARY_VALUES,
 };
 
 macro_rules! push_execution {

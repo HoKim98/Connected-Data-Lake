@@ -6,6 +6,9 @@ mod tests;
 
 use alloc::{string::ToString, vec, vec::Vec};
 
+use self::ranges::{
+    ValueRange, analyze_ranges, exact_register, memory_address, transfer_ranges,
+};
 use crate::{
     capability::Capability,
     error::{Error, ErrorKind, Result},
@@ -16,10 +19,6 @@ use crate::{
         MemoryWidth, Module, Operand, Signature, SourceMapping, Terminator,
         UnaryOperator, ValueType,
     },
-};
-
-use self::ranges::{
-    ValueRange, analyze_ranges, exact_register, memory_address, transfer_ranges,
 };
 
 /// Lowers the executable `polyasm` bytecode model into compiler CFGs.

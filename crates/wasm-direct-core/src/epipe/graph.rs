@@ -642,9 +642,8 @@ where
 
 #[cfg(all(test, feature = "runtime"))]
 mod validation_tests {
-    use crate::error::ErrorKind;
-
     use super::{NodeRef, validate_node_ranges};
+    use crate::error::ErrorKind;
 
     #[test]
     fn graph_range_boundary_and_huge_metadata_are_typed() {

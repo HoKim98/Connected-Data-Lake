@@ -17,12 +17,13 @@ use polytime_compiler::{
     target::Target,
 };
 
-use crate::Result;
-
-use crate::auto::{AutoPlacement, invalid_module};
-use crate::consts::{
-    KERNEL_PACKET_BYTES_PER_VISIT, PAPER_OFFLOAD_ELAPSED_NS,
-    PAPER_SYNC_LATENCY_NS, PAPER_SYNC_SETUP_NS,
+use crate::{
+    Result,
+    auto::{AutoPlacement, invalid_module},
+    consts::{
+        KERNEL_PACKET_BYTES_PER_VISIT, PAPER_OFFLOAD_ELAPSED_NS,
+        PAPER_SYNC_LATENCY_NS, PAPER_SYNC_SETUP_NS,
+    },
 };
 
 impl AutoPlacement {

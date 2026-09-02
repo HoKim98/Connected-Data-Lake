@@ -2,8 +2,9 @@
 
 mod support;
 
-use self::support::run_c;
 use ::polytime_frontend_c::{CFrontend, Frontend, Options, Shape};
+
+use self::support::run_c;
 
 fn shape(source: &str, function: &str) -> Shape {
     let ir = CFrontend::new(Options::default())

@@ -12,9 +12,8 @@ use ::clap::Parser;
 use crate::consts::{
     ADDRESS_REGISTER, CONSTANTS_BASE, CXX_STANDARD, ENTRY_NAME, ENTRY_RECORD,
     FIRST_TEMPORARY, FRAME_ALIGNMENT, INLINE_COPY_BYTES, JUMP_TABLE_LIMIT,
-    LIBCLANG_SEARCH, RECORD_STEP_LIMIT, REGISTER_LOCALS,
-    REGISTER_OBJECT_BYTES, RESULT_REGISTER, STANDARD, TEMPORARY_REGISTERS,
-    TRIPLE, UNIT_NAME,
+    LIBCLANG_SEARCH, RECORD_STEP_LIMIT, REGISTER_LOCALS, REGISTER_OBJECT_BYTES,
+    RESULT_REGISTER, STANDARD, TEMPORARY_REGISTERS, TRIPLE, UNIT_NAME,
 };
 
 /// The choices one translation is made under.
@@ -183,6 +182,12 @@ pub struct Options {
 }
 
 impl Default for Options {
+    /// Parses an empty command line, so the defaults are the parser's own.
+    ///
+    /// That is what keeps a default stated exactly once: written here as well,
+    /// the two spellings could drift and a caller that constructed
+    /// `Options` directly would get different behaviour from one that
+    /// parsed no arguments.
     #[inline]
     fn default() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])

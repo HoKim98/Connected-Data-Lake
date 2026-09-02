@@ -99,6 +99,8 @@ macro_rules! integers {
 }
 
 impl<'a> Writer<'a> {
+    integers!(u16(u16), u32(u32), u64(u64));
+
     #[inline]
     pub(crate) const fn new(bytes: &'a mut [u8], offset: usize) -> Self {
         Self { bytes, offset }
@@ -109,8 +111,6 @@ impl<'a> Writer<'a> {
         self.bytes[self.offset..end].copy_from_slice(value);
         self.offset = end;
     }
-
-    integers!(u16(u16), u32(u32), u64(u64));
 }
 
 pub(crate) fn write_header(
@@ -184,8 +184,7 @@ pub(crate) use elf64_sections;
 
 #[cfg(all(test, feature = "cranelift"))]
 mod tests {
-    use crate::elf::object;
-    use crate::target::NativeArchitecture;
+    use crate::{elf::object, target::NativeArchitecture};
 
     #[test]
     fn emits_all_elf64_machine_ids_and_symbol() {

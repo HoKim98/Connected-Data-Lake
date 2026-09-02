@@ -9,13 +9,12 @@ use polytime_compiler::{
 
 use crate::{
     GuestMemory, Host, HybridExecutor, RegionExecutor,
+    feedback::{
+        optimizer::RuntimeOptimizer,
+        replacement::measured_replacements,
+        types::{AdaptiveError, AdaptiveUpdate, invalid_feedback},
+    },
     hybrid::RuntimePlanReplacement,
-};
-
-use crate::feedback::{
-    optimizer::RuntimeOptimizer,
-    replacement::measured_replacements,
-    types::{AdaptiveError, AdaptiveUpdate, invalid_feedback},
 };
 
 impl RuntimeOptimizer {

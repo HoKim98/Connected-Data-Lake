@@ -23,17 +23,15 @@ use ::polytime_core::{
 };
 use ::wasm_direct_core::error::{bail, error};
 
+pub use crate::consts::HOST_CALL_WIDTH;
 use crate::{
     decode::{
-        Comparison, Fields, Relation, access, comparison, fields, frames,
-        seek,
+        Comparison, Fields, Relation, access, comparison, fields, frames, seek,
     },
     emit,
     options::VerilogMachineOptions,
     sink::Sink,
 };
-
-pub use crate::consts::HOST_CALL_WIDTH;
 
 /// Where one record's instructions live and how far its program counter runs.
 ///
@@ -120,7 +118,10 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             )
         }
         if options.address_bits == 0 || options.address_bits > u64::BITS {
-            bail!(InvalidInput, "a design drives an address of one to sixty-four bits")
+            bail!(
+                InvalidInput,
+                "a design drives an address of one to sixty-four bits"
+            )
         }
         let stack = linear.len() as u64;
         Ok(Self {
@@ -180,11 +181,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
     /// Writes one arm of the record being emitted.
     fn arm(
         &mut self,
-        write: impl FnOnce(
-            &mut Sink<'_>,
-            &VerilogMachineOptions,
-            u32,
-        ) -> Result<()>,
+        write: impl FnOnce(&mut Sink<'_>, &VerilogMachineOptions, u32) -> Result<()>,
     ) -> Result<()> {
         if self.opened.is_none() {
             bail!(InvalidInput, "no record is open for emission")
@@ -354,7 +351,9 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         };
         match frame.opcode() {
             Opcode::Nop => Ok((Edge::Pc(next), Port::None)),
-            Opcode::Ret => Ok((Edge::Done(self.register(0)? as u32), Port::None)),
+            Opcode::Ret => {
+                Ok((Edge::Done(self.register(0)? as u32), Port::None))
+            }
             Opcode::Trap => bail!(Interrupted, "the record trapped"),
             Opcode::Xzero => {
                 self.set_register(first, 0)?;
@@ -538,8 +537,12 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
                 integer_divide: true,
                 ..Capabilities::VERILOG.instructions
             },
-            pointer_width: if self.options.address_bits > 32 { 64 } else { 32 },
-            timing: Timing {
+            pointer_width: if self.options.address_bits > 32 {
+                64
+            } else {
+                32
+            },
+            timing: Some(Timing {
                 call: 0,
                 divide: scalar,
                 host: scalar + self.options.host_call_cycles as u32,
@@ -548,8 +551,11 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
                 scalar,
                 store: memory,
                 taken_branch: self.options.branch_cycles as u32,
-                ..Capabilities::VERILOG.timing
-            },
+                ..match Capabilities::VERILOG.timing {
+                    Some(timing) => timing,
+                    None => Timing::default(),
+                }
+            }),
             word_bytes: self.options.register_bits / u8::BITS,
             ..Capabilities::VERILOG
         }
@@ -857,13 +863,7 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     /// Reads the stack pointer the module holds into a guest register.
     fn emit_frame_pointer(&mut self, into: u8) -> Result<()> {
         self.arm(|sink, options, position| {
-            emit::frame_pointer(
-                sink,
-                options,
-                position,
-                REGISTERS as u32,
-                into,
-            )
+            emit::frame_pointer(sink, options, position, REGISTERS as u32, into)
         })
     }
 
@@ -907,12 +907,7 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         })
     }
 
-    fn emit_unary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        from: u8,
-    ) -> Result<()> {
+    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         self.arm(|sink, options, position| {
             emit::unary(
                 sink,

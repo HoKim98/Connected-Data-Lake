@@ -7,15 +7,16 @@ use polytime_compiler::graph::{
     UnaryOperator as GraphUnaryOperator, ValueType,
 };
 
-use crate::Result;
-
-use crate::verilog::{
-    elaborate::support::{
-        identifier, indexed_register, invalid, number, register,
-        register_width, require_register_width,
+use crate::{
+    Result,
+    verilog::{
+        elaborate::support::{
+            identifier, indexed_register, invalid, number, register,
+            register_width, require_register_width,
+        },
+        model::{EmittedInstruction, EmittedOperand},
+        syntax::{BinaryOperator, Expression, Item, Module, Radix},
     },
-    model::{EmittedInstruction, EmittedOperand},
-    syntax::{BinaryOperator, Expression, Item, Module, Radix},
 };
 
 pub(super) fn assignments(
@@ -343,9 +344,8 @@ fn operand_width(
 mod tests {
     use alloc::{boxed::Box, string::String, vec};
 
-    use crate::verilog::syntax::{Assignment, Number};
-
     use super::*;
+    use crate::verilog::syntax::{Assignment, Number};
 
     #[test]
     fn binary_assignment_lowers_without_contract_or_atomic_state() {

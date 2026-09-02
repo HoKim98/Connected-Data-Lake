@@ -831,14 +831,15 @@ pub(crate) fn target_device_class(target: &Target) -> DeviceClass {
 mod tests {
     use alloc::{string::String, vec, vec::Vec};
 
-    use crate::environment::{
-        ActivationTelemetrySample, DeviceClass, DeviceInventory,
-        DeviceResource, DraClaim, MetricKind, MetricOrigin,
-        PlacementEnvironment, RegionTelemetryIdentity, RegionTelemetrySample,
-        TelemetrySample, TelemetrySnapshot,
-    };
     use crate::{
-        ActivationIdentity, ExecutionLane, ModuleId, Workload, target::Target,
+        ActivationIdentity, ExecutionLane, ModuleId, Workload,
+        environment::{
+            ActivationTelemetrySample, DeviceClass, DeviceInventory,
+            DeviceResource, DraClaim, MetricKind, MetricOrigin,
+            PlacementEnvironment, RegionTelemetryIdentity,
+            RegionTelemetrySample, TelemetrySample, TelemetrySnapshot,
+        },
+        target::Target,
     };
 
     #[test]

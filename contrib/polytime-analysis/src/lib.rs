@@ -25,8 +25,8 @@
 
 extern crate alloc;
 
-mod global;
 mod consts;
+mod global;
 
 pub mod ir;
 pub mod metrics;

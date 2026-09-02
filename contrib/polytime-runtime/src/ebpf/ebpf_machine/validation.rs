@@ -1,10 +1,14 @@
-use crate::error::{Error, ErrorKind, Result};
-
-use crate::ebpf::ebpf_machine::model::MAX_INSTRUCTIONS;
-use crate::ebpf::isa::{
-    self, BPF_ALU, BPF_ALU64, BPF_ATOMIC, BPF_CALL, BPF_CLASS, BPF_DIV, BPF_DW,
-    BPF_EXIT, BPF_IMM, BPF_JA, BPF_JMP, BPF_JMP32, BPF_LD, BPF_LDX, BPF_MEM,
-    BPF_MEMSX, BPF_MOV, BPF_ST, BPF_STX, BPF_X, INSTRUCTION_BYTES, Instruction,
+use crate::{
+    ebpf::{
+        ebpf_machine::model::MAX_INSTRUCTIONS,
+        isa::{
+            self, BPF_ALU, BPF_ALU64, BPF_ATOMIC, BPF_CALL, BPF_CLASS, BPF_DIV,
+            BPF_DW, BPF_EXIT, BPF_IMM, BPF_JA, BPF_JMP, BPF_JMP32, BPF_LD,
+            BPF_LDX, BPF_MEM, BPF_MEMSX, BPF_MOV, BPF_ST, BPF_STX, BPF_X,
+            INSTRUCTION_BYTES, Instruction,
+        },
+    },
+    error::{Error, ErrorKind, Result},
 };
 
 pub(super) fn decode(

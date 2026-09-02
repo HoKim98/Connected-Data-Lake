@@ -2,15 +2,16 @@ extern crate alloc;
 
 use alloc::{boxed::Box, string::ToString, vec::Vec};
 
-use crate::{Error, ErrorKind, Result};
-
-use crate::verilog::{
-    lexer::{Lexer, Token},
-    syntax::{
-        Always, Assignment, Attribute, BinaryOperator, CaseArm, Connection,
-        Declaration, Design, Direction, Event, Expression, Instance, Item,
-        Module, NetKind, Number, Parameter, Port, Range, Statement,
-        UnaryOperator, parse_string,
+use crate::{
+    Error, ErrorKind, Result,
+    verilog::{
+        lexer::{Lexer, Token},
+        syntax::{
+            Always, Assignment, Attribute, BinaryOperator, CaseArm, Connection,
+            Declaration, Design, Direction, Event, Expression, Instance, Item,
+            Module, NetKind, Number, Parameter, Port, Range, Statement,
+            UnaryOperator, parse_string,
+        },
     },
 };
 
@@ -750,9 +751,10 @@ fn multiplicative_operator(token: Token) -> Option<BinaryOperator> {
 
 #[cfg(test)]
 mod tests {
-    use crate::verilog::syntax::{BinaryOperator, Expression, Item};
-
-    use crate::verilog::parser::{parse_design, parse_expression};
+    use crate::verilog::{
+        parser::{parse_design, parse_expression},
+        syntax::{BinaryOperator, Expression, Item},
+    };
 
     #[test]
     fn internal_parser_owns_module_statement_and_expression_reductions() {

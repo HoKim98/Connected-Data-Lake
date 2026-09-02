@@ -1,9 +1,12 @@
-use crate::error::{ErrorKind, Result};
-
-use crate::ebpf::ebpf_machine::{model::Machine, validation::decode};
-use crate::ebpf::isa::{
-    BPF_ALU, BPF_ALU64, BPF_CLASS, BPF_DW, BPF_IMM, BPF_JMP, BPF_JMP32, BPF_LD,
-    BPF_LDX, BPF_ST, BPF_STX,
+use crate::{
+    ebpf::{
+        ebpf_machine::{model::Machine, validation::decode},
+        isa::{
+            BPF_ALU, BPF_ALU64, BPF_CLASS, BPF_DW, BPF_IMM, BPF_JMP, BPF_JMP32,
+            BPF_LD, BPF_LDX, BPF_ST, BPF_STX,
+        },
+    },
+    error::{ErrorKind, Result},
 };
 
 impl<'code, 'context> Machine<'code, 'context> {

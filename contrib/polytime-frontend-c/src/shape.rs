@@ -75,10 +75,8 @@ impl Shape {
             if step.transfers() {
                 shape.transfers += 1;
             }
-            if matches!(
-                step.opcode.operand_layout(),
-                OperandLayout::JumpTable
-            ) && program.table(record, index, &mut arms) > 0
+            if matches!(step.opcode.operand_layout(), OperandLayout::JumpTable)
+                && program.table(record, index, &mut arms) > 0
             {
                 shape.tables += 1;
             }

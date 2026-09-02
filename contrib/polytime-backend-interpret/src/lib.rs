@@ -51,7 +51,9 @@ pub mod global;
 pub mod options;
 pub mod step;
 
+use ::polyasm_format::ir::Program;
 pub use ::polytime_analysis::Metrics;
+use ::polytime_analysis::{shape, shape_ir};
 pub use ::polytime_core::{
     Result,
     backend::{Backend, Extent, Reach},
@@ -60,9 +62,6 @@ pub use ::polytime_core::{
     machine::Machine,
     plugin::Plugin,
 };
-
-use ::polyasm_format::ir::Program;
-use ::polytime_analysis::{shape, shape_ir};
 use ::wasm_direct_core::error::bail;
 
 pub use self::{

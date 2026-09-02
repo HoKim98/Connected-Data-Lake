@@ -2,6 +2,7 @@ use alloc::{string::String, vec, vec::Vec};
 
 use polyasm::{Instruction, Module as BytecodeModule, ValueType};
 
+use super::{super::*, *};
 use crate::{
     cost::{LaneTargetCost, PaperIndis2026, TransferCost},
     environment::{
@@ -10,14 +11,11 @@ use crate::{
     },
     lower::{explicit_function, lower_module},
     partition::Region,
+    placement::test_support::{
+        FPGA, Opaque, hints, one_region_guest, rooted_call_guest, target_cost,
+        two_region_guest,
+    },
     target::Target,
-};
-
-use super::super::*;
-use super::*;
-use crate::placement::test_support::{
-    FPGA, Opaque, hints, one_region_guest, rooted_call_guest, target_cost,
-    two_region_guest,
 };
 
 fn single_wasm_region_plan() -> GraphPlan {

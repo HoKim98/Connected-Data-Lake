@@ -60,8 +60,8 @@ struct NvmeTestSrc {
 impl StaticElement for NvmeTestSrc {
     type Template = NvmeTestSrcTemplate;
 
-    const NUM_SRCS: usize = 0;
     const NUM_SINKS: usize = 1;
+    const NUM_SRCS: usize = 0;
 
     #[inline]
     async fn init(
@@ -184,8 +184,8 @@ struct NvmeTestSink {
 impl StaticElement for NvmeTestSink {
     type Template = NvmeTestSinkTemplate;
 
-    const NUM_SRCS: usize = 1;
     const NUM_SINKS: usize = 1;
+    const NUM_SRCS: usize = 1;
 
     #[inline]
     async fn init(

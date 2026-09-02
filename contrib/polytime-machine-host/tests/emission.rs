@@ -15,7 +15,7 @@ use ::polytime_core::{capability::Capabilities, machine::Machine};
 use ::polytime_machine_host::{
     NativeMachine,
     encode::{Entry, Kind},
-    native::{Placed, Pending},
+    native::{Pending, Placed},
     options::NativeMachineOptions,
 };
 
@@ -78,11 +78,14 @@ fn occurrences(
     record: u32,
     kind: Kind,
 ) -> usize {
-    kinds(machine, record).into_iter().filter(|found| *found == kind).count()
+    kinds(machine, record)
+        .into_iter()
+        .filter(|found| *found == kind)
+        .count()
 }
 
-/// Directs the shape `copy-one-word` leaves the passes as: two constants, one load,
-/// one move and one store, with no frame anything can address.
+/// Directs the shape `copy-one-word` leaves the passes as: two constants, one
+/// load, one move and one store, with no frame anything can address.
 fn copy_eight(machine: &mut NativeMachine<'_, REGISTERS>) {
     machine.open(0).expect("a record that will not open");
     machine.emit_const(1, 4096).expect("a constant");
@@ -98,8 +101,8 @@ fn copy_eight(machine: &mut NativeMachine<'_, REGISTERS>) {
     machine.close().expect("a record that will not close");
 }
 
-/// Directs the shape `copy-one-word-in-loop` leaves the passes as: a guard at the top,
-/// a landing, a body, and one branch at the bottom that reaches back.
+/// Directs the shape `copy-one-word-in-loop` leaves the passes as: a guard at
+/// the top, a landing, a body, and one branch at the bottom that reaches back.
 fn copy_eight_repeated(machine: &mut NativeMachine<'_, REGISTERS>) {
     machine.open(0).expect("a record that will not open");
     machine.emit_const(1, 4096).expect("a constant");
@@ -153,9 +156,7 @@ fn traffic(machine: &NativeMachine<'_, REGISTERS>) -> usize {
     machine
         .map()
         .iter()
-        .filter(|entry| {
-            matches!(entry.kind, Kind::FileLoad | Kind::FileStore)
-        })
+        .filter(|entry| matches!(entry.kind, Kind::FileLoad | Kind::FileStore))
         .count()
 }
 

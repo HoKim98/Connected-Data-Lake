@@ -1,6 +1,8 @@
 #![no_std]
 
-pub use crate::consts::{CLIF_SHARED_SETTINGS, FORMAT_VERSION, HAS_SECTIONS, POLY_MAGIC};
+pub use crate::consts::{
+    CLIF_SHARED_SETTINGS, FORMAT_VERSION, HAS_SECTIONS, POLY_MAGIC,
+};
 
 #[cfg(feature = "clap")]
 extern crate std;
@@ -249,20 +251,22 @@ macro_rules! stable_enum {
     };
 }
 
-mod global;
+pub mod access;
 pub mod board;
 mod consts;
 pub mod container;
 pub mod error;
 pub mod executable;
-pub mod ir;
+mod global;
 #[cfg(any(feature = "compiler-private", test))]
 #[cfg_attr(not(test), allow(dead_code, unused_imports))]
 mod interchange;
+pub mod ir;
 pub mod limits;
 pub mod options;
 mod section;
 pub mod syscall;
+pub mod transfer;
 pub mod work;
 
 /// Compiler-private Cranelift interchange types.
@@ -276,9 +280,9 @@ pub mod compiler_private {
         ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, AbiExtension, AbiParam,
         AbiPurpose, AbiType, AtomicAccess, AtomicInstruction, AtomicOperation,
         AtomicSpelling, ByteOrder, CallConv, Data, EXTENDED_OPCODE_ESCAPE,
-        Function, Image, Linkage, NO_SYSCALL_ID, REGISTER_COUNT, Relocation,
-        RelocationKind, RelocationTarget, INTERCHANGE_VERSION, decode_atomic,
-        encode_atomic, verify, verify_atomic,
+        Function, INTERCHANGE_VERSION, Image, Linkage, NO_SYSCALL_ID,
+        REGISTER_COUNT, Relocation, RelocationKind, RelocationTarget,
+        decode_atomic, encode_atomic, verify, verify_atomic,
     };
 }
 

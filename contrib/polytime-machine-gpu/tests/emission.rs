@@ -37,9 +37,7 @@ fn options() -> GpuMachineOptions {
 }
 
 /// Answers the text one emission wrote.
-fn written(
-    machine: &GpuMachine<'_, REGISTERS, RECORDS>,
-) -> String {
+fn written(machine: &GpuMachine<'_, REGISTERS, RECORDS>) -> String {
     String::from_utf8(machine.emitted().to_vec()).expect("it is text")
 }
 
@@ -203,7 +201,9 @@ fn the_refusals_this_target_owes_are_each_refused_by_name() {
         "a bulk move is a launch geometry rather than an instruction"
     );
     assert!(
-        !machine.emit_memory_constant(0, 1, 2, 8).expect("it answers"),
+        !machine
+            .emit_memory_constant(0, 1, 2, 8)
+            .expect("it answers"),
         "the constant form is declined rather than refused"
     );
     assert!(
@@ -224,9 +224,8 @@ fn the_refusals_this_target_owes_are_each_refused_by_name() {
 #[test]
 fn what_this_machine_offers_is_what_a_placement_reads() {
     let mut object = vec![0_u8; OBJECT_BYTES];
-    let machine =
-        GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
-            .expect("the machine takes the buffer");
+    let machine = GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
+        .expect("the machine takes the buffer");
     let capabilities = machine.capabilities();
     assert_eq!(capabilities.arch, Arch::Nvptx64);
     assert_eq!(capabilities.ground, Ground::Bare);
@@ -255,9 +254,8 @@ fn what_a_placement_reads_keeps_this_machine_from_being_offered_too_much() {
     use polytime_core::placement::{Demands, FirstFit, Placed, Placement};
 
     let mut object = vec![0_u8; OBJECT_BYTES];
-    let machine =
-        GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
-            .expect("the machine takes the buffer");
+    let machine = GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
+        .expect("the machine takes the buffer");
     let offers = [machine.capabilities()];
 
     let floating = Demands {

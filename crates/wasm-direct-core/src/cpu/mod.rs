@@ -149,8 +149,8 @@ impl FromIterator<usize> for CpuSet {
 }
 
 impl IntoIterator for CpuSet {
-    type Item = usize;
     type IntoIter = CpuSetIter<Self>;
+    type Item = usize;
 
     #[inline]
     fn into_iter(self) -> Self::IntoIter {
@@ -159,8 +159,8 @@ impl IntoIterator for CpuSet {
 }
 
 impl IntoIterator for &'_ CpuSet {
-    type Item = usize;
     type IntoIter = CpuSetIter<Self>;
+    type Item = usize;
 
     #[inline]
     fn into_iter(self) -> Self::IntoIter {

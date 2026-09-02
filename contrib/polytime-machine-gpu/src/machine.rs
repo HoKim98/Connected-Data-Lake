@@ -6,30 +6,30 @@
 //! and it is worth naming precisely because the emission working hides it.
 //!
 //! * **There is one register file in the trait and one per lane in the
-//!   hardware.** [`Machine::registers`] answers `&mut [u64; REGISTERS]`,
-//!   which is a thread's file. A GPU running this body has as many of them
-//!   as it has resident threads, and there is no answer to "which one".
-//!   This machine refuses to run rather than answering for an arbitrary one.
-//! * **There is one linear window in the trait and five address spaces in
-//!   the hardware.** A PolyASM load names a width and an addressing family
-//!   and never a space, so every access here becomes `ld.global`. Shared
-//!   memory -- the thing that makes a GPU worth using for a body that reads
-//!   its neighbours -- is unreachable, not because PTX cannot spell it but
-//!   because no directive can ask for it.
+//!   hardware.** [`Machine::registers`] answers `&mut [u64; REGISTERS]`, which
+//!   is a thread's file. A GPU running this body has as many of them as it has
+//!   resident threads, and there is no answer to "which one". This machine
+//!   refuses to run rather than answering for an arbitrary one.
+//! * **There is one linear window in the trait and five address spaces in the
+//!   hardware.** A PolyASM load names a width and an addressing family and
+//!   never a space, so every access here becomes `ld.global`. Shared memory --
+//!   the thing that makes a GPU worth using for a body that reads its
+//!   neighbours -- is unreachable, not because PTX cannot spell it but because
+//!   no directive can ask for it.
 //! * **A branch is a property of a warp and a directive is a property of a
 //!   thread.** [`Machine::emit_branch`] hands one comparison for one thread.
 //!   Whether the lanes agree decides between one instruction and a
 //!   reconvergence, and it is knowable -- a value uniform across a warp is
 //!   exactly what a graph optimisation proves -- but there is nowhere in a
-//!   [`::polyasm_format::ir::Step`] to carry the proof, so it arrives here
-//!   as an option a caller sets.
+//!   [`::polyasm_format::ir::Step`] to carry the proof, so it arrives here as
+//!   an option a caller sets.
 //! * **A host call cannot happen inside a launch.** A kernel that is running
 //!   cannot ask the launching process for anything. Serving one means ending
-//!   the kernel, serving the call and launching what is left -- a record
-//!   that ends and resumes, which PolyASM already fixes as a work's `poll`
-//!   ([`::polyasm_format::work::Role::Poll`]). So the directive is refused
-//!   and a record that must reach the host is written as a `poll` instead,
-//!   which a launch enters again.
+//!   the kernel, serving the call and launching what is left -- a record that
+//!   ends and resumes, which PolyASM already fixes as a work's `poll`
+//!   ([`::polyasm_format::work::Role::Poll`]). So the directive is refused and
+//!   a record that must reach the host is written as a `poll` instead, which a
+//!   launch enters again.
 //!
 //! The deepest of them is the one none of those four is: **nothing in this
 //! trait says what is parallel.** A record is a sequence of steps, and a GPU
@@ -52,7 +52,9 @@ use ::polytime_core::{
 };
 use ::wasm_direct_core::error::bail;
 
-use crate::{consts::REGISTER_BYTES, emit, options::GpuMachineOptions, sink::Sink};
+use crate::{
+    consts::REGISTER_BYTES, emit, options::GpuMachineOptions, sink::Sink,
+};
 
 /// Where one record's text sits in the object buffer.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -409,9 +411,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
     ) -> Result<()> {
         let shape = emit::comparison(operation)?;
         self.write(|sink, options| {
-            emit::branch(
-                sink, options, shape, left, right, immediate, target,
-            )
+            emit::branch(sink, options, shape, left, right, immediate, target)
         })
     }
 
@@ -497,12 +497,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
     }
 
     #[inline]
-    fn emit_unary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        from: u8,
-    ) -> Result<()> {
+    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         self.write(|sink, _| emit::unary(sink, operation, into, from))
     }
 

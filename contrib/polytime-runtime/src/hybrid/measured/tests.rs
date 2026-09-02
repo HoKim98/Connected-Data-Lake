@@ -6,10 +6,11 @@ use polytime_compiler::{
     target::Target,
 };
 
-use crate::{LinearMemory, UnsupportedHost, Value};
-
 use super::super::*;
-use crate::hybrid::test_support::{costs, module};
+use crate::{
+    LinearMemory, UnsupportedHost, Value,
+    hybrid::test_support::{costs, module},
+};
 
 #[test]
 fn measured_bootstrap_is_portable_nonoptimal_and_geometry_bound() {

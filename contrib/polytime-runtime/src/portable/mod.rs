@@ -4,27 +4,14 @@ extern crate alloc;
 
 mod work;
 
-pub(crate) use ::polytime_portable::portable::{
-    decode, hostcall, lane, link, memory,
-};
-
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use polyasm_format::{Header, syscall::Id};
-
 use ::polytime_portable::limits::Limits;
-
-use crate::{
-    error::{Error, ErrorKind, Result},
-    fixed::FixedMemory,
+pub(crate) use ::polytime_portable::portable::{
+    decode, hostcall, lane, link, memory,
 };
-
-use self::{
-    decode::Program,
-    link::LinkedImage,
-    memory::{Memory, private_stack_pages},
-};
+use polyasm_format::{Header, syscall::Id};
 
 #[cfg(feature = "compiler-graph")]
 pub use self::work::{
@@ -34,6 +21,11 @@ pub use self::work::{
     WorkSelectedExecutionEngine, WorkSelectedExecutionReceipt,
     WorkSelectedOutputReceipt,
 };
+use self::{
+    decode::Program,
+    link::LinkedImage,
+    memory::{Memory, private_stack_pages},
+};
 pub use self::{
     hostcall::{HostAdapter, PortableHost, UnsupportedPortableHost},
     lane::PortableLane,
@@ -42,6 +34,10 @@ pub use self::{
         PortableGuestMemory,
     },
     work::{PolytimeWork, PolytimeWorkModule, PolytimeWorkTemplate, WorkHost},
+};
+use crate::{
+    error::{Error, ErrorKind, Result},
+    fixed::FixedMemory,
 };
 
 /// A verified, numerically linked PolyASM execution image.
@@ -303,7 +299,7 @@ impl PortableArtifact {
             // behaves exactly as an unguarded one until a caller installs a
             // budget with `set_limits`. Choosing a ceiling here would decide
             // for every caller whether their guest is metered.
-            limits: Limits::unmetered(u32::MAX),
+            limits: Limits::unmetered(),
         })
     }
 
@@ -352,13 +348,7 @@ impl PortableArtifact {
                 { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
                 { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
             >(
-                compiled,
-                function,
-                memory,
-                &mut host,
-                entry,
-                args,
-                limits,
+                compiled, function, memory, &mut host, entry, args, limits,
             );
         }
         #[cfg(not(feature = "runtime-jit"))]
@@ -857,11 +847,10 @@ mod tests {
         RelocationKind, RelocationTarget, ScalarType,
     };
 
+    use super::*;
     use crate::{
         Interpreter, Value, memory::LinearMemory, syscall::UnsupportedHost,
     };
-
-    use super::*;
 
     fn explicit_function(
         name: &str,

@@ -2,11 +2,17 @@
 
 mod support;
 
-use self::support::run_c;
 use ::polytime_frontend_c::Frontend;
 
+use self::support::run_c;
+
 /// Answers the value one expression has when run through the lowering.
-fn expression(declarations: &str, ty: &str, body: &str, arguments: &[u64]) -> u64 {
+fn expression(
+    declarations: &str,
+    ty: &str,
+    body: &str,
+    arguments: &[u64],
+) -> u64 {
     let source = ::std::format!("{declarations}\n{ty} probe({body}\n");
     run_c(&source, "probe", arguments)
 }
@@ -26,11 +32,21 @@ fn integer_arithmetic_wraps_at_its_own_width() {
         42
     );
     assert_eq!(
-        expression("", "int", "int a, int b) { return a / b; }", &[-7_i64 as u64, 2]),
+        expression(
+            "",
+            "int",
+            "int a, int b) { return a / b; }",
+            &[-7_i64 as u64, 2]
+        ),
         (-3_i64) as u64
     );
     assert_eq!(
-        expression("", "int", "int a, int b) { return a % b; }", &[-7_i64 as u64, 2]),
+        expression(
+            "",
+            "int",
+            "int a, int b) { return a % b; }",
+            &[-7_i64 as u64, 2]
+        ),
         (-1_i64) as u64
     );
     assert_eq!(
@@ -80,10 +96,12 @@ fn a_narrow_type_carries_its_own_extension() {
 #[test]
 fn a_comparison_answers_zero_or_one_and_reads_its_operands() {
     assert_eq!(
-        expression("", "int", "int a, int b) { return a < b; }", &[
-            (-1_i64) as u64,
-            1
-        ]),
+        expression(
+            "",
+            "int",
+            "int a, int b) { return a < b; }",
+            &[(-1_i64) as u64, 1]
+        ),
         1,
         "a signed comparison of a negative and a positive"
     );
@@ -110,9 +128,7 @@ fn a_comparison_answers_zero_or_one_and_reads_its_operands() {
 #[test]
 fn bitwise_and_shift_follow_the_operands_signedness() {
     assert_eq!(
-        expression("", "int", "int a) { return a >> 1; }", &[
-            (-8_i64) as u64
-        ]),
+        expression("", "int", "int a) { return a >> 1; }", &[(-8_i64) as u64]),
         (-4_i64) as u64
     );
     assert_eq!(
@@ -129,13 +145,15 @@ fn bitwise_and_shift_follow_the_operands_signedness() {
         (-1_i64) as u64
     );
     assert_eq!(
-        expression("", "int", "int a, int b) { return a ^ b; }", &[0b1100, 0b1010]),
+        expression(
+            "",
+            "int",
+            "int a, int b) { return a ^ b; }",
+            &[0b1100, 0b1010]
+        ),
         0b0110
     );
-    assert_eq!(
-        expression("", "int", "int a) { return a << 3; }", &[5]),
-        40
-    );
+    assert_eq!(expression("", "int", "int a) { return a << 3; }", &[5]), 40);
 }
 
 #[test]
@@ -163,11 +181,21 @@ int probe(int gate) { seen = 0; mark(gate ? 7 : 9); return seen; }
 #[test]
 fn increment_answers_the_value_its_position_promises() {
     assert_eq!(
-        expression("", "int", "int a) { int b = a++; return b * 100 + a; }", &[3]),
+        expression(
+            "",
+            "int",
+            "int a) { int b = a++; return b * 100 + a; }",
+            &[3]
+        ),
         3 * 100 + 4
     );
     assert_eq!(
-        expression("", "int", "int a) { int b = ++a; return b * 100 + a; }", &[3]),
+        expression(
+            "",
+            "int",
+            "int a) { int b = ++a; return b * 100 + a; }",
+            &[3]
+        ),
         4 * 100 + 4
     );
 }

@@ -21,10 +21,11 @@ use polytime_compiler::{
 use crate::{
     ExecutionScope, HybridExecutor, LinearMemory, RegionContext,
     RegionExecutor, RegionFailurePolicy, Result, UnsupportedHost, Value,
+    feedback::RuntimeOptimizer,
 };
 
-use crate::feedback::RuntimeOptimizer;
-
+/// Builds a function with every capability asserted, so the planner places it
+/// on merit rather than declining it for want of a proof.
 fn explicit_function(
     name: &str,
     params: Vec<ValueType>,
@@ -37,11 +38,20 @@ fn explicit_function(
     function
 }
 
+/// A collector that hands back plain samples and nothing else.
+///
+/// The counterpart to [`ExactSamples`]: between them the two cover a source
+/// that publishes only the loose boundary and one that publishes only the exact
+/// ones, which are priced by entirely different paths.
 struct Samples(Vec<TelemetrySample>);
 
 impl MetricStream for Samples {
+    /// This collector cannot fail, so the error variant is uninhabited and the
+    /// generic error path costs nothing to instantiate.
     type Error = Infallible;
 
+    /// Pops from the back, so a test lists samples in the order it wants them
+    /// drained rather than in reverse.
     fn next_sample(
         &mut self,
     ) -> ::core::result::Result<Option<TelemetrySample>, Self::Error> {
@@ -57,14 +67,20 @@ struct ExactSamples {
 }
 
 impl MetricStream for ExactSamples {
+    /// Also infallible, for the same reason.
     type Error = Infallible;
 
+    /// Publishes nothing on the loose boundary. That is the point of this
+    /// collector: a plan that moved must have moved on exact evidence, because
+    /// there is no other kind here.
     fn next_sample(
         &mut self,
     ) -> ::core::result::Result<Option<TelemetrySample>, Self::Error> {
         Ok(None)
     }
 
+    /// Drains the activation-scoped samples, which cover a whole invocation
+    /// rather than one region.
     fn next_activation_sample(
         &mut self,
     ) -> ::core::result::Result<Option<ActivationTelemetrySample>, Self::Error>
@@ -72,6 +88,9 @@ impl MetricStream for ExactSamples {
         Ok(self.activation.pop())
     }
 
+    /// Drains the region-scoped samples. Kept apart from the activation ones
+    /// because a region must never be priced from evidence that covers its
+    /// neighbours' work as well.
     fn next_region_sample(
         &mut self,
     ) -> ::core::result::Result<Option<RegionTelemetrySample>, Self::Error>
@@ -80,11 +99,22 @@ impl MetricStream for ExactSamples {
     }
 }
 
+/// An executor that counts invocations and nothing else.
+///
+/// The count is what shows a replanned lane was actually entered, which the
+/// plan's contents cannot say.
 #[derive(Default)]
 struct RecordingRegion {
     invocations: usize,
 }
 
+/// An executor with a real staged-versus-committed split and switchable
+/// failures at prepare and at retain.
+///
+/// Staged is an `Option` so "begun and staged nothing" is distinguishable from
+/// "never begun" -- the difference every rollback assertion here turns on. The
+/// committed list records what was prepared, so a rolled-back replan can be
+/// shown to have left it byte-identical.
 #[derive(Default)]
 struct TransactionalRegion {
     committed: Vec<(u32, u32, Target)>,
@@ -94,6 +124,11 @@ struct TransactionalRegion {
 }
 
 impl RegionExecutor for TransactionalRegion {
+    /// Refuses a nested begin, then stages a copy of what is committed.
+    ///
+    /// Copying rather than starting empty is what makes a rollback observable
+    /// as equality with the previous committed set rather than merely as a
+    /// non-empty list.
     fn begin_plan_update(&mut self) -> Result<()> {
         if self.staged.is_some() {
             return Err(crate::Error::new(
@@ -106,14 +141,23 @@ impl RegionExecutor for TransactionalRegion {
         Ok(())
     }
 
+    /// Promotes the staged set, which is the only point at which a replan
+    /// becomes visible. Unwrapping is deliberate: committing without a
+    /// begin is a runtime bug and should fail the test loudly rather than
+    /// silently do nothing.
     fn commit_plan_update(&mut self) {
         self.committed = self.staged.take().unwrap();
     }
 
+    /// Drops the staged set and leaves the committed one untouched, which is
+    /// exactly what a failed replan has to preserve.
     fn rollback_plan_update(&mut self) {
         self.staged = None;
     }
 
+    /// Fails when told to. Retain is the last step before commit, so a failure
+    /// here is the case that must unwind a transaction already begun and
+    /// prepared.
     fn retain_plan_regions(&mut self, _regions: &[Region]) -> Result<()> {
         if self.fail_retain {
             return Err(crate::Error::new(
@@ -125,6 +169,8 @@ impl RegionExecutor for TransactionalRegion {
         Ok(())
     }
 
+    /// Answers `Ready` for everything but wasm, so regions really are selected
+    /// onto this executor and the transaction is actually exercised.
     fn probe_candidate(
         &self,
         _scope: ExecutionScope,
@@ -137,6 +183,11 @@ impl RegionExecutor for TransactionalRegion {
         }
     }
 
+    /// Records the prepared region into the staged set, or fails when told to.
+    ///
+    /// Recording into staged rather than committed is the whole contract: a
+    /// preparation that was rolled back must leave no trace in what the
+    /// executor reports as committed.
     fn prepare(
         &mut self,
         function: u32,
@@ -159,6 +210,8 @@ impl RegionExecutor for TransactionalRegion {
         Ok(true)
     }
 
+    /// `Fallback`, so an execution failure does not trap the guest and the test
+    /// observes the plan rather than a stopped run.
     fn failure_policy(
         &self,
         _scope: ExecutionScope,
@@ -167,6 +220,8 @@ impl RegionExecutor for TransactionalRegion {
         RegionFailurePolicy::Fallback
     }
 
+    /// Answers a recognisable value, so a test can tell this lane ran from the
+    /// result alone.
     fn invoke(
         &mut self,
         _scope: ExecutionScope,
@@ -181,16 +236,22 @@ impl RegionExecutor for TransactionalRegion {
 }
 
 impl RegionExecutor for RecordingRegion {
+    /// Succeeds; this recorder holds no transactional state.
     fn begin_plan_update(&mut self) -> Result<()> {
         Ok(())
     }
 
+    /// Nothing to commit -- the invocation count is an observation, not state a
+    /// transaction owns.
     fn commit_plan_update(&mut self) {}
 
+    /// Accepts any region set; this recorder has no compiled state to narrow.
     fn retain_plan_regions(&mut self, _regions: &[Region]) -> Result<()> {
         Ok(())
     }
 
+    /// Answers `Ready` for everything but wasm, so replanned regions reach this
+    /// recorder.
     fn probe_candidate(
         &self,
         _scope: ExecutionScope,
@@ -203,6 +264,8 @@ impl RegionExecutor for RecordingRegion {
         }
     }
 
+    /// Always ready, so a region failing to run is never a preparation problem
+    /// in these tests.
     fn prepare(
         &mut self,
         _function: u32,
@@ -213,6 +276,7 @@ impl RegionExecutor for RecordingRegion {
         Ok(true)
     }
 
+    /// `Fallback`, keeping a failure survivable.
     fn failure_policy(
         &self,
         _scope: ExecutionScope,
@@ -221,6 +285,9 @@ impl RegionExecutor for RecordingRegion {
         RegionFailurePolicy::Fallback
     }
 
+    /// Counts the invocation and answers a recognisable value, which together
+    /// show both that the lane was entered and that its result reached the
+    /// caller.
     fn invoke(
         &mut self,
         _scope: ExecutionScope,
@@ -235,6 +302,11 @@ impl RegionExecutor for RecordingRegion {
     }
 }
 
+/// A one-function guest carrying a runtime hint.
+///
+/// The hint is what telemetry keys against, so without it a sample would have
+/// nothing in the module to attach to and every replan would decline for a
+/// reason unrelated to the test.
 fn module() -> Module {
     let mut function = explicit_function(
         "adaptive",
@@ -252,6 +324,11 @@ fn module() -> Module {
     module
 }
 
+/// Builds one loose telemetry sample keyed to a runtime hint.
+///
+/// The sequence is explicit because ordering is what the optimizer uses to
+/// reject stale epochs -- a helper that generated sequences would take that
+/// choice away from the test.
 fn sample(
     sequence: u64,
     key: u64,
@@ -268,6 +345,8 @@ fn sample(
     }
 }
 
+/// A cost with a free boundary and no setup, so the only term that differs
+/// between two targets is the one the test set.
 fn target(target: Target, ns_per_query: u64) -> TargetCost {
     TargetCost {
         target,
@@ -279,6 +358,10 @@ fn target(target: Target, ns_per_query: u64) -> TargetCost {
     }
 }
 
+/// Exact region telemetry must reach the solve and change what is committed.
+///
+/// Both halves are needed: evidence that arrives but changes nothing is
+/// indistinguishable from evidence that never arrived.
 #[test]
 fn exact_region_telemetry_reaches_the_solve_and_moves_the_committed_lane() {
     let module = module();
@@ -437,6 +520,11 @@ fn exact_region_telemetry_reaches_the_solve_and_moves_the_committed_lane() {
     );
 }
 
+/// A sample covering a whole target must not be folded into a closed region's
+/// price.
+///
+/// It covers work that region did not do, so pricing with it charges a region
+/// for its neighbours' time and every later placement inherits the error.
 #[test]
 fn target_wide_execution_samples_never_reprice_closed_regions() {
     let module = module();
@@ -562,6 +650,12 @@ fn target_wide_execution_samples_never_reprice_closed_regions() {
     assert_eq!(unchanged.invalidated_regions(), 0);
 }
 
+/// A measured replan must agree with the artifact on all four: module digest,
+/// plan epoch, counter completeness, and the plan itself.
+///
+/// Any one of them mismatching means the measurements describe a different
+/// program than the one being replanned, so the replan is refused rather than
+/// applied to whatever is current.
 #[test]
 fn measured_replan_binds_digest_epoch_complete_counters_and_plan() {
     let module = module();
@@ -753,6 +847,12 @@ fn measured_replan_binds_digest_epoch_complete_counters_and_plan() {
     }
 }
 
+/// A failure at prepare must unwind all four: the plan, its evidence, the epoch
+/// and the executor.
+///
+/// Restoring three of the four is the realistic bug -- the epoch in particular
+/// is easy to leave advanced, and a later snapshot would then be judged stale
+/// against an epoch nothing ever committed.
 #[test]
 fn failed_global_prepare_rolls_back_plan_evidence_epoch_and_executor() {
     let module = module();
@@ -795,6 +895,12 @@ fn failed_global_prepare_rolls_back_plan_evidence_epoch_and_executor() {
     assert_eq!(executor.candidate_availability(), availability);
 }
 
+/// After a failed eviction the state must be byte-identical, not merely
+/// equivalent.
+///
+/// Equality of the committed set is the strongest available check that nothing
+/// was silently reordered or rebuilt, which a coarser assertion would let
+/// through.
 #[test]
 fn failed_precise_eviction_rolls_back_byte_identical_global_state() {
     let module = module();
@@ -837,6 +943,12 @@ fn failed_precise_eviction_rolls_back_byte_identical_global_state() {
     assert_eq!(executor.candidate_availability(), availability);
 }
 
+/// A new cost epoch must invalidate the affected compiled regions and cause
+/// them to be recompiled.
+///
+/// Invalidating without recompiling would leave the plan naming code that no
+/// longer exists; recompiling without invalidating would keep executing the
+/// old code under a new plan.
 #[cfg(feature = "compiler-cranelift")]
 #[test]
 fn explicit_cost_epochs_invalidate_and_recompile_precise_cranelift_regions() {

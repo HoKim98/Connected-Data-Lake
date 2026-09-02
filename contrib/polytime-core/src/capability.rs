@@ -162,7 +162,7 @@ impl Arch {
     ///
     /// PolyASM never pages: an image carries the heap the linker fixed, and
     /// there is no instruction that asks for another page. A machine that
-    /// answers this must answer `paged: false`.
+    /// answers this must answer `page_bytes: None`.
     #[inline]
     pub const fn is_poly(self) -> bool {
         matches!(self, Self::Polyasm | Self::Polyasm32 | Self::Polyasm64)
@@ -240,10 +240,11 @@ pub struct Cache {
 
 /// What one step costs a machine, in cycles.
 ///
-/// Zero anywhere means this machine does not count cycles, which a backend
-/// reads as "do not schedule for it" rather than as "it is free". A design
-/// that is compiled to hardware answers every field, because the answer is
-/// what the design is built from.
+/// A machine that does not count cycles has no `Timing` at all --
+/// [`Capabilities::timing`] is `None` -- rather than a `Timing` full of
+/// zeroes beside a flag saying to ignore it. A design that is compiled to
+/// hardware answers every field, because the answer is what the design is
+/// built from.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "serde",
@@ -251,8 +252,6 @@ pub struct Cache {
     serde(rename_all = "kebab-case")
 )]
 pub struct Timing {
-    /// Whether this machine counts cycles at all.
-    pub counted: bool,
     /// Cycles a register-to-register step takes.
     pub scalar: u32,
     /// Cycles a multiply takes.
@@ -276,21 +275,6 @@ pub struct Timing {
 }
 
 impl Timing {
-    /// A machine that does not count cycles.
-    pub const UNCOUNTED: Self = Self {
-        counted: false,
-        scalar: 0,
-        multiply: 0,
-        divide: 0,
-        load: 0,
-        store: 0,
-        taken_branch: 0,
-        call: 0,
-        vector: 0,
-        atomic: 0,
-        host: 0,
-    };
-
     /// Cycles one memory step takes, given how many ports are contended.
     #[inline]
     pub const fn memory(&self, stalls: u32) -> u32 {
@@ -303,7 +287,7 @@ impl Timing {
     /// divisor; a host whose divide is a few cycles answers no.
     #[inline]
     pub const fn prefers_reciprocal(&self) -> bool {
-        self.counted && self.divide > self.multiply * 4
+        self.divide > self.multiply * 4
     }
 }
 
@@ -374,7 +358,7 @@ impl Design {
 ///
 /// A check decides whether an access needs a bound test, and to decide that
 /// it needs the geometry. It reads it here and nowhere else: a
-/// [`crate::plugin::Plugin`] never reaches a
+/// [`crate::plugin::Guard`] never reaches a
 /// [`crate::machine::Machine`], so every target-dependent constant a check
 /// needs is stated in [`Capabilities`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -457,12 +441,16 @@ pub struct Capabilities {
     /// need not be the word size: eBPF holds a 64-bit word behind a 32-bit
     /// pointer.
     pub pointer_width: u32,
-    /// Whether memory is paged at all. Where it is not, `page_bytes` is zero
-    /// and a heap cannot be grown a page at a time.
-    pub paged: bool,
-    /// Bytes in one page, which is the granularity a heap grows by. Zero
-    /// where memory is not paged at all.
-    pub page_bytes: u32,
+    /// Bytes in one page, which is the granularity a heap grows by, and
+    /// `None` where memory is not paged at all.
+    ///
+    /// One field rather than a flag and a number. A `paged: bool` beside a
+    /// `page_bytes: u32` can be written as `paged: false, page_bytes: 4096`,
+    /// which is a machine that does not exist; every reader would have to
+    /// check both, and a change that updated one and not the other would
+    /// compile. `None` is "not paged" and `Some(n)` carries the granularity,
+    /// so the pair cannot disagree.
+    pub page_bytes: Option<u32>,
     /// Bytes in the widest word this machine holds in one register.
     pub word_bytes: u32,
     /// Which byte it puts first.
@@ -479,14 +467,41 @@ pub struct Capabilities {
     /// How many registers a body may hold at once before it spills. Zero
     /// where the machine does not say.
     pub held_registers: u32,
-    /// What each step costs in cycles, where this machine counts them.
-    pub timing: Timing,
+    /// What each step costs in cycles, and `None` where this machine does not
+    /// count them.
+    ///
+    /// The absence is the type's rather than a `counted: bool` beside the
+    /// counts, so a backend that reads a cycle number has already been handed
+    /// proof that the number means something.
+    pub timing: Option<Timing>,
     /// What a design needs stated, where this machine is built rather than
     /// run.
     pub design: Design,
     /// Where the guest's memory is, which is what a check reads to decide
     /// whether an access needs a test.
     pub windows: Windows,
+    /// How many instructions one body may hold here, or `None` where this
+    /// machine states no ceiling.
+    ///
+    /// A verifier is the reason this field exists. Kernel eBPF walks every
+    /// reachable path and gives up at a budget, so a body past that budget is
+    /// one the loader refuses -- and a placement that could not read the
+    /// budget would put the body there anyway and find out one directive
+    /// later. `None` is not "unlimited hardware"; it is a machine declining to
+    /// state a ceiling, which a placement reads as "this does not keep the
+    /// body out".
+    pub instruction_limit: Option<u32>,
+    /// Whether every loop in a body must be shown to end before this machine
+    /// will take it.
+    ///
+    /// The other half of the same verifier. It is a demand and not a promise:
+    /// `true` says a body whose loops nothing has bounded is refused here,
+    /// which is why the answer it is checked against is a *proof* --
+    /// [`crate::plugin::Guard::proven`] -- and never the claim the image
+    /// carried. Kernel eBPF answers `true` and userspace BPF answers `false`,
+    /// and with this field and [`Self::instruction_limit`] stated, those two
+    /// machines differ in nothing but what they declare here.
+    pub bounded_loops: bool,
     /// Whether a heap is reachable here at all -- that is, whether `alloc`
     /// may be linked. A machine that answers `false` runs only what fits in
     /// what it was lent.
@@ -494,6 +509,342 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
+    /// eBPF, which is where the constraints bite hardest.
+    ///
+    /// No pages, no floating step, no vector, a plugin-bounded run, and a
+    /// 64-bit word behind a 32-bit pointer.
+    ///
+    /// It states neither verifier limit. Both machines that speak this
+    /// instruction set build on this preset and the two differ in exactly
+    /// those limits, so stating one here would give the pair a default that
+    /// belongs to only one of them. A base that promises nothing is what lets
+    /// each of them say what it is.
+    pub const BPF: Self = Self {
+        arch: Arch::Bpf,
+        ground: Ground::Virtual,
+        pointer_width: 32,
+        page_bytes: None,
+        word_bytes: 8,
+        endian: Endian::Little,
+        ordering: Ordering::Sequential,
+        instructions: Instructions {
+            vector128: false,
+            vector256: false,
+            vector512: false,
+            vector_bitmask: false,
+            bulk_memory: false,
+            fused_branch: true,
+            fold_immediate: true,
+            integer_divide: false,
+            floating: false,
+        },
+        cache: Cache {
+            line_bytes: 0,
+            first_level_bytes: 0,
+            last_level_bytes: 0,
+            coherent: true,
+        },
+        inline_copy_bytes: 0,
+        held_registers: 10,
+        timing: None,
+        design: Design::NONE,
+        windows: Windows::EMPTY,
+        instruction_limit: None,
+        bounded_loops: false,
+        heap: false,
+    };
+    /// A data processing unit -- an on-NIC core, bare and coherent with the
+    /// host it serves.
+    pub const DPU: Self = Self {
+        arch: Arch::Aarch64,
+        ground: Ground::Bare,
+        pointer_width: 64,
+        page_bytes: Some(4096),
+        word_bytes: 8,
+        endian: Endian::Little,
+        ordering: Ordering::Relaxed,
+        instructions: Instructions {
+            vector128: true,
+            vector256: false,
+            vector512: false,
+            vector_bitmask: true,
+            bulk_memory: false,
+            fused_branch: true,
+            fold_immediate: true,
+            integer_divide: true,
+            floating: true,
+        },
+        cache: Cache {
+            line_bytes: 64,
+            first_level_bytes: 64 << 10,
+            last_level_bytes: 16 << 20,
+            coherent: true,
+        },
+        inline_copy_bytes: 64,
+        held_registers: 29,
+        timing: None,
+        design: Design::NONE,
+        windows: Windows::EMPTY,
+        instruction_limit: None,
+        bounded_loops: false,
+        heap: false,
+    };
+    /// A graphics processor reached as a compute device.
+    ///
+    /// Wide, unordered, and without a heap of its own: memory is what the
+    /// host mapped for it, so nothing is paged here and every access is to a
+    /// window someone else sized.
+    pub const GPU: Self = Self {
+        arch: Arch::Nvptx64,
+        ground: Ground::Bare,
+        pointer_width: 64,
+        page_bytes: None,
+        word_bytes: 8,
+        endian: Endian::Little,
+        ordering: Ordering::Relaxed,
+        instructions: Instructions {
+            vector128: true,
+            vector256: false,
+            vector512: false,
+            vector_bitmask: true,
+            bulk_memory: false,
+            fused_branch: false,
+            fold_immediate: true,
+            integer_divide: true,
+            floating: true,
+        },
+        cache: Cache {
+            line_bytes: 128,
+            first_level_bytes: 64 << 10,
+            last_level_bytes: 6 << 20,
+            coherent: false,
+        },
+        inline_copy_bytes: 16,
+        held_registers: 32,
+        timing: None,
+        design: Design::NONE,
+        windows: Windows::EMPTY,
+        instruction_limit: None,
+        bounded_loops: false,
+        heap: false,
+    };
+    /// A 64-bit host with the vector suite a search wants.
+    pub const NATIVE: Self = Self {
+        arch: Arch::X86_64,
+        ground: Ground::Hosted,
+        pointer_width: 64,
+        page_bytes: Some(4096),
+        word_bytes: 8,
+        endian: Endian::Little,
+        ordering: Ordering::Sequential,
+        instructions: Instructions {
+            vector128: true,
+            vector256: true,
+            vector512: false,
+            vector_bitmask: true,
+            bulk_memory: false,
+            fused_branch: true,
+            fold_immediate: true,
+            integer_divide: true,
+            floating: true,
+        },
+        cache: Cache {
+            line_bytes: 64,
+            first_level_bytes: 32 << 10,
+            last_level_bytes: 32 << 20,
+            coherent: true,
+        },
+        inline_copy_bytes: 64,
+        held_registers: 15,
+        timing: Some(Timing {
+            scalar: 1,
+            multiply: 3,
+            divide: 20,
+            load: 4,
+            store: 1,
+            taken_branch: 1,
+            call: 2,
+            vector: 1,
+            atomic: 20,
+            host: 0,
+        }),
+        design: Design::NONE,
+        windows: Windows::EMPTY,
+        instruction_limit: None,
+        bounded_loops: false,
+        heap: true,
+    };
+    /// A 64-bit host with no operating system beneath it.
+    ///
+    /// The same silicon as [`Self::NATIVE`] and none of the services: what a
+    /// kernel or an embedded image runs on. Nothing may be asked for pages,
+    /// so a heap is whatever the linker fixed.
+    pub const NATIVE_BARE: Self = Self {
+        ground: Ground::Bare,
+        page_bytes: None,
+        ..Self::NATIVE
+    };
+    /// PolyASM with the pointer size left to the machine,
+    /// `polyasm-unknown-unknown`.
+    ///
+    /// The width stated here is what a machine landing this image must
+    /// confirm, not what the image assumed.
+    pub const POLYASM: Self = Self {
+        arch: Arch::Polyasm,
+        ..Self::POLYASM64
+    };
+    /// PolyASM with a 32-bit pointer, `polyasm32-unknown-unknown`.
+    pub const POLYASM32: Self = Self {
+        arch: Arch::Polyasm32,
+        pointer_width: 32,
+        ..Self::POLYASM64
+    };
+    /// PolyASM with a 64-bit pointer, `polyasm64-unknown-unknown`.
+    ///
+    /// A virtual machine that never pages -- an image carries the heap the
+    /// linker fixed and no instruction asks for another -- with one order and
+    /// the vector suite the ISA names. This is what a lowering targets before
+    /// any real machine is chosen.
+    pub const POLYASM64: Self = Self {
+        arch: Arch::Polyasm64,
+        ground: Ground::Virtual,
+        pointer_width: 64,
+        page_bytes: None,
+        word_bytes: 8,
+        endian: Endian::Little,
+        ordering: Ordering::Single,
+        instructions: Instructions {
+            vector128: true,
+            vector256: true,
+            vector512: true,
+            vector_bitmask: true,
+            bulk_memory: true,
+            fused_branch: true,
+            fold_immediate: true,
+            integer_divide: true,
+            floating: true,
+        },
+        cache: Cache {
+            line_bytes: 0,
+            first_level_bytes: 0,
+            last_level_bytes: 0,
+            coherent: true,
+        },
+        inline_copy_bytes: 64,
+        held_registers: 32,
+        timing: None,
+        design: Design::NONE,
+        windows: Windows::EMPTY,
+        instruction_limit: None,
+        bounded_loops: false,
+        heap: true,
+    };
+    /// A register-transfer design.
+    ///
+    /// Everything is what the design says it is: no operating system, no
+    /// pages, no cache, one order because one clock, and only the steps the
+    /// emitter can spell in a cycle.
+    pub const VERILOG: Self = Self {
+        arch: Arch::Verilog,
+        ground: Ground::Bare,
+        pointer_width: 32,
+        page_bytes: None,
+        word_bytes: 8,
+        endian: Endian::Little,
+        ordering: Ordering::Single,
+        instructions: Instructions {
+            vector128: false,
+            vector256: false,
+            vector512: false,
+            vector_bitmask: false,
+            bulk_memory: false,
+            fused_branch: true,
+            fold_immediate: true,
+            integer_divide: false,
+            floating: false,
+        },
+        cache: Cache {
+            line_bytes: 0,
+            first_level_bytes: 0,
+            last_level_bytes: 0,
+            coherent: true,
+        },
+        inline_copy_bytes: 0,
+        held_registers: 0,
+        timing: Some(Timing {
+            scalar: 1,
+            multiply: 3,
+            divide: 32,
+            load: 2,
+            store: 1,
+            taken_branch: 1,
+            call: 3,
+            vector: 0,
+            atomic: 0,
+            host: 4,
+        }),
+        design: Design {
+            synthesised: true,
+            address_bits: 32,
+            data_bits: 64,
+            memory_ports: 1,
+            memory_latency: 1,
+            reset_low: true,
+            reset_synchronous: true,
+            clock_period_ps: 0,
+            state_ceiling: 0,
+        },
+        windows: Windows::EMPTY,
+        instruction_limit: None,
+        bounded_loops: false,
+        heap: false,
+    };
+    /// WebAssembly with a 32-bit address space.
+    ///
+    /// Paged by 64 KiB, which is the unit `memory.grow` works in, and vector
+    /// only where `simd128` was enabled -- so the default is without, and a
+    /// caller that enabled it sets `instructions.vector128`.
+    pub const WASM32: Self = Self {
+        arch: Arch::Wasm32,
+        ground: Ground::Virtual,
+        pointer_width: 32,
+        page_bytes: Some(64 << 10),
+        word_bytes: 8,
+        endian: Endian::Little,
+        ordering: Ordering::Sequential,
+        instructions: Instructions {
+            vector128: false,
+            vector256: false,
+            vector512: false,
+            vector_bitmask: false,
+            bulk_memory: true,
+            fused_branch: false,
+            fold_immediate: true,
+            integer_divide: true,
+            floating: true,
+        },
+        cache: Cache {
+            line_bytes: 0,
+            first_level_bytes: 0,
+            last_level_bytes: 0,
+            coherent: true,
+        },
+        inline_copy_bytes: 0,
+        held_registers: 0,
+        timing: None,
+        design: Design::NONE,
+        windows: Windows::EMPTY,
+        instruction_limit: None,
+        bounded_loops: false,
+        heap: true,
+    };
+    /// WebAssembly with a 64-bit address space.
+    pub const WASM64: Self = Self {
+        arch: Arch::Wasm64,
+        pointer_width: 64,
+        ..Self::WASM32
+    };
+
     /// Whether this machine may be asked for anything an operating system
     /// provides.
     #[inline]
@@ -546,342 +897,6 @@ impl Capabilities {
         self.instructions.vector_bitmask && self.vector_bytes() != 0
     }
 
-    /// PolyASM with a 64-bit pointer, `polyasm64-unknown-unknown`.
-    ///
-    /// A virtual machine that never pages -- an image carries the heap the
-    /// linker fixed and no instruction asks for another -- with one order and
-    /// the vector suite the ISA names. This is what a lowering targets before
-    /// any real machine is chosen.
-    pub const POLYASM64: Self = Self {
-        arch: Arch::Polyasm64,
-        ground: Ground::Virtual,
-        pointer_width: 64,
-        paged: false,
-        page_bytes: 0,
-        word_bytes: 8,
-        endian: Endian::Little,
-        ordering: Ordering::Single,
-        instructions: Instructions {
-            vector128: true,
-            vector256: true,
-            vector512: true,
-            vector_bitmask: true,
-            bulk_memory: true,
-            fused_branch: true,
-            fold_immediate: true,
-            integer_divide: true,
-            floating: true,
-        },
-        cache: Cache {
-            line_bytes: 0,
-            first_level_bytes: 0,
-            last_level_bytes: 0,
-            coherent: true,
-        },
-        inline_copy_bytes: 64,
-        held_registers: 32,
-        timing: Timing::UNCOUNTED,
-        design: Design::NONE,
-        windows: Windows::EMPTY,
-        heap: true,
-    };
-
-    /// A 64-bit host with the vector suite a search wants.
-    pub const NATIVE: Self = Self {
-        arch: Arch::X86_64,
-        ground: Ground::Hosted,
-        pointer_width: 64,
-        paged: true,
-        page_bytes: 4096,
-        word_bytes: 8,
-        endian: Endian::Little,
-        ordering: Ordering::Sequential,
-        instructions: Instructions {
-            vector128: true,
-            vector256: true,
-            vector512: false,
-            vector_bitmask: true,
-            bulk_memory: false,
-            fused_branch: true,
-            fold_immediate: true,
-            integer_divide: true,
-            floating: true,
-        },
-        cache: Cache {
-            line_bytes: 64,
-            first_level_bytes: 32 << 10,
-            last_level_bytes: 32 << 20,
-            coherent: true,
-        },
-        inline_copy_bytes: 64,
-        held_registers: 15,
-        timing: Timing {
-            counted: true,
-            scalar: 1,
-            multiply: 3,
-            divide: 20,
-            load: 4,
-            store: 1,
-            taken_branch: 1,
-            call: 2,
-            vector: 1,
-            atomic: 20,
-            host: 0,
-        },
-        design: Design::NONE,
-        windows: Windows::EMPTY,
-        heap: true,
-    };
-
-    /// WebAssembly with a 32-bit address space.
-    ///
-    /// Paged by 64 KiB, which is the unit `memory.grow` works in, and vector
-    /// only where `simd128` was enabled -- so the default is without, and a
-    /// caller that enabled it sets `instructions.vector128`.
-    pub const WASM32: Self = Self {
-        arch: Arch::Wasm32,
-        ground: Ground::Virtual,
-        pointer_width: 32,
-        paged: true,
-        page_bytes: 64 << 10,
-        word_bytes: 8,
-        endian: Endian::Little,
-        ordering: Ordering::Sequential,
-        instructions: Instructions {
-            vector128: false,
-            vector256: false,
-            vector512: false,
-            vector_bitmask: false,
-            bulk_memory: true,
-            fused_branch: false,
-            fold_immediate: true,
-            integer_divide: true,
-            floating: true,
-        },
-        cache: Cache {
-            line_bytes: 0,
-            first_level_bytes: 0,
-            last_level_bytes: 0,
-            coherent: true,
-        },
-        inline_copy_bytes: 0,
-        held_registers: 0,
-        timing: Timing::UNCOUNTED,
-        design: Design::NONE,
-        windows: Windows::EMPTY,
-        heap: true,
-    };
-
-    /// WebAssembly with a 64-bit address space.
-    pub const WASM64: Self = Self {
-        arch: Arch::Wasm64,
-        pointer_width: 64,
-        ..Self::WASM32
-    };
-
-    /// eBPF, which is where the constraints bite hardest.
-    ///
-    /// No pages, no floating step, no vector, a plugin-bounded run, and a
-    /// 64-bit word behind a 32-bit pointer.
-    pub const BPF: Self = Self {
-        arch: Arch::Bpf,
-        ground: Ground::Virtual,
-        pointer_width: 32,
-        paged: false,
-        page_bytes: 0,
-        word_bytes: 8,
-        endian: Endian::Little,
-        ordering: Ordering::Sequential,
-        instructions: Instructions {
-            vector128: false,
-            vector256: false,
-            vector512: false,
-            vector_bitmask: false,
-            bulk_memory: false,
-            fused_branch: true,
-            fold_immediate: true,
-            integer_divide: false,
-            floating: false,
-        },
-        cache: Cache {
-            line_bytes: 0,
-            first_level_bytes: 0,
-            last_level_bytes: 0,
-            coherent: true,
-        },
-        inline_copy_bytes: 0,
-        held_registers: 10,
-        timing: Timing::UNCOUNTED,
-        design: Design::NONE,
-        windows: Windows::EMPTY,
-        heap: false,
-    };
-
-    /// PolyASM with a 32-bit pointer, `polyasm32-unknown-unknown`.
-    pub const POLYASM32: Self = Self {
-        arch: Arch::Polyasm32,
-        pointer_width: 32,
-        ..Self::POLYASM64
-    };
-
-    /// PolyASM with the pointer size left to the machine,
-    /// `polyasm-unknown-unknown`.
-    ///
-    /// The width stated here is what a machine landing this image must
-    /// confirm, not what the image assumed.
-    pub const POLYASM: Self = Self {
-        arch: Arch::Polyasm,
-        ..Self::POLYASM64
-    };
-
-    /// A 64-bit host with no operating system beneath it.
-    ///
-    /// The same silicon as [`Self::NATIVE`] and none of the services: what a
-    /// kernel or an embedded image runs on. Nothing may be asked for pages,
-    /// so a heap is whatever the linker fixed.
-    pub const NATIVE_BARE: Self = Self {
-        ground: Ground::Bare,
-        paged: false,
-        page_bytes: 0,
-        ..Self::NATIVE
-    };
-
-    /// A graphics processor reached as a compute device.
-    ///
-    /// Wide, unordered, and without a heap of its own: memory is what the
-    /// host mapped for it, so nothing is paged here and every access is to a
-    /// window someone else sized.
-    pub const GPU: Self = Self {
-        arch: Arch::Nvptx64,
-        ground: Ground::Bare,
-        pointer_width: 64,
-        paged: false,
-        page_bytes: 0,
-        word_bytes: 8,
-        endian: Endian::Little,
-        ordering: Ordering::Relaxed,
-        instructions: Instructions {
-            vector128: true,
-            vector256: false,
-            vector512: false,
-            vector_bitmask: true,
-            bulk_memory: false,
-            fused_branch: false,
-            fold_immediate: true,
-            integer_divide: true,
-            floating: true,
-        },
-        cache: Cache {
-            line_bytes: 128,
-            first_level_bytes: 64 << 10,
-            last_level_bytes: 6 << 20,
-            coherent: false,
-        },
-        inline_copy_bytes: 16,
-        held_registers: 32,
-        timing: Timing::UNCOUNTED,
-        design: Design::NONE,
-        windows: Windows::EMPTY,
-        heap: false,
-    };
-
-    /// A data processing unit -- an on-NIC core, bare and coherent with the
-    /// host it serves.
-    pub const DPU: Self = Self {
-        arch: Arch::Aarch64,
-        ground: Ground::Bare,
-        pointer_width: 64,
-        paged: true,
-        page_bytes: 4096,
-        word_bytes: 8,
-        endian: Endian::Little,
-        ordering: Ordering::Relaxed,
-        instructions: Instructions {
-            vector128: true,
-            vector256: false,
-            vector512: false,
-            vector_bitmask: true,
-            bulk_memory: false,
-            fused_branch: true,
-            fold_immediate: true,
-            integer_divide: true,
-            floating: true,
-        },
-        cache: Cache {
-            line_bytes: 64,
-            first_level_bytes: 64 << 10,
-            last_level_bytes: 16 << 20,
-            coherent: true,
-        },
-        inline_copy_bytes: 64,
-        held_registers: 29,
-        timing: Timing::UNCOUNTED,
-        design: Design::NONE,
-        windows: Windows::EMPTY,
-        heap: false,
-    };
-
-    /// A register-transfer design.
-    ///
-    /// Everything is what the design says it is: no operating system, no
-    /// pages, no cache, one order because one clock, and only the steps the
-    /// emitter can spell in a cycle.
-    pub const VERILOG: Self = Self {
-        arch: Arch::Verilog,
-        ground: Ground::Bare,
-        pointer_width: 32,
-        paged: false,
-        page_bytes: 0,
-        word_bytes: 8,
-        endian: Endian::Little,
-        ordering: Ordering::Single,
-        instructions: Instructions {
-            vector128: false,
-            vector256: false,
-            vector512: false,
-            vector_bitmask: false,
-            bulk_memory: false,
-            fused_branch: true,
-            fold_immediate: true,
-            integer_divide: false,
-            floating: false,
-        },
-        cache: Cache {
-            line_bytes: 0,
-            first_level_bytes: 0,
-            last_level_bytes: 0,
-            coherent: true,
-        },
-        inline_copy_bytes: 0,
-        held_registers: 0,
-        timing: Timing {
-            counted: true,
-            scalar: 1,
-            multiply: 3,
-            divide: 32,
-            load: 2,
-            store: 1,
-            taken_branch: 1,
-            call: 3,
-            vector: 0,
-            atomic: 0,
-            host: 4,
-        },
-        design: Design {
-            synthesised: true,
-            address_bits: 32,
-            data_bits: 64,
-            memory_ports: 1,
-            memory_latency: 1,
-            reset_low: true,
-            reset_synchronous: true,
-            clock_period_ps: 0,
-            state_ceiling: 0,
-        },
-        windows: Windows::EMPTY,
-        heap: false,
-    };
-
     /// Whether a guest address has to be biased before it is a host address.
     ///
     /// It does not when two things hold together: the guest reaches no heap,
@@ -913,12 +928,7 @@ impl Capabilities {
                 "a machine holds a word of a power-of-two size"
             )
         }
-        if self.paged != (self.page_bytes != 0) {
-            bail!(
-                InvalidInput,
-                "a paged machine names its page and an unpaged one does not"
-            )
-        }
+
         if self.pointer_width != 32 && self.pointer_width != 64 {
             bail!(InvalidInput, "a pointer is thirty-two or sixty-four bits")
         }
@@ -930,10 +940,12 @@ impl Capabilities {
                 )
             }
         }
-        if self.arch.is_poly() && self.paged {
+        if self.arch.is_poly() && self.page_bytes.is_some() {
             bail!(InvalidInput, "PolyASM carries its heap and never pages")
         }
-        if self.page_bytes != 0 && !self.page_bytes.is_power_of_two() {
+        if let Some(page_bytes) = self.page_bytes
+            && (page_bytes == 0 || !page_bytes.is_power_of_two())
+        {
             bail!(InvalidInput, "a paged machine pages by a power of two")
         }
         if self.cache.line_bytes != 0
@@ -946,6 +958,13 @@ impl Capabilities {
         {
             bail!(InvalidInput, "a wider vector implies every narrower one")
         }
+        if matches!(self.instruction_limit, Some(0)) {
+            bail!(
+                InvalidInput,
+                "a machine that holds no instruction is not a machine, so a \
+                 stated ceiling of zero is an unstated one written wrongly"
+            )
+        }
         Ok(self)
     }
 }
@@ -956,14 +975,18 @@ impl Default for Capabilities {
     /// Every question answers the way that makes a backend emit the plainest
     /// thing it knows, so a machine that has not spoken is never assumed to
     /// be able to do something.
+    ///
+    /// The two verifier limits are the one place where "promises nothing"
+    /// reads as permissive rather than restrictive, and deliberately: they are
+    /// demands a machine makes of a body, so a machine that has not spoken
+    /// demands nothing and keeps no body out.
     #[inline]
     fn default() -> Self {
         Self {
             arch: Arch::Polyasm64,
             ground: Ground::Bare,
             pointer_width: 64,
-            paged: false,
-            page_bytes: 0,
+            page_bytes: None,
             word_bytes: 8,
             endian: Endian::Little,
             ordering: Ordering::Single,
@@ -986,9 +1009,11 @@ impl Default for Capabilities {
             },
             inline_copy_bytes: 0,
             held_registers: 0,
-            timing: Timing::UNCOUNTED,
+            timing: None,
             design: Design::NONE,
             windows: Windows::EMPTY,
+            instruction_limit: None,
+            bounded_loops: false,
             heap: false,
         }
     }

@@ -20,9 +20,8 @@
 //! Every function here takes the bytes and a cursor and answers the cursor
 //! after it, so nothing allocates and a caller may write into an array it owns.
 
-use ::wasm_direct_core::error::bail;
-
 use ::polytime_core::Result;
+use ::wasm_direct_core::error::bail;
 
 use crate::consts::PADDED_LEB_BYTES;
 
@@ -72,8 +71,8 @@ pub fn signed(into: &mut [u8], at: usize, value: i64) -> Result<usize> {
     loop {
         let low = (value as u8) & 0x7f;
         value >>= 7;
-        let done = (value == 0 && low & 0x40 == 0)
-            || (value == -1 && low & 0x40 != 0);
+        let done =
+            (value == 0 && low & 0x40 == 0) || (value == -1 && low & 0x40 != 0);
         at = byte(into, at, if done { low } else { low | 0x80 })?;
         if done {
             return Ok(at);

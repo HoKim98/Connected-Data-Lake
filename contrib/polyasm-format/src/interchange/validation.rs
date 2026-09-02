@@ -2,18 +2,17 @@
 
 use crate::{
     error::{Error, ErrorKind},
+    interchange::model::{
+        AbiExtension, AbiParam, AbiPurpose, AbiType, AtomicInstruction, Data,
+        Function, Image, Linkage, REGISTER_COUNT, Relocation, RelocationKind,
+        RelocationTarget,
+    },
     limits::{
         MAX_EXECUTABLE_DATA, MAX_EXECUTABLE_FUNCTIONS,
         MAX_EXECUTABLE_RELOCATIONS, MAX_NAME_BYTES,
     },
     result::Result,
     syscall,
-};
-
-use crate::interchange::model::{
-    AbiExtension, AbiParam, AbiPurpose, AbiType, AtomicInstruction, Data,
-    Function, Image, Linkage, REGISTER_COUNT, Relocation, RelocationKind,
-    RelocationTarget,
 };
 
 /// Verifies canonical ordering, record consistency, and relocation bounds.

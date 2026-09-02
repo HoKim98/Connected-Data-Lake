@@ -268,7 +268,9 @@ fn a_record_begins_from_a_file_of_zeroes() {
     )
     .expect("the machine takes the program");
     machine.registers().fill(u64::MAX);
-    let record = program.record("constant-return").expect("the record is there");
+    let record = program
+        .record("constant-return")
+        .expect("the record is there");
     assert_eq!(machine.enter(record).expect("the record runs"), 0);
     assert_eq!(machine.registers(), &[0; REGISTERS]);
     assert_eq!(machine.retired(), 2);
@@ -306,7 +308,9 @@ fn a_record_that_outruns_its_step_limit_is_given_up_on() {
         },
     )
     .expect("the machine takes the program");
-    let record = program.record("copy-one-page-in-loop").expect("it is there");
+    let record = program
+        .record("copy-one-page-in-loop")
+        .expect("it is there");
     assert!(machine.enter(record).is_err());
     let record = program.record("constant-return").expect("it is there");
     assert!(machine.enter(record).is_ok());
@@ -328,9 +332,13 @@ fn a_stack_that_may_not_grow_refuses_an_allocation() {
         },
     )
     .expect("the machine takes the program");
-    let record = program.record("allocate-one-page-uninitialized").expect("it is there");
+    let record = program
+        .record("allocate-one-page-uninitialized")
+        .expect("it is there");
     assert!(machine.enter(record).is_err());
-    let record = program.record("allocate-zero-bytes-uninitialized").expect("it is there");
+    let record = program
+        .record("allocate-zero-bytes-uninitialized")
+        .expect("it is there");
     assert!(machine.enter(record).is_ok());
 }
 
@@ -404,7 +412,11 @@ fn a_host_call_refuses_a_slice_it_cannot_answer_into() {
         options(),
     )
     .expect("the machine takes the program");
-    assert!(machine.call(Id::RuntimeCurrentId as u32, &[], &mut []).is_err());
+    assert!(
+        machine
+            .call(Id::RuntimeCurrentId as u32, &[], &mut [])
+            .is_err()
+    );
     assert!(
         machine
             .call(Id::TimeSleepRaw as u32, &[], &mut [0; 4])
@@ -553,9 +565,7 @@ fn one_directive_becomes_one_step_of_the_table() {
     let table = machine.emitted().to_vec();
     assert_eq!(table.len(), directed * STEP_BYTES);
     let kinds: Vec<StepKind> = (0..directed)
-        .map(|index| {
-            Step::at(&table, index).expect("the step reads").kind
-        })
+        .map(|index| Step::at(&table, index).expect("the step reads").kind)
         .collect();
     assert_eq!(
         kinds,
@@ -688,7 +698,7 @@ fn what_this_machine_can_be_asked_for_is_polyasm_and_not_the_host() {
     assert!(!capabilities.expands_copy(1));
     assert_eq!(capabilities.held_registers, REGISTERS as u32);
     assert_eq!(capabilities.word_bytes, 8);
-    assert!(!capabilities.timing.counted);
+    assert_eq!(capabilities.timing, None);
     assert!(!capabilities.design.synthesised);
     assert!(capabilities.checked().is_ok());
 }

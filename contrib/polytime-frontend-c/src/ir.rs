@@ -98,10 +98,14 @@ pub struct CIr {
     registers: Vec<u8>,
     immediates: Vec<i64>,
     auxiliaries: Vec<u32>,
-    targets: Vec<u32>,
+    /// Where each step's transfer goes, absent for a step that transfers
+    /// nowhere and for one whose forward branch has not been patched yet.
+    targets: Vec<Option<u32>>,
     lines: Vec<u32>,
     columns: Vec<u32>,
-    arms_at: Vec<u32>,
+    /// Where each step's jump table starts in [`CIr::arms`], absent for a
+    /// step that carries no table.
+    arms_at: Vec<Option<u32>>,
     arms: Vec<u32>,
     constants: Vec<u8>,
     staged: Vec<Staged>,
@@ -157,7 +161,7 @@ impl CIr {
         self.targets.push(step.target);
         self.lines.push(site.line);
         self.columns.push(site.column);
-        self.arms_at.push(NO_STEP);
+        self.arms_at.push(None);
         index
     }
 
@@ -181,7 +185,7 @@ impl CIr {
         self.arms.push(arms.len() as u32);
         self.arms.extend_from_slice(arms);
         let position = (body.first + index) as usize;
-        self.arms_at[position] = at;
+        self.arms_at[position] = Some(at);
         Ok(())
     }
 
@@ -189,7 +193,7 @@ impl CIr {
     ///
     /// Emission runs forward and a branch is written before the step it
     /// reaches exists, so every forward transfer is emitted with
-    /// [`NO_STEP`] and patched here once its target is known.
+    /// absent and patched here once its target is known.
     ///
     /// # Errors
     ///
@@ -202,7 +206,7 @@ impl CIr {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
         let position = (body.first + index) as usize;
-        self.targets[position] = target;
+        self.targets[position] = Some(target);
         Ok(())
     }
 
@@ -225,10 +229,9 @@ impl CIr {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
         let position = (body.first + index) as usize;
-        let at = self.arms_at[position];
-        if at == NO_STEP {
+        let Some(at) = self.arms_at[position] else {
             return Err(Error::module(ErrorKind::InvalidSection));
-        }
+        };
         let count = self.arms[at as usize];
         if arm >= count {
             return Err(Error::module(ErrorKind::InvalidSection));
@@ -329,6 +332,16 @@ impl CIr {
             .map(|position| position as u32)
     }
 
+    /// Gathers one step out of the parallel arrays it is stored in.
+    ///
+    /// The fields live in separate vectors rather than one vector of `Step`,
+    /// because a plugin walking opcodes touches only that array and a rewrite
+    /// touches only the fields it changes. The cost is paid here, where a step
+    /// is reassembled on demand.
+    ///
+    /// Every array is indexed through `get`, so a position past any one of them
+    /// answers `None` rather than panicking -- the arrays are grown together,
+    /// but nothing in the type system says so.
     fn read(&self, position: usize) -> Option<Step> {
         let tag = *self.opcodes.get(position)?;
         let opcode = Opcode::from_tag(tag)?;
@@ -346,6 +359,12 @@ impl CIr {
         })
     }
 
+    /// Scatters one step back across the same arrays.
+    ///
+    /// Indexed rather than `get_mut`, because the only caller has already
+    /// resolved the position through [`CIr::position`]; a bounds failure
+    /// here would mean the arrays had fallen out of step with each other,
+    /// which is not a condition a caller could handle.
     fn write(&mut self, position: usize, step: Step) {
         self.opcodes[position] = step.opcode.tag();
         let start = position * STEP_REGISTERS;
@@ -356,6 +375,12 @@ impl CIr {
         self.targets[position] = step.target;
     }
 
+    /// Turns a record-relative step index into an absolute one.
+    ///
+    /// Steps are stored end to end across records, so a record knows where it
+    /// starts and how many steps it has. Checking `index` against that count
+    /// here is what lets every caller index the arrays without repeating
+    /// the check.
     #[inline]
     fn position(&self, record: u32, index: u32) -> Option<usize> {
         let body = self.bodies.get(record as usize)?;
@@ -367,16 +392,21 @@ impl CIr {
 }
 
 impl Program for CIr {
+    /// The record a run of this program begins at, as the lowering recorded it.
     #[inline]
     fn entry(&self) -> u32 {
         self.entry
     }
 
+    /// How many records were lowered, saturating at `u32::MAX` rather than
+    /// truncating -- a count that wrapped would name fewer records than exist
+    /// and a walk would stop early.
     #[inline]
     fn records(&self) -> u32 {
         self.bodies.len() as u32
     }
 
+    /// One record's shape, or `None` where the ordinal names none.
     fn record(&self, ordinal: u32) -> Option<Record> {
         let body = self.bodies.get(ordinal as usize)?;
         Some(Record {
@@ -387,6 +417,10 @@ impl Program for CIr {
         })
     }
 
+    /// One record's name, empty where the ordinal names no record.
+    ///
+    /// Empty rather than a refusal because a name is used for diagnosis, and a
+    /// diagnostic that panics is worse than one that says nothing.
     #[inline]
     fn record_name(&self, ordinal: u32) -> &str {
         self.bodies
@@ -394,16 +428,43 @@ impl Program for CIr {
             .map_or("", |body| body.name.as_str())
     }
 
+    /// How many steps one record carries, asked without the rest of the record
+    /// because a walk asks it once per record and once per step.
     #[inline]
     fn steps(&self, record: u32) -> u32 {
-        self.bodies.get(record as usize).map_or(0, |body| body.steps)
+        self.bodies
+            .get(record as usize)
+            .map_or(0, |body| body.steps)
     }
 
+    /// One step, reassembled from the parallel arrays.
     #[inline]
     fn step(&self, record: u32, index: u32) -> Option<Step> {
         self.read(self.position(record, index)?)
     }
 
+    /// Answers the record one call step enters.
+    ///
+    /// This lowering has no relocation to resolve: it knows every callee's
+    /// ordinal when it emits the call and writes it into the immediate, so
+    /// this reads it back. That is exactly why the accessor exists rather
+    /// than a rule that callees live in some particular field -- the field a
+    /// frontend used is the frontend's business, and this is where it says
+    /// so.
+    #[inline]
+    fn callee(&self, record: u32, index: u32) -> Option<u32> {
+        let step = self.step(record, index)?;
+        if !::polyasm_format::transfer::calls_direct(step.opcode) {
+            return None;
+        }
+        u32::try_from(step.immediate).ok()
+    }
+
+    /// Writes one step over another in place.
+    ///
+    /// Replacement never changes a step count, so every index a walk holds and
+    /// every branch target in the record stays valid. That is why this is
+    /// separate from [`Program::stage`], which cannot promise it.
     #[inline]
     fn replace_step(
         &mut self,
@@ -418,6 +479,17 @@ impl Program for CIr {
         Ok(())
     }
 
+    /// Copies a jump table's arms into the caller's buffer.
+    ///
+    /// The operand layout is checked rather than the arm index alone: a step
+    /// that is not a jump table has no arms, and answering whatever
+    /// `arms_at` held for it would hand back a neighbour's table.
+    ///
+    /// The arms are stored with their count in the leading slot, so a table is
+    /// one contiguous run and a step needs a single index into it. The
+    /// answer is the true count while only `arms.len()` are written, which
+    /// is how a caller sizes a buffer it did not guess right the first
+    /// time.
     fn table(&self, record: u32, index: u32, arms: &mut [u32]) -> usize {
         let Some(position) = self.position(record, index) else {
             return 0;
@@ -429,10 +501,9 @@ impl Program for CIr {
         ) {
             return 0;
         }
-        let at = self.arms_at[position];
-        if at == NO_STEP {
+        let Some(at) = self.arms_at[position] else {
             return 0;
-        }
+        };
         let count = self.arms[at as usize] as usize;
         let written = count.min(arms.len());
         let start = at as usize + 1;
@@ -440,11 +511,22 @@ impl Program for CIr {
         written
     }
 
+    /// The read-only data the lowering placed, borrowed because nothing below
+    /// rewrites it.
     #[inline]
     fn constants(&self) -> &[u8] {
         &self.constants
     }
 
+    /// Records an insertion without performing it.
+    ///
+    /// `index` may equal the record's step count -- appending after the last
+    /// step is a legal insertion, which is why the bound is `>` and not
+    /// `>=` as it is in [`CIr::position`].
+    ///
+    /// Nothing moves until [`Program::commit`], so a walk in progress keeps
+    /// every index it holds. This implementation can grow, so it accepts; a
+    /// fixed-arena one refuses here instead.
     fn stage(&mut self, record: u32, index: u32, step: Step) -> Result<()> {
         let Some(body) = self.bodies.get(record as usize) else {
             return Err(Error::module(ErrorKind::InvalidSection));
@@ -460,6 +542,17 @@ impl Program for CIr {
         Ok(())
     }
 
+    /// Applies every staged insertion and repairs the program around it.
+    ///
+    /// Rebuilds rather than shifting in place: an insertion moves every later
+    /// step in every array and changes the meaning of every branch target
+    /// past it, so building the new arrays alongside and then swapping is
+    /// both simpler and the only way the old indices stay readable while
+    /// the new ones are computed.
+    ///
+    /// Returning early when nothing is staged is what makes committing a
+    /// program with no insertions free, which every non-rewriting plugin
+    /// relies on.
     fn commit(&mut self) -> Result<()> {
         if self.staged.is_empty() {
             return Ok(());
@@ -488,12 +581,7 @@ impl Program for CIr {
                 for entry in &staged {
                     if entry.record == ordinal && entry.index == index {
                         let site = self.site_of(body.first + index);
-                        rebuilt.carry(
-                            &mut carried,
-                            entry.step,
-                            site,
-                            NO_STEP,
-                        );
+                        rebuilt.carry(&mut carried, entry.step, site, None);
                     }
                 }
                 if index == body.steps {
@@ -584,6 +672,7 @@ impl CIr {
         Ok(())
     }
 
+    /// The source site one step came from, for diagnostics after a rewrite.
     fn site_of(&self, position: u32) -> Site {
         let position = position as usize;
         Site {
@@ -594,7 +683,18 @@ impl CIr {
         }
     }
 
-    fn carry(&mut self, body: &mut Body, step: Step, site: Site, arms: u32) {
+    /// Appends one step to the program being rebuilt, carrying its site and
+    /// arms with it.
+    ///
+    /// Every array is extended together here, which is what keeps them the same
+    /// length -- the invariant [`CIr::write`] indexes on without checking.
+    fn carry(
+        &mut self,
+        body: &mut Body,
+        step: Step,
+        site: Site,
+        arms: Option<u32>,
+    ) {
         body.steps += 1;
         self.opcodes.push(step.opcode.tag());
         self.registers.extend_from_slice(&step.registers);
@@ -606,6 +706,15 @@ impl CIr {
         self.arms_at.push(arms);
     }
 
+    /// Rewrites every branch target to where its step ended up.
+    ///
+    /// `moved` maps old step index to new, per record, and is built during the
+    /// rebuild rather than derived afterwards: once the arrays are rebuilt the
+    /// old positions are gone, and a target repaired from the new layout
+    /// alone would have nothing to be repaired against.
+    ///
+    /// This is why insertion is the implementation's job rather than a plugin's
+    /// -- only the implementation knows how it spells a target.
     fn repair(&mut self, moved: &[Vec<u32>]) {
         for (ordinal, places) in moved.iter().enumerate() {
             let Some(body) = self.bodies.get(ordinal) else {
@@ -614,25 +723,19 @@ impl CIr {
             let first = body.first as usize;
             let steps = body.steps as usize;
             for position in first..first + steps {
-                let target = self.targets[position];
-                if target != NO_STEP {
-                    self.targets[position] = places
-                        .get(target as usize)
-                        .copied()
-                        .unwrap_or(NO_STEP);
+                if let Some(target) = self.targets[position] {
+                    self.targets[position] =
+                        places.get(target as usize).copied();
                 }
-                let at = self.arms_at[position];
-                if at == NO_STEP {
+                let Some(at) = self.arms_at[position] else {
                     continue;
-                }
+                };
                 let count = self.arms[at as usize] as usize;
                 for arm in 0..count {
                     let slot = at as usize + 1 + arm;
                     let target = self.arms[slot];
-                    self.arms[slot] = places
-                        .get(target as usize)
-                        .copied()
-                        .unwrap_or(NO_STEP);
+                    self.arms[slot] =
+                        places.get(target as usize).copied().unwrap_or(NO_STEP);
                 }
             }
         }

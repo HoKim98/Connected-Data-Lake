@@ -287,6 +287,8 @@ impl<A> Host for CorePortableHost<A>
 where
     A: CoreAbi,
 {
+    portable_host_override!();
+
     #[inline]
     #[cfg_attr(feature = "tracing-debug", ::tracing::instrument(
         name = "core_finalize_work",
@@ -314,8 +316,6 @@ where
             pc,
         ))
     }
-
-    portable_host_override!();
 }
 
 #[cfg(feature = "guard-verify")]

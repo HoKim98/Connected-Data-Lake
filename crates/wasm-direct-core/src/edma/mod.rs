@@ -107,7 +107,7 @@ pub struct EDMABuilder {
     #[cfg_attr(feature = "clap", command(flatten))]
     pub openark: ::openark_core::OpenArkArgs,
 
-    /* eDMA builders */
+    // eDMA builders
     #[cfg(all(feature = "edma-blocking", unix))]
     #[cfg_attr(feature = "clap", command(flatten))]
     pub blocking: self::blocking::BlockingBuilder,
@@ -133,7 +133,7 @@ impl EDMABuilder {
             #[cfg(feature = "opentelemetry")]
             mut openark,
 
-            /* eDMA builders */
+            // eDMA builders
             #[cfg(all(feature = "edma-blocking", unix))]
             blocking,
             #[cfg(all(feature = "edma-io-uring", target_os = "linux"))]

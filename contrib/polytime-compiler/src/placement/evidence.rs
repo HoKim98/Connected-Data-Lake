@@ -13,13 +13,12 @@ use crate::{
     error::{Error, ErrorKind, Result},
     feedback::ModuleId,
     partition::{GraphPlan, Region},
+    placement::{
+        CandidateAvailability, CandidateAvailabilityIndex, DemandEvidence,
+        MAX_ACTIVATIONS, MAX_STATE_CANDIDATES, RegionAssignment,
+        SemanticCandidateKey, candidate_available, compare_activations,
+    },
     target::{NativeArchitecture, Target},
-};
-
-use crate::placement::{
-    CandidateAvailability, CandidateAvailabilityIndex, DemandEvidence,
-    MAX_ACTIVATIONS, MAX_STATE_CANDIDATES, RegionAssignment,
-    SemanticCandidateKey, candidate_available, compare_activations,
 };
 
 pub(super) fn graph_assignments(graphs: &[GraphPlan]) -> Vec<RegionAssignment> {

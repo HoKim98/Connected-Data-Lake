@@ -1,24 +1,21 @@
-
 use std::collections::{HashMap, HashSet};
 
 use ::inkwell::{
     IntPredicate,
     basic_block::BasicBlock,
     targets::TargetData,
-    types::BasicTypeEnum,
+    types::{AsTypeRef, BasicTypeEnum},
     values::{
         AnyValue, AsValueRef, BasicValueEnum, FunctionValue, InstructionOpcode,
-        InstructionValue, PhiValue,
+        InstructionValue, PhiValue, PointerValue,
     },
 };
-use ::inkwell::{types::AsTypeRef, values::PointerValue};
 use ::polyasm_format::executable::Opcode;
 use ::polytime_core::Result;
 use ::polytime_portable::portable::abi::STACK_POINTER;
 use ::wasm_direct_core::error::bail;
 
 use crate::{emit::Body, options::LlvmFrontendOptions};
-
 
 #[derive(Copy, Clone, Debug)]
 /// What one callee resolves to.
@@ -191,7 +188,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     pub fn build(mut self) -> Result<(Body, Shape)> {
         self.survey()?;
         self.window = self.window()?;
-        self.registers.reserve(self.window, self.environment.options);
+        self.registers
+            .reserve(self.window, self.environment.options);
         self.plan();
         self.open_labels();
         self.prologue()?;
@@ -210,19 +208,22 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut frame = 0_u32;
         let mut order = 0_usize;
         let mut blocks = HashMap::new();
-        for (index, block) in self.function.get_basic_blocks().iter().enumerate()
+        for (index, block) in
+            self.function.get_basic_blocks().iter().enumerate()
         {
             blocks.insert(key_block(*block), index);
         }
         let mut defined_in = HashMap::new();
-        for (index, block) in self.function.get_basic_blocks().iter().enumerate()
+        for (index, block) in
+            self.function.get_basic_blocks().iter().enumerate()
         {
             for instruction in block.get_instructions() {
                 defined_in.insert(key_value(instruction), index);
             }
         }
         let mut terminators = Vec::new();
-        for (index, block) in self.function.get_basic_blocks().iter().enumerate()
+        for (index, block) in
+            self.function.get_basic_blocks().iter().enumerate()
         {
             for instruction in block.get_instructions() {
                 let opcode = instruction.get_opcode();
@@ -283,7 +284,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         continue;
                     };
                     self.escaping.insert(key_basic(value));
-                    let entry = self.last_use.entry(key_basic(value)).or_default();
+                    let entry =
+                        self.last_use.entry(key_basic(value)).or_default();
                     *entry = (*entry).max(edge);
                 }
             }
@@ -303,7 +305,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let Ok(bytes) = u32::try_from(spilled) else {
                     continue;
                 };
-                overflow = overflow.max(bytes.saturating_mul(crate::consts::OVERFLOW_STRIDE));
+                overflow = overflow
+                    .max(bytes.saturating_mul(crate::consts::OVERFLOW_STRIDE));
             }
         }
         let align = self.environment.options.frame_align.max(1);
@@ -425,14 +428,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }
                 let key = key_value(instruction);
                 let held = BasicTypeEnum::try_from(instruction.get_type()).ok();
-                let width =
-                    held.and_then(|ty| self.measure(ty)).unwrap_or(64);
+                let width = held.and_then(|ty| self.measure(ty)).unwrap_or(64);
                 let fields = held.and_then(|ty| self.spread_fields(ty));
                 let spread =
                     fields.as_ref().map(|held| held.len()).unwrap_or(1).max(1);
                 defines += spread;
-                let phi =
-                    instruction.get_opcode() == InstructionOpcode::Phi;
+                let phi = instruction.get_opcode() == InstructionOpcode::Phi;
                 if !phi && !self.escaping.contains(&key) {
                     continue;
                 }
@@ -493,13 +494,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 continue;
             }
             let bytes = (width / 8).max(1).next_multiple_of(align);
-            self.spilled.insert(key, (self.shape.frame_bytes, width, false));
+            self.spilled
+                .insert(key, (self.shape.frame_bytes, width, false));
             self.shape.frame_bytes =
                 self.shape.frame_bytes.saturating_add(bytes);
         }
         self.arena = self.shape.frame_bytes;
-        let crowded =
-            !self.spilled.is_empty() || self.shape.frame_bytes != 0;
+        let crowded = !self.spilled.is_empty() || self.shape.frame_bytes != 0;
         let _ = capacity;
         self.demand = defines;
         self.capacity = capacity;
@@ -507,7 +508,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let slots = u32::try_from(defines)
                 .unwrap_or(u32::MAX)
                 .min(options.spill_slots);
-            self.arena_limit = slots.saturating_mul(crate::consts::EVICTION_SLOT_BYTES);
+            self.arena_limit =
+                slots.saturating_mul(crate::consts::EVICTION_SLOT_BYTES);
             let arena = self.arena_limit.next_multiple_of(align);
             self.shape.frame_bytes =
                 self.shape.frame_bytes.saturating_add(arena);
@@ -566,9 +568,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             (Some((_, _, one)), Some((_, many))) => many >= one,
             _ => false,
         };
-        if takes_more
-            && let Some((key, _)) = spread
-        {
+        if takes_more && let Some((key, _)) = spread {
             return self.evict_spread(key);
         }
         let Some((key, register, _)) = chosen else {
@@ -594,12 +594,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Ok(displacement) = i32::try_from(offset) else {
             bail!(OutOfMemory, "a frame slot sits past the end of a frame");
         };
-        self.body.store(
-            opcode,
-            STACK_POINTER as u8,
-            displacement,
-            register,
-        )?;
+        self.body
+            .store(opcode, STACK_POINTER as u8, displacement, register)?;
         self.registers.assigned.remove(&key);
         self.pinned.remove(&key);
         self.spilled.insert(key, (offset, width, float));
@@ -622,13 +618,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 shape.get(index).copied().unwrap_or((64, false));
             let Some(offset) = self.slot()? else {
                 bail!(
-                OutOfMemory,
-                "the frame holds {} of {} eviction bytes for {} values in {} registers",
-                self.arena_used,
-                self.arena_limit,
-                self.demand,
-                self.capacity
-            );
+                    OutOfMemory,
+                    "the frame holds {} of {} eviction bytes for {} values in {} registers",
+                    self.arena_used,
+                    self.arena_limit,
+                    self.demand,
+                    self.capacity
+                );
             };
             let opcode = if float {
                 float_store_opcode(64)?
@@ -660,7 +656,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return Ok(None);
         }
         let offset = self.arena.saturating_add(self.arena_used);
-        self.arena_used = self.arena_used.saturating_add(crate::consts::EVICTION_SLOT_BYTES);
+        self.arena_used = self
+            .arena_used
+            .saturating_add(crate::consts::EVICTION_SLOT_BYTES);
         Ok(Some(offset))
     }
 
@@ -688,9 +686,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Emits the frame and binds the body's parameters.
     ///
-    /// Arguments past the register window arrive through the caller's frame, and
-    /// where they sit is read from the one function both sides of a call
-    /// consult, so neither can hold a different opinion.
+    /// Arguments past the register window arrive through the caller's frame,
+    /// and where they sit is read from the one function both sides of a
+    /// call consult, so neither can hold a different opinion.
     fn prologue(&mut self) -> Result<()> {
         if self.shape.calls || self.shape.frame_bytes != 0 {
             self.body.nullary(Opcode::PushFrame)?;
@@ -739,9 +737,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         bail!(Unsupported, "an argument reaches no frame");
                     };
                     let step = (incoming - carried) as u32;
-                    let Ok(at) =
-                        i32::try_from(step.saturating_mul(crate::consts::OVERFLOW_STRIDE))
-                    else {
+                    let Ok(at) = i32::try_from(
+                        step.saturating_mul(crate::consts::OVERFLOW_STRIDE),
+                    ) else {
                         bail!(OutOfMemory, "an argument sits past the frame");
                     };
                     let opcode = if *float {
@@ -793,7 +791,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         let mut order = 0_usize;
         for block in self.function.get_basic_blocks() {
-            let Some(label) = self.labels.get(&key_block(block)).copied() else {
+            let Some(label) = self.labels.get(&key_block(block)).copied()
+            else {
                 bail!(Unsupported, "a block was never given a label");
             };
             self.body.bind(label)?;
@@ -819,8 +818,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Writes back the value the last selection left in a scratch register.
     fn flush(&mut self) -> Result<()> {
-        let Some((register, offset, width, float)) = self.pending.take()
-        else {
+        let Some((register, offset, width, float)) = self.pending.take() else {
             return Ok(());
         };
         let opcode = if float {
@@ -836,20 +834,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Ok(displacement) = i32::try_from(offset) else {
             bail!(OutOfMemory, "a frame slot sits past the end of a frame");
         };
-        self.body.store(
-            opcode,
-            STACK_POINTER as u8,
-            displacement,
-            register,
-        )?;
+        self.body
+            .store(opcode, STACK_POINTER as u8, displacement, register)?;
         self.registers.release(register);
         Ok(())
     }
 
     /// Selects one instruction by opcode.
     ///
-    /// A wide type is routed before the scalar paths look at it, so a pair never
-    /// reaches a selection that would ask for its width as a single register.
+    /// A wide type is routed before the scalar paths look at it, so a pair
+    /// never reaches a selection that would ask for its width as a single
+    /// register.
     fn selection(
         &mut self,
         block: BasicBlock<'ctx>,
@@ -933,12 +928,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.compare(instruction, order)
             }
             InstructionOpcode::Select => self.select(instruction, order),
-            InstructionOpcode::ExtractValue => {
-                self.extract(instruction, order)
-            }
-            InstructionOpcode::InsertValue => {
-                self.insert(instruction, order)
-            }
+            InstructionOpcode::ExtractValue => self.extract(instruction, order),
+            InstructionOpcode::InsertValue => self.insert(instruction, order),
             InstructionOpcode::ZExt
             | InstructionOpcode::SExt
             | InstructionOpcode::Trunc
@@ -964,9 +955,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             InstructionOpcode::AtomicCmpXchg => {
                 self.atomic_swap(instruction, order)
             }
-            InstructionOpcode::Fence => {
-                self.body.nullary(Opcode::AtomicFence)
-            }
+            InstructionOpcode::Fence => self.body.nullary(Opcode::AtomicFence),
             InstructionOpcode::Unreachable => self.body.nullary(Opcode::Trap),
             other => {
                 bail!(Unsupported, "LLVM {other:?} has no PolyASM spelling")
@@ -1048,8 +1037,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         order: usize,
     ) -> Result<()> {
         let mut temporary = Vec::new();
-        let Some(kept) =
-            instruction.get_operand(0).and_then(|operand| operand.value())
+        let Some(kept) = instruction
+            .get_operand(0)
+            .and_then(|operand| operand.value())
         else {
             bail!(Unsupported, "a store names no value");
         };
@@ -1114,8 +1104,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut constant = 0_i64;
         let mut moving = None;
         for index in 1..instruction.get_num_operands() {
-            let Some(operand) =
-                instruction.get_operand(index).and_then(|value| value.value())
+            let Some(operand) = instruction
+                .get_operand(index)
+                .and_then(|value| value.value())
             else {
                 continue;
             };
@@ -1125,7 +1116,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let selected = integer.get_sign_extended_constant();
             if index == 1 {
                 let stride = self.stride(walked)?;
-                self.scale(&mut constant, &mut moving, operand, selected, stride)?;
+                self.scale(
+                    &mut constant,
+                    &mut moving,
+                    operand,
+                    selected,
+                    stride,
+                )?;
                 continue;
             }
             match walked {
@@ -1171,7 +1168,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         bail!(Unsupported, "a struct carries no field {field}");
                     };
                     let Ok(offset) = i64::try_from(offset) else {
-                        bail!(OutOfMemory, "a field offset is larger than an image");
+                        bail!(
+                            OutOfMemory,
+                            "a field offset is larger than an image"
+                        );
                     };
                     constant = constant.saturating_add(offset);
                     let Some(next) = structure.get_field_type_at_index(field)
@@ -1209,7 +1209,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     self.body.packed(Opcode::XMul64, scaled, scaled, factor)?;
                     self.registers.release(factor);
                 }
-                self.body.packed(Opcode::Xadd64, destination, base, scaled)?;
+                self.body
+                    .packed(Opcode::Xadd64, destination, base, scaled)?;
                 self.registers.release(scaled);
                 self.displace(destination, destination, constant)?;
             }
@@ -1334,13 +1335,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         order: usize,
     ) -> Result<bool> {
         let opcode = instruction.get_opcode();
-        let Some(left) =
-            instruction.get_operand(0).and_then(|operand| operand.value())
+        let Some(left) = instruction
+            .get_operand(0)
+            .and_then(|operand| operand.value())
         else {
             return Ok(false);
         };
-        let Some(right) =
-            instruction.get_operand(1).and_then(|operand| operand.value())
+        let Some(right) = instruction
+            .get_operand(1)
+            .and_then(|operand| operand.value())
         else {
             return Ok(false);
         };
@@ -1368,12 +1371,18 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             Immediate::Byte(opcode, value) => {
                 self.body.binary_byte(opcode, destination, source, value)?
             }
-            Immediate::Signed(opcode, value) => self
-                .body
-                .binary_signed_byte(opcode, destination, source, value)?,
-            Immediate::Word(opcode, value) => self
-                .body
-                .binary_immediate(opcode, destination, source, value)?,
+            Immediate::Signed(opcode, value) => self.body.binary_signed_byte(
+                opcode,
+                destination,
+                source,
+                value,
+            )?,
+            Immediate::Word(opcode, value) => self.body.binary_immediate(
+                opcode,
+                destination,
+                source,
+                value,
+            )?,
             Immediate::Shift(opcode, value) => {
                 self.body.packed_shift(opcode, destination, source, value)?
             }
@@ -1505,16 +1514,32 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             (InstructionOpcode::UIToFP, true, 64) => Opcode::F64FromX64U,
             (InstructionOpcode::UIToFP, true, _) => Opcode::F64FromX32U,
             (InstructionOpcode::FPToSI, _, 64) => {
-                if wide { Opcode::X64FromF64SSat } else { Opcode::X32FromF64SSat }
+                if wide {
+                    Opcode::X64FromF64SSat
+                } else {
+                    Opcode::X32FromF64SSat
+                }
             }
             (InstructionOpcode::FPToSI, _, _) => {
-                if wide { Opcode::X64FromF32SSat } else { Opcode::X32FromF32SSat }
+                if wide {
+                    Opcode::X64FromF32SSat
+                } else {
+                    Opcode::X32FromF32SSat
+                }
             }
             (InstructionOpcode::FPToUI, _, 64) => {
-                if wide { Opcode::X64FromF64USat } else { Opcode::X32FromF64USat }
+                if wide {
+                    Opcode::X64FromF64USat
+                } else {
+                    Opcode::X32FromF64USat
+                }
             }
             (InstructionOpcode::FPToUI, _, _) => {
-                if wide { Opcode::X64FromF32USat } else { Opcode::X32FromF32USat }
+                if wide {
+                    Opcode::X64FromF32USat
+                } else {
+                    Opcode::X32FromF32USat
+                }
             }
             (other, _, _) => {
                 bail!(Unsupported, "LLVM {other:?} is no PolyASM conversion")
@@ -1587,10 +1612,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 };
                 self.body.senary(
                     wide,
-                    [
-                        answer_low, answer_high, low, high, other_low,
-                        other_high,
-                    ],
+                    [answer_low, answer_high, low, high, other_low, other_high],
                 )?;
             }
             InstructionOpcode::Shl => {
@@ -1661,10 +1683,20 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.body
             .binary_signed_byte(Opcode::Xband64S8, flag, places, 64)?;
         self.body.packed(Opcode::Xneq64, flag, flag, zero)?;
-        self.body
-            .quaternary(Opcode::XSelect64, answer_high, shifted, raised, flag)?;
-        self.body
-            .quaternary(Opcode::XSelect64, answer_low, zero, shifted, flag)?;
+        self.body.quaternary(
+            Opcode::XSelect64,
+            answer_high,
+            shifted,
+            raised,
+            flag,
+        )?;
+        self.body.quaternary(
+            Opcode::XSelect64,
+            answer_low,
+            zero,
+            shifted,
+            flag,
+        )?;
 
         self.registers.release(raised);
         self.registers.release(shifted);
@@ -1705,7 +1737,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(Unsupported, "a wide value is not two halves");
         }
         let opcode = if equal { Opcode::Xeq64 } else { Opcode::Xneq64 };
-        let join = if equal { Opcode::XBand32 } else { Opcode::XBor32 };
+        let join = if equal {
+            Opcode::XBand32
+        } else {
+            Opcode::XBor32
+        };
         let other = self.take()?;
         let destination = self.define(instruction, order)?;
         self.body.packed(opcode, destination, left[0], right[0])?;
@@ -1761,12 +1797,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         };
         self.body.binary(Opcode::Xmov, answer_low, low)?;
         if opcode == InstructionOpcode::SExt {
-            self.body.packed_shift(
-                Opcode::Xshr64SU6,
-                answer_high,
-                low,
-                63,
-            )?;
+            self.body
+                .packed_shift(Opcode::Xshr64SU6, answer_high, low, 63)?;
         } else {
             self.body.constant32(answer_high, 0)?;
         }
@@ -1865,8 +1897,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ) else {
                     bail!(Unsupported, "an aggregate carries no field {index}");
                 };
-                self.body
-                    .quaternary(opcode, destination, one, two, condition)?;
+                self.body.quaternary(
+                    opcode,
+                    destination,
+                    one,
+                    two,
+                    condition,
+                )?;
             }
             self.discard(temporary);
             self.expire(instruction, order);
@@ -1912,7 +1949,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Moves one value between registers of whichever bank holds it.
     #[inline]
-    fn shift(&mut self, destination: u8, source: u8, float: bool) -> Result<()> {
+    fn shift(
+        &mut self,
+        destination: u8,
+        source: u8,
+        float: bool,
+    ) -> Result<()> {
         if destination == source {
             return Ok(());
         }
@@ -2007,12 +2049,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }
                 Some(held)
             }
-            BasicTypeEnum::IntType(integer)
-                if integer.get_bit_width() > 64 =>
-            {
+            BasicTypeEnum::IntType(integer) if integer.get_bit_width() > 64 => {
                 let halves = integer.get_bit_width().div_ceil(64);
                 (halves == 2).then(|| {
-                    vec![(64, false, 0), (64, false, crate::consts::WIDE_HALF_BYTES)]
+                    vec![
+                        (64, false, 0),
+                        (64, false, crate::consts::WIDE_HALF_BYTES),
+                    ]
                 })
             }
             other => self
@@ -2060,10 +2103,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             && integer.get_type().get_bit_width() > 64
         {
             let Some((low, high)) = wide_constant(integer) else {
-                bail!(
-                    Unsupported,
-                    "no PolyASM pair holds this wide constant"
-                );
+                bail!(Unsupported, "no PolyASM pair holds this wide constant");
             };
             let first = self.take()?;
             temporary.push(first);
@@ -2110,13 +2150,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let [field] = indices[..] else {
             bail!(Unsupported, "no PolyASM register holds a nested field");
         };
-        let Some(source) =
-            instruction.get_operand(0).and_then(|operand| operand.value())
+        let Some(source) = instruction
+            .get_operand(0)
+            .and_then(|operand| operand.value())
         else {
             bail!(Unsupported, "a field insertion names no aggregate");
         };
-        let Some(inserted) =
-            instruction.get_operand(1).and_then(|operand| operand.value())
+        let Some(inserted) = instruction
+            .get_operand(1)
+            .and_then(|operand| operand.value())
         else {
             bail!(Unsupported, "a field insertion names no value");
         };
@@ -2131,7 +2173,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let Some(destination) = built.get(index).copied() else {
                 bail!(Unsupported, "an aggregate carries no field {index}");
             };
-            let source = if index == field as usize { held } else { *register };
+            let source = if index == field as usize {
+                held
+            } else {
+                *register
+            };
             self.body.binary(Opcode::Xmov, destination, source)?;
         }
         self.discard(temporary);
@@ -2149,8 +2195,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let [field] = indices[..] else {
             bail!(Unsupported, "no PolyASM register holds a nested field");
         };
-        let Some(source) =
-            instruction.get_operand(0).and_then(|operand| operand.value())
+        let Some(source) = instruction
+            .get_operand(0)
+            .and_then(|operand| operand.value())
         else {
             bail!(Unsupported, "a field selection names no aggregate");
         };
@@ -2224,14 +2271,22 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.packed(equal, probe, held, zero)?;
                 self.body.branch(Opcode::BrIf, probe, done)?;
                 self.body.binary_byte(
-                    if wide { Opcode::Xsub64U8 } else { Opcode::Xsub32U8 },
+                    if wide {
+                        Opcode::Xsub64U8
+                    } else {
+                        Opcode::Xsub32U8
+                    },
                     probe,
                     held,
                     1,
                 )?;
                 self.body.packed(and, held, held, probe)?;
                 self.body.binary_byte(
-                    if wide { Opcode::Xadd64U8 } else { Opcode::Xadd32U8 },
+                    if wide {
+                        Opcode::Xadd64U8
+                    } else {
+                        Opcode::Xadd32U8
+                    },
                     count,
                     count,
                     1,
@@ -2241,7 +2296,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.packed(equal, probe, count, limit)?;
                 self.body.branch(Opcode::BrIf, probe, done)?;
                 self.body.binary_byte(
-                    if wide { Opcode::Xsub64U8 } else { Opcode::Xsub32U8 },
+                    if wide {
+                        Opcode::Xsub64U8
+                    } else {
+                        Opcode::Xsub32U8
+                    },
                     probe,
                     limit,
                     1,
@@ -2250,14 +2309,22 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.packed(unequal, probe, probe, zero)?;
                 self.body.branch(Opcode::BrIf, probe, done)?;
                 self.body.packed_shift(
-                    if wide { Opcode::Xshl64U6 } else { Opcode::Xshl32U6 },
+                    if wide {
+                        Opcode::Xshl64U6
+                    } else {
+                        Opcode::Xshl32U6
+                    },
                     held,
                     held,
                     1,
                 )?;
                 let _ = shift_up;
                 self.body.binary_byte(
-                    if wide { Opcode::Xadd64U8 } else { Opcode::Xadd32U8 },
+                    if wide {
+                        Opcode::Xadd64U8
+                    } else {
+                        Opcode::Xadd32U8
+                    },
                     count,
                     count,
                     1,
@@ -2267,7 +2334,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.packed(equal, probe, count, limit)?;
                 self.body.branch(Opcode::BrIf, probe, done)?;
                 self.body.binary_signed_byte(
-                    if wide { Opcode::Xband64S8 } else { Opcode::Xband32S8 },
+                    if wide {
+                        Opcode::Xband64S8
+                    } else {
+                        Opcode::Xband32S8
+                    },
                     probe,
                     held,
                     1,
@@ -2275,13 +2346,21 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.packed(unequal, probe, probe, zero)?;
                 self.body.branch(Opcode::BrIf, probe, done)?;
                 self.body.packed_shift(
-                    if wide { Opcode::Xshr64UU6 } else { Opcode::Xshr32UU6 },
+                    if wide {
+                        Opcode::Xshr64UU6
+                    } else {
+                        Opcode::Xshr32UU6
+                    },
                     held,
                     held,
                     1,
                 )?;
                 self.body.binary_byte(
-                    if wide { Opcode::Xadd64U8 } else { Opcode::Xadd32U8 },
+                    if wide {
+                        Opcode::Xadd64U8
+                    } else {
+                        Opcode::Xadd32U8
+                    },
                     count,
                     count,
                     1,
@@ -2291,26 +2370,42 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.packed(equal, probe, count, limit)?;
                 self.body.branch(Opcode::BrIf, probe, done)?;
                 self.body.packed_shift(
-                    if wide { Opcode::Xshl64U6 } else { Opcode::Xshl32U6 },
+                    if wide {
+                        Opcode::Xshl64U6
+                    } else {
+                        Opcode::Xshl32U6
+                    },
                     zero,
                     zero,
                     1,
                 )?;
                 self.body.binary_signed_byte(
-                    if wide { Opcode::Xband64S8 } else { Opcode::Xband32S8 },
+                    if wide {
+                        Opcode::Xband64S8
+                    } else {
+                        Opcode::Xband32S8
+                    },
                     probe,
                     held,
                     1,
                 )?;
                 self.body.packed(or, zero, zero, probe)?;
                 self.body.packed_shift(
-                    if wide { Opcode::Xshr64UU6 } else { Opcode::Xshr32UU6 },
+                    if wide {
+                        Opcode::Xshr64UU6
+                    } else {
+                        Opcode::Xshr32UU6
+                    },
                     held,
                     held,
                     1,
                 )?;
                 self.body.binary_byte(
-                    if wide { Opcode::Xadd64U8 } else { Opcode::Xadd32U8 },
+                    if wide {
+                        Opcode::Xadd64U8
+                    } else {
+                        Opcode::Xadd32U8
+                    },
                     count,
                     count,
                     1,
@@ -2535,7 +2630,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     Opcode::XStore64LeO32
                 };
                 let Ok(at) = i32::try_from(
-                    u32::try_from(step).unwrap_or(u32::MAX)
+                    u32::try_from(step)
+                        .unwrap_or(u32::MAX)
                         .saturating_mul(crate::consts::OVERFLOW_STRIDE),
                 ) else {
                     bail!(OutOfMemory, "an argument sits past the frame");
@@ -2633,8 +2729,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 };
                 self.body.packed(compare, answer, first, second)?;
                 let destination = self.define(instruction, order)?;
-                self.body
-                    .quaternary(select, destination, first, second, answer)?;
+                self.body.quaternary(
+                    select,
+                    destination,
+                    first,
+                    second,
+                    answer,
+                )?;
                 self.registers.release(answer);
                 self.discard(temporary);
                 self.expire(instruction, order);
@@ -2691,8 +2792,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 } else {
                     (bound, raw)
                 };
-                self.body
-                    .quaternary(select, destination, taken, untaken, flag)?;
+                self.body.quaternary(
+                    select,
+                    destination,
+                    taken,
+                    untaken,
+                    flag,
+                )?;
                 self.registers.release(bound);
                 self.registers.release(flag);
                 self.registers.release(raw);
@@ -2717,8 +2823,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.packed(compare, flag, source, zero)?;
                 self.body.packed(subtract, negated, zero, source)?;
                 let destination = self.define(instruction, order)?;
-                self.body
-                    .quaternary(select, destination, negated, source, flag)?;
+                self.body.quaternary(
+                    select,
+                    destination,
+                    negated,
+                    source,
+                    flag,
+                )?;
                 self.registers.release(negated);
                 self.registers.release(flag);
                 self.registers.release(zero);
@@ -2761,7 +2872,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Ok(true)
             }
             "fshl" | "fshr" => {
-                let span = self.width(instruction.get_type().try_into().ok())?;
+                let span =
+                    self.width(instruction.get_type().try_into().ok())?;
                 let wide = span > 32;
                 let (left_shift, right_shift, or, subtract, equal, select) =
                     if wide {
@@ -2796,7 +2908,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let joined = self.take()?;
                 let flag = self.take()?;
                 self.body.binary_immediate(
-                    if wide { Opcode::Xband64S32 } else { Opcode::Xband32S32 },
+                    if wide {
+                        Opcode::Xband64S32
+                    } else {
+                        Opcode::Xband32S32
+                    },
                     amount,
                     raw,
                     mask,
@@ -2820,8 +2936,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.packed(equal, flag, amount, width)?;
                 let settled = if stem == "fshl" { high } else { low };
                 let destination = self.define(instruction, order)?;
-                self.body
-                    .quaternary(select, destination, settled, joined, flag)?;
+                self.body.quaternary(
+                    select,
+                    destination,
+                    settled,
+                    joined,
+                    flag,
+                )?;
                 self.registers.release(flag);
                 self.registers.release(joined);
                 self.registers.release(width);
@@ -2879,9 +3000,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
             _ => {
                 let answer = self.define_spread(instruction, held.len())?;
-                for (destination, register) in
-                    answer.iter().zip(held.iter())
-                {
+                for (destination, register) in answer.iter().zip(held.iter()) {
                     self.shift(*destination, *register, float)?;
                 }
             }
@@ -2958,7 +3077,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .and_then(|held| held.value())
             .map(|held| held.get_type());
         let width = self.width(compared)?;
-        let opcode = atomic_opcode(AtomicOperation::CompareAndSwap, spelling(width)?)?;
+        let opcode =
+            atomic_opcode(AtomicOperation::CompareAndSwap, spelling(width)?)?;
         let held = self.define_spread(instruction, 2)?;
         let (Some(previous), Some(matched)) =
             (held.first().copied(), held.get(1).copied())
@@ -2968,7 +3088,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.body.binary(Opcode::Xmov, previous, expected)?;
         self.body
             .atomic(opcode, Some(previous), address, 0, Some(fresh))?;
-        let equal = if width > 32 { Opcode::Xeq64 } else { Opcode::Xeq32 };
+        let equal = if width > 32 {
+            Opcode::Xeq64
+        } else {
+            Opcode::Xeq32
+        };
         self.body.packed(equal, matched, previous, expected)?;
         self.discard(temporary);
         self.expire(instruction, order);
@@ -2984,8 +3108,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ) -> Result<()> {
         let operands = instruction.get_num_operands();
         if operands == 1 {
-            let Some(target) =
-                instruction.get_operand(0).and_then(|operand| operand.block())
+            let Some(target) = instruction
+                .get_operand(0)
+                .and_then(|operand| operand.block())
             else {
                 bail!(Unsupported, "a branch names no block");
             };
@@ -2993,13 +3118,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         let mut temporary = Vec::new();
         let condition = self.operand(instruction, 0, &mut temporary)?;
-        let Some(taken) =
-            instruction.get_operand(2).and_then(|operand| operand.block())
+        let Some(taken) = instruction
+            .get_operand(2)
+            .and_then(|operand| operand.block())
         else {
             bail!(Unsupported, "a branch names no taken block");
         };
-        let Some(other) =
-            instruction.get_operand(1).and_then(|operand| operand.block())
+        let Some(other) = instruction
+            .get_operand(1)
+            .and_then(|operand| operand.block())
         else {
             bail!(Unsupported, "a branch names no untaken block");
         };
@@ -3014,8 +3141,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Selects one switch as a chain of equality tests.
     ///
     /// PolyASM carries a jump table, but a table cannot hold the moves an edge
-    /// into a block with phis needs. A chain can, because each arm is a place of
-    /// its own.
+    /// into a block with phis needs. A chain can, because each arm is a place
+    /// of its own.
     fn switch(
         &mut self,
         block: BasicBlock<'ctx>,
@@ -3030,8 +3157,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .map(|operand| operand.get_type());
         let wide = self.width(tested)? > 32;
         let compare = if wide { Opcode::Xeq64 } else { Opcode::Xeq32 };
-        let Some(default) =
-            instruction.get_operand(1).and_then(|operand| operand.block())
+        let Some(default) = instruction
+            .get_operand(1)
+            .and_then(|operand| operand.block())
         else {
             bail!(Unsupported, "a switch names no default block");
         };
@@ -3176,9 +3304,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 if sources.len() != destinations.len() {
                     bail!(Unsupported, "a phi joins values of unlike shape");
                 }
-                for (destination, source) in
-                    destinations.iter().zip(sources)
-                {
+                for (destination, source) in destinations.iter().zip(sources) {
                     if *destination != source {
                         moves.push((*destination, source));
                     }
@@ -3225,7 +3351,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     #[inline]
     fn block_label(&self, block: BasicBlock<'ctx>) -> Result<usize> {
         match self.labels.get(&key_block(block)).copied() {
-            None => bail!(Unsupported, "a branch names a block outside this body"),
+            None => {
+                bail!(Unsupported, "a branch names a block outside this body")
+            }
             Some(label) => Ok(label),
         }
     }
@@ -3237,7 +3365,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         order: usize,
     ) -> Result<u8> {
         self.expire(instruction, order);
-        if let Some(register) = self.pinned.get(&key_value(instruction)).copied()
+        if let Some(register) =
+            self.pinned.get(&key_value(instruction)).copied()
         {
             return Ok(register);
         }
@@ -3248,8 +3377,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             self.pending = Some((register, offset, width, float));
             return Ok(register);
         }
-        if let Some(register) =
-            self.registers.assigned.get(&key_value(instruction)).copied()
+        if let Some(register) = self
+            .registers
+            .assigned
+            .get(&key_value(instruction))
+            .copied()
         {
             return Ok(register);
         }
@@ -3271,8 +3403,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return;
         }
         for index in 0..instruction.get_num_operands() {
-            let Some(value) =
-                instruction.get_operand(index).and_then(|operand| operand.value())
+            let Some(value) = instruction
+                .get_operand(index)
+                .and_then(|operand| operand.value())
             else {
                 continue;
             };
@@ -3304,8 +3437,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         index: u32,
         temporary: &mut Vec<u8>,
     ) -> Result<u8> {
-        let Some(value) =
-            instruction.get_operand(index).and_then(|operand| operand.value())
+        let Some(value) = instruction
+            .get_operand(index)
+            .and_then(|operand| operand.value())
         else {
             bail!(Unsupported, "an instruction names no operand {index}");
         };
@@ -3373,7 +3507,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Ok(register)
             }
             BasicValueEnum::IntValue(integer) if integer.is_const() => {
-                let Some(constant) = integer.get_sign_extended_constant() else {
+                let Some(constant) = integer.get_sign_extended_constant()
+                else {
                     let width = integer.get_type().get_bit_width();
                     if width > 64 {
                         bail!(
@@ -3432,8 +3567,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 if let Some((Callee::Record(record), held)) =
                     self.environment.callees.get(&named).cloned()
                 {
-                    self.body
-                        .address_of_record(register, record, held.as_str())?;
+                    self.body.address_of_record(
+                        register,
+                        record,
+                        held.as_str(),
+                    )?;
                     return Ok(register);
                 }
                 let Some(placed) = self.environment.globals.get(&symbol) else {
@@ -3443,8 +3581,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let Ok(offset) = u32::try_from(offset) else {
                     bail!(Unsupported, "a displacement is out of reach");
                 };
-                self.body
-                    .address_of(register, index, symbol.as_str(), offset)?;
+                self.body.address_of(
+                    register,
+                    index,
+                    symbol.as_str(),
+                    offset,
+                )?;
                 Ok(register)
             }
             BasicValueEnum::PointerValue(pointer) => {
@@ -3487,8 +3629,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Answers one scalar's width, or nothing when it is not a scalar.
     ///
-    /// This asks rather than refuses, so a caller with a fallback does not leave
-    /// a refusal in the log for something it went on to handle.
+    /// This asks rather than refuses, so a caller with a fallback does not
+    /// leave a refusal in the log for something it went on to handle.
     fn measure(&self, ty: BasicTypeEnum<'ctx>) -> Option<u32> {
         match ty {
             BasicTypeEnum::IntType(integer) => {
@@ -3540,7 +3682,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     fn stride(&self, ty: BasicTypeEnum<'ctx>) -> Result<i64> {
         let size = self.environment.layout.get_abi_size(&ty);
         match i64::try_from(size) {
-            Err(_) => bail!(OutOfMemory, "a GEP stride is larger than an image"),
+            Err(_) => {
+                bail!(OutOfMemory, "a GEP stride is larger than an image")
+            }
             Ok(size) => Ok(size),
         }
     }
@@ -3621,53 +3765,129 @@ fn immediate(
     let negated = constant.checked_neg();
     match opcode {
         InstructionOpcode::Add => additive(
-            if wide { Opcode::Xadd64U8 } else { Opcode::Xadd32U8 },
-            if wide { Opcode::Xadd64U32 } else { Opcode::Xadd32U32 },
-            if wide { Opcode::Xsub64U8 } else { Opcode::Xsub32U8 },
-            if wide { Opcode::Xsub64U32 } else { Opcode::Xsub32U32 },
+            if wide {
+                Opcode::Xadd64U8
+            } else {
+                Opcode::Xadd32U8
+            },
+            if wide {
+                Opcode::Xadd64U32
+            } else {
+                Opcode::Xadd32U32
+            },
+            if wide {
+                Opcode::Xsub64U8
+            } else {
+                Opcode::Xsub32U8
+            },
+            if wide {
+                Opcode::Xsub64U32
+            } else {
+                Opcode::Xsub32U32
+            },
             constant,
             negated,
         ),
         InstructionOpcode::Sub => additive(
-            if wide { Opcode::Xsub64U8 } else { Opcode::Xsub32U8 },
-            if wide { Opcode::Xsub64U32 } else { Opcode::Xsub32U32 },
-            if wide { Opcode::Xadd64U8 } else { Opcode::Xadd32U8 },
-            if wide { Opcode::Xadd64U32 } else { Opcode::Xadd32U32 },
+            if wide {
+                Opcode::Xsub64U8
+            } else {
+                Opcode::Xsub32U8
+            },
+            if wide {
+                Opcode::Xsub64U32
+            } else {
+                Opcode::Xsub32U32
+            },
+            if wide {
+                Opcode::Xadd64U8
+            } else {
+                Opcode::Xadd32U8
+            },
+            if wide {
+                Opcode::Xadd64U32
+            } else {
+                Opcode::Xadd32U32
+            },
             constant,
             negated,
         ),
         InstructionOpcode::Mul => signed(
-            if wide { Opcode::Xmul64S8 } else { Opcode::Xmul32S8 },
-            if wide { Opcode::Xmul64S32 } else { Opcode::Xmul32S32 },
+            if wide {
+                Opcode::Xmul64S8
+            } else {
+                Opcode::Xmul32S8
+            },
+            if wide {
+                Opcode::Xmul64S32
+            } else {
+                Opcode::Xmul32S32
+            },
             constant,
         ),
         InstructionOpcode::And => signed(
-            if wide { Opcode::Xband64S8 } else { Opcode::Xband32S8 },
-            if wide { Opcode::Xband64S32 } else { Opcode::Xband32S32 },
+            if wide {
+                Opcode::Xband64S8
+            } else {
+                Opcode::Xband32S8
+            },
+            if wide {
+                Opcode::Xband64S32
+            } else {
+                Opcode::Xband32S32
+            },
             constant,
         ),
         InstructionOpcode::Or => signed(
-            if wide { Opcode::Xbor64S8 } else { Opcode::Xbor32S8 },
-            if wide { Opcode::Xbor64S32 } else { Opcode::Xbor32S32 },
+            if wide {
+                Opcode::Xbor64S8
+            } else {
+                Opcode::Xbor32S8
+            },
+            if wide {
+                Opcode::Xbor64S32
+            } else {
+                Opcode::Xbor32S32
+            },
             constant,
         ),
         InstructionOpcode::Xor => signed(
-            if wide { Opcode::Xbxor64S8 } else { Opcode::Xbxor32S8 },
-            if wide { Opcode::Xbxor64S32 } else { Opcode::Xbxor32S32 },
+            if wide {
+                Opcode::Xbxor64S8
+            } else {
+                Opcode::Xbxor32S8
+            },
+            if wide {
+                Opcode::Xbxor64S32
+            } else {
+                Opcode::Xbxor32S32
+            },
             constant,
         ),
         InstructionOpcode::Shl => shift(
-            if wide { Opcode::Xshl64U6 } else { Opcode::Xshl32U6 },
+            if wide {
+                Opcode::Xshl64U6
+            } else {
+                Opcode::Xshl32U6
+            },
             wide,
             constant,
         ),
         InstructionOpcode::LShr => shift(
-            if wide { Opcode::Xshr64UU6 } else { Opcode::Xshr32UU6 },
+            if wide {
+                Opcode::Xshr64UU6
+            } else {
+                Opcode::Xshr32UU6
+            },
             wide,
             constant,
         ),
         InstructionOpcode::AShr => shift(
-            if wide { Opcode::Xshr64SU6 } else { Opcode::Xshr32SU6 },
+            if wide {
+                Opcode::Xshr64SU6
+            } else {
+                Opcode::Xshr32SU6
+            },
             wide,
             constant,
         ),
@@ -3743,9 +3963,7 @@ fn store_opcode(width: u32) -> Result<Opcode> {
 /// rather than an instruction, so it never reaches the selection as work to
 /// do. Every one is a chain of casts over one symbol, which is a relocation
 /// and a displacement.
-fn folded_address(
-    pointer: PointerValue<'_>,
-) -> Result<(Option<String>, i64)> {
+fn folded_address(pointer: PointerValue<'_>) -> Result<(Option<String>, i64)> {
     use ::llvm_sys::{
         LLVMOpcode,
         core::{
@@ -3784,9 +4002,8 @@ fn folded_address(
         // SAFETY: the cast answers null rather than misreading a value of
         // the wrong kind.
         if unsafe { LLVMIsAConstantExpr(held) }.is_null() {
-            let printed = ::inkwell::values::AnyValue::print_to_string(
-                &pointer,
-            );
+            let printed =
+                ::inkwell::values::AnyValue::print_to_string(&pointer);
             let shown = printed.to_str().unwrap_or("?");
             bail!(Unsupported, "no PolyASM address folds {shown}");
         }
@@ -3797,10 +4014,7 @@ fn folded_address(
                 // SAFETY: the value is a constant expression.
                 let arity = unsafe { LLVMGetNumOperands(held) };
                 if arity != 2 {
-                    bail!(
-                        Unsupported,
-                        "a folded address indexes {arity} deep"
-                    );
+                    bail!(Unsupported, "a folded address indexes {arity} deep");
                 }
                 // SAFETY: the index is inside the count just read.
                 let index = unsafe { LLVMGetOperand(held, 1) };
@@ -3829,7 +4043,10 @@ fn folded_address(
             }
         }
     }
-    bail!(Unsupported, "a folded address is longer than the walk allows")
+    bail!(
+        Unsupported,
+        "a folded address is longer than the walk allows"
+    )
 }
 
 /// Whether one type lives in the floating bank.
@@ -3847,16 +4064,15 @@ fn floating(value: BasicValueEnum<'_>) -> bool {
 }
 
 /// Bytes one overflow argument occupies in the caller's frame.
-///
 
 /// Splits one flattened argument list between registers and the frame.
 ///
 /// A call whose flattened arguments fit the window passes all of them in
 /// registers. One that does not passes the first `window - 1` in registers
 /// and, in the last register of the window, the address of a block in the
-/// caller's frame holding the rest in order at [`crate::consts::OVERFLOW_STRIDE`] each. A
-/// flattened value's fields stay adjacent because the flattening is what
-/// produced the order.
+/// caller's frame holding the rest in order at
+/// [`crate::consts::OVERFLOW_STRIDE`] each. A flattened value's fields stay
+/// adjacent because the flattening is what produced the order.
 ///
 /// This is the whole convention, and both the call site and the body being
 /// entered read it from here, so neither can hold a different opinion of
@@ -3868,7 +4084,6 @@ pub(crate) fn split(count: usize, window: usize) -> (usize, usize) {
     let carried = window - 1;
     (carried, count - carried)
 }
-
 
 /// Answers the floating load one width is carried by.
 fn float_load_opcode(width: u32) -> Result<Opcode> {
@@ -3889,7 +4104,9 @@ fn float_store_opcode(width: u32) -> Result<Opcode> {
 }
 
 /// Answers the atomic spelling one width is accessed through.
-fn spelling(width: u32) -> Result<::polyasm_format::executable::AtomicSpelling> {
+fn spelling(
+    width: u32,
+) -> Result<::polyasm_format::executable::AtomicSpelling> {
     use ::polyasm_format::executable::AtomicSpelling;
 
     match width {
@@ -3917,7 +4134,8 @@ fn atomic_opcode(
     let index = (operation as u16)
         .checked_mul(stride)
         .and_then(|held| held.checked_add(spelling as u16));
-    let tag = index.and_then(|held| FIRST_ATOMIC_OPCODE.tag().checked_add(held));
+    let tag =
+        index.and_then(|held| FIRST_ATOMIC_OPCODE.tag().checked_add(held));
     match tag.and_then(Opcode::from_tag) {
         Some(opcode) => Ok(opcode),
         None => bail!(Unsupported, "no PolyASM atomic names {operation:?}"),
@@ -3956,7 +4174,9 @@ fn rmw_operation(
 /// one that widening the low word would produce. LLVM gives every equal
 /// constant the same identity, so that question answers exactly, and a
 /// constant that is neither widening is refused rather than truncated.
-fn wide_constant(integer: ::inkwell::values::IntValue<'_>) -> Option<(i64, i64)> {
+fn wide_constant(
+    integer: ::inkwell::values::IntValue<'_>,
+) -> Option<(i64, i64)> {
     use ::llvm_sys::core::{LLVMConstInt, LLVMConstIntGetZExtValue};
 
     if integer.is_null() {
@@ -4003,7 +4223,6 @@ fn printed_halves(
     let bits = held as u128;
     Some((bits as u64 as i64, (bits >> 64) as u64 as i64))
 }
-
 
 /// Answers the template one inline assembly callee carries, when it is one.
 ///

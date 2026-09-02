@@ -8,11 +8,11 @@ use core::{
     pin::{Pin, pin},
     task::{Context, Poll},
 };
-use pin_project::pin_project;
 
 use futures::future::FusedFuture;
 #[cfg(feature = "alloc")]
 use futures::{Stream, stream::FusedStream};
+use pin_project::pin_project;
 
 #[cfg(feature = "alloc")]
 pub type DynFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;

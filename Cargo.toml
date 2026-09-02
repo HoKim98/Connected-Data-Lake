@@ -54,6 +54,7 @@ members = [
     "contrib/polytime-machine-ebpf",
     "contrib/polytime-machine-gpu",
     "contrib/polytime-machine-host",
+    "contrib/polytime-machine-polyasm",
     "contrib/polytime-machine-pulley",
     "contrib/polytime-machine-ubpf",
     "contrib/polytime-machine-verilog",
@@ -149,6 +150,8 @@ polytime-machine-dpu = { path = "contrib/polytime-machine-dpu" }
 polytime-machine-ebpf = { path = "contrib/polytime-machine-ebpf" }
 polytime-machine-gpu = { path = "contrib/polytime-machine-gpu" }
 polytime-machine-host = { path = "contrib/polytime-machine-host" }
+polytime-machine-polyasm = { path = "contrib/polytime-machine-polyasm" }
+polytime-machine-pulley = { path = "contrib/polytime-machine-pulley" }
 polytime-machine-ubpf = { path = "contrib/polytime-machine-ubpf" }
 polytime-plugin-bounds = { path = "contrib/polytime-plugin-bounds" }
 polytime-plugin-cost = { path = "contrib/polytime-plugin-cost" }

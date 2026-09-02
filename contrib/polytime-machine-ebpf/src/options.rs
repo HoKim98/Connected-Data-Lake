@@ -7,9 +7,8 @@
 //! caller sets them explicitly and a refusal names a number the caller chose,
 //! rather than one compiled in.
 
-use ::std::string::String;
-
 use ::clap::Parser;
+use ::std::string::String;
 
 /// The policy one eBPF emission is asked for.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]

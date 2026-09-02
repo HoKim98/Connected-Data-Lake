@@ -2,6 +2,7 @@ extern crate alloc;
 
 use alloc::collections::VecDeque;
 use core::{fmt, marker::PhantomData, pin::Pin};
+
 use pin_project::pin_project;
 
 use crate::{error::bail, primitive::Primitive, result::Result};
@@ -90,9 +91,8 @@ where
 
 #[cfg(test)]
 mod tests {
-    use crate::error::ErrorKind;
-
     use super::FIFOWorkQueue;
+    use crate::error::ErrorKind;
 
     #[test]
     fn huge_capacity_is_a_typed_error() {

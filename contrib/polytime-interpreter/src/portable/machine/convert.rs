@@ -5,6 +5,18 @@ where
     M: FixedMemory,
     H: PortableHost,
 {
+    /// Performs the integer width and sign conversions.
+    ///
+    /// Every arm casts down to the named width and then back up, which is what
+    /// makes the zero-extending and sign-extending forms differ: `value as u8
+    /// as i8 as i64` is not the same as `value as u8 as u64`, and the
+    /// encoding has a separate opcode for each.
+    ///
+    /// The two absolute-value arms wrap rather than trap, so `abs` of the most
+    /// negative integer answers itself -- the value has no positive
+    /// counterpart, and wrapping is what the guest's semantics call for.
+    /// The `unreachable!` arm is sound because the caller dispatched on
+    /// exactly this opcode range.
     pub(super) fn convert(&mut self, instruction: &Instruction) {
         let value = self.get64(instruction.regs[1]);
         let output = match super::primary_index(instruction.opcode).unwrap() {

@@ -134,10 +134,10 @@ impl Condition {
     /// The second opcode byte of the near-form conditional jump for this
     /// condition.
     ///
-    /// These are the architecture's own encodings, not a numbering chosen here, so
-    /// the table is a transcription and the only way to check it is against the
-    /// instruction-set reference. `const` so the branch emitter costs one
-    /// constant rather than a call.
+    /// These are the architecture's own encodings, not a numbering chosen here,
+    /// so the table is a transcription and the only way to check it is
+    /// against the instruction-set reference. `const` so the branch emitter
+    /// costs one constant rather than a call.
     const fn tail(self) -> u8 {
         match self {
             Self::Zero => 0x84,
@@ -254,7 +254,8 @@ impl<'a> Assembler<'a> {
     ///
     /// Every instruction in this file goes through here, so there is one bounds
     /// check for the whole encoder rather than one per emitter. The buffer is
-    /// lent and never grown, which is what lets this crate run with no allocator.
+    /// lent and never grown, which is what lets this crate run with no
+    /// allocator.
     fn put(&mut self, bytes: &[u8]) -> Result<()> {
         let end = self.written + bytes.len();
         let cell = self.code.get_mut(self.written..end).ok_or_else(|| {
@@ -267,11 +268,12 @@ impl<'a> Assembler<'a> {
 
     /// Records one finished instruction in the map and answers its entry index.
     ///
-    /// The length is measured from `at` rather than counted as bytes are written,
-    /// because an instruction here is several `put` calls whose sizes depend on
-    /// which prefixes were needed. The step ordinal comes from the assembler's
-    /// current step, so the map says which directive produced this instruction --
-    /// which is what a jump to a directed step ordinal is later resolved through.
+    /// The length is measured from `at` rather than counted as bytes are
+    /// written, because an instruction here is several `put` calls whose
+    /// sizes depend on which prefixes were needed. The step ordinal comes
+    /// from the assembler's current step, so the map says which directive
+    /// produced this instruction -- which is what a jump to a directed step
+    /// ordinal is later resolved through.
     ///
     /// The returned index is how a caller later comes back to patch a distance
     /// that was not known when the instruction was written.
@@ -294,10 +296,10 @@ impl<'a> Assembler<'a> {
 
     /// Writes the REX prefix, and writes nothing when it would carry no bits.
     ///
-    /// A bare `0x40` is a legal but redundant prefix; skipping it shortens every
-    /// instruction on the low eight registers, which is most of them. The three
-    /// register operands contribute only their fourth bit, since the low three sit
-    /// in ModRM and SIB.
+    /// A bare `0x40` is a legal but redundant prefix; skipping it shortens
+    /// every instruction on the low eight registers, which is most of them.
+    /// The three register operands contribute only their fourth bit, since
+    /// the low three sit in ModRM and SIB.
     fn rex(&mut self, wide: bool, reg: u8, index: u8, rm: u8) -> Result<()> {
         let byte = 0x40
             | (u8::from(wide) << 3)
@@ -312,8 +314,8 @@ impl<'a> Assembler<'a> {
 
     /// Writes the ModRM byte, masking each register to its low three bits.
     ///
-    /// The masking is not defensive: the fourth bit belongs in the REX prefix, and
-    /// letting it through here would land it in the neighbouring field.
+    /// The masking is not defensive: the fourth bit belongs in the REX prefix,
+    /// and letting it through here would land it in the neighbouring field.
     #[inline]
     fn modrm(&mut self, mode: u8, reg: u8, rm: u8) -> Result<()> {
         self.put(&[(mode << 6) | ((reg & 7) << 3) | (rm & 7)])
@@ -335,11 +337,11 @@ impl<'a> Assembler<'a> {
     /// Writes a base-plus-displacement operand, always in the four-byte
     /// displacement form.
     ///
-    /// Mode `0b10` is used even for a displacement that would fit in one byte, and
-    /// even for zero. The cost is three bytes; what it buys is that every access
-    /// encodes to a fixed length, so an instruction's size does not change when a
-    /// displacement does -- which is what keeps the map's lengths stable while a
-    /// body is still being built.
+    /// Mode `0b10` is used even for a displacement that would fit in one byte,
+    /// and even for zero. The cost is three bytes; what it buys is that
+    /// every access encodes to a fixed length, so an instruction's size
+    /// does not change when a displacement does -- which is what keeps the
+    /// map's lengths stable while a body is still being built.
     #[inline]
     fn based(&mut self, reg: u8, base: u8, displacement: i32) -> Result<()> {
         self.modrm(0b10, reg, base)?;
@@ -349,8 +351,8 @@ impl<'a> Assembler<'a> {
     /// Writes a base-plus-index-plus-displacement operand.
     ///
     /// `rm` is forced to `0b100`, which is the encoding's escape meaning "a SIB
-    /// byte follows" rather than a register name. Scale is fixed at zero because
-    /// PolyASM's addressing has no scaled index to express.
+    /// byte follows" rather than a register name. Scale is fixed at zero
+    /// because PolyASM's addressing has no scaled index to express.
     #[inline]
     fn indexed(
         &mut self,
@@ -504,12 +506,7 @@ impl<'a> Assembler<'a> {
     }
 
     /// Places one constant in a register.
-    pub fn constant(
-        &mut self,
-        host: u8,
-        value: i64,
-        guest: u8,
-    ) -> Result<u32> {
+    pub fn constant(&mut self, host: u8, value: i64, guest: u8) -> Result<u32> {
         let at = self.here();
         if let Ok(narrow) = i32::try_from(value) {
             self.rex(true, 0, 0, host)?;

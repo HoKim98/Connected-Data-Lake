@@ -187,12 +187,12 @@ fn classify(shape: &mut RecordShape, frame: Instruction<'_>) {
         Opcode::StackAlloc32 => {
             shape.stack_allocations += 1;
             if let Some(bytes) = frame.operands().get(..4) {
-                shape.stack_bytes = shape
-                    .stack_bytes
-                    .saturating_add(u32::from_le_bytes(match bytes.try_into() {
+                shape.stack_bytes = shape.stack_bytes.saturating_add(
+                    u32::from_le_bytes(match bytes.try_into() {
                         Err(_) => [0; 4],
                         Ok(bytes) => bytes,
-                    }));
+                    }),
+                );
             }
         }
         Opcode::CallIndirectHost => shape.host_calls += 1,

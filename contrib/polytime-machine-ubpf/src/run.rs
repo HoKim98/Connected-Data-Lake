@@ -17,12 +17,12 @@ use ::polytime_core::Result;
 use ::polytime_machine_ebpf::{
     Insn,
     consts::{
-        ALU32, ALU64, CALL_PSEUDO, JMP, JMP32, LD, LDX, MODE_ATOMIC,
-        MODE_IMM, MODE_MEM, OP_ADD, OP_AND, OP_ARSH, OP_CALL, OP_DIV, OP_END,
-        OP_EXIT, OP_JA, OP_JEQ, OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE,
-        OP_JSGE, OP_JSGT, OP_JSLE, OP_JSLT, OP_LSH, OP_MOD, OP_MOV, OP_MUL,
-        OP_NEG, OP_OR, OP_RSH, OP_SUB, OP_XOR, SIGNED, SIZE_B, SIZE_DW,
-        SIZE_H, SIZE_W, SOURCE_REGISTER, STX,
+        ALU32, ALU64, CALL_PSEUDO, JMP, JMP32, LD, LDX, MODE_ATOMIC, MODE_IMM,
+        MODE_MEM, OP_ADD, OP_AND, OP_ARSH, OP_CALL, OP_DIV, OP_END, OP_EXIT,
+        OP_JA, OP_JEQ, OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSGE,
+        OP_JSGT, OP_JSLE, OP_JSLT, OP_LSH, OP_MOD, OP_MOV, OP_MUL, OP_NEG,
+        OP_OR, OP_RSH, OP_SUB, OP_XOR, SIGNED, SIZE_B, SIZE_DW, SIZE_H, SIZE_W,
+        SOURCE_REGISTER, STX,
     },
 };
 use ::wasm_direct_core::error::bail;
@@ -203,12 +203,7 @@ pub fn operate(
 }
 
 /// Answers whether one transfer's comparison holds.
-pub fn taken(
-    operation: u8,
-    wide: bool,
-    left: u64,
-    right: u64,
-) -> Result<bool> {
+pub fn taken(operation: u8, wide: bool, left: u64, right: u64) -> Result<bool> {
     let bits = if wide { u64::BITS } else { u32::BITS };
     let (left, right) = (narrow(left, bits), narrow(right, bits));
     let answer = match operation {
@@ -223,10 +218,7 @@ pub fn taken(
         OP_JSGT => extend(left, bits) > extend(right, bits),
         OP_JSLE => extend(left, bits) <= extend(right, bits),
         OP_JSLT => extend(left, bits) < extend(right, bits),
-        _ => bail!(
-            InvalidData,
-            "no eBPF transfer is spelled {operation:#04x}"
-        ),
+        _ => bail!(InvalidData, "no eBPF transfer is spelled {operation:#04x}"),
     };
     Ok(answer)
 }
@@ -255,10 +247,9 @@ pub fn width(size: u8) -> Result<u32> {
         SIZE_DW => 8,
         SIZE_H => 2,
         SIZE_W => 4,
-        size => bail!(
-            InvalidData,
-            "no eBPF access size is spelled {size:#04x}"
-        ),
+        size => {
+            bail!(InvalidData, "no eBPF access size is spelled {size:#04x}")
+        }
     };
     Ok(answer)
 }

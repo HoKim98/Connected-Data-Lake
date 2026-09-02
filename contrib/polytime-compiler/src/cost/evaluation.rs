@@ -7,20 +7,19 @@ use alloc::{string::String, vec::Vec};
 
 use crate::{
     capability::{Capability, CapabilityReport},
+    cost::{
+        ActivationIdentity, AdditiveCost, Cost, CostBreakdown, CostModel,
+        ExecutionCost, LaneTargetCost, PaperEquationEvidence, PaperIndis2026,
+        Placement, PlacementCandidate, PlacementPlanner,
+        RegionalExecutionAccounting, TargetCost, TransferCost, TransferMode,
+        Workload,
+    },
     environment::{
         DeviceResource, PlacementEnvironment, RegionTelemetryIdentity,
     },
     error::{Error, ErrorKind, Result},
     feedback::ModuleId,
     target::Target,
-};
-
-use crate::cost::{
-    ActivationIdentity, AdditiveCost, Cost, CostBreakdown, CostModel,
-    ExecutionCost, LaneTargetCost, PaperEquationEvidence, PaperIndis2026,
-    Placement, PlacementCandidate, PlacementPlanner,
-    RegionalExecutionAccounting, TargetCost, TransferCost, TransferMode,
-    Workload,
 };
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;

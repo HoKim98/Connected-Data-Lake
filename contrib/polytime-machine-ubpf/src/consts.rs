@@ -8,6 +8,17 @@
 //! needs and the kernel never states, because in the kernel they are the
 //! verifier's to fix rather than a caller's to choose.
 
+/// Whether every loop in a body must be shown to end before it is taken.
+///
+/// False. There is no verifier above a userspace run, so nothing has to be
+/// proved before a body is admitted -- a loop that never ends is stopped by
+/// [`STEP_LIMIT`] while it runs rather than refused before it starts. It is
+/// the counterpart of `polytime-machine-ebpf`'s answer of `true`, and the two
+/// answers are now the whole of that difference: both are read into
+/// [`::polytime_core::capability::Capabilities::bounded_loops`], so nothing
+/// downstream has to know which of the two machines it is looking at.
+pub const BOUNDED_LOOPS: bool = false;
+
 /// How deep a userspace run may call before it is given up on.
 ///
 /// Two hundred and fifty-six, and it is a guard against a runaway rather than

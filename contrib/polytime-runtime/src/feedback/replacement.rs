@@ -195,10 +195,10 @@ mod tests {
 
     use crate::feedback::replacement::replan_entry;
 
-    /// All three cases in one test because the sentinel and the failure are easy to
-    /// confuse: `None` must not become an error and an out-of-range `Some` must not
-    /// become the sentinel. Either confusion makes a replan silently accept a
-    /// module whose entry moved.
+    /// All three cases in one test because the sentinel and the failure are
+    /// easy to confuse: `None` must not become an error and an out-of-range
+    /// `Some` must not become the sentinel. Either confusion makes a replan
+    /// silently accept a module whose entry moved.
     #[test]
     fn replan_entry_preserves_the_sentinel_and_rejects_an_invalid_ordinary_entry()
      {

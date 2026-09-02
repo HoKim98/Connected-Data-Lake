@@ -6,24 +6,23 @@
 //! other target in this tree. What the trait cannot say is anything about
 //! *when* the body runs, and on this device that is most of what matters.
 //!
-//! * **A record is triggered, not entered.** [`Machine::enter`] is
-//!   synchronous: it takes a record and answers a status. A data-path unit's
-//!   real interface is a descriptor arriving on a queue and a completion
-//!   being posted afterwards, with nobody waiting in between. There is no way
-//!   in this trait to say "this record is what runs when something arrives",
-//!   so entering is refused and the arrangement is left to whatever loads the
-//!   image.
+//! * **A record is triggered, not entered.** [`Machine::enter`] is synchronous:
+//!   it takes a record and answers a status. A data-path unit's real interface
+//!   is a descriptor arriving on a queue and a completion being posted
+//!   afterwards, with nobody waiting in between. There is no way in this trait
+//!   to say "this record is what runs when something arrives", so entering is
+//!   refused and the arrangement is left to whatever loads the image.
 //! * **A host call is a bus crossing and the trait models it as a call.**
 //!   Reaching the host is a doorbell write and a completion poll costing
 //!   microseconds, during which the unit should be running one of its other
 //!   threads. Saying so needs a record that can end and resume, and PolyASM
 //!   already has one: [`::polyasm_format::work::Role::Poll`]. So
-//!   [`Machine::emit_host_call`] is refused here and a record that must
-//!   reach the host is written as a work's `poll` instead. The GPU machine
-//!   arrives at the same seam from the other direction.
+//!   [`Machine::emit_host_call`] is refused here and a record that must reach
+//!   the host is written as a work's `poll` instead. The GPU machine arrives at
+//!   the same seam from the other direction.
 //! * **The window has to be registered and nothing can say that it is.** A
-//!   guest address here is an offset into memory the driver mapped for the
-//!   bus. An address outside that mapping is not slow, it is unreachable.
+//!   guest address here is an offset into memory the driver mapped for the bus.
+//!   An address outside that mapping is not slow, it is unreachable.
 //!   [`::polytime_core::capability::Windows`] carries a size and a base and
 //!   nothing about registration, so a placement decision cannot tell a window
 //!   this machine can address from one it cannot. It is stated in
@@ -37,17 +36,13 @@
 
 use ::polytime_core::{
     Result,
-    capability::{
-        Arch, Capabilities, Ground, Instructions, Ordering, Windows,
-    },
+    capability::{Arch, Capabilities, Ground, Instructions, Ordering, Windows},
     machine::Machine,
 };
 use ::wasm_direct_core::error::bail;
 
 use crate::{
-    consts::REGISTERS as CONVENTION,
-    emit,
-    options::DpuMachineOptions,
+    consts::REGISTERS as CONVENTION, emit, options::DpuMachineOptions,
     sink::Sink,
 };
 
@@ -396,9 +391,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
             emit::admits(REGISTERS as u32, right)?;
         }
         self.write(|sink, options| {
-            emit::branch(
-                sink, options, shape, left, right, immediate, target,
-            )
+            emit::branch(sink, options, shape, left, right, immediate, target)
         })
     }
 
@@ -427,9 +420,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
     #[inline]
     fn emit_call_indirect(&mut self, register: u8) -> Result<()> {
         emit::admits(REGISTERS as u32, register)?;
-        self.write(|sink, options| {
-            emit::call_indirect(sink, options, register)
-        })
+        self.write(|sink, options| emit::call_indirect(sink, options, register))
     }
 
     /// Refuses a host call, and names what a record has to be instead.
@@ -485,12 +476,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
     }
 
     #[inline]
-    fn emit_unary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        from: u8,
-    ) -> Result<()> {
+    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         emit::admits(REGISTERS as u32, into)?;
         emit::admits(REGISTERS as u32, from)?;
         self.write(|sink, _| emit::unary(sink, operation, into, from))
@@ -554,9 +540,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
         for register in [into, base, operand] {
             emit::admits(REGISTERS as u32, register)?;
         }
-        self.write(|sink, _| {
-            emit::atomic(sink, operation, into, base, operand)
-        })
+        self.write(|sink, _| emit::atomic(sink, operation, into, base, operand))
     }
 
     #[inline]

@@ -3,14 +3,18 @@ mod function;
 
 use core::{cmp::Ordering, marker::PhantomData};
 
-pub use self::callable::{
-    RuntimeCallable, StaticCallable, TickSample, bind_static_clock_unchecked,
-    invoke_runtime_faster, invoke_static_faster_exact, invoke_static_faster_on,
-    invoke_static_faster_proven, runtime_tick_cmp, runtime_tick_eq,
-    static_tick_cmp, static_tick_eq,
-};
-pub use self::function::{
-    bind_static_clock, require_always, require_not_always, require_statement,
+pub use self::{
+    callable::{
+        RuntimeCallable, StaticCallable, TickSample,
+        bind_static_clock_unchecked, invoke_runtime_faster,
+        invoke_static_faster_exact, invoke_static_faster_on,
+        invoke_static_faster_proven, runtime_tick_cmp, runtime_tick_eq,
+        static_tick_cmp, static_tick_eq,
+    },
+    function::{
+        bind_static_clock, require_always, require_not_always,
+        require_statement,
+    },
 };
 
 /// A marker implemented by verified code properties.
@@ -206,6 +210,11 @@ pub unsafe trait CompilerNegativeEvidence<T: Property, Arch: Architecture> {}
 
 /// Exact compiler-issued cycle and clock evidence for one callable body.
 ///
+/// `CYCLES` is a const parameter rather than an associated constant so that
+/// two different counts are two different bounds: a callable proven at three
+/// cycles does not satisfy a requirement for four, and the mismatch is a
+/// compile error rather than a comparison someone has to remember to write.
+///
 /// # Safety
 ///
 /// Implementors must be the exact callable whose complete normalized graph
@@ -222,13 +231,6 @@ pub unsafe trait CompilerNegativeEvidence<T: Property, Arch: Architecture> {}
 )]
 pub unsafe trait CompilerStaticClockEvidence<
     Arch: StaticClockArchitecture,
-    /// The exact cycle count the compiler proved for this callable.
-    ///
-    /// A const parameter rather than an associated constant so that two
-    /// different counts are two different bounds: a callable proven at
-    /// three cycles does not satisfy a requirement for four, and the
-    /// mismatch is a compile error rather than a comparison someone has to
-    /// remember to write.
     const CYCLES: u64,
 >
 {
@@ -638,7 +640,6 @@ where
     /// The architecture the left schedule was proven on, carried so a caller
     /// can name which side of a comparison came from where.
     type LhsArch = LhsArch;
-
     /// The architecture the right schedule was proven on.
     type RhsArch = RhsArch;
 

@@ -2,12 +2,13 @@ extern crate alloc;
 
 use alloc::{vec, vec::Vec};
 
-use crate::elf::{
-    ELF_HEADER_SIZE, SECTION_HEADER_SIZE, SYMBOL_SIZE, align, elf64_sections,
-    write_function_symbol, write_header,
+use crate::{
+    elf::{
+        ELF_HEADER_SIZE, SECTION_HEADER_SIZE, SYMBOL_SIZE, align,
+        elf64_sections, write_function_symbol, write_header,
+    },
+    emit::ebpf::EbpfProgramKind,
 };
-
-use crate::emit::ebpf::EbpfProgramKind;
 
 /// Wraps a relocation-free eBPF stream in a loader-compatible ELF64 object.
 pub(super) fn object(kind: EbpfProgramKind, code: &[u8]) -> Vec<u8> {

@@ -1,17 +1,15 @@
 use alloc::vec::Vec;
 
+use super::{super::*, *};
 use crate::{
     cost::PaperIndis2026,
     environment::{
         DeviceInventory, MetricKind, MetricOrigin, TelemetrySample,
         TelemetrySnapshot,
     },
+    placement::test_support::{rooted_call_guest, target_cost},
     target::Target,
 };
-
-use super::super::*;
-use super::*;
-use crate::placement::test_support::{rooted_call_guest, target_cost};
 
 #[test]
 fn roots_charge_two_calls_and_leave_unused_variable_demand_zero() {

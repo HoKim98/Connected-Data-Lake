@@ -9,28 +9,31 @@
 use ::polyasm_format::{
     decode_container, decode_sections,
     executable::{Opcode, decode as decode_executable, instructions},
+    ir::Program,
 };
-use ::polytime_portable::portable::{decode::decode, link::link};
-use ::polyasm_format::ir::Program;
 use ::polytime_frontend_llvm::{
     Frontend, LlvmFrontend,
     analysis::{ImageShape, RecordShape, shape},
     options::LlvmFrontendOptions,
 };
+use ::polytime_portable::portable::{decode::decode, link::link};
 
 const EMPTY_BODY: &str = include_str!("fixtures/empty-body.ll");
 
 const COPY_ONE_WORD: &str = include_str!("fixtures/copy-one-word.ll");
 
-const COPY_ONE_CACHE_LINE: &str = include_str!("fixtures/copy-one-cache-line.ll");
+const COPY_ONE_CACHE_LINE: &str =
+    include_str!("fixtures/copy-one-cache-line.ll");
 
 const COPY_ONE_PAGE: &str = include_str!("fixtures/copy-one-page.ll");
 
-const COPY_ONE_WORD_IN_LOOP: &str = include_str!("fixtures/copy-one-word-in-loop.ll");
+const COPY_ONE_WORD_IN_LOOP: &str =
+    include_str!("fixtures/copy-one-word-in-loop.ll");
 
 const ALLOCATE_ONE_WORD: &str = include_str!("fixtures/allocate-one-word.ll");
 
-const ALLOCATE_ONE_WORD_IN_LOOP: &str = include_str!("fixtures/allocate-one-word-in-loop.ll");
+const ALLOCATE_ONE_WORD_IN_LOOP: &str =
+    include_str!("fixtures/allocate-one-word-in-loop.ll");
 
 const PATTERN_BUILD: &str = include_str!("fixtures/pattern-build.ll");
 
@@ -103,7 +106,10 @@ fn a_body_that_does_nothing_never_touches_the_stack_pointer() {
     let image = lowered(EMPTY_BODY);
     let empty_body = record(&image, "empty_body");
 
-    assert!(empty_body.is_leaf_frame(), "{empty_body:?} left the frame alone");
+    assert!(
+        empty_body.is_leaf_frame(),
+        "{empty_body:?} left the frame alone"
+    );
     assert_eq!(empty_body.instructions, 1, "{empty_body:?} is one return");
     assert_eq!(empty_body.loads, 0);
     assert_eq!(empty_body.stores, 0);
@@ -149,7 +155,10 @@ fn a_four_kibibyte_copy_stays_a_loop_rather_than_becoming_a_transcript() {
     let copy = record(&image, "copy_one_page");
 
     assert!(copy.is_rolled(), "{copy:?} stayed a loop");
-    assert!(copy.stores < 64, "{copy:?} did not unroll five hundred times");
+    assert!(
+        copy.stores < 64,
+        "{copy:?} did not unroll five hundred times"
+    );
     assert!(copy.loop_body != 0, "{copy:?} has a loop body");
     assert!(
         copy.loop_body <= copy.instructions,
@@ -163,7 +172,10 @@ fn a_thousand_copies_are_a_loop_and_not_a_thousand_copies() {
     let copy = record(&image, "copy_one_word_in_loop");
 
     assert!(copy.is_rolled(), "{copy:?} stayed a loop");
-    assert!(copy.stores < 64, "{copy:?} was not replicated a thousand times");
+    assert!(
+        copy.stores < 64,
+        "{copy:?} was not replicated a thousand times"
+    );
     assert_eq!(copy.loads, copy.stores, "{copy:?} pairs its accesses");
     assert!(copy.instructions < 256, "{copy:?} stayed small");
 }
@@ -288,7 +300,7 @@ fn an_emitted_call_resolves_to_the_record_it_names() {
             continue;
         }
         assert!(
-            step.target_index != ::polytime_portable::portable::decode::NO_INDEX,
+            step.target_index.is_some(),
             "{step:?} reaches a decoded instruction"
         );
         bound += 1;
@@ -449,17 +461,18 @@ fn a_constant_operand_is_spelled_inside_the_instruction_reading_it() {
 
     let plus = frames(&image, "plus");
     assert!(
-        plus.iter().any(|(opcode, operands)| *opcode
-            == Opcode::Xadd32U8
-            && operands.get(2) == Some(&5)),
+        plus.iter()
+            .any(|(opcode, operands)| *opcode == Opcode::Xadd32U8
+                && operands.get(2) == Some(&5)),
         "adding five is one instruction naming five, not a materialized five"
     );
 
     let minus = frames(&image, "minus");
     assert!(
-        minus.iter().any(|(opcode, operands)| *opcode
-            == Opcode::Xsub32U8
-            && operands.get(2) == Some(&1)),
+        minus
+            .iter()
+            .any(|(opcode, operands)| *opcode == Opcode::Xsub32U8
+                && operands.get(2) == Some(&1)),
         "adding minus one is subtracting one, which an immediate can spell"
     );
 
@@ -507,8 +520,7 @@ fn an_exported_work_becomes_a_lifecycle_the_runtime_can_drive() {
 
     let image = emitted_at(LIFECYCLE, "", 0);
     let view = decode_container(&image).expect("the container decodes");
-    let sections =
-        decode_sections(view.payload()).expect("the table decodes");
+    let sections = decode_sections(view.payload()).expect("the table decodes");
     let count = view.header().function_count();
     let table = decode_for_module(&sections, count)
         .expect("the lifecycle decodes")
@@ -581,7 +593,8 @@ fn the_memory_helpers_are_named_what_the_loader_looks_for() {
         );
     }
 
-    let named: Vec<&str> = Work::roles().iter().map(|role| Work::kind(*role)).collect();
+    let named: Vec<&str> =
+        Work::roles().iter().map(|role| Work::kind(*role)).collect();
     assert_eq!(
         named,
         vec!["alloc", "start", "poll", "drop", "dealloc"],

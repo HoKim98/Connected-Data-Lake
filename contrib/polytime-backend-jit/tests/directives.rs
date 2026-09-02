@@ -13,10 +13,9 @@ use ::polytime_analysis::{
     shape,
 };
 use ::polytime_backend_jit::{
-    Backend, Capabilities, JitBackend, JitOptions, Reach, Plugin,
+    Backend, Capabilities, Guard, JitBackend, JitOptions, Plugin, Reach,
 };
-use ::polytime_core::{
-    capability::Instructions, };
+use ::polytime_core::capability::Instructions;
 
 const REGISTERS: usize = 32;
 
@@ -27,8 +26,9 @@ fn scenario(name: &str) -> Scenario {
 /// Answers the record one named body of a scenario was given.
 fn record_of(scenario: &Scenario, name: &str) -> u32 {
     let mut metrics = Metrics::default();
-    let bodies = shape(&scenario.program, &ShapeOptions::default(), &mut metrics)
-        .expect("the passes refused a scenario");
+    let bodies =
+        shape(&scenario.program, &ShapeOptions::default(), &mut metrics)
+            .expect("the passes refused a scenario");
     bodies
         .bodies()
         .iter()
@@ -51,7 +51,10 @@ impl Directed {
     }
 
     fn count(&self, wanted: fn(&Directive) -> bool) -> usize {
-        self.body().iter().filter(|directive| wanted(directive)).count()
+        self.body()
+            .iter()
+            .filter(|directive| wanted(directive))
+            .count()
     }
 }
 
@@ -257,8 +260,7 @@ fn a_landing_is_named_before_the_step_a_transfer_reaches() {
             _ => None,
         })
         .collect();
-    let targets: Vec<u32> =
-        body.iter().filter_map(Directive::target).collect();
+    let targets: Vec<u32> = body.iter().filter_map(Directive::target).collect();
     for target in targets {
         assert!(
             landings.contains(&target),
@@ -300,8 +302,10 @@ fn malloc_8_opens_a_frame_and_enters_the_allocator_itself() {
         1,
     );
     assert_eq!(
-        directed
-            .count(|directive| matches!(directive, Directive::FramePointer { .. })),
+        directed.count(|directive| matches!(
+            directive,
+            Directive::FramePointer { .. }
+        )),
         1,
     );
     let entered: Vec<u32> = directed
@@ -365,7 +369,10 @@ fn an_immediate_is_folded_into_the_step_that_combines_it() {
     let folded = directed.body().iter().any(|directive| {
         matches!(directive, Directive::BinaryConstant { immediate: 1, .. })
     });
-    assert!(folded, "the immediate the guest named was not the one folded");
+    assert!(
+        folded,
+        "the immediate the guest named was not the one folded"
+    );
 }
 
 /// A machine that spells no immediate in a step.
@@ -397,8 +404,7 @@ fn separate() -> (Vec<u8>, u32) {
 fn a_machine_that_folds_no_immediate_is_given_two_directives() {
     let (program, record) = separate();
     let backend = JitBackend::default();
-    let mut machine =
-        RecordingMachine::<REGISTERS>::new(unfolding(), 0);
+    let mut machine = RecordingMachine::<REGISTERS>::new(unfolding(), 0);
     backend
         .reach::<(), _, _>(&program, Reach::Entered(record), &(), &mut machine)
         .expect("the backend refused a body it can materialise for");
@@ -457,10 +463,7 @@ fn the_extent_counts_both_directives_a_materialised_constant_takes() {
     backend
         .reach::<(), _, _>(&program, reach, &(), &mut machine)
         .expect("the backend refused a body it can materialise for");
-    assert_eq!(
-        materialising.directives,
-        machine.directives().len() as u32,
-    );
+    assert_eq!(materialising.directives, machine.directives().len() as u32,);
 }
 
 #[test]
@@ -468,8 +471,7 @@ fn a_counter_cannot_be_spelled_by_a_machine_that_folds_no_immediate() {
     let scenario = scenario("copy-one-word-in-loop");
     let record = record_of(&scenario, "copy-one-word-in-loop");
     let backend = JitBackend::default();
-    let mut machine =
-        RecordingMachine::<REGISTERS>::new(unfolding(), 0);
+    let mut machine = RecordingMachine::<REGISTERS>::new(unfolding(), 0);
 
     assert!(
         backend
@@ -489,7 +491,7 @@ fn a_counter_cannot_be_spelled_by_a_machine_that_folds_no_immediate() {
 fn a_check_that_admits_no_record_opens_none() {
     struct Closed;
 
-    impl<P: Program + ?Sized> Plugin<P> for Closed {
+    impl Guard for Closed {
         fn name(&self) -> &str {
             "closed"
         }
@@ -498,6 +500,8 @@ fn a_check_that_admits_no_record_opens_none() {
             false
         }
     }
+
+    impl<P: Program + ?Sized> Plugin<P> for Closed {}
 
     let scenario = scenario("copy-one-word");
     let record = record_of(&scenario, "copy-one-word");
@@ -521,7 +525,7 @@ fn a_check_that_admits_no_record_opens_none() {
 fn a_check_that_admits_no_access_directs_a_refusal_in_its_place() {
     struct Guarded;
 
-    impl<P: Program + ?Sized> Plugin<P> for Guarded {
+    impl Guard for Guarded {
         fn name(&self) -> &str {
             "guarded"
         }
@@ -531,7 +535,10 @@ fn a_check_that_admits_no_access_directs_a_refusal_in_its_place() {
         }
     }
 
-    let directed = direct_with("copy-one-word", JitOptions::default(), &Guarded);
+    impl<P: Program + ?Sized> Plugin<P> for Guarded {}
+
+    let directed =
+        direct_with("copy-one-word", JitOptions::default(), &Guarded);
 
     assert_eq!(
         directed.count(|directive| matches!(directive, Directive::Load { .. })),
@@ -548,7 +555,7 @@ fn a_check_that_admits_no_access_directs_a_refusal_in_its_place() {
 fn a_refusal_still_costs_what_the_extent_said_it_would() {
     struct Guarded;
 
-    impl<P: Program + ?Sized> Plugin<P> for Guarded {
+    impl Guard for Guarded {
         fn name(&self) -> &str {
             "guarded"
         }
@@ -557,6 +564,8 @@ fn a_refusal_still_costs_what_the_extent_said_it_would() {
             false
         }
     }
+
+    impl<P: Program + ?Sized> Plugin<P> for Guarded {}
 
     let scenario = scenario("copy-one-word");
     let record = record_of(&scenario, "copy-one-word");
@@ -581,10 +590,7 @@ fn a_refusal_still_costs_what_the_extent_said_it_would() {
 
 #[test]
 fn the_backend_names_how_it_reaches_a_body_and_not_what_it_reaches_it_on() {
-    assert_eq!(
-        Backend::<REGISTERS>::name(&JitBackend::default()),
-        "lazy",
-    );
+    assert_eq!(Backend::<REGISTERS>::name(&JitBackend::default()), "lazy",);
 }
 
 /// Builds a one-record guest out of the steps a test names.
@@ -704,12 +710,9 @@ fn every_call_reaches_a_record_the_program_names() {
     {
         let record = record_of(&scenario, scenario.name);
         let mut metrics = Metrics::default();
-        let bodies = shape(
-            &scenario.program,
-            &ShapeOptions::default(),
-            &mut metrics,
-        )
-        .expect("the passes refused a scenario");
+        let bodies =
+            shape(&scenario.program, &ShapeOptions::default(), &mut metrics)
+                .expect("the passes refused a scenario");
         let known: Vec<u32> =
             bodies.bodies().iter().map(|body| body.record).collect();
 

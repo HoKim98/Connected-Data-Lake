@@ -3,6 +3,8 @@ extern crate alloc;
 use alloc::format;
 use core::{ffi::c_void, fmt};
 
+use bitflags::bitflags;
+
 use crate::{
     builtins,
     edma::blocking,
@@ -14,7 +16,6 @@ use crate::{
     primitive::{ShortPrimitive, U64Primitive},
     result::Result,
 };
-use bitflags::bitflags;
 
 const VFIO_TYPE: u32 = b';' as _;
 const VFIO_BASE: u32 = 100;

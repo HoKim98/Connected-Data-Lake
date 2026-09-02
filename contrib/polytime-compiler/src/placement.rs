@@ -8,6 +8,21 @@ mod test_support;
 
 use alloc::{string::String, vec::Vec};
 
+pub use self::demand::validate_measured_root_counters;
+use self::{
+    demand::{
+        RootMode, normalize_roots, transitive_function_reachability,
+        transitive_invocation_demand,
+    },
+    evidence::{
+        graph_assignments, paper_evidence_from_candidates,
+        paper_evidence_from_indexed_candidates, plan_fingerprint,
+    },
+    fixed_charge::{
+        apply_choices, exact_fixed_charge, exact_fixed_charge_indexed,
+        validate_availability,
+    },
+};
 use crate::{
     capability::{AnalysisHints, FunctionAnalyzer, RejectionReason},
     cost::{
@@ -24,23 +39,6 @@ use crate::{
     },
     target::Target,
 };
-
-use self::{
-    demand::{
-        RootMode, normalize_roots, transitive_function_reachability,
-        transitive_invocation_demand,
-    },
-    evidence::{
-        graph_assignments, paper_evidence_from_candidates,
-        paper_evidence_from_indexed_candidates, plan_fingerprint,
-    },
-    fixed_charge::{
-        apply_choices, exact_fixed_charge, exact_fixed_charge_indexed,
-        validate_availability,
-    },
-};
-
-pub use self::demand::validate_measured_root_counters;
 
 /// Defines the rooted candidate-graph entry points. They differ only in root
 /// provenance and in whether the partition binds one exact serialized guest
@@ -772,6 +770,27 @@ impl GuestCandidateGraphs {
 pub struct GuestPlacementPlanner;
 
 impl GuestPlacementPlanner {
+    define_candidate_graph_roots! {
+        /// Partitions rooted static candidate graphs without running the
+        /// global subset search before executor availability is known.
+        candidate_graphs_with_cost_and_roots(Static);
+
+        /// Partitions candidates bound to one exact serialized guest artifact.
+        candidate_graphs_with_cost_and_roots_for_artifact(Static, artifact);
+
+        /// Partitions candidate graphs for an executor-authoritative measured
+        /// root multiset without publishing a pre-counter optimum as plan
+        /// evidence.
+        candidate_graphs_with_cost_and_measured_roots(Measured);
+
+        /// Partitions measured-root candidates for an exact serialized
+        /// artifact.
+        candidate_graphs_with_cost_and_measured_roots_for_artifact(
+            Measured,
+            artifact
+        );
+    }
+
     /// Uses the paper's default end-to-end cost equation.
     pub fn plan(
         &self,
@@ -1141,27 +1160,6 @@ impl GuestPlacementPlanner {
                 .map(|function| function.graph)
                 .collect(),
         })
-    }
-
-    define_candidate_graph_roots! {
-        /// Partitions rooted static candidate graphs without running the
-        /// global subset search before executor availability is known.
-        candidate_graphs_with_cost_and_roots(Static);
-
-        /// Partitions candidates bound to one exact serialized guest artifact.
-        candidate_graphs_with_cost_and_roots_for_artifact(Static, artifact);
-
-        /// Partitions candidate graphs for an executor-authoritative measured
-        /// root multiset without publishing a pre-counter optimum as plan
-        /// evidence.
-        candidate_graphs_with_cost_and_measured_roots(Measured);
-
-        /// Partitions measured-root candidates for an exact serialized
-        /// artifact.
-        candidate_graphs_with_cost_and_measured_roots_for_artifact(
-            Measured,
-            artifact
-        );
     }
 
     /// Reselects already-partitioned graphs using actual executor availability.

@@ -7,20 +7,19 @@ use alloc::vec::Vec;
 use crate::{
     Section, SectionKind,
     error::{Error, ErrorKind},
+    interchange::{
+        codec::{
+            ABI_PARAM_SIZE, DATA_HEADER_SIZE, FUNCTION_HEADER_SIZE,
+            INTERCHANGE_HEADER_SIZE, RELOCATION_HEADER_SIZE,
+        },
+        model::{
+            AbiParam, AtomicInstruction, Data, EXTENDED_OPCODE_ESCAPE,
+            Function, INTERCHANGE_VERSION, Image, NO_SYSCALL_ID, Relocation,
+        },
+        validation::{verify, verify_atomic, verify_name_or_empty},
+    },
     limits::MAX_SECTION_BYTES,
     result::Result,
-};
-
-use crate::interchange::codec::{
-    ABI_PARAM_SIZE, DATA_HEADER_SIZE, FUNCTION_HEADER_SIZE, INTERCHANGE_HEADER_SIZE,
-    RELOCATION_HEADER_SIZE,
-};
-use crate::interchange::{
-    model::{
-        AbiParam, AtomicInstruction, Data, EXTENDED_OPCODE_ESCAPE, Function,
-        Image, NO_SYSCALL_ID, Relocation, INTERCHANGE_VERSION,
-    },
-    validation::{verify, verify_atomic, verify_name_or_empty},
 };
 
 /// Encodes a canonical interchange executable section.

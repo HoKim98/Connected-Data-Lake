@@ -227,6 +227,16 @@ macro_rules! operandless_instruction {
 }
 
 impl Instruction {
+    operandless_instruction!(nop, Nop, "Creates a no-operation instruction.");
+
+    operandless_instruction!(
+        return_void,
+        Return,
+        "Creates a return instruction without a result."
+    );
+
+    operandless_instruction!(trap, Trap, "Creates a trap instruction.");
+
     /// Creates an atomic linear-memory load.
     #[inline]
     pub const fn atomic_load(
@@ -363,8 +373,6 @@ impl Instruction {
         }
     }
 
-    operandless_instruction!(nop, Nop, "Creates a no-operation instruction.");
-
     /// Creates a cross-section transfer to the portable function at the same
     /// dense function index.
     #[inline]
@@ -400,12 +408,6 @@ impl Instruction {
         Self::new(Opcode::Return, ty, UNUSED_REGISTER, src, UNUSED_REGISTER, 0)
     }
 
-    operandless_instruction!(
-        return_void,
-        Return,
-        "Creates a return instruction without a result."
-    );
-
     /// Creates a linear-memory store.
     #[inline]
     pub const fn store(
@@ -438,8 +440,6 @@ impl Instruction {
             syscall as u16 as i64,
         )
     }
-
-    operandless_instruction!(trap, Trap, "Creates a trap instruction.");
 
     /// Creates a unary register operation.
     #[inline]
@@ -523,10 +523,10 @@ mod tests {
         ByteOrder, Instruction, Opcode, UNUSED_REGISTER, ValueType,
     };
 
-    /// Byte order is part of the opcode here and not a flag beside it, so a builder
-    /// must select a different opcode for each order. This pins that, and pins that
-    /// the unused register slot is left at the sentinel -- both are what keep an
-    /// instruction single-encoded.
+    /// Byte order is part of the opcode here and not a flag beside it, so a
+    /// builder must select a different opcode for each order. This pins
+    /// that, and pins that the unused register slot is left at the sentinel
+    /// -- both are what keep an instruction single-encoded.
     #[test]
     fn atomic_memory_instructions_carry_explicit_byte_order() {
         let little = Instruction::atomic_load(
@@ -568,9 +568,9 @@ mod tests {
         assert_eq!(Opcode::Add.byte_order(), None);
     }
 
-    /// Reinterpretation is where a byte-order mistake is invisible at run time -- 
-    /// the bits are simply read as the other type -- so the order has to be fixed
-    /// by the opcode and checked here rather than trusted.
+    /// Reinterpretation is where a byte-order mistake is invisible at run time
+    /// -- the bits are simply read as the other type -- so the order has to
+    /// be fixed by the opcode and checked here rather than trusted.
     #[test]
     fn reinterpret_instructions_carry_order_and_exact_pair_authority() {
         let little =

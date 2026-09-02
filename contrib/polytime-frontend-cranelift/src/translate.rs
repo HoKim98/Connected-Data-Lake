@@ -11,9 +11,8 @@ use ::polyasm_format::{
 use ::polytime_core::{Result, frontend::Frontend, ir::Image as ProgramImage};
 use ::wasm_direct_core::error::bail;
 
-use crate::{build, lower, lower::wire, options::Options, shape::Shape};
-
 pub use crate::consts::{DEFAULT_REGISTERS, LANGUAGE};
+use crate::{build, lower, lower::wire, options::Options, shape::Shape};
 
 /// A frontend that raises one source unit through Cranelift and answers
 /// PolyASM.

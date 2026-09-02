@@ -6,11 +6,10 @@ pub use polyasm_format::board::InstructionClass;
 use polyasm_format::board::{FpgaBoard, INSTRUCTION_CLASS_COUNT};
 
 use crate::{
+    capability::{FunctionCfg, natural_loop_members},
     error::{Error, ErrorKind, Result},
     graph::{BlockId, Function},
 };
-
-use crate::capability::{FunctionCfg, natural_loop_members};
 
 macro_rules! matches_board_cycles {
     ($hint:expr, $board:expr; $first:ident $(, $rest:ident)* $(,)?) => {
@@ -172,11 +171,11 @@ pub(super) fn static_bound(
 mod tests {
     use alloc::vec;
 
-    use crate::capability::clock::{
-        InstructionClass, MachineClockHint, charge, static_bound,
-    };
     use crate::{
-        capability::cfg,
+        capability::{
+            cfg,
+            clock::{InstructionClass, MachineClockHint, charge, static_bound},
+        },
         graph::{BasicBlock, Function, Instruction, Signature, Terminator},
     };
 

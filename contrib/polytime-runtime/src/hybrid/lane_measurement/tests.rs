@@ -6,12 +6,11 @@ use polytime_compiler::{
     environment::MetricKind,
 };
 
+use super::super::*;
 use crate::{
     AutoPlacement, LinearMemory, Tier1RegionExecutor, UnsupportedHost, Value,
+    hybrid::test_support::module,
 };
-
-use super::super::*;
-use crate::hybrid::test_support::module;
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
 

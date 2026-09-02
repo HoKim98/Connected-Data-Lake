@@ -11,9 +11,8 @@ use crate::{
     feedback::MeasuredRegionCounter,
     graph::{Instruction, Module},
     partition::GraphPlan,
+    placement::{DemandRoot, DemandRootProvenance, FunctionPlacement},
 };
-
-use crate::placement::{DemandRoot, DemandRootProvenance, FunctionPlacement};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum RootMode {

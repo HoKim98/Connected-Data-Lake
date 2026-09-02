@@ -25,6 +25,7 @@
 //! jump table sits -- and all three are derived rather than read, because they
 //! are decisions this crate makes and not facts the program stated.
 
+use ::alloc::vec::Vec;
 use ::polyasm_format::{
     error::{Error, ErrorKind},
     ir::{Program, Record, Step as IrStep},
@@ -61,6 +62,7 @@ impl Bodies {
     pub fn from_ir(program: &(impl Program + ?Sized)) -> Result<Self> {
         let mut opened = Self::empty(program.entry(), program.constants());
         let mut arms = [0_u32; TABLE_ARMS];
+        let mut calls: Vec<(u32, u32)> = Vec::new();
         for ordinal in 0..program.records() {
             let Some(record) = program.record(ordinal) else {
                 continue;
@@ -82,12 +84,15 @@ impl Bodies {
                     )
                 }
                 let table = opened.push_table(&arms[..written]);
+                if let Some(callee) = program.callee(ordinal, index) {
+                    calls.push((opened.step_count(), callee));
+                }
                 opened.push_step(Step {
                     opcode: step.opcode,
                     regs: widened(step.registers),
                     immediate: step.immediate,
                     aux: step.auxiliary,
-                    target: step.target,
+                    target: step.target.map(|target| first + target),
                     table,
                     table_len: written as u32,
                     live: true,
@@ -109,6 +114,16 @@ impl Bodies {
                 code_size: record.code_size,
                 frame_elided: false,
             });
+        }
+        for (at, callee) in calls {
+            let Some(body) = opened.body_of(callee) else {
+                bail!(InvalidData, "a call names a record this program has not")
+            };
+            let first = body.first;
+            let Some(step) = opened.steps_mut().get_mut(at as usize) else {
+                bail!(InvalidData, "a call was noted at a step that is not there")
+            };
+            step.target = Some(first);
         }
         Ok(opened)
     }
@@ -173,6 +188,30 @@ impl Program for Bodies {
     /// table stay as this crate left them, because a plugin that could clear a
     /// step's liveness by writing a step over it would be undoing a pass
     /// through a door meant for rewriting one instruction.
+    /// Answers the record one call step enters.
+    ///
+    /// A transfer here is a program-wide step index, so a call already names
+    /// the callee's first step and this is the lookup back to the ordinal
+    /// that owns it. A call landing anywhere but a body's own first step
+    /// answers `None`, because entering a body part-way through is not a
+    /// call.
+    fn callee(&self, record: u32, index: u32) -> Option<u32> {
+        let body = self.body_of(record)?;
+        if index >= body.count {
+            return None;
+        }
+        let at = (body.first + index) as usize;
+        let step = self.steps().get(at)?;
+        if !::polyasm_format::transfer::calls_direct(step.opcode) {
+            return None;
+        }
+        let target = step.target?;
+        self.bodies()
+            .iter()
+            .find(|held| held.first == target)
+            .map(|held| held.record)
+    }
+
     fn replace_step(
         &mut self,
         record: u32,
@@ -228,8 +267,7 @@ impl Program for Bodies {
         if index >= body.count {
             return 0;
         }
-        let Some(step) = self.steps().get((body.first + index) as usize)
-        else {
+        let Some(step) = self.steps().get((body.first + index) as usize) else {
             return 0;
         };
         let read = Bodies::table(self, step);

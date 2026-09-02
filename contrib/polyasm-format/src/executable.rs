@@ -6,27 +6,28 @@ mod opcode;
 
 use alloc::{string::String, vec::Vec};
 
+pub use self::opcode::{Opcode, OperandLayout};
+pub use crate::consts::{
+    ABI_VERSION, EXECUTABLE_VERSION, FIRST_ATOMIC_OPCODE,
+    FLOAT_ARGUMENT_REGISTERS, FLOATING_REGISTERS, INTEGER_ARGUMENT_REGISTERS,
+    INTEGER_REGISTERS, ISA_VERSION, LAST_ATOMIC_OPCODE, LINK_REGISTER_SENTINEL,
+    PACKED_REGISTER_BITS, PACKED_REGISTER_MASK, POINTER_BYTES,
+    REGISTER_SET_WIDTH, RELOCATION_VERSION, STACK_POINTER,
+    VECTOR_ARGUMENT_REGISTERS,
+};
 use crate::{
     Section, SectionKind,
+    consts::{
+        ABI_PARAM_BYTES, DATA_HEADER_BYTES, FRAME_HEADER_BYTES,
+        FUNCTION_HEADER_BYTES, HEADER_BYTES, PXE2_MAGIC,
+        RELOCATION_HEADER_BYTES,
+    },
     error::{Error, ErrorKind},
     limits::{
         MAX_EXECUTABLE_DATA, MAX_EXECUTABLE_FUNCTIONS,
         MAX_EXECUTABLE_RELOCATIONS, MAX_NAME_BYTES, MAX_SECTION_BYTES,
     },
     result::Result,
-};
-
-pub use self::opcode::{Opcode, OperandLayout};
-
-pub use crate::consts::{PACKED_REGISTER_BITS, PACKED_REGISTER_MASK};
-
-use crate::consts::{ABI_PARAM_BYTES, DATA_HEADER_BYTES, FRAME_HEADER_BYTES, FUNCTION_HEADER_BYTES, HEADER_BYTES, PXE2_MAGIC, RELOCATION_HEADER_BYTES};
-pub use crate::consts::{
-    ABI_VERSION, EXECUTABLE_VERSION, FIRST_ATOMIC_OPCODE, FLOATING_REGISTERS,
-    FLOAT_ARGUMENT_REGISTERS, INTEGER_ARGUMENT_REGISTERS, INTEGER_REGISTERS,
-    ISA_VERSION, LAST_ATOMIC_OPCODE, LINK_REGISTER_SENTINEL, POINTER_BYTES,
-    REGISTER_SET_WIDTH, RELOCATION_VERSION, STACK_POINTER,
-    VECTOR_ARGUMENT_REGISTERS,
 };
 
 stable_enum! {
@@ -129,14 +130,17 @@ impl AbiParam {
     pub const fn extension(self) -> Extension {
         self.extension
     }
+
     #[inline]
     pub const fn purpose(self) -> Purpose {
         self.purpose
     }
+
     #[inline]
     pub const fn struct_size(self) -> u32 {
         self.struct_size
     }
+
     #[inline]
     pub const fn ty(self) -> ScalarType {
         self.ty
@@ -184,30 +188,37 @@ impl Relocation {
     pub const fn addend(&self) -> i64 {
         self.addend
     }
+
     #[inline]
     pub const fn kind(&self) -> RelocationKind {
         self.kind
     }
+
     #[inline]
     pub fn name(&self) -> &str {
         &self.name
     }
+
     #[inline]
     pub const fn offset(&self) -> u32 {
         self.offset
     }
+
     #[inline]
     pub const fn place_offset(&self) -> u32 {
         self.place_offset
     }
+
     #[inline]
     pub const fn target(&self) -> RelocationTarget {
         self.target
     }
+
     #[inline]
     pub const fn target_index(&self) -> u32 {
         self.target_index
     }
+
     #[inline]
     pub const fn target_offset(&self) -> u32 {
         self.target_offset
@@ -246,6 +257,7 @@ impl AtomicOperation {
     pub const fn names_destination(self) -> bool {
         !matches!(self, Self::Store)
     }
+
     #[inline]
     pub const fn names_source(self) -> bool {
         !matches!(self, Self::Load)
@@ -402,14 +414,17 @@ impl<'a> Instruction<'a> {
     pub const fn advance(self) -> u16 {
         self.advance
     }
+
     #[inline]
     pub const fn opcode(self) -> Opcode {
         self.opcode
     }
+
     #[inline]
     pub const fn operand_offset(self) -> u16 {
         self.operand_offset
     }
+
     #[inline]
     pub const fn operands(self) -> &'a [u8] {
         self.operands
@@ -523,22 +538,27 @@ impl Function {
     pub const fn alignment(&self) -> u32 {
         self.alignment
     }
+
     #[inline]
     pub const fn call_conv(&self) -> CallingConvention {
         self.call_conv
     }
+
     #[inline]
     pub fn code(&self) -> &[u8] {
         &self.code
     }
+
     #[inline]
     pub const fn code_size(&self) -> u32 {
         self.code_size
     }
+
     #[inline]
     pub const fn is_defined(&self) -> bool {
         self.syscall_id.is_none()
     }
+
     #[inline]
     pub fn instructions(&self) -> Instructions<'_> {
         Instructions {
@@ -546,26 +566,32 @@ impl Function {
             position: 0,
         }
     }
+
     #[inline]
     pub const fn linkage(&self) -> Linkage {
         self.linkage
     }
+
     #[inline]
     pub fn name(&self) -> &str {
         &self.name
     }
+
     #[inline]
     pub fn params(&self) -> &[AbiParam] {
         &self.params
     }
+
     #[inline]
     pub fn relocations(&self) -> &[Relocation] {
         &self.relocations
     }
+
     #[inline]
     pub fn returns(&self) -> &[AbiParam] {
         &self.returns
     }
+
     #[inline]
     pub const fn syscall_id(&self) -> Option<u8> {
         self.syscall_id
@@ -611,26 +637,32 @@ impl Data {
     pub const fn alignment(&self) -> u32 {
         self.alignment
     }
+
     #[inline]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+
     #[inline]
     pub const fn is_tls(&self) -> bool {
         self.tls
     }
+
     #[inline]
     pub const fn is_writable(&self) -> bool {
         self.writable
     }
+
     #[inline]
     pub const fn linkage(&self) -> Linkage {
         self.linkage
     }
+
     #[inline]
     pub fn name(&self) -> &str {
         &self.name
     }
+
     #[inline]
     pub fn relocations(&self) -> &[Relocation] {
         &self.relocations
@@ -660,18 +692,22 @@ impl Image {
     pub fn push_data(&mut self, data: Data) {
         self.data.push(data)
     }
+
     #[inline]
     pub fn push_function(&mut self, function: Function) {
         self.functions.push(function)
     }
+
     #[inline]
     pub const fn entry(&self) -> u32 {
         self.entry
     }
+
     #[inline]
     pub fn functions(&self) -> &[Function] {
         &self.functions
     }
+
     #[inline]
     pub fn data(&self) -> &[Data] {
         &self.data

@@ -27,9 +27,7 @@
 //! `&mut dyn Machine` and an environment that is no machine at all, and it
 //! stays dynamic in the only sense that matters -- the caller chose the type.
 
-use crate::Result;
-use crate::capability::Capabilities;
-use crate::machine::Machine;
+use crate::{Result, capability::Capabilities, machine::Machine};
 
 /// Where a guest's state lives while it runs.
 pub trait Environment<const REGISTERS: usize> {

@@ -26,8 +26,8 @@
 //! it rather than writing a second one, so that changing the *path* a guest
 //! takes changes nothing about the code that runs.
 
-mod global;
 mod consts;
+mod global;
 pub mod object;
 pub mod options;
 
@@ -38,8 +38,6 @@ use ::polyasm_format::{
     },
     ir::Program,
 };
-use ::wasm_direct_core::error::bail;
-
 pub use ::polytime_backend_jit::JitBackend;
 pub use ::polytime_core::{
     Result,
@@ -49,6 +47,7 @@ pub use ::polytime_core::{
     placement::{Placed as PlacedOn, Placement},
     plugin::Plugin,
 };
+use ::wasm_direct_core::error::bail;
 
 /// The ahead-of-time backend over the generator it is built on.
 ///
@@ -57,7 +56,7 @@ pub use ::polytime_core::{
 pub type AheadOfTime = AotBackend<JitBackend>;
 
 use self::{
-    object::{Edge, NO_RECORD},
+    object::Edge,
     options::AotBackendOptions,
 };
 
@@ -141,10 +140,10 @@ impl<J> AotBackend<J> {
                     RelocationTarget::Function
                         if self.options.bind_direct_calls =>
                     {
-                        relocation.target_index()
+                        Some(relocation.target_index())
                     }
                     RelocationTarget::Function | RelocationTarget::Syscall => {
-                        NO_RECORD
+                        None
                     }
                     RelocationTarget::Data
                     | RelocationTarget::FunctionOffset => continue,

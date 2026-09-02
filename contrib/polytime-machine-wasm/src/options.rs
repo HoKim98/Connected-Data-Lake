@@ -17,9 +17,8 @@
 //! option is a number or a flag and the few strings the format needs are
 //! constants.
 
-use ::std::string::String;
-
 use ::clap::Parser;
+use ::std::string::String;
 
 use crate::consts::{
     ADDRESS_BITS, LINEAR_BYTES, PAGE_BYTES, STACK_BASE, STACK_BYTES,
@@ -84,7 +83,6 @@ pub struct WasmMachineOptions {
         default_value_t = STACK_BYTES
     )]
     pub stack_bytes: u64,
-
 }
 
 impl Default for WasmMachineOptions {

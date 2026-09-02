@@ -14,14 +14,18 @@
 //! or a width no test can be built at is refused, and the lowering emits the
 //! test.
 //!
-//! Nothing here accumulates, so [`Plugin::settled`] is left as the trait
+//! Nothing here accumulates, so [`Guard::settled`] is left as the trait
 //! wrote it: this check answers one site at a time and has no figure to act
 //! on once a body ends.
 //!
-//! Reached through [`Plugin`] like every other check, so a runtime turns
-//! this on by naming [`BoundsPlugin`] in a
-//! [`::polytime_core::plugin::ChainPlugin`] pair rather than by asking
-//! with a `cfg` whether the check exists.
+//! Reached through [`Guard`] and not through
+//! [`::polytime_core::plugin::Plugin`], because nothing here rewrites the IR:
+//! every question this check answers is about an offset and a width, and an
+//! offset and a width are numbers the asking site already holds. Naming the
+//! write half would have made this crate carry an IR type parameter that
+//! every one of its methods ignored. A runtime turns this on by naming
+//! [`BoundsPlugin`] in a [`::polytime_core::plugin::ChainPlugin`] pair rather
+//! than by asking with a `cfg` whether the check exists.
 //!
 //! Never linked into a benchmark, in any form. No bench target may name this
 //! crate, no `benches` directory may reference it, and it must stay out of
@@ -32,20 +36,17 @@
 
 extern crate std;
 
-pub use ::polytime_core::plugin::{Refusal, Plugin};
-
-use ::std::string::String;
-
 use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ::polyasm_format::{
     executable::{Opcode, OperandLayout},
-    ir::Program,
     options::DEFAULT_HEAP_BYTES,
 };
 use ::polytime_core::Result;
+pub use ::polytime_core::plugin::{Guard, Refusal};
 use ::polytime_portable::portable::memory::{
     PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES,
 };
+use ::std::string::String;
 use ::wasm_direct_core::error::bail;
 
 /// The windows a guest address is admitted into without a test.
@@ -165,9 +166,9 @@ impl BoundsPlugin {
 
     /// Whether one opcode is one this check has anything to say about.
     ///
-    /// Not a [`Plugin`] method: refusing an opcode rejects a body, and an
+    /// Not a [`Guard`] method: refusing an opcode rejects a body, and an
     /// opcode is never what this check refuses. It is here so a lowering
-    /// knows which instructions to ask [`Plugin::admits_access`] about,
+    /// knows which instructions to ask [`Guard::admits_access`] about,
     /// and the answer is read out of the PolyASM registry rather than out of
     /// a table restated here. Both displaced addressing suites carry an
     /// address in their operands and nothing else does.
@@ -226,7 +227,7 @@ impl BoundsPlugin {
 
     /// Whether one memory access may be lowered without a bound test.
     ///
-    /// The inherent spelling of [`Plugin::admits_access`]. The trait method
+    /// The inherent spelling of [`Guard::admits_access`]. The trait method
     /// and [`BoundsPlugin::refused_accesses`] both read it, so what this
     /// geometry admits cannot come to mean two things -- and neither of them
     /// has to name an IR type to ask a question that does not depend on one.
@@ -273,7 +274,7 @@ impl BoundsPlugin {
     }
 }
 
-impl<Ir: Program + ?Sized> Plugin<Ir> for BoundsPlugin {
+impl Guard for BoundsPlugin {
     #[inline]
     fn name(&self) -> &str {
         "bounds"
@@ -311,12 +312,12 @@ impl<Ir: Program + ?Sized> Plugin<Ir> for BoundsPlugin {
             Refusal::Access | Refusal::Write => bail!(
                 InvalidInput,
                 "{name} refused {refusal:?} in record {record} at pc {pc}",
-                name = Plugin::<Ir>::name(self),
+                name = Guard::name(self),
             ),
             _ => Ok(()),
         }
     }
 }
 
-mod global;
 mod consts;
+mod global;

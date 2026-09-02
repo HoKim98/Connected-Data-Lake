@@ -3,21 +3,22 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use crate::{
+    emit::{
+        binary::push_u32_leb,
+        wasm::{
+            memory::{emit_address, emit_big_load, emit_big_store},
+            model::FunctionMarkers,
+            value::{
+                emit_condition, emit_i32_const, emit_i64_const, emit_immediate,
+                emit_local_get, emit_local_set, emit_memarg, emit_operand,
+                wasm_binary, wasm_compare, wasm_load, wasm_store,
+            },
+        },
+    },
     error::{Error, ErrorKind, Result},
     graph::{
         ByteOrder, Function, Instruction, MemoryWidth, Terminator,
         UnaryOperator, ValueType,
-    },
-};
-
-use crate::emit::binary::push_u32_leb;
-use crate::emit::wasm::{
-    memory::{emit_address, emit_big_load, emit_big_store},
-    model::FunctionMarkers,
-    value::{
-        emit_condition, emit_i32_const, emit_i64_const, emit_immediate,
-        emit_local_get, emit_local_set, emit_memarg, emit_operand, wasm_binary,
-        wasm_compare, wasm_load, wasm_store,
     },
 };
 

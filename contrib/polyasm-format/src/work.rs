@@ -4,19 +4,18 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use crate::{
-    Section, SectionKind,
-    error::{Error, ErrorKind},
-    limits::{MAX_SECTION_BYTES, MAX_WORKS},
-    result::Result,
-};
-
-use crate::consts::{WORK_HEADER_SIZE, WORK_TABLE_HEADER_SIZE};
-pub use crate::consts::WORK_TABLE_VERSION;
 #[cfg(any(feature = "guard-verify", test))]
 use crate::consts::NO_FUNCTION;
 #[cfg(test)]
 use crate::consts::WORK_ID;
+pub use crate::consts::WORK_TABLE_VERSION;
+use crate::{
+    Section, SectionKind,
+    consts::{WORK_HEADER_SIZE, WORK_TABLE_HEADER_SIZE},
+    error::{Error, ErrorKind},
+    limits::{MAX_SECTION_BYTES, MAX_WORKS},
+    result::Result,
+};
 
 stable_enum! {
     /// A required function in the guest-work lifecycle.
@@ -193,12 +192,16 @@ pub fn encode(table: &Table) -> Result<Section> {
     verify(table)?;
     let work_count = u32::try_from(table.works.len())
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
-    let capacity = table.works.iter().try_fold(WORK_TABLE_HEADER_SIZE, |len, work| {
-        len.checked_add(WORK_HEADER_SIZE)
-            .and_then(|len| len.checked_add(work.manifest.len()))
-            .filter(|len| *len <= MAX_SECTION_BYTES)
-            .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))
-    })?;
+    let capacity =
+        table
+            .works
+            .iter()
+            .try_fold(WORK_TABLE_HEADER_SIZE, |len, work| {
+                len.checked_add(WORK_HEADER_SIZE)
+                    .and_then(|len| len.checked_add(work.manifest.len()))
+                    .filter(|len| *len <= MAX_SECTION_BYTES)
+                    .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))
+            })?;
     let mut writer = Writer::with_capacity(capacity)?;
     writer.u32(table.heap_alloc);
     writer.u32(table.heap_dealloc);
@@ -581,9 +584,13 @@ mod tests {
     #[test]
     fn unknown_section_fails_closed() {
         assert_eq!(
-            decode(&Section::new(0x8000, WORK_TABLE_VERSION, vec![0; WORK_TABLE_HEADER_SIZE]))
-                .unwrap_err()
-                .kind(),
+            decode(&Section::new(
+                0x8000,
+                WORK_TABLE_VERSION,
+                vec![0; WORK_TABLE_HEADER_SIZE]
+            ))
+            .unwrap_err()
+            .kind(),
             ErrorKind::InvalidSection
         );
     }

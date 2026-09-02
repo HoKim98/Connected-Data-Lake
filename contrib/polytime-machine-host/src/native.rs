@@ -12,11 +12,11 @@
 //! * the guest register file is entered through `rdi`,
 //! * the guest linear memory through `rsi`,
 //! * a status is answered in `eax`,
-//! * every host register a guest register is held in is caller-saved, so a
-//!   body owes its caller nothing and never has to save one,
+//! * every host register a guest register is held in is caller-saved, so a body
+//!   owes its caller nothing and never has to save one,
 //! * a host operation is reached through a pointer the file carries, at the
-//!   slot [`NativeMachineOptions::host_dispatch_slot`] names, because it is
-//!   the one address that is not known when the body is emitted.
+//!   slot [`NativeMachineOptions::host_dispatch_slot`] names, because it is the
+//!   one address that is not known when the body is emitted.
 //!
 //! A guest register is held in a host register only for as long as one
 //! straight run lasts. A landing, a transfer or an entry into anything ends
@@ -28,11 +28,10 @@ use ::polytime_core::{Result, capability::Capabilities, machine::Machine};
 use ::wasm_direct_core::error::{bail, error};
 
 use crate::{
+    consts::{FLOOR, NOBODY},
     encode::{Assembler, Condition, Entry, HELD, Kind, SCRATCH, Width},
     options::NativeMachineOptions,
 };
-
-use crate::consts::{FLOOR, NOBODY};
 
 /// Answers the width and signedness one load or store tag carries.
 ///
@@ -71,9 +70,7 @@ pub fn comparison(opcode: Opcode) -> Option<(Condition, bool, bool)> {
     Some(match opcode {
         Opcode::BrIf => (Condition::NotZero, false, false),
         Opcode::BrIfNot => (Condition::Zero, false, false),
-        Opcode::BrIfXeq32 | Opcode::BrIfXeq64 => {
-            (Condition::Zero, true, false)
-        }
+        Opcode::BrIfXeq32 | Opcode::BrIfXeq64 => (Condition::Zero, true, false),
         Opcode::BrIfXneq32 | Opcode::BrIfXneq64 => {
             (Condition::NotZero, true, false)
         }
@@ -118,12 +115,12 @@ impl Cache {
     /// Clamps the requested width into what this host can actually hold.
     ///
     /// Below `FLOOR` the cache cannot spell a three-operand step at all, so a
-    /// machine that answered fewer is held to three rather than being allowed to
-    /// refuse almost every step. Above [`HELD`]'s length there are no more host
-    /// registers to give, so the request is truncated instead of indexing past the
-    /// table. Both clamps are silent because neither is a caller error: the
-    /// capability answer is a statement about a machine, not a request this code
-    /// could grant.
+    /// machine that answered fewer is held to three rather than being allowed
+    /// to refuse almost every step. Above [`HELD`]'s length there are no
+    /// more host registers to give, so the request is truncated instead of
+    /// indexing past the table. Both clamps are silent because neither is a
+    /// caller error: the capability answer is a statement about a machine,
+    /// not a request this code could grant.
     const fn new(held: usize) -> Self {
         Self {
             guest: [NOBODY; HELD.len()],
@@ -141,9 +138,9 @@ impl Cache {
 
     /// Finds which host register currently holds a guest register.
     ///
-    /// A linear scan over at most [`HELD`]'s length entries, not a map: the table
-    /// is six wide, so the scan is shorter than a hash and it runs on the emission
-    /// path for every operand of every step.
+    /// A linear scan over at most [`HELD`]'s length entries, not a map: the
+    /// table is six wide, so the scan is shorter than a hash and it runs on
+    /// the emission path for every operand of every step.
     ///
     /// The search is bounded by `held` rather than by the array, so slots the
     /// capabilities excluded are never found and therefore never allocated.
@@ -157,14 +154,15 @@ impl Cache {
     /// Finds a slot for a guest register, evicting one if it must.
     ///
     /// A free slot is taken first, because taking one costs no store. Otherwise
-    /// the eviction is round-robin from `next` rather than least-recently-used: a
-    /// single step touches at most three registers, so recency carries almost no
-    /// information here while the counter costs one add.
+    /// the eviction is round-robin from `next` rather than least-recently-used:
+    /// a single step touches at most three registers, so recency carries
+    /// almost no information here while the counter costs one add.
     ///
-    /// `pinned` is a bit set of slots the step in progress is still reading, and
-    /// nothing pinned is evicted -- evicting an operand would spill the value the
-    /// step was about to use. When every slot is pinned at once the emission fails
-    /// rather than spilling something live, which is why `FLOOR` is three.
+    /// `pinned` is a bit set of slots the step in progress is still reading,
+    /// and nothing pinned is evicted -- evicting an operand would spill the
+    /// value the step was about to use. When every slot is pinned at once
+    /// the emission fails rather than spilling something live, which is why
+    /// `FLOOR` is three.
     fn allocate(
         &mut self,
         pinned: u32,
@@ -192,13 +190,14 @@ impl Cache {
         bail!(StorageFull, "every held register is pinned at once")
     }
 
-    /// Gets a guest register into a host one for reading, loading it if it is not
-    /// already held.
+    /// Gets a guest register into a host one for reading, loading it if it is
+    /// not already held.
     ///
-    /// Answers the pin bit alongside the host register, so the caller can pass it
-    /// to the next `read` or `write` of the same step and stop it evicting what was
-    /// just loaded. A freshly loaded slot is marked clean: it matches the file, so
-    /// a later eviction has nothing to write back.
+    /// Answers the pin bit alongside the host register, so the caller can pass
+    /// it to the next `read` or `write` of the same step and stop it
+    /// evicting what was just loaded. A freshly loaded slot is marked
+    /// clean: it matches the file, so a later eviction has nothing to write
+    /// back.
     fn read(
         &mut self,
         guest: u8,
@@ -217,9 +216,9 @@ impl Cache {
 
     /// Gets a host register to write a guest register into.
     ///
-    /// No load is emitted even when the slot is fresh, because the step is about to
-    /// overwrite the whole register. The slot is marked dirty either way, which is
-    /// what makes the eventual spill write it back.
+    /// No load is emitted even when the slot is fresh, because the step is
+    /// about to overwrite the whole register. The slot is marked dirty
+    /// either way, which is what makes the eventual spill write it back.
     fn write(
         &mut self,
         guest: u8,
@@ -238,10 +237,10 @@ impl Cache {
 
     /// Writes every dirty slot back to the register file and empties the cache.
     ///
-    /// Called wherever control can arrive from somewhere else -- a label, a branch,
-    /// a call, a return. Holding a guest register in a host one is only sound
-    /// while the emitter knows every path that reaches the next instruction, and at
-    /// those points it does not.
+    /// Called wherever control can arrive from somewhere else -- a label, a
+    /// branch, a call, a return. Holding a guest register in a host one is
+    /// only sound while the emitter knows every path that reaches the next
+    /// instruction, and at those points it does not.
     ///
     /// Clean slots are dropped without a store, so a body that only reads a
     /// register pays nothing at the spill.
@@ -411,8 +410,7 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
     pub fn link(&mut self) -> Result<usize> {
         for index in 0..self.pending_len {
             let pending = self.pending[index];
-            let Some(placed) = self
-                .placed[..self.placed_len]
+            let Some(placed) = self.placed[..self.placed_len]
                 .iter()
                 .find(|placed| placed.record == pending.record)
             else {
@@ -434,12 +432,12 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
         Ok(linked)
     }
 
-    /// Marks the assembler's next instructions as belonging to the next directed
-    /// step.
+    /// Marks the assembler's next instructions as belonging to the next
+    /// directed step.
     ///
-    /// The step ordinal is what a jump or a branch names, so the map has to record
-    /// which instructions each one produced; a program counter would not do,
-    /// because one directive becomes several instructions here.
+    /// The step ordinal is what a jump or a branch names, so the map has to
+    /// record which instructions each one produced; a program counter would
+    /// not do, because one directive becomes several instructions here.
     #[inline]
     fn step(&mut self) {
         self.assembler.stepping(self.steps);
@@ -451,8 +449,9 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
     /// Both come from the tag rather than from separate parameters, because the
     /// format already carries them together -- an eight-bit signed load and an
     /// eight-bit unsigned one are the same width and not the same instruction.
-    /// Returning the direction lets the caller catch a store tag arriving on the
-    /// load directive, which would otherwise emit a read where a write was meant.
+    /// Returning the direction lets the caller catch a store tag arriving on
+    /// the load directive, which would otherwise emit a read where a write
+    /// was meant.
     #[inline]
     fn width_of(&self, operation: u32) -> Result<(bool, Width)> {
         let tag = u16::try_from(operation).ok().and_then(Opcode::from_tag);
@@ -464,9 +463,9 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
 
     /// Ends a body: spill, set the status, unwind any frame, return.
     ///
-    /// The order is forced. Spilling after the epilogue would write through a frame
-    /// pointer that no longer stands, and setting the status before the spill would
-    /// let a spill store clobber the status register.
+    /// The order is forced. Spilling after the epilogue would write through a
+    /// frame pointer that no longer stands, and setting the status before
+    /// the spill would let a spill store clobber the status register.
     fn leave(&mut self, status: u32) -> Result<()> {
         self.cache.spill(&mut self.assembler)?;
         self.assembler.status(status)?;
@@ -483,17 +482,17 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
 {
     /// Answers what the caller declared when the machine was built.
     ///
-    /// Not derived from the host, because this machine emits for a host that may
-    /// not be the one it is running on; the declaration is the caller's statement
-    /// about the target and this code has no better source.
+    /// Not derived from the host, because this machine emits for a host that
+    /// may not be the one it is running on; the declaration is the caller's
+    /// statement about the target and this code has no better source.
     #[inline]
     fn capabilities(&self) -> Capabilities {
         self.capabilities
     }
 
-    /// The memory the caller lent. Present because the trait names one state and
-    /// one emission half; an emitting machine still holds the guest's memory so
-    /// that a caller can prepare it before running the code.
+    /// The memory the caller lent. Present because the trait names one state
+    /// and one emission half; an emitting machine still holds the guest's
+    /// memory so that a caller can prepare it before running the code.
     #[inline]
     fn linear(&mut self) -> &mut [u8] {
         self.linear
@@ -501,7 +500,8 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
 
     /// The guest register file the emitted code loads from and spills to. It is
     /// real state, not a placeholder: the cache above holds values in host
-    /// registers only within a step run, and the file is where they live between.
+    /// registers only within a step run, and the file is where they live
+    /// between.
     #[inline]
     fn registers(&mut self) -> &mut [u64; REGISTERS] {
         &mut self.registers
@@ -511,8 +511,8 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     ///
     /// The lookup happens first so that the two failures are distinguishable: a
     /// record that was never emitted is `NotFound`, while one that was is
-    /// `Unsupported`. This machine writes machine code and hands it back; jumping
-    /// into it needs a mapping this machine does not own.
+    /// `Unsupported`. This machine writes machine code and hands it back;
+    /// jumping into it needs a mapping this machine does not own.
     fn enter(&mut self, record: u32) -> Result<u32> {
         if self.record(record).is_none() {
             bail!(NotFound, "nothing was emitted for that record")
@@ -525,8 +525,8 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     }
 
     /// Refuses. The emitted code reaches the host through the dispatch slot the
-    /// options name, so a host call is a store and an indirect call in the body --
-    /// not something this machine performs on the guest's behalf.
+    /// options name, so a host call is a store and an indirect call in the body
+    /// -- not something this machine performs on the guest's behalf.
     #[inline]
     fn call(
         &mut self,
@@ -542,10 +542,11 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
 
     /// Begins a body, recording where its code and map start.
     ///
-    /// The cache is rebuilt rather than merely spilled: nothing may be held across
-    /// a record boundary, and a fresh cache makes that structural instead of
-    /// depending on the previous body having ended cleanly. `held` is carried over
-    /// because it is the machine's width, not the body's.
+    /// The cache is rebuilt rather than merely spilled: nothing may be held
+    /// across a record boundary, and a fresh cache makes that structural
+    /// instead of depending on the previous body having ended cleanly.
+    /// `held` is carried over because it is the machine's width, not the
+    /// body's.
     ///
     /// Refusing a nested open keeps the start marks single-valued; without it a
     /// close would report a length spanning two bodies.
@@ -616,8 +617,8 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         Ok(code_len as usize)
     }
 
-    /// Materialises a constant into whatever host register the guest one is held
-    /// in.
+    /// Materialises a constant into whatever host register the guest one is
+    /// held in.
     ///
     /// Nothing is pinned, because the constant has no operand to protect -- the
     /// destination is the only register involved.
@@ -632,13 +633,13 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     /// Copies one guest register to another, and emits nothing when both are
     /// already held in the same host register.
     ///
-    /// The source's pin is passed into the destination's allocation, so the copy
-    /// cannot evict the very value it is about to read.
+    /// The source's pin is passed into the destination's allocation, so the
+    /// copy cannot evict the very value it is about to read.
     fn emit_move(&mut self, into: u8, from: u8) -> Result<()> {
         self.step();
-        let (source, pinned) =
-            self.cache.read(from, 0, &mut self.assembler)?;
-        let destination = self.cache.write(into, pinned, &mut self.assembler)?;
+        let (source, pinned) = self.cache.read(from, 0, &mut self.assembler)?;
+        let destination =
+            self.cache.write(into, pinned, &mut self.assembler)?;
         if destination != source {
             self.assembler.copy(destination, source, into)?;
         }
@@ -647,14 +648,15 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
 
     /// Emits an arithmetic, logical, or comparison step.
     ///
-    /// Both operands are read before the destination is allocated, and each read
-    /// pins what the previous one took, so a three-register step cannot lose an
-    /// operand to its own destination. That accumulation of pins is what `FLOOR`
-    /// is sized for.
+    /// Both operands are read before the destination is allocated, and each
+    /// read pins what the previous one took, so a three-register step
+    /// cannot lose an operand to its own destination. That accumulation of
+    /// pins is what `FLOOR` is sized for.
     ///
-    /// Comparison opcodes take a different shape from arithmetic ones -- a compare
-    /// and a conditional set rather than one instruction -- so the opcode is
-    /// classified here rather than passed through to the assembler.
+    /// Comparison opcodes take a different shape from arithmetic ones -- a
+    /// compare and a conditional set rather than one instruction -- so the
+    /// opcode is classified here rather than passed through to the
+    /// assembler.
     fn emit_binary(
         &mut self,
         operation: u32,
@@ -667,8 +669,7 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         let Some(opcode) = tag else {
             bail!(Unsupported, "no instruction is spelled {operation}")
         };
-        let (first, pinned) =
-            self.cache.read(left, 0, &mut self.assembler)?;
+        let (first, pinned) = self.cache.read(left, 0, &mut self.assembler)?;
         let (second, held) =
             self.cache.read(right, pinned, &mut self.assembler)?;
         let compare = match opcode {
@@ -677,9 +678,7 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
                 Some(Condition::BelowOrEqual)
             }
             Opcode::Xslt64 | Opcode::Xslt32 => Some(Condition::Less),
-            Opcode::Xslteq64 | Opcode::Xslteq32 => {
-                Some(Condition::LessOrEqual)
-            }
+            Opcode::Xslteq64 | Opcode::Xslteq32 => Some(Condition::LessOrEqual),
             Opcode::Xeq64 | Opcode::Xeq32 => Some(Condition::Zero),
             Opcode::Xneq64 | Opcode::Xneq32 => Some(Condition::NotZero),
             _ => None,
@@ -759,16 +758,20 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
             _ => bail!(Unsupported, "this machine spells no such step"),
         };
         self.step();
-        let (source, pinned) =
-            self.cache.read(left, 0, &mut self.assembler)?;
-        let destination = self.cache.write(into, pinned, &mut self.assembler)?;
+        let (source, pinned) = self.cache.read(left, 0, &mut self.assembler)?;
+        let destination =
+            self.cache.write(into, pinned, &mut self.assembler)?;
         if destination != source {
             self.assembler.copy(destination, source, into)?;
         }
         match i32::try_from(immediate) {
             Ok(value) => {
-                self.assembler
-                    .combine_constant(extension, destination, value, into)?;
+                self.assembler.combine_constant(
+                    extension,
+                    destination,
+                    value,
+                    into,
+                )?;
             }
             Err(_) => {
                 self.assembler.constant(SCRATCH, immediate, into)?;
@@ -779,8 +782,7 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
                     5 => 0x29,
                     _ => 0x31,
                 };
-                self.assembler
-                    .bitwise(opcode, destination, SCRATCH, into)?;
+                self.assembler.bitwise(opcode, destination, SCRATCH, into)?;
             }
         }
         Ok(())
@@ -788,14 +790,14 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
 
     /// Emits a load, refusing a store tag that arrived on this directive.
     ///
-    /// The direction check is not redundant with the backend: the tag is a `u32`
-    /// from the format and nothing in the type system stops a store tag reaching
-    /// here. Emitting the wrong direction would produce a body that reads where it
-    /// should write, which no later check would catch.
+    /// The direction check is not redundant with the backend: the tag is a
+    /// `u32` from the format and nothing in the type system stops a store
+    /// tag reaching here. Emitting the wrong direction would produce a body
+    /// that reads where it should write, which no later check would catch.
     ///
-    /// A displacement wider than `i32` is refused rather than materialised into a
-    /// register, because materialising would need a scratch register this step has
-    /// not reserved.
+    /// A displacement wider than `i32` is refused rather than materialised into
+    /// a register, because materialising would need a scratch register this
+    /// step has not reserved.
     fn emit_load(
         &mut self,
         operation: u32,
@@ -813,18 +815,24 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         };
         let (address, pinned) =
             self.cache.read(base, 0, &mut self.assembler)?;
-        let destination = self.cache.write(into, pinned, &mut self.assembler)?;
-        self.assembler
-            .memory_load(destination, address, displacement, width, into)?;
+        let destination =
+            self.cache.write(into, pinned, &mut self.assembler)?;
+        self.assembler.memory_load(
+            destination,
+            address,
+            displacement,
+            width,
+            into,
+        )?;
         Ok(())
     }
 
-    /// Emits a store, refusing a load tag for the same reason the load refuses a
-    /// store tag.
+    /// Emits a store, refusing a load tag for the same reason the load refuses
+    /// a store tag.
     ///
-    /// The value is read after the address so that the address's pin protects it,
-    /// and no destination is allocated at all -- a store writes memory, not a
-    /// register.
+    /// The value is read after the address so that the address's pin protects
+    /// it, and no destination is allocated at all -- a store writes memory,
+    /// not a register.
     fn emit_store(
         &mut self,
         operation: u32,
@@ -843,16 +851,21 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         let (address, pinned) =
             self.cache.read(base, 0, &mut self.assembler)?;
         let (value, _) = self.cache.read(from, pinned, &mut self.assembler)?;
-        self.assembler
-            .memory_store(value, address, displacement, width, from)?;
+        self.assembler.memory_store(
+            value,
+            address,
+            displacement,
+            width,
+            from,
+        )?;
         Ok(())
     }
 
     /// Spills before the jump, then aims it at a directed step ordinal.
     ///
-    /// The spill is what makes the jump legal: the code at the target has its own
-    /// idea of which host registers hold what, and the only state both sides agree
-    /// on is the register file itself.
+    /// The spill is what makes the jump legal: the code at the target has its
+    /// own idea of which host registers hold what, and the only state both
+    /// sides agree on is the register file itself.
     #[inline]
     fn emit_jump(&mut self, target: u32) -> Result<()> {
         self.step();
@@ -864,15 +877,15 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     /// Emits a comparison and a conditional transfer.
     ///
     /// The operands are read before the spill, not after: the spill empties the
-    /// cache, so reading afterwards would reload from the file the values that were
-    /// just written to it. The compare itself is emitted after the spill because
-    /// the flags it sets must survive to the branch, and a spill store would not
-    /// disturb them.
+    /// cache, so reading afterwards would reload from the file the values that
+    /// were just written to it. The compare itself is emitted after the
+    /// spill because the flags it sets must survive to the branch, and a
+    /// spill store would not disturb them.
     ///
-    /// Three shapes are covered -- register against register, register against a
-    /// constant, and register against zero -- because the tag says which, and
-    /// forcing a constant into a register would cost an allocation the branch has
-    /// no room for.
+    /// Three shapes are covered -- register against register, register against
+    /// a constant, and register against zero -- because the tag says which,
+    /// and forcing a constant into a register would cost an allocation the
+    /// branch has no room for.
     fn emit_branch(
         &mut self,
         operation: u32,
@@ -883,12 +896,10 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     ) -> Result<()> {
         self.step();
         let tag = u16::try_from(operation).ok().and_then(Opcode::from_tag);
-        let Some((condition, pair, constant)) = tag.and_then(comparison)
-        else {
+        let Some((condition, pair, constant)) = tag.and_then(comparison) else {
             bail!(Unsupported, "this machine spells no such branch")
         };
-        let (first, pinned) =
-            self.cache.read(left, 0, &mut self.assembler)?;
+        let (first, pinned) = self.cache.read(left, 0, &mut self.assembler)?;
         let second = if pair {
             Some(self.cache.read(right, pinned, &mut self.assembler)?.0)
         } else {
@@ -923,9 +934,9 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         self.cache.spill(&mut self.assembler)
     }
 
-    /// Reads the frame pointer into a guest register. Nothing is pinned, because
-    /// the frame pointer is not held in the cache -- it is a fixed host register
-    /// outside [`HELD`].
+    /// Reads the frame pointer into a guest register. Nothing is pinned,
+    /// because the frame pointer is not held in the cache -- it is a fixed
+    /// host register outside [`HELD`].
     #[inline]
     fn emit_frame_pointer(&mut self, into: u8) -> Result<()> {
         self.step();
@@ -934,12 +945,13 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         Ok(())
     }
 
-    /// Emits a call whose distance is not yet known, and records it for linking.
+    /// Emits a call whose distance is not yet known, and records it for
+    /// linking.
     ///
-    /// The spill is before the call because the callee sees the register file and
-    /// not this body's cache. The distance is left pending because the callee may
-    /// not have been emitted yet, which is why records can be emitted in any
-    /// order.
+    /// The spill is before the call because the callee sees the register file
+    /// and not this body's cache. The distance is left pending because the
+    /// callee may not have been emitted yet, which is why records can be
+    /// emitted in any order.
     fn emit_call(&mut self, record: u32) -> Result<()> {
         self.step();
         self.cache.spill(&mut self.assembler)?;
@@ -954,9 +966,10 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
 
     /// Reads the target register before spilling, then calls through it.
     ///
-    /// The order matters: after the spill the cache is empty, so reading first is
-    /// what keeps the target in a host register across the spill instead of being
-    /// reloaded from a file the call is about to hand to the callee.
+    /// The order matters: after the spill the cache is empty, so reading first
+    /// is what keeps the target in a host register across the spill instead
+    /// of being reloaded from a file the call is about to hand to the
+    /// callee.
     #[inline]
     fn emit_call_indirect(&mut self, register: u8) -> Result<()> {
         self.step();
@@ -966,16 +979,18 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         Ok(())
     }
 
-    /// Spills, loads the host dispatch pointer from its slot, and calls through it.
+    /// Spills, loads the host dispatch pointer from its slot, and calls through
+    /// it.
     ///
     /// The pointer is loaded per call rather than kept in a register, because a
-    /// register holding it across a body would be one fewer for the cache and the
-    /// host call is not the hot path. The slot itself is an option so that a
-    /// caller decides where the dispatch pointer lives.
+    /// register holding it across a body would be one fewer for the cache and
+    /// the host call is not the hot path. The slot itself is an option so
+    /// that a caller decides where the dispatch pointer lives.
     fn emit_host_call(&mut self, ordinal: u32) -> Result<()> {
         self.step();
         self.cache.spill(&mut self.assembler)?;
-        self.assembler.scratch_load(self.options.host_dispatch_slot)?;
+        self.assembler
+            .scratch_load(self.options.host_dispatch_slot)?;
         let Ok(names) = u8::try_from(ordinal) else {
             bail!(InvalidInput, "no host call is spelled {ordinal}")
         };
@@ -985,10 +1000,11 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
 
     /// Stands the frame up on first use, then reserves the bytes.
     ///
-    /// The prologue is emitted lazily rather than at `open`, so a body that never
-    /// opens a frame pays no prologue at all -- which is most bodies. `frame` is
-    /// recorded separately from `standing` because the placed record has to say
-    /// whether the body ever stood, even after the epilogue took it back down.
+    /// The prologue is emitted lazily rather than at `open`, so a body that
+    /// never opens a frame pays no prologue at all -- which is most bodies.
+    /// `frame` is recorded separately from `standing` because the placed
+    /// record has to say whether the body ever stood, even after the
+    /// epilogue took it back down.
     fn emit_frame_open(&mut self, bytes: u32) -> Result<()> {
         self.step();
         if !self.standing {
@@ -1004,8 +1020,9 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
 
     /// Releases the bytes and takes the frame back down.
     ///
-    /// The release is before the epilogue because it is expressed relative to the
-    /// standing frame; afterwards there is no frame pointer to be relative to.
+    /// The release is before the epilogue because it is expressed relative to
+    /// the standing frame; afterwards there is no frame pointer to be
+    /// relative to.
     fn emit_frame_close(&mut self, bytes: u32) -> Result<()> {
         self.step();
         if bytes != 0 {
@@ -1021,20 +1038,16 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     /// Emits the two unary shapes this machine spells.
     ///
     /// A move whose source and destination land in the same host register emits
-    /// nothing, which is the common case after the cache has already placed both.
-    /// Any other tag is refused rather than approximated: a truncation emitted as
-    /// a copy would be wrong in exactly the bits that matter.
-    fn emit_unary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        from: u8,
-    ) -> Result<()> {
+    /// nothing, which is the common case after the cache has already placed
+    /// both. Any other tag is refused rather than approximated: a
+    /// truncation emitted as a copy would be wrong in exactly the bits that
+    /// matter.
+    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         self.step();
         let tag = u16::try_from(operation).ok().and_then(Opcode::from_tag);
-        let (source, pinned) =
-            self.cache.read(from, 0, &mut self.assembler)?;
-        let destination = self.cache.write(into, pinned, &mut self.assembler)?;
+        let (source, pinned) = self.cache.read(from, 0, &mut self.assembler)?;
+        let destination =
+            self.cache.write(into, pinned, &mut self.assembler)?;
         match tag {
             Some(Opcode::Zext32) => {
                 self.assembler.extend(destination, source, into)?;
@@ -1051,10 +1064,10 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
 
     /// Refuses.
     ///
-    /// There is no bulk step in the instruction set this emits and no host routine
-    /// reachable from a body that has already spilled its cache. Refusing tells
-    /// the backend to lower the copy itself; expanding it here would be a loop this
-    /// machine has no register budget to hold.
+    /// There is no bulk step in the instruction set this emits and no host
+    /// routine reachable from a body that has already spilled its cache.
+    /// Refusing tells the backend to lower the copy itself; expanding it
+    /// here would be a loop this machine has no register budget to hold.
     #[inline]
     fn emit_memory(
         &mut self,
@@ -1087,8 +1100,8 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     }
 
     /// Refuses, because this emitter writes only the general-register subset.
-    /// Saying so lets a backend choose a scalar lowering rather than discovering
-    /// the gap when the code runs.
+    /// Saying so lets a backend choose a scalar lowering rather than
+    /// discovering the gap when the code runs.
     #[inline]
     fn emit_vector(
         &mut self,
@@ -1100,9 +1113,9 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         bail!(Unsupported, "this machine spells no vector step")
     }
 
-    /// Refuses, for the same reason as the vector lane: no lane exists, and a plain
-    /// access emitted in an atomic's place would be silently wrong under
-    /// concurrency rather than loudly wrong here.
+    /// Refuses, for the same reason as the vector lane: no lane exists, and a
+    /// plain access emitted in an atomic's place would be silently wrong
+    /// under concurrency rather than loudly wrong here.
     #[inline]
     fn emit_atomic(
         &mut self,
@@ -1118,8 +1131,8 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     ///
     /// The spill happens even though the body is about to stop, so that the
     /// register file a caller inspects afterwards reflects what the guest had
-    /// reached. The kind and the program counter are dropped: this status word is
-    /// all the emitted code has room to answer with.
+    /// reached. The kind and the program counter are dropped: this status word
+    /// is all the emitted code has room to answer with.
     fn emit_trap(&mut self, _kind: u32, _pc: u32) -> Result<()> {
         self.step();
         self.cache.spill(&mut self.assembler)?;

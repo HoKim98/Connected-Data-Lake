@@ -2,18 +2,18 @@ extern crate alloc;
 
 use alloc::vec;
 
-use crate::ErrorKind;
-
-use crate::interchange::{
-    ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, AbiExtension, AbiParam,
-    AbiPurpose, AbiType, AtomicAccess, AtomicInstruction, AtomicOperation,
-    AtomicSpelling, ByteOrder, CallConv, Data, EXTENDED_OPCODE_ESCAPE,
-    Function, Image, Linkage, REGISTER_COUNT, Relocation, RelocationKind,
-    RelocationTarget, decode, decode_atomic, encode, encode_atomic,
-    verify_atomic,
+use crate::{
+    ErrorKind,
+    consts::{OPERATIONS, SPELLINGS},
+    interchange::{
+        ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, AbiExtension, AbiParam,
+        AbiPurpose, AbiType, AtomicAccess, AtomicInstruction, AtomicOperation,
+        AtomicSpelling, ByteOrder, CallConv, Data, EXTENDED_OPCODE_ESCAPE,
+        Function, Image, Linkage, REGISTER_COUNT, Relocation, RelocationKind,
+        RelocationTarget, decode, decode_atomic, encode, encode_atomic,
+        verify_atomic,
+    },
 };
-
-use crate::consts::{OPERATIONS, SPELLINGS};
 
 fn access(
     operation: AtomicOperation,

@@ -5,10 +5,9 @@ use polyasm_format::syscall::{self, Id};
 
 use crate::{
     error::{Error, ErrorKind, Result},
+    portable::memory::PortableGuestMemory,
     syscall::{Host, SyscallBuffer, SyscallRequest},
 };
-
-use crate::portable::memory::PortableGuestMemory;
 
 /// A closed, numeric PolyASM-machine host-operation provider.
 pub trait PortableHost {
@@ -555,9 +554,8 @@ fn failure(kind: ErrorKind, function: u32, pc: u32) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use crate::{PAGE_SIZE, portable::memory::Memory};
-
     use super::*;
+    use crate::{PAGE_SIZE, portable::memory::Memory};
 
     #[derive(Default)]
     struct RecordingHost {

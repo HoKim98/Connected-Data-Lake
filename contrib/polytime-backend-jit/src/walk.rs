@@ -16,12 +16,11 @@ use alloc::vec::Vec;
 
 use ::polyasm_format::{
     executable::{Opcode, OperandLayout},
-    ir::Program,
+    ir::{Attributes, Program},
 };
 use ::polytime_analysis::{
-    Bodies,
-    passes,
-    steps::{Body, NO_STEP, Step},
+    Bodies, passes,
+    steps::{Body, Step},
 };
 use ::polytime_core::{
     Result,
@@ -29,7 +28,7 @@ use ::polytime_core::{
     consts::NO_MACHINE,
     machine::Machine,
     placement::{Demands, Placed},
-    plugin::{Refusal, Plugin},
+    plugin::{Guard, Plugin, Refusal},
 };
 use ::wasm_direct_core::error::bail;
 
@@ -500,7 +499,11 @@ where
             )?;
             return Ok(Shape::Refused);
         }
-        return Ok(if access.load { Shape::Load } else { Shape::Store });
+        return Ok(if access.load {
+            Shape::Load
+        } else {
+            Shape::Store
+        });
     }
     let _ = options;
     Ok(match step.opcode {
@@ -614,11 +617,11 @@ where
         ordinals.push((*index, ordinal));
         ordinal += shape.directives();
     }
-    let named = |target: u32| -> Result<u32> {
+    let named = |target: Option<u32>| -> Result<u32> {
         let resolved = bodies.live_at(target);
-        let Some((_, ordinal)) =
+        let Some((_, ordinal)) = resolved.and_then(|resolved| {
             ordinals.iter().find(|(index, _)| *index == resolved)
-        else {
+        }) else {
             bail!(InvalidData, "a transfer names a step nothing survived")
         };
         Ok(*ordinal)
@@ -659,8 +662,7 @@ where
                 immediate_of(step),
             )?,
             Shape::BinaryMaterialised(widened) => {
-                machine
-                    .emit_const(step.regs[0], immediate_of(step) as u64)?;
+                machine.emit_const(step.regs[0], immediate_of(step) as u64)?;
                 machine.emit_binary(
                     u32::from(widened.tag()),
                     step.regs[0],
@@ -724,10 +726,9 @@ where
 /// anywhere but a body's own first step is refused rather than entered,
 /// because a call is a transfer to a whole body and nothing else.
 fn entered(bodies: &Bodies, step: &Step) -> Result<u32> {
-    let target = bodies.live_at(step.target);
-    if target == NO_STEP {
+    let Some(target) = bodies.live_at(step.target) else {
         bail!(InvalidData, "a call names nothing that survived")
-    }
+    };
     let Some(body) = bodies
         .bodies()
         .iter()
@@ -735,7 +736,7 @@ fn entered(bodies: &Bodies, step: &Step) -> Result<u32> {
     else {
         bail!(InvalidData, "a call reaches outside every body")
     };
-    if bodies.live_at(body.first) != target {
+    if bodies.live_at(Some(body.first)) != Some(target) {
         bail!(InvalidData, "a call reaches into the middle of a body")
     }
     Ok(body.record)
@@ -748,9 +749,27 @@ fn entered(bodies: &Bodies, step: &Step) -> Result<u32> {
 /// the frontend wrote. This is the half of a placement that belongs to the
 /// program; the other half is what each machine says of itself, and only a
 /// [`::polytime_core::placement::Placement`] sees both.
-pub fn demands(bodies: &Bodies, body: &Body) -> Demands {
+///
+/// Two of the fields are not read off the steps and they are the two that say
+/// where an attribute came from. `requested` is what the image claimed, which
+/// is worth nothing on its own -- an image is bytes and whoever holds the file
+/// wrote them -- and `plugin` answers what something that walked the IR is
+/// prepared to state. A build that assembled no plugin states nothing, so no
+/// machine demanding a condition takes any record, which is why turning checks
+/// off turns offloading off rather than turning verification off.
+pub fn demands<G>(
+    bodies: &Bodies,
+    body: &Body,
+    plugin: &G,
+    requested: Attributes,
+) -> Demands
+where
+    G: Guard + ?Sized,
+{
     let mut answer = Demands {
         record: body.record,
+        requested,
+        proven: plugin.proven(body.record),
         ..Demands::NONE
     };
     for step in &bodies.steps()[Bodies::range(body)] {
@@ -817,9 +836,10 @@ fn held<const REGISTERS: usize>(step: &Step) -> Result<()> {
 
 /// The machine that writes nothing down and counts what it was asked for.
 ///
-/// [`crate::JitBackend::extent`] runs the very walk [`crate::JitBackend::reach`]
-/// runs, against this, so the count it answers is what the walk does rather
-/// than a second description of it kept in step by hand.
+/// [`crate::JitBackend::extent`] runs the very walk
+/// [`crate::JitBackend::reach`] runs, against this, so the count it answers is
+/// what the walk does rather than a second description of it kept in step by
+/// hand.
 #[derive(Copy, Clone, Debug)]
 pub struct Counting<const REGISTERS: usize> {
     capabilities: Capabilities,

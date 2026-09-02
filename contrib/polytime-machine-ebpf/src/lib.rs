@@ -21,12 +21,16 @@
 //!   pointer the kernel verifier proved, and that proof is not something the
 //!   trait can carry or this machine can make.
 //!
-//! Two more are limits rather than absences and neither has a field in
+//! Two more are limits rather than absences, and both are stated in
 //! [`Capabilities`]: a program may hold no more instructions than the
-//! verifier's budget, and every loop must be provably bounded. The first is
-//! an option here and a refusal at emission; the second cannot be checked at
-//! this boundary at all, because a machine is directed one step at a time and
-//! never sees the shape of the body it is writing.
+//! verifier's budget, and every loop must be shown to end. Neither can be
+//! decided at this boundary -- a machine is directed one step at a time and
+//! never sees the shape of the body it is writing -- which is exactly why
+//! they are declared rather than discovered. A placement reads
+//! `instruction_limit` and `bounded_loops` before a record is walked, so a
+//! body the loader would reject is not sent here at all, and the second of
+//! them is checked against a *proof* over the record's steps and never
+//! against what the image claimed about itself.
 //!
 //! # It allocates nothing
 //!

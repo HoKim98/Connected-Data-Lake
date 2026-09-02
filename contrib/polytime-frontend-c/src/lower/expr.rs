@@ -19,13 +19,13 @@
 //! [`Body::place`] answers the location and [`Body::value`] answers the
 //! value, and every operator that needs both asks for the location once.
 
-use ::polyasm_format::{executable::Opcode, ir::NO_STEP};
+use ::polyasm_format::executable::Opcode;
 use ::wasm_direct_core::{error::bail, result::Result};
 
 use crate::{
     clang::{Cursor, CursorKind, Type, TypeKind, UnaryOperator},
-    layout::{Scalar, Shape, is_array, shape_of, stride_of},
     consts::THIS,
+    layout::{Scalar, Shape, is_array, shape_of, stride_of},
     lower::{
         body::{Body, Local},
         regs::Bank,
@@ -253,9 +253,7 @@ impl Body<'_, '_> {
                         owned: true,
                     })
                 }
-                Shape::Void | Shape::Aggregate { .. } => {
-                    self.address(place)
-                }
+                Shape::Void | Shape::Aggregate { .. } => self.address(place),
             },
         }
     }
@@ -436,6 +434,12 @@ impl Body<'_, '_> {
         }
     }
 
+    /// Resolves a name to the place it denotes.
+    ///
+    /// An enum constant is folded to a literal here rather than treated as a
+    /// variable, because it has no storage at all -- looking for a home for one
+    /// would find nothing and the reference would resolve to a register that
+    /// was never written.
     fn named(&mut self, cursor: Cursor) -> Result<Place> {
         let Some(declaration) = self.lowering.unit.referenced(cursor) else {
             bail!(InvalidData, "a name that resolves to no declaration")
@@ -445,12 +449,10 @@ impl Body<'_, '_> {
             let value = self.lowering.unit.enumerator(declaration);
             let register = self.registers.take(Bank::Integer)?;
             self.constant(register, value)?;
-            let scalar = shape_of(
-                self.lowering.unit,
-                self.lowering.unit.ty(cursor),
-            )?
-            .scalar()
-            .unwrap_or(crate::consts::PREDICATE);
+            let scalar =
+                shape_of(self.lowering.unit, self.lowering.unit.ty(cursor))?
+                    .scalar()
+                    .unwrap_or(crate::consts::PREDICATE);
             return Ok(Place::Register { register, scalar });
         }
         let identity = self.lowering.unit.identity(declaration);
@@ -537,8 +539,7 @@ impl Body<'_, '_> {
             bail!(InvalidData, "a member that resolves to no field")
         };
         let bits = self.lowering.unit.field_offset_bits(field);
-        if bits < 0 || bits % 8 != 0 || self.lowering.unit.is_bit_field(field)
-        {
+        if bits < 0 || bits % 8 != 0 || self.lowering.unit.is_bit_field(field) {
             bail!(
                 Unsupported,
                 "`{}` is a bit-field, which PolyASM has no access spelling \
@@ -563,6 +564,15 @@ impl Body<'_, '_> {
         })
     }
 
+    /// Lowers `a[i]`, whichever way round it was written.
+    ///
+    /// C defines `a[i]` as `*(a + i)`, so `i[a]` is legal and means the same
+    /// thing. The operand that addresses -- a pointer or an array -- is
+    /// taken as the base whichever position it holds, which is why the two
+    /// are sorted by [`Self::addresses`] rather than by index.
+    ///
+    /// The stride comes from the base's pointee type, so scaling is right for
+    /// an array of structs as well as of bytes.
     fn subscript(&mut self, cursor: Cursor) -> Result<Place> {
         let parts = self.lowering.unit.parts(cursor);
         if parts.len() < 2 {
@@ -588,11 +598,22 @@ impl Body<'_, '_> {
         })
     }
 
+    /// The type of what a cursor denotes.
+    ///
+    /// Named rather than spelled inline because the surrounding code reads
+    /// better asking what an operand holds than reaching through the unit
+    /// for its type, and there is one place to change if the question ever
+    /// needs the canonical type instead.
     #[inline]
     fn holding(&self, cursor: Cursor) -> Type {
         self.lowering.unit.ty(cursor)
     }
 
+    /// Whether an operand can be the base of a subscript.
+    ///
+    /// An array counts as well as a pointer, because an array decays to one in
+    /// this position -- testing for a pointer alone would send `a[i]` down
+    /// the reversed path and scale by the wrong operand's stride.
     #[inline]
     fn addresses(&self, cursor: Cursor) -> bool {
         let ty = self.lowering.unit.ty(cursor);
@@ -625,7 +646,7 @@ impl Body<'_, '_> {
                     Self::pack(&[scaled.register, scaled.register, shift]),
                     0,
                     0,
-                    NO_STEP,
+                    None,
                 )?;
             } else {
                 self.emit(
@@ -633,7 +654,7 @@ impl Body<'_, '_> {
                     Self::pack(&[scaled.register, scaled.register]),
                     0,
                     stride,
-                    NO_STEP,
+                    None,
                 )?;
             }
         }
@@ -647,12 +668,19 @@ impl Body<'_, '_> {
             Self::pack(&[base, base, scaled.register]),
             0,
             0,
-            NO_STEP,
+            None,
         )?;
         self.release(scaled);
         Ok(())
     }
 
+    /// Materialises an integer literal from clang's own folding.
+    ///
+    /// Clang is asked for the value rather than the token being re-parsed here:
+    /// the literal may be an expression clang already evaluated, and a
+    /// second parser would have to agree with it about every promotion rule
+    /// in C. A literal it folded nothing for is refused with its line,
+    /// since that is the only thing that identifies it to a reader.
     fn literal(&mut self, cursor: Cursor) -> Result<Value> {
         let Some(value) = self.lowering.unit.constant(cursor) else {
             bail!(
@@ -661,9 +689,10 @@ impl Body<'_, '_> {
                 self.site.line,
             )
         };
-        let scalar = shape_of(self.lowering.unit, self.lowering.unit.ty(cursor))?
-            .scalar()
-            .unwrap_or(crate::consts::PREDICATE);
+        let scalar =
+            shape_of(self.lowering.unit, self.lowering.unit.ty(cursor))?
+                .scalar()
+                .unwrap_or(crate::consts::PREDICATE);
         let register = self.registers.take(Bank::Integer)?;
         self.constant(register, value)?;
         self.normalize(register, scalar)?;
@@ -674,6 +703,9 @@ impl Body<'_, '_> {
         })
     }
 
+    /// Materialises a floating literal, asked of clang for the same reason as
+    /// [`Self::literal`] -- and more strongly, since decimal-to-binary rounding
+    /// is where an independent parser would differ in the last bit.
     fn floating(&mut self, cursor: Cursor) -> Result<Value> {
         let Some(value) = self.lowering.unit.constant_double(cursor) else {
             bail!(
@@ -682,9 +714,10 @@ impl Body<'_, '_> {
                 self.site.line,
             )
         };
-        let scalar = shape_of(self.lowering.unit, self.lowering.unit.ty(cursor))?
-            .scalar()
-            .unwrap_or(Scalar::Double);
+        let scalar =
+            shape_of(self.lowering.unit, self.lowering.unit.ty(cursor))?
+                .scalar()
+                .unwrap_or(Scalar::Double);
         let register = self.registers.take(Bank::Floating)?;
         if scalar == Scalar::Single {
             #[expect(
@@ -697,7 +730,7 @@ impl Body<'_, '_> {
                 Self::pack(&[register]),
                 0,
                 u32::from_le_bytes(narrowed.to_le_bytes()),
-                NO_STEP,
+                None,
             )?;
         } else {
             self.emit(
@@ -705,7 +738,7 @@ impl Body<'_, '_> {
                 Self::pack(&[register]),
                 i64::from_le_bytes(value.to_le_bytes()),
                 0,
-                NO_STEP,
+                None,
             )?;
         }
         Ok(Value {
@@ -715,6 +748,12 @@ impl Body<'_, '_> {
         })
     }
 
+    /// Interns a string literal and answers its address.
+    ///
+    /// The bytes come from clang already unescaped, so the escape rules are not
+    /// reimplemented here. What is produced is an address rather than a value,
+    /// because a string literal in C is an array and every use of one is a
+    /// reference to its storage.
     fn string(&mut self, cursor: Cursor) -> Result<Value> {
         let Some(mut bytes) = self.lowering.unit.literal_bytes(cursor) else {
             bail!(
@@ -801,7 +840,7 @@ impl Body<'_, '_> {
                     Self::pack(&[register, value.register]),
                     0,
                     0,
-                    NO_STEP,
+                    None,
                 )?;
                 self.release(value);
                 Ok(Value {
@@ -828,7 +867,7 @@ impl Body<'_, '_> {
                     Self::pack(&[register, value.register]),
                     0,
                     0,
-                    NO_STEP,
+                    None,
                 )?;
                 self.release(value);
                 self.normalize(register, into)?;
@@ -850,7 +889,7 @@ impl Body<'_, '_> {
                     Self::pack(&[owned.register, owned.register]),
                     0,
                     0,
-                    NO_STEP,
+                    None,
                 )?;
                 Ok(Value {
                     register: owned.register,
@@ -869,13 +908,7 @@ impl Body<'_, '_> {
     pub fn truth(&mut self, value: Value) -> Result<Value> {
         if value.scalar.floating() {
             let zero = self.registers.take(Bank::Floating)?;
-            self.emit(
-                Opcode::FConst64,
-                Self::pack(&[zero]),
-                0,
-                0,
-                NO_STEP,
-            )?;
+            self.emit(Opcode::FConst64, Self::pack(&[zero]), 0, 0, None)?;
             let answer = self.registers.take(Bank::Integer)?;
             let opcode = if value.scalar == Scalar::Single {
                 Opcode::Fneq32
@@ -887,7 +920,7 @@ impl Body<'_, '_> {
                 Self::pack(&[answer, value.register, zero]),
                 0,
                 0,
-                NO_STEP,
+                None,
             )?;
             self.registers.release(Bank::Floating, zero);
             self.release(value);

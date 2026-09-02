@@ -3,14 +3,13 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use crate::{
+    emit::binary::{push_i32_leb, push_i64_leb, push_u32_leb},
     error::{Error, ErrorKind, Result},
     graph::{
         BinaryOperator, CompareOperator, Function, Immediate, MemoryWidth,
         Operand, ValueType,
     },
 };
-
-use crate::emit::binary::{push_i32_leb, push_i64_leb, push_u32_leb};
 
 macro_rules! wasm_storage_type {
     ($ty:expr) => {

@@ -1,5 +1,6 @@
 use alloc::string::String;
 
+use super::{super::*, *};
 use crate::{
     cost::{CostBreakdown, LaneTargetCost, PaperIndis2026},
     environment::{
@@ -8,14 +9,11 @@ use crate::{
         TelemetrySnapshot,
     },
     lower_module,
+    placement::test_support::{
+        mixed_guest, one_region_guest, target_cost, two_region_guest,
+        whole_path_paper_model,
+    },
     target::Target,
-};
-
-use super::super::*;
-use super::*;
-use crate::placement::test_support::{
-    mixed_guest, one_region_guest, target_cost, two_region_guest,
-    whole_path_paper_model,
 };
 
 #[test]

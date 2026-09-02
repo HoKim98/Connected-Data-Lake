@@ -290,10 +290,8 @@ impl<const REGISTERS: usize> RecordingMachine<REGISTERS> {
 
     /// Answers one record's directives, without its open and its close.
     pub fn record(&self, record: u32) -> Option<&[Directive]> {
-        let opened = self
-            .opened
-            .iter()
-            .find(|opened| opened.record == record)?;
+        let opened =
+            self.opened.iter().find(|opened| opened.record == record)?;
         let first = opened.first as usize;
         self.directives.get(first..first + opened.count as usize)
     }
@@ -566,12 +564,7 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         self.push(Directive::FrameClose { bytes })
     }
 
-    fn emit_unary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        from: u8,
-    ) -> Result<()> {
+    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         self.push(Directive::Unary {
             operation,
             into,

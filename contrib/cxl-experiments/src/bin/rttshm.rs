@@ -23,9 +23,11 @@
 // Usage: exp-rttshm <payload_bytes> <count>
 // Output: "<seconds> <us_per_roundtrip> <payload> <count>" (same as
 // rttbaseline)
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
-use std::time::Instant;
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::Instant,
+};
 
 const SPIN_CAP: u64 = 2_000_000_000;
 

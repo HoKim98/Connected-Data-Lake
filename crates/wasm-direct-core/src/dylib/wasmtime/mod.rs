@@ -14,21 +14,20 @@ cfg_select! {
 }
 
 mod linker;
-pub use self::linker::WasmLinker;
-
 #[cfg(feature = "clap")]
 use alloc::string::String;
 use alloc::sync::Arc;
-use byte_unit::Byte;
 use core::fmt;
 #[cfg(feature = "dylib-wasm-wasmtime")]
 use std::{fs, path::Path};
 
+use byte_unit::Byte;
 use wasmtime::{
     Collector, Config, Engine, Inlining, InstanceAllocationStrategy, OptLevel,
     RRConfig,
 };
 
+pub use self::linker::WasmLinker;
 use crate::{default::TryDefault, result::Result, runtime};
 
 /// A global Wasmtime work engine builder.

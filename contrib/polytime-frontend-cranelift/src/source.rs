@@ -20,7 +20,10 @@ use ::alloc::{string::String, vec::Vec};
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
 
-pub use crate::consts::{BASE_LOCAL, END_KEYWORD, HOST_KEYWORD, RECORD_KEYWORD, REMARK_PREFIX, REPEAT_KEYWORD};
+pub use crate::consts::{
+    BASE_LOCAL, END_KEYWORD, HOST_KEYWORD, RECORD_KEYWORD, REMARK_PREFIX,
+    REPEAT_KEYWORD,
+};
 
 /// One statement in a record body.
 #[derive(Clone, Debug, PartialEq, Eq)]

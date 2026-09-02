@@ -138,8 +138,10 @@ fn find_back_edges(
 mod tests {
     use alloc::vec;
 
-    use crate::capability::cfg::build;
-    use crate::graph::{BasicBlock, Function, Signature, Terminator};
+    use crate::{
+        capability::cfg::build,
+        graph::{BasicBlock, Function, Signature, Terminator},
+    };
 
     #[test]
     fn finds_reachable_edges_and_back_edges() {

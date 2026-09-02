@@ -5,11 +5,8 @@
 //! open, it answers a constant copy the way its capabilities say it would,
 //! and it keeps each record's directives apart from every other record's.
 
-use ::polytime_core::{
-    capability::Capabilities,
-    machine::Machine,
-};
 use ::polytime_analysis::recording::{Directive, RecordingMachine};
+use ::polytime_core::{capability::Capabilities, machine::Machine};
 
 const REGISTERS: usize = 32;
 
@@ -38,7 +35,9 @@ fn each_record_keeps_its_own_directives() {
     let mut machine = machine(Capabilities::NATIVE);
 
     machine.open(0).expect("a record that will not open");
-    machine.emit_const(1, 7).expect("a constant that will not go");
+    machine
+        .emit_const(1, 7)
+        .expect("a constant that will not go");
     machine.emit_return().expect("a return that will not go");
     assert_eq!(machine.close().expect("a record that will not close"), 2);
 
@@ -48,10 +47,15 @@ fn each_record_keeps_its_own_directives() {
 
     assert_eq!(
         machine.record(0),
-        Some(&[Directive::Const {
-            register: 1,
-            value: 7
-        }, Directive::Return][..]),
+        Some(
+            &[
+                Directive::Const {
+                    register: 1,
+                    value: 7
+                },
+                Directive::Return
+            ][..]
+        ),
     );
     assert_eq!(machine.record(4), Some(&[Directive::Return][..]));
     assert_eq!(machine.record(9), None);
@@ -106,7 +110,9 @@ fn a_transfer_reaching_no_further_than_itself_is_a_backedge() {
     let mut machine = machine(Capabilities::NATIVE);
 
     machine.open(0).expect("a record that will not open");
-    machine.emit_const(1, 0).expect("a constant that will not go");
+    machine
+        .emit_const(1, 0)
+        .expect("a constant that will not go");
     machine.emit_jump(1).expect("a jump that will not go");
     machine
         .emit_branch(0, 1, 2, 0, 0)
@@ -124,7 +130,9 @@ fn a_label_naming_the_wrong_step_is_refused() {
     machine.open(0).expect("a record that will not open");
 
     machine.emit_label(0).expect("a label that will not go");
-    machine.emit_const(1, 0).expect("a constant that will not go");
+    machine
+        .emit_const(1, 0)
+        .expect("a constant that will not go");
     assert!(
         machine.emit_label(3).is_err(),
         "a label that named a step other than the one it stands before",
@@ -138,8 +146,12 @@ fn a_label_is_not_a_step_a_transfer_can_name() {
 
     machine.open(0).expect("a record that will not open");
     machine.emit_label(0).expect("a label that will not go");
-    machine.emit_const(1, 0).expect("a constant that will not go");
-    machine.emit_frame_pointer(2).expect("a pointer that will not go");
+    machine
+        .emit_const(1, 0)
+        .expect("a constant that will not go");
+    machine
+        .emit_frame_pointer(2)
+        .expect("a pointer that will not go");
     machine
         .emit_branch(0, 1, 2, 0, 0)
         .expect("a branch that will not go");

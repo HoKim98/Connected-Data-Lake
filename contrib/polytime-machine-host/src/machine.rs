@@ -9,24 +9,23 @@
 
 use ::polyasm_format::{
     executable::{
-        Instruction, Instructions, Opcode, OperandLayout,
-        PACKED_REGISTER_BITS, PACKED_REGISTER_MASK, instructions,
+        Instruction, Instructions, Opcode, OperandLayout, PACKED_REGISTER_BITS,
+        PACKED_REGISTER_MASK, instructions,
     },
     syscall::{self, Id},
 };
 use ::polytime_core::{
     Result,
-    capability::{Capabilities, Ground, Instructions as Available, Timing},
+    capability::{Capabilities, Ground, Instructions as Available},
     machine::Machine,
 };
 use ::wasm_direct_core::error::{bail, error};
 
+pub use crate::consts::HOST_CALL_WIDTH;
 use crate::{
     options::HostMachineOptions,
     step::{Step, StepKind},
 };
-
-pub use crate::consts::HOST_CALL_WIDTH;
 
 /// Where one record's instructions live and how far its program counter runs.
 ///
@@ -65,8 +64,8 @@ struct Operands<'a> {
 }
 
 impl<'a> Operands<'a> {
-    /// Starts a reader at the head of one instruction's operand bytes. `const` so
-    /// that a reader costs nothing beyond the two words it is.
+    /// Starts a reader at the head of one instruction's operand bytes. `const`
+    /// so that a reader costs nothing beyond the two words it is.
     #[inline]
     const fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, position: 0 }
@@ -74,11 +73,11 @@ impl<'a> Operands<'a> {
 
     /// Takes the next `len` bytes, or fails.
     ///
-    /// Both the addition and the slice are checked, and each has its own message:
-    /// an overflow means the operand list claims a length no buffer could hold,
-    /// while a short slice means this instruction was truncated. Distinguishing
-    /// them is what tells a reader whether the bytecode is malformed or merely
-    /// cut off.
+    /// Both the addition and the slice are checked, and each has its own
+    /// message: an overflow means the operand list claims a length no
+    /// buffer could hold, while a short slice means this instruction was
+    /// truncated. Distinguishing them is what tells a reader whether the
+    /// bytecode is malformed or merely cut off.
     ///
     /// Every reader below goes through here, so there is exactly one place a
     /// malformed operand list can slip past.
@@ -104,8 +103,8 @@ impl<'a> Operands<'a> {
     /// A register name, which is one byte.
     ///
     /// Named separately from [`Self::byte`] even though it does the same thing,
-    /// because the caller's intent is what makes an operand list readable -- and
-    /// if register names ever widen, only this changes.
+    /// because the caller's intent is what makes an operand list readable --
+    /// and if register names ever widen, only this changes.
     #[inline]
     fn register(&mut self) -> Result<u8> {
         self.byte()
@@ -145,8 +144,9 @@ impl<'a> Operands<'a> {
 
     /// Four bytes reinterpreted as unsigned.
     ///
-    /// Reads through [`Self::i32`] rather than duplicating the decode, since the
-    /// bytes are identical and only the caller's reading of them differs.
+    /// Reads through [`Self::i32`] rather than duplicating the decode, since
+    /// the bytes are identical and only the caller's reading of them
+    /// differs.
     #[inline]
     fn u32(&mut self) -> Result<u32> {
         Ok(self.i32()? as u32)
@@ -240,7 +240,10 @@ fn seek(body: &[u8], code_size: u32, target: u32) -> Result<Instructions<'_>> {
     let mut pc: u32 = 0;
     while pc < target {
         let frame = cursor.next().ok_or_else(|| {
-            error!(InvalidData, "a transfer named a program counter past the record")
+            error!(
+                InvalidData,
+                "a transfer named a program counter past the record"
+            )
         })?;
         pc = pc.checked_add(u32::from(frame.advance())).ok_or_else(|| {
             error!(InvalidData, "a record outran its program counter")
@@ -350,9 +353,10 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
     /// over.
     ///
     /// The two are returned together because neither is usable alone: the byte
-    /// slice says what to execute and the code size says what a branch target may
-    /// legally be. A record ordinal outside the table is `NotFound` rather than a
-    /// panic, so a malformed image is refused instead of aborting the process.
+    /// slice says what to execute and the code size says what a branch target
+    /// may legally be. A record ordinal outside the table is `NotFound`
+    /// rather than a panic, so a malformed image is refused instead of
+    /// aborting the process.
     fn body(&self, record: u32) -> Result<(&'a [u8], u32)> {
         let body = usize::try_from(record)
             .ok()
@@ -363,12 +367,12 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
         Ok((&self.code[start..end], body[2]))
     }
 
-    /// Reads one guest register, or fails if the image named one this machine does
-    /// not have.
+    /// Reads one guest register, or fails if the image named one this machine
+    /// does not have.
     ///
     /// Checked rather than indexed because the register name comes out of the
-    /// image: `REGISTERS` is this machine's width and nothing in the bytecode is
-    /// obliged to respect it.
+    /// image: `REGISTERS` is this machine's width and nothing in the bytecode
+    /// is obliged to respect it.
     #[inline]
     fn register(&self, index: u8) -> Result<u64> {
         self.registers
@@ -390,11 +394,12 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
 
     /// Folds a base register and a signed displacement into a host index.
     ///
-    /// The arithmetic runs in `i64` because the displacement is signed, and each
-    /// step is checked: a base that does not fit `i64`, an addition that overflows,
-    /// and a result that is negative all mean the guest named an address it does
-    /// not have. Doing this in `usize` would turn a negative displacement into a
-    /// very large index that then passes a naive bounds check on some hosts.
+    /// The arithmetic runs in `i64` because the displacement is signed, and
+    /// each step is checked: a base that does not fit `i64`, an addition
+    /// that overflows, and a result that is negative all mean the guest
+    /// named an address it does not have. Doing this in `usize` would turn
+    /// a negative displacement into a very large index that then passes a
+    /// naive bounds check on some hosts.
     fn address(&self, fields: Fields) -> Result<usize> {
         let base = self.register(fields.regs[1])?;
         let address = i64::try_from(base)
@@ -410,8 +415,9 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
     /// A read-only window of `width` bytes at the computed address.
     ///
     /// `saturating_add` on the end rather than `checked_add`: saturating to
-    /// `usize::MAX` produces a range that no slice contains, so the bounds check
-    /// below refuses it anyway and there is one failure path rather than two.
+    /// `usize::MAX` produces a range that no slice contains, so the bounds
+    /// check below refuses it anyway and there is one failure path rather
+    /// than two.
     fn cell(&self, fields: Fields, width: usize) -> Result<&[u8]> {
         let address = self.address(fields)?;
         self.linear
@@ -431,21 +437,20 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
             })
     }
 
-    /// Marshals a guest syscall into the machine's host-call boundary and puts the
-    /// answers back.
+    /// Marshals a guest syscall into the machine's host-call boundary and puts
+    /// the answers back.
     ///
-    /// Argument and answer counts come from the syscall descriptor rather than from
-    /// the instruction, so an image that names a syscall cannot also decide how
-    /// many registers it reads. Arguments are taken from `x0` upward and answers
-    /// written back the same way, which is the calling convention the descriptor
-    /// table already fixes.
+    /// Argument and answer counts come from the syscall descriptor rather than
+    /// from the instruction, so an image that names a syscall cannot also
+    /// decide how many registers it reads. Arguments are taken from `x0`
+    /// upward and answers written back the same way, which is the calling
+    /// convention the descriptor table already fixes.
     ///
-    /// The arrays are fixed at `HOST_CALL_WIDTH` so this allocates nothing, which
-    /// is the whole crate's constraint.
+    /// The arrays are fixed at `HOST_CALL_WIDTH` so this allocates nothing,
+    /// which is the whole crate's constraint.
     fn host_call(&mut self, fields: Fields, next: u32) -> Result<Flow> {
-        let id = u8::try_from(fields.aux).map_err(|_| {
-            error!(Unsupported, "no host call {}", fields.aux)
-        })?;
+        let id = u8::try_from(fields.aux)
+            .map_err(|_| error!(Unsupported, "no host call {}", fields.aux))?;
         let descriptor = syscall::by_id(id)
             .ok_or_else(|| error!(Unsupported, "no host call {id}"))?;
         let mut arguments = [0; HOST_CALL_WIDTH];
@@ -469,11 +474,11 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
 
     /// Performs one instruction and answers what runs next.
     ///
-    /// Returning a [`Flow`] rather than mutating a program counter field is what
-    /// keeps the fetch loop in [`Machine::enter`] able to tell a fall-through from
-    /// a taken branch: a fall-through can reuse the cursor it already has, while a
-    /// transfer has to seek. Collapsing the two would make every instruction pay
-    /// for the seek.
+    /// Returning a [`Flow`] rather than mutating a program counter field is
+    /// what keeps the fetch loop in [`Machine::enter`] able to tell a
+    /// fall-through from a taken branch: a fall-through can reuse the
+    /// cursor it already has, while a transfer has to seek. Collapsing the
+    /// two would make every instruction pay for the seek.
     fn execute(
         &mut self,
         frame: Instruction<'_>,
@@ -504,23 +509,20 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
                 Ok(Flow::Next(next))
             }
             Opcode::Xadd64U32 => {
-                let value = self
-                    .register(second)?
-                    .wrapping_add(u64::from(fields.aux));
+                let value =
+                    self.register(second)?.wrapping_add(u64::from(fields.aux));
                 self.set_register(first, value)?;
                 Ok(Flow::Next(next))
             }
             Opcode::Xsub64U32 => {
-                let value = self
-                    .register(second)?
-                    .wrapping_sub(u64::from(fields.aux));
+                let value =
+                    self.register(second)?.wrapping_sub(u64::from(fields.aux));
                 self.set_register(first, value)?;
                 Ok(Flow::Next(next))
             }
             Opcode::Xadd64 => {
-                let value = self
-                    .register(second)?
-                    .wrapping_add(self.register(third)?);
+                let value =
+                    self.register(second)?.wrapping_add(self.register(third)?);
                 self.set_register(first, value)?;
                 Ok(Flow::Next(next))
             }
@@ -605,9 +607,7 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
     }
 }
 
-impl<const REGISTERS: usize> Machine<REGISTERS>
-    for HostMachine<'_, REGISTERS>
-{
+impl<const REGISTERS: usize> Machine<REGISTERS> for HostMachine<'_, REGISTERS> {
     /// Answers what this machine can be asked for.
     ///
     /// This host runs a record by interpreting PolyASM rather than by
@@ -622,31 +622,31 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     /// time, which is the same thing PolyASM already says of itself: it
     /// carries its heap and never pages.
     ///
-    /// It counts instructions rather than cycles, so its timing is
-    /// [`Timing::UNCOUNTED`]: a backend reads that as "do not schedule for
-    /// it" rather than as a claim that a step here is free.
+    /// It counts instructions rather than cycles, so it states no timing at
+    /// all: a backend reads `None` as "do not schedule for it" rather than as
+    /// a claim that a step here is free.
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             ground: Ground::Hosted,
             held_registers: REGISTERS as u32,
             inline_copy_bytes: 0,
             instructions: Available::default(),
-            timing: Timing::UNCOUNTED,
+            timing: None,
             ..Capabilities::POLYASM64
         }
     }
 
     /// The memory the caller lent, handed back unchanged.
     ///
-    /// This machine owns no memory of its own; the guest stack lives at the top of
-    /// this same slice, which is why nothing here allocates.
+    /// This machine owns no memory of its own; the guest stack lives at the top
+    /// of this same slice, which is why nothing here allocates.
     #[inline]
     fn linear(&mut self) -> &mut [u8] {
         self.linear
     }
 
-    /// The register file as a fixed array, so its width is the trait's parameter
-    /// and not a runtime length a caller could get wrong.
+    /// The register file as a fixed array, so its width is the trait's
+    /// parameter and not a runtime length a caller could get wrong.
     #[inline]
     fn registers(&mut self) -> &mut [u64; REGISTERS] {
         &mut self.registers
@@ -654,15 +654,16 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
 
     /// Runs one record to its return.
     ///
-    /// Registers, the retired count and the stack pointer are all reset at entry:
-    /// a record must not observe what a previous one left behind, and the stack
-    /// starts at the top of the lent memory because it descends.
+    /// Registers, the retired count and the stack pointer are all reset at
+    /// entry: a record must not observe what a previous one left behind,
+    /// and the stack starts at the top of the lent memory because it
+    /// descends.
     ///
-    /// The step limit is checked before each instruction rather than after, so a
-    /// record that exceeds it stops without having run the step that would have.
-    /// The cursor is only re-seeked when the flow's target differs from the natural
-    /// next counter, which is what keeps straight-line execution at one fetch per
-    /// instruction.
+    /// The step limit is checked before each instruction rather than after, so
+    /// a record that exceeds it stops without having run the step that
+    /// would have. The cursor is only re-seeked when the flow's target
+    /// differs from the natural next counter, which is what keeps
+    /// straight-line execution at one fetch per instruction.
     #[cfg_attr(feature = "tracing-debug", ::tracing::instrument(
         name = "host_enter",
         level = tracing::Level::INFO,
@@ -706,13 +707,14 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     ///
     /// Argument and answer counts are checked against the descriptor before
     /// anything is done, so a mismatched call is refused rather than reading
-    /// whatever was in the caller's slice. Unknown identifiers are `Unsupported`
-    /// rather than ignored, because a guest whose syscall silently did nothing
-    /// would continue on a false answer.
+    /// whatever was in the caller's slice. Unknown identifiers are
+    /// `Unsupported` rather than ignored, because a guest whose syscall
+    /// silently did nothing would continue on a false answer.
     ///
     /// `RuntimeWake` and `RuntimeCurrentWake` answer nothing at all and
-    /// `TimeSleepRaw` answers zero: this machine runs one record to completion with
-    /// nothing beside it, so there is no one to wake and no time to wait for.
+    /// `TimeSleepRaw` answers zero: this machine runs one record to completion
+    /// with nothing beside it, so there is no one to wake and no time to
+    /// wait for.
     #[cfg_attr(feature = "tracing-debug", ::tracing::instrument(
         name = "host_call",
         level = tracing::Level::INFO,
@@ -786,13 +788,13 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         Ok(())
     }
 
-    /// Closes the open record and answers how many bytes were written since it was
-    /// opened.
+    /// Closes the open record and answers how many bytes were written since it
+    /// was opened.
     ///
-    /// The length is the difference between two marks rather than a running count,
-    /// so a record that emitted nothing answers zero without a separate case.
-    /// Closing with nothing open is refused, since it would report a length for a
-    /// record that was never opened.
+    /// The length is the difference between two marks rather than a running
+    /// count, so a record that emitted nothing answers zero without a
+    /// separate case. Closing with nothing open is refused, since it would
+    /// report a length for a record that was never opened.
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "host_close",
         level = tracing::Level::INFO,
@@ -807,16 +809,16 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         Ok(self.emitted - self.opened_at)
     }
 
-    /// Writes the constant into the step's wide immediate field, which is the one
-    /// place a full `u64` fits in a table entry.
+    /// Writes the constant into the step's wide immediate field, which is the
+    /// one place a full `u64` fits in a table entry.
     #[inline]
     fn emit_const(&mut self, register: u8, value: u64) -> Result<()> {
         self.step(Step::new(StepKind::Const, register, 0, 0, 0, value))
     }
 
-    /// Writes a register-to-register move as a step of its own rather than folding
-    /// it into the next one, because the interpreter fetches whole steps and has
-    /// nowhere to hide a move.
+    /// Writes a register-to-register move as a step of its own rather than
+    /// folding it into the next one, because the interpreter fetches whole
+    /// steps and has nowhere to hide a move.
     #[inline]
     fn emit_move(&mut self, into: u8, from: u8) -> Result<()> {
         self.step(Step::new(StepKind::Move, into, from, 0, 0, 0))
@@ -824,9 +826,10 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
 
     /// Writes the arithmetic step with its opcode tag validated.
     ///
-    /// The tag goes through [`opcode`] rather than being stored raw, so a directive
-    /// carrying a tag no opcode claims is refused at emission instead of reaching
-    /// the interpreter's dispatch, where the only honest answer would be to trap.
+    /// The tag goes through [`opcode`] rather than being stored raw, so a
+    /// directive carrying a tag no opcode claims is refused at emission
+    /// instead of reaching the interpreter's dispatch, where the only
+    /// honest answer would be to trap.
     fn emit_binary(
         &mut self,
         operation: u32,
@@ -835,14 +838,7 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         right: u8,
     ) -> Result<()> {
         let operation = opcode(operation)?;
-        self.step(Step::new(
-            StepKind::Binary,
-            into,
-            left,
-            right,
-            operation,
-            0,
-        ))
+        self.step(Step::new(StepKind::Binary, into, left, right, operation, 0))
     }
 
     /// Folds the immediate, because one table entry already carries one.
@@ -907,9 +903,9 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         ))
     }
 
-    /// Writes the step ordinal into the immediate field. The target is a directed
-    /// step ordinal and not a program counter, so it stays valid when the backend
-    /// deletes steps.
+    /// Writes the step ordinal into the immediate field. The target is a
+    /// directed step ordinal and not a program counter, so it stays valid
+    /// when the backend deletes steps.
     #[inline]
     fn emit_jump(&mut self, target: u32) -> Result<()> {
         self.step(Step::new(StepKind::Jump, 0, 0, 0, 0, u64::from(target)))
@@ -967,8 +963,8 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     /// Resolves the record before writing the step down.
     ///
     /// Calling [`Self::body`] here turns a call to a record that does not exist
-    /// into an emission failure, where the backend still knows which directive it
-    /// was, rather than into a `NotFound` in the middle of a later run.
+    /// into an emission failure, where the backend still knows which directive
+    /// it was, rather than into a `NotFound` in the middle of a later run.
     #[inline]
     fn emit_call(&mut self, record: u32) -> Result<()> {
         self.body(record)?;
@@ -984,8 +980,9 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
 
     /// Resolves the ordinal through the syscall table before writing the step.
     ///
-    /// An ordinal no descriptor claims is refused at emission, so the interpreter
-    /// never has to handle a step naming a host call that does not exist.
+    /// An ordinal no descriptor claims is refused at emission, so the
+    /// interpreter never has to handle a step naming a host call that does
+    /// not exist.
     fn emit_host_call(&mut self, ordinal: u32) -> Result<()> {
         let id = u8::try_from(ordinal)
             .ok()
@@ -1001,18 +998,11 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         ))
     }
 
-    /// Writes the byte count into the wide immediate. The frame is opened by the
-    /// step at run time rather than at emission, because the stack pointer is guest
-    /// state and emission touches none.
+    /// Writes the byte count into the wide immediate. The frame is opened by
+    /// the step at run time rather than at emission, because the stack
+    /// pointer is guest state and emission touches none.
     fn emit_frame_open(&mut self, bytes: u32) -> Result<()> {
-        self.step(Step::new(
-            StepKind::FrameOpen,
-            0,
-            0,
-            0,
-            0,
-            u64::from(bytes),
-        ))
+        self.step(Step::new(StepKind::FrameOpen, 0, 0, 0, 0, u64::from(bytes)))
     }
 
     /// The mirror of the open, carrying the same byte count so the two can be
@@ -1030,24 +1020,19 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
 
     /// Writes the unary step with its opcode tag validated.
     ///
-    /// The tag goes through [`opcode`] rather than being stored raw, so a directive
-    /// carrying a tag no opcode claims is refused here instead of reaching the
-    /// interpreter's dispatch.
+    /// The tag goes through [`opcode`] rather than being stored raw, so a
+    /// directive carrying a tag no opcode claims is refused here instead of
+    /// reaching the interpreter's dispatch.
     #[inline]
-    fn emit_unary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        from: u8,
-    ) -> Result<()> {
+    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         let operation = opcode(operation)?;
         self.step(Step::new(StepKind::Unary, into, from, 0, operation, 0))
     }
 
     /// Writes the bulk helper down with its three registers.
     ///
-    /// The count is a register rather than a constant, which is why this form is
-    /// always available while the constant form is declined.
+    /// The count is a register rather than a constant, which is why this form
+    /// is always available while the constant form is declined.
     fn emit_memory(
         &mut self,
         helper: u32,
@@ -1083,9 +1068,10 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
 
     /// Refuses, because the step table has no vector entry.
     ///
-    /// Refusing rather than expanding into scalar steps is deliberate: a backend
-    /// that is told no can choose a different lowering, while a silent expansion
-    /// would give it a body whose cost bears no relation to what it asked for.
+    /// Refusing rather than expanding into scalar steps is deliberate: a
+    /// backend that is told no can choose a different lowering, while a
+    /// silent expansion would give it a body whose cost bears no relation
+    /// to what it asked for.
     #[inline]
     fn emit_vector(
         &mut self,
@@ -1099,8 +1085,8 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
 
     /// Refuses, for the same reason the vector lane does. This machine runs one
     /// record at a time with nothing beside it, so an atomic has nothing to be
-    /// atomic against -- but a backend that needs one still has to be told rather
-    /// than handed a plain access.
+    /// atomic against -- but a backend that needs one still has to be told
+    /// rather than handed a plain access.
     #[inline]
     fn emit_atomic(
         &mut self,
@@ -1112,9 +1098,9 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         bail!(Unsupported, "this machine's step table has no atomic lane")
     }
 
-    /// Writes the guard's refusal down as a step, carrying the kind and the program
-    /// counter so the failure at run time names the site the guard decided on and
-    /// not the step that happened to run.
+    /// Writes the guard's refusal down as a step, carrying the kind and the
+    /// program counter so the failure at run time names the site the guard
+    /// decided on and not the step that happened to run.
     #[inline]
     fn emit_trap(&mut self, kind: u32, pc: u32) -> Result<()> {
         self.step(Step::new(StepKind::Trap, 0, 0, 0, kind, u64::from(pc)))

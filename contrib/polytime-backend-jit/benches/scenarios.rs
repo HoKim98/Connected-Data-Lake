@@ -56,8 +56,7 @@ fn measure(scenario: &Scenario) -> Measured {
         shape: ShapeOptions::inert(),
         ..JitOptions::default()
     });
-    let mut plain =
-        RecordingMachine::<REGISTERS>::new(Capabilities::NATIVE, 0);
+    let mut plain = RecordingMachine::<REGISTERS>::new(Capabilities::NATIVE, 0);
     inert
         .reach::<(), _, _>(&scenario.program, reach, &(), &mut plain)
         .expect("the backend refused a body it should direct");

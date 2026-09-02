@@ -9,10 +9,9 @@ mod static_memory;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use self::artifact::value_type;
 #[cfg(test)]
 use self::static_memory::{derive_static_memory, protection_plan};
-
-pub(crate) use self::artifact::value_type;
 pub use self::{
     artifact::WasmArtifact,
     protection::{

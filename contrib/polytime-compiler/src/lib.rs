@@ -5,11 +5,10 @@ extern crate alloc;
 pub extern crate polyasm;
 pub extern crate wasm_direct_core;
 
-mod global;
-mod consts;
 pub mod bridge;
 pub mod capability;
 pub mod closed_calls;
+mod consts;
 pub mod cost;
 mod elf;
 pub mod emit;
@@ -18,6 +17,7 @@ pub mod error;
 pub mod feedback;
 #[cfg(any(feature = "cranelift", feature = "guard-verify"))]
 mod flags;
+mod global;
 pub mod graph;
 pub mod lower;
 #[cfg(feature = "cranelift")]
@@ -27,6 +27,8 @@ pub mod partition;
 pub mod placement;
 pub mod target;
 pub mod telemetry;
+
+pub use polyasm::property::Always;
 
 pub use self::{
     bridge::{CraneliftBridge, ValidatedClif},
@@ -78,4 +80,3 @@ pub use self::{
         prometheus::{PrometheusError, PrometheusErrorKind, PrometheusMetrics},
     },
 };
-pub use polyasm::property::Always;

@@ -5,9 +5,10 @@
 // copy-based delivery). Same fnv1a, so the checksum is identical; the only
 // difference is the delivery copy. Build: rustc -C opt-level=3 -C lto=fat
 // -C codegen-units=1 mmapfold.rs -o <out>
-use std::fs::File;
-use std::os::raw::c_void;
-use std::os::unix::io::AsRawFd;
+use std::{
+    fs::File,
+    os::{raw::c_void, unix::io::AsRawFd},
+};
 
 extern "C" {
     fn mmap(

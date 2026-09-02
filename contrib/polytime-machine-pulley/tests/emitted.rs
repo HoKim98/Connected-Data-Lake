@@ -9,9 +9,7 @@ use ::polyasm_format::executable::{
     Instruction, InstructionRecord, InstructionStream, Opcode,
 };
 use ::polytime_core::{capability::Arch, machine::Machine};
-use ::polytime_machine_pulley::{
-    Frame, PulleyMachine, PulleyMachineOptions,
-};
+use ::polytime_machine_pulley::{Frame, PulleyMachine, PulleyMachineOptions};
 
 /// A machine wide enough for every body these tests write.
 type Emitter = PulleyMachine<32, 4096, 256>;
@@ -78,7 +76,10 @@ fn writes_one_record_as_the_instructions_its_directives_named() {
     machine.emit_return().expect("a return was refused");
     let bytes = machine.close().expect("a record refused to close");
 
-    assert_eq!(opcodes(&machine), [Opcode::Xconst8, Opcode::Xmov, Opcode::Ret]);
+    assert_eq!(
+        opcodes(&machine),
+        [Opcode::Xconst8, Opcode::Xmov, Opcode::Ret]
+    );
     assert_eq!(machine.bytes(), [0, 5, 1, 0]);
     assert_eq!(bytes, 4);
     let opened = machine.opened();
@@ -97,8 +98,7 @@ fn gives_every_instruction_the_program_counter_it_is_fetched_at() {
     machine.emit_return().expect("a return was refused");
     machine.close().expect("a record refused to close");
 
-    let pcs: Vec<u32> =
-        machine.frames().iter().map(|frame| frame.pc).collect();
+    let pcs: Vec<u32> = machine.frames().iter().map(|frame| frame.pc).collect();
     assert_eq!(pcs, [0, 4, 8]);
     let advances: Vec<u16> =
         machine.frames().iter().map(|frame| frame.advance).collect();
@@ -122,7 +122,9 @@ fn writes_a_constant_in_the_narrowest_instruction_that_holds_it() {
     for (value, opcode, expected) in cases {
         let mut machine = emitter();
         machine.open(0).expect("a record refused to open");
-        machine.emit_const(3, value).expect("a constant was refused");
+        machine
+            .emit_const(3, value)
+            .expect("a constant was refused");
         machine.close().expect("a record refused to close");
         assert_eq!(opcodes(&machine), [opcode], "constant {value:#x}");
         assert_eq!(machine.bytes(), expected, "constant {value:#x}");
@@ -224,7 +226,11 @@ fn refuses_an_immediate_the_named_opcode_cannot_carry() {
             .is_err(),
         "a one-byte immediate accepted three hundred",
     );
-    assert_eq!(machine.frames().len(), 0, "a refused step was still written");
+    assert_eq!(
+        machine.frames().len(),
+        0,
+        "a refused step was still written"
+    );
 }
 
 #[test]

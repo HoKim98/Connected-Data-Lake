@@ -656,7 +656,10 @@ pub fn branch(
 ) -> Result<()> {
     let opcode = named(operation)?;
     let Some(shape) = comparison(opcode) else {
-        bail!(Unsupported, "{opcode:?} is not a transfer this design takes")
+        bail!(
+            Unsupported,
+            "{opcode:?} is not a transfer this design takes"
+        )
     };
     admits(registers, left)?;
     if shape.second {

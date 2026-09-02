@@ -7,13 +7,12 @@ use crate::{
     error::{Error, ErrorKind, Result},
     feedback::ModuleId,
     graph::{BlockId, Function},
-};
-
-use crate::partition::{
-    closing::close_region,
-    demand::conservative_visits,
-    liveness::{Liveness, registers},
-    model::{GraphPlan, Region},
+    partition::{
+        closing::close_region,
+        demand::conservative_visits,
+        liveness::{Liveness, registers},
+        model::{GraphPlan, Region},
+    },
 };
 
 /// Partitions a CFG into closed block subgraphs and places each independently.

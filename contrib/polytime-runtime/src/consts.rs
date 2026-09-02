@@ -13,6 +13,11 @@
 
 #[cfg(feature = "compiler-auto")]
 use ::polytime_compiler::emit::FPGA_TARGET_NAMES;
+
+#[cfg(test)]
+#[cfg(feature = "compiler-graph")]
+use crate::portable::WorkDemand;
+
 #[cfg(feature = "compiler-hybrid")]
 use crate::value::Value;
 
@@ -40,8 +45,8 @@ pub(crate) const ALLOC_EVENT: u8 = 10;
 
 /// The boundary value a lane starts from when it carries nothing across.
 ///
-/// An explicit zero rather than a default, because the boundary is what one lane
-/// hands the next and a lane that hands nothing has to hand something the
+/// An explicit zero rather than a default, because the boundary is what one
+/// lane hands the next and a lane that hands nothing has to hand something the
 /// receiving lane can read. Naming it means the empty case is written once
 /// instead of at each hand-off.
 #[cfg(feature = "compiler-hybrid")]
@@ -94,25 +99,25 @@ pub(crate) const BPF_ATOMIC: u8 = 0xc0;
 
 /// The eBPF jump opcode bits selecting a helper call.
 ///
-/// The kernel's own numbering. It shares the [`BPF_JMP`] class because a call is
-/// a control transfer; the immediate names which helper.
+/// The kernel's own numbering. It shares the [`BPF_JMP`] class because a call
+/// is a control transfer; the immediate names which helper.
 #[cfg(feature = "compiler-ebpf")]
 pub(crate) const BPF_CALL: u8 = 0x80;
 
 /// The mask that isolates an eBPF instruction's class from its opcode byte.
 ///
 /// The low three bits of the opcode byte are the class, so the mask is 0x07.
-/// Naming the mask rather than writing the literal is what keeps the decoder and
-/// the emitter from disagreeing about how wide the class field is.
+/// Naming the mask rather than writing the literal is what keeps the decoder
+/// and the emitter from disagreeing about how wide the class field is.
 #[cfg(feature = "compiler-ebpf")]
 pub(crate) const BPF_CLASS: u8 = 0x07;
 
 /// The eBPF atomic immediate selecting compare-and-exchange.
 ///
 /// The kernel's own value. It carries the [`BPF_FETCH`] bit because
-/// compare-and-exchange always answers the previous value; the comparand travels
-/// in register zero, which the kernel fixes and this emitter therefore may not
-/// choose.
+/// compare-and-exchange always answers the previous value; the comparand
+/// travels in register zero, which the kernel fixes and this emitter therefore
+/// may not choose.
 #[cfg(feature = "compiler-ebpf")]
 pub(crate) const BPF_CMPXCHG: i32 = 0xf1;
 
@@ -125,8 +130,9 @@ pub(crate) const BPF_DIV: u8 = 0x30;
 
 /// The eBPF size bits selecting a sixty-four-bit access.
 ///
-/// The kernel's own numbering, `BPF_DW` for double word. It is the widest access
-/// eBPF has, and the width the guest register file is spilled and reloaded at.
+/// The kernel's own numbering, `BPF_DW` for double word. It is the widest
+/// access eBPF has, and the width the guest register file is spilled and
+/// reloaded at.
 #[cfg(feature = "compiler-ebpf")]
 pub(crate) const BPF_DW: u8 = 0x18;
 
@@ -150,8 +156,8 @@ pub(crate) const BPF_FETCH: i32 = 0x01;
 /// The eBPF source bit selecting an immediate right operand.
 ///
 /// Zero: an immediate source is the absence of [`BPF_X`]. It is named rather
-/// than left implicit so that an emitted instruction says which of the two forms
-/// it is instead of saying nothing.
+/// than left implicit so that an emitted instruction says which of the two
+/// forms it is instead of saying nothing.
 #[cfg(feature = "compiler-ebpf")]
 pub(crate) const BPF_IMM: u8 = 0x00;
 
@@ -384,9 +390,9 @@ pub(crate) const CORPUS_SOURCE: &str = "https://github.com/Alan-Jowett/bpf_confo
 
 /// The event tag a work deallocation is recorded under.
 ///
-/// Twenty-three. It is distinct from [`HEAP_DEALLOC_EVENT`] because one releases
-/// the work's own storage and the other releases memory the work asked for; a
-/// trace that confused them could not tell a leak from a normal release.
+/// Twenty-three. It is distinct from [`HEAP_DEALLOC_EVENT`] because one
+/// releases the work's own storage and the other releases memory the work asked
+/// for; a trace that confused them could not tell a leak from a normal release.
 #[cfg(test)]
 pub(crate) const DEALLOC_EVENT: u8 = 23;
 
@@ -406,8 +412,9 @@ pub(crate) const DROP_EVENT: u8 = 22;
 
 /// The event tag a cancelled finalization is recorded under.
 ///
-/// Twenty-four. A work may end either way, and the two endings are separate tags
-/// rather than one tag with a flag, so a trace can be matched by tag alone.
+/// Twenty-four. A work may end either way, and the two endings are separate
+/// tags rather than one tag with a flag, so a trace can be matched by tag
+/// alone.
 #[cfg(test)]
 pub(crate) const FINALIZE_CANCELLED_EVENT: u8 = 24;
 
@@ -421,9 +428,9 @@ pub(crate) const FINALIZE_READY_EVENT: u8 = 25;
 /// The address the guest's memory window begins at inside the machine.
 ///
 /// 2^32, chosen so that no guest address can be confused with a small integer:
-/// a program that computes an offset and dereferences it without adding the base
-/// lands far below this and is refused, rather than reading the start of the
-/// window. It is also far from [`STACK_BASE`], so the two regions cannot be
+/// a program that computes an offset and dereferences it without adding the
+/// base lands far below this and is refused, rather than reading the start of
+/// the window. It is also far from [`STACK_BASE`], so the two regions cannot be
 /// reached from one another by an arithmetic slip.
 #[cfg(feature = "compiler-ebpf")]
 pub(crate) const GUEST_BASE: u64 = 0x0000_0001_0000_0000;
@@ -550,8 +557,8 @@ pub(crate) const MAX_INSTRUCTIONS: usize = 4_096;
 /// Where the negative conformance corpus was taken from.
 ///
 /// The same upstream suite at the same pinned commit, from its `negative`
-/// directory: programs that must be refused rather than executed. Pinned for the
-/// same reason as [`CORPUS_SOURCE`].
+/// directory: programs that must be refused rather than executed. Pinned for
+/// the same reason as [`CORPUS_SOURCE`].
 #[cfg(all(feature = "compiler-ebpf", test))]
 pub(crate) const NEGATIVE_CORPUS_SOURCE: &str = "https://github.com/Alan-Jowett/bpf_conformance/tree/5ec6ba9e02fcecb568e617855578710d1fedad87/negative";
 
@@ -633,8 +640,8 @@ pub(crate) const STACK_STORAGE_BYTES: usize = STACK_BYTES * MAX_CALL_DEPTH;
 /// The event tag a work start is recorded under.
 ///
 /// Twenty, the first of the lifecycle tags. The lifecycle block is numbered
-/// apart from the allocation block so the two can be told apart at a glance in a
-/// raw trace.
+/// apart from the allocation block so the two can be told apart at a glance in
+/// a raw trace.
 #[cfg(test)]
 pub(crate) const START_EVENT: u8 = 20;
 

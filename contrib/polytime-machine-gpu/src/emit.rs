@@ -205,38 +205,22 @@ pub fn comparison(operation: u32) -> Result<Comparison> {
         Opcode::BrIfXneq32I8 | Opcode::BrIfXneq32I32 => with("setp.ne.u32"),
         Opcode::BrIfXslt32I8 | Opcode::BrIfXslt32I32 => with("setp.lt.s32"),
         Opcode::BrIfXsgt32I8 | Opcode::BrIfXsgt32I32 => with("setp.gt.s32"),
-        Opcode::BrIfXslteq32I8 | Opcode::BrIfXslteq32I32 => {
-            with("setp.le.s32")
-        }
-        Opcode::BrIfXsgteq32I8 | Opcode::BrIfXsgteq32I32 => {
-            with("setp.ge.s32")
-        }
+        Opcode::BrIfXslteq32I8 | Opcode::BrIfXslteq32I32 => with("setp.le.s32"),
+        Opcode::BrIfXsgteq32I8 | Opcode::BrIfXsgteq32I32 => with("setp.ge.s32"),
         Opcode::BrIfXult32U8 | Opcode::BrIfXult32U32 => with("setp.lt.u32"),
         Opcode::BrIfXugt32U8 | Opcode::BrIfXugt32U32 => with("setp.gt.u32"),
-        Opcode::BrIfXulteq32U8 | Opcode::BrIfXulteq32U32 => {
-            with("setp.le.u32")
-        }
-        Opcode::BrIfXugteq32U8 | Opcode::BrIfXugteq32U32 => {
-            with("setp.ge.u32")
-        }
+        Opcode::BrIfXulteq32U8 | Opcode::BrIfXulteq32U32 => with("setp.le.u32"),
+        Opcode::BrIfXugteq32U8 | Opcode::BrIfXugteq32U32 => with("setp.ge.u32"),
         Opcode::BrIfXeq64I8 | Opcode::BrIfXeq64I32 => with("setp.eq.u64"),
         Opcode::BrIfXneq64I8 | Opcode::BrIfXneq64I32 => with("setp.ne.u64"),
         Opcode::BrIfXslt64I8 | Opcode::BrIfXslt64I32 => with("setp.lt.s64"),
         Opcode::BrIfXsgt64I8 | Opcode::BrIfXsgt64I32 => with("setp.gt.s64"),
-        Opcode::BrIfXslteq64I8 | Opcode::BrIfXslteq64I32 => {
-            with("setp.le.s64")
-        }
-        Opcode::BrIfXsgteq64I8 | Opcode::BrIfXsgteq64I32 => {
-            with("setp.ge.s64")
-        }
+        Opcode::BrIfXslteq64I8 | Opcode::BrIfXslteq64I32 => with("setp.le.s64"),
+        Opcode::BrIfXsgteq64I8 | Opcode::BrIfXsgteq64I32 => with("setp.ge.s64"),
         Opcode::BrIfXult64U8 | Opcode::BrIfXult64U32 => with("setp.lt.u64"),
         Opcode::BrIfXugt64U8 | Opcode::BrIfXugt64U32 => with("setp.gt.u64"),
-        Opcode::BrIfXulteq64U8 | Opcode::BrIfXulteq64U32 => {
-            with("setp.le.u64")
-        }
-        Opcode::BrIfXugteq64U8 | Opcode::BrIfXugteq64U32 => {
-            with("setp.ge.u64")
-        }
+        Opcode::BrIfXulteq64U8 | Opcode::BrIfXulteq64U32 => with("setp.le.u64"),
+        Opcode::BrIfXugteq64U8 | Opcode::BrIfXugteq64U32 => with("setp.ge.u64"),
         opcode => bail!(Unsupported, "{opcode:?} is not a transfer PTX takes"),
     };
     Ok(answer)
@@ -293,10 +277,7 @@ pub fn access(operation: u32) -> Result<Access> {
 }
 
 /// Writes the module header every emitted image opens with.
-pub fn header(
-    sink: &mut Sink<'_>,
-    options: &GpuMachineOptions,
-) -> Result<()> {
+pub fn header(sink: &mut Sink<'_>, options: &GpuMachineOptions) -> Result<()> {
     sink.text(".version 8.0\n.target ")?;
     sink.text(&options.target)?;
     sink.text("\n.address_size 64\n\n")
@@ -437,7 +418,10 @@ pub fn binary_constant(
     immediate: i64,
 ) -> Result<()> {
     if shape.predicate.is_some() {
-        bail!(Unsupported, "a comparison carries no folded constant in PTX")
+        bail!(
+            Unsupported,
+            "a comparison carries no folded constant in PTX"
+        )
     }
     sink.indent(BODY)?;
     sink.text(shape.mnemonic)?;
@@ -612,11 +596,7 @@ pub fn frame_pointer(sink: &mut Sink<'_>, into: u8) -> Result<()> {
 }
 
 /// Writes one move of the frame pointer.
-pub fn frame(
-    sink: &mut Sink<'_>,
-    bytes: u32,
-    opening: bool,
-) -> Result<()> {
+pub fn frame(sink: &mut Sink<'_>, bytes: u32, opening: bool) -> Result<()> {
     sink.indent(BODY)?;
     sink.text(if opening { "sub.s64 " } else { "add.s64 " })?;
     sink.text(POINTER)?;

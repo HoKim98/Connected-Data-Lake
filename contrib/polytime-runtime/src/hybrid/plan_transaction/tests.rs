@@ -18,13 +18,14 @@ use polytime_compiler::{
     target::Target,
 };
 
-use crate::{Error, ErrorKind, LinearMemory, Result, UnsupportedHost, Value};
-
 use super::super::*;
-use crate::hybrid::test_support::{
-    BeginMutatingFailExecutor, BeginOnlyExecutor, SilentExecutor,
-    UnavailableExecutor, cost, costs, explicit_function,
-    explicit_function_with_capabilities, module,
+use crate::{
+    Error, ErrorKind, LinearMemory, Result, UnsupportedHost, Value,
+    hybrid::test_support::{
+        BeginMutatingFailExecutor, BeginOnlyExecutor, SilentExecutor,
+        UnavailableExecutor, cost, costs, explicit_function,
+        explicit_function_with_capabilities, module,
+    },
 };
 
 struct DemandTrackingExecutor {

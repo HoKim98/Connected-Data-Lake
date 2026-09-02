@@ -14,13 +14,12 @@ use crate::{
         Instruction as GraphInstruction, MemoryAddress, MemoryUpperBound,
         MemoryWidth, Signature, Terminator, ValueType,
     },
+    lower::{
+        explicit_function, lower_function, lower_module, lowered_module_entry,
+        source_callable_kind,
+    },
     placement::{ExecutionLane, GuestPlacementPlanner},
     target::Target,
-};
-
-use crate::lower::{
-    explicit_function, lower_function, lower_module, lowered_module_entry,
-    source_callable_kind,
 };
 
 #[test]

@@ -7,22 +7,22 @@ use alloc::{string::String, vec::Vec};
 use crate::{
     Section, SectionKind,
     error::{Error, ErrorKind},
+    interchange::{
+        codec::{ABI_PARAM_SIZE, RELOCATION_HEADER_SIZE},
+        model::{
+            ATOMIC_FENCE_OPCODE, AbiExtension, AbiParam, AbiPurpose, AbiType,
+            AtomicAccess, AtomicInstruction, AtomicOperation, AtomicSpelling,
+            CallConv, Data, EXTENDED_OPCODE_ESCAPE, Function,
+            INTERCHANGE_VERSION, Image, Linkage, NO_SYSCALL_ID, Relocation,
+            RelocationKind, RelocationTarget,
+        },
+        validation::{verify, verify_atomic},
+    },
     limits::{
         MAX_EXECUTABLE_DATA, MAX_EXECUTABLE_FUNCTIONS,
         MAX_EXECUTABLE_RELOCATIONS,
     },
     result::Result,
-};
-
-use crate::interchange::codec::{ABI_PARAM_SIZE, RELOCATION_HEADER_SIZE};
-use crate::interchange::{
-    model::{
-        ATOMIC_FENCE_OPCODE, AbiExtension, AbiParam, AbiPurpose, AbiType,
-        AtomicAccess, AtomicInstruction, AtomicOperation, AtomicSpelling,
-        CallConv, Data, EXTENDED_OPCODE_ESCAPE, Function, Image, Linkage,
-        NO_SYSCALL_ID, Relocation, RelocationKind, RelocationTarget, INTERCHANGE_VERSION,
-    },
-    validation::{verify, verify_atomic},
 };
 
 /// Decodes a canonical interchange executable section.

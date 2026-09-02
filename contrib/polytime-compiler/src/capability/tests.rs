@@ -1,14 +1,15 @@
 use alloc::{string::ToString, vec};
 
-use crate::graph::{
-    BasicBlock, BinaryOperator, CallableKind, Function, Immediate, Instruction,
-    MemoryAddress, MemoryUpperBound, MemoryWidth, Operand, Signature,
-    Terminator, UnaryOperator, ValueType,
-};
-
-use crate::capability::{
-    AnalysisHints, Capability, FunctionAnalyzer, InstructionClass,
-    MachineClockHint, RejectionReason, ScopeKind, arch, marker,
+use crate::{
+    capability::{
+        AnalysisHints, Capability, FunctionAnalyzer, InstructionClass,
+        MachineClockHint, RejectionReason, ScopeKind, arch, marker,
+    },
+    graph::{
+        BasicBlock, BinaryOperator, CallableKind, Function, Immediate,
+        Instruction, MemoryAddress, MemoryUpperBound, MemoryWidth, Operand,
+        Signature, Terminator, UnaryOperator, ValueType,
+    },
 };
 
 fn add_function() -> Function {

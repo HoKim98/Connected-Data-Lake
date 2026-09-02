@@ -15,11 +15,10 @@ use polytime_compiler::graph::{
 
 use crate::{
     GuestMemory, Interpreter, Limits, LinearMemory, UnsupportedHost, Value,
-};
-
-use crate::wasm::{
-    WasmArtifact, WasmMemoryProtection, derive_static_memory, model,
-    protection_plan,
+    wasm::{
+        WasmArtifact, WasmMemoryProtection, derive_static_memory, model,
+        protection_plan,
+    },
 };
 
 fn explicit_function(

@@ -15,16 +15,17 @@
 //! record, so [`Backend::place`] walks a program asking a
 //! [`crate::placement::Placement`] where each body goes.
 
-use crate::capability::Capabilities;
-use crate::machine::Machine;
+use ::alloc::boxed::Box;
 use ::polyasm_format::ir::Program;
 use ::wasm_direct_core::error::bail;
 
-use crate::placement::{Placed, Placement};
-use crate::plugin::Plugin;
-use ::alloc::boxed::Box;
-
-use crate::Result;
+use crate::{
+    Result,
+    capability::Capabilities,
+    machine::Machine,
+    placement::{Placed, Placement},
+    plugin::Plugin,
+};
 
 /// The moment a backend is asked to make a body runnable.
 ///

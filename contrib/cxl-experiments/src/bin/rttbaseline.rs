@@ -10,10 +10,12 @@
 // Usage: exp-rttbaseline <payload_bytes> <count>
 // Build: cargo build -p cxl-experiments --profile production --bin
 // exp-rttbaseline
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
-use std::thread;
-use std::time::Instant;
+use std::{
+    io::{Read, Write},
+    os::unix::net::UnixStream,
+    thread,
+    time::Instant,
+};
 
 /// The transport's integrity fold: byte-serial FNV-1a over the payload.
 fn fnv1a32(bytes: &[u8]) -> u32 {

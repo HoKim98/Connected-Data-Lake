@@ -7,14 +7,13 @@ use core::fmt::Write;
 
 use crate::{
     capability::{AnalysisHints, FunctionAnalyzer},
+    emit::rust::{
+        instruction::{emit_instruction, emit_terminator},
+        names::RegisterNames,
+        value::{rust_type, rust_zero},
+    },
     error::{Error, ErrorKind, Result},
     graph::{Function, Instruction, Module, ValueType},
-};
-
-use crate::emit::rust::{
-    instruction::{emit_instruction, emit_terminator},
-    names::RegisterNames,
-    value::{rust_type, rust_zero},
 };
 
 pub(super) fn emit_structural(

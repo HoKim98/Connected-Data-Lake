@@ -3,6 +3,14 @@ extern crate alloc;
 use alloc::{format, string::String, vec::Vec};
 use core::ops::Range;
 
+use ::polytime_core::plugin::Guard;
+use ::polytime_portable::{
+    error::Result,
+    portable::{
+        decode::Program,
+        link::{GUEST_LAYOUT_ALIGN, GUEST_LAYOUT_BYTES},
+    },
+};
 use cranelift_codegen::{
     Context as ClifContext, FinalizedRelocTarget,
     binemit::Reloc,
@@ -10,34 +18,23 @@ use cranelift_codegen::{
     isa::{self, OwnedTargetIsa},
     settings::{self, Configurable},
 };
-
-use ::polytime_core::plugin::Plugin;
-use ::polytime_portable::{error::Result, portable::decode::Program};
-
-use object::write::{
-    Object, Relocation, StandardSection, Symbol, SymbolSection,
-};
 use object::{
     Architecture, BinaryFormat, Endianness, RelocationFlags, SymbolFlags,
     SymbolKind, SymbolScope,
+    write::{Object, Relocation, StandardSection, Symbol, SymbolSection},
 };
 
-use super::native::lower::Lowering;
-use super::native::lower::{
-    LoweringOptions, Shims, clobber_closure, open_entries,
+use super::native::{
+    host_isa_extensions,
+    lower::{Lowering, LoweringOptions, Shims, clobber_closure, open_entries},
+    refused,
 };
-use super::native::{host_isa_extensions, refused};
-
-use ::polytime_portable::portable::link::{
-    GUEST_LAYOUT_ALIGN, GUEST_LAYOUT_BYTES,
-};
-
 use crate::consts::{
     INDEX_ALIGNMENT, INDEX_KEY_SHIFT, INDEX_SLOT_MASK, NAMESPACE_INDEX,
-    NAMESPACE_INDIRECT, NAMESPACE_JUMP, NAMESPACE_RECORD,
-    NAMESPACE_REGISTERS, NAMESPACE_STACK, NAMESPACE_TABLE, R_X86_64_64,
-    R_X86_64_GOTPCREL, R_X86_64_PC32, R_X86_64_PLT32, STUB_ALIGNMENT,
-    TEXT_ALIGNMENT, TRAMPOLINE_STRIDE,
+    NAMESPACE_INDIRECT, NAMESPACE_JUMP, NAMESPACE_RECORD, NAMESPACE_REGISTERS,
+    NAMESPACE_STACK, NAMESPACE_TABLE, R_X86_64_64, R_X86_64_GOTPCREL,
+    R_X86_64_PC32, R_X86_64_PLT32, STUB_ALIGNMENT, TEXT_ALIGNMENT,
+    TRAMPOLINE_STRIDE,
 };
 
 pub struct AotObject {
@@ -133,7 +130,7 @@ pub struct AotReloc {
     skip(program, isa, shims, options, plugin),
     err(Display),
 ))]
-pub(crate) fn compile_record_relocatable<G: Plugin<()> + ?Sized>(
+pub(crate) fn compile_record_relocatable<G: Guard + ?Sized>(
     program: &Program,
     record: u32,
     isa: &OwnedTargetIsa,
@@ -354,7 +351,7 @@ fn compile_indirect(isa: &OwnedTargetIsa) -> Result<Vec<u8>> {
     skip(program, _read_only, addressed, entries, exported, pointers, options, plugin),
     err(Display),
 ))]
-pub fn compile_object<G: Plugin<()> + ?Sized>(
+pub fn compile_object<G: Guard + ?Sized>(
     program: &Program,
     _read_only: &[Range<usize>],
     addressed: &[u32],
@@ -377,8 +374,7 @@ pub fn compile_object<G: Plugin<()> + ?Sized>(
             .function_by_record(record)
             .ok_or_else(|| refused(record, u32::MAX))?
             .start;
-        index[slot] =
-            (u64::from(start) << INDEX_KEY_SHIFT) | slot as u64;
+        index[slot] = (u64::from(start) << INDEX_KEY_SHIFT) | slot as u64;
     }
     index.sort_unstable();
 
@@ -554,8 +550,7 @@ pub fn compile_object<G: Plugin<()> + ?Sized>(
             section: SymbolSection::Undefined,
             flags: SymbolFlags::None,
         });
-        let offset =
-            object.add_symbol_data(symbol, text, body, TEXT_ALIGNMENT);
+        let offset = object.add_symbol_data(symbol, text, body, TEXT_ALIGNMENT);
         record_symbols[slot] = Some((symbol, offset));
     }
 
@@ -590,12 +585,7 @@ pub fn compile_object<G: Plugin<()> + ?Sized>(
         section: SymbolSection::Undefined,
         flags: SymbolFlags::None,
     });
-    object.add_symbol_data(
-        index_symbol,
-        rodata,
-        &index_bytes,
-        INDEX_ALIGNMENT,
-    );
+    object.add_symbol_data(index_symbol, rodata, &index_bytes, INDEX_ALIGNMENT);
 
     let table_section = object.section_id(StandardSection::ReadOnlyDataWithRel);
     let table_symbol = object.add_symbol(Symbol {
@@ -720,12 +710,7 @@ pub fn compile_object<G: Plugin<()> + ?Sized>(
         section: SymbolSection::Undefined,
         flags: SymbolFlags::None,
     });
-    object.add_symbol_data(
-        refused_symbol,
-        text,
-        &refused_code,
-        STUB_ALIGNMENT,
-    );
+    object.add_symbol_data(refused_symbol, text, &refused_code, STUB_ALIGNMENT);
 
     let data = object.section_id(StandardSection::Data);
     let stack_symbol = object.add_symbol(Symbol {
@@ -957,6 +942,7 @@ fn compile_memory_helper(
     helper: ::polytime_portable::portable::decode::MemoryHelper,
 ) -> Result<(Vec<u8>, Vec<AotReloc>)> {
     use ::cranelift_codegen::ir::LibCall;
+    use ::polytime_portable::portable::decode::MemoryHelper;
     use cranelift_codegen::ir::{
         AbiParam, ExtFuncData, ExternalName, Function, InstBuilder, MemFlags,
         Signature, UserFuncName, types,
@@ -964,7 +950,6 @@ fn compile_memory_helper(
     use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
     use super::native::lower::INTEGER_OFFSET;
-    use ::polytime_portable::portable::decode::MemoryHelper;
 
     let call_conv = isa.default_call_conv();
     let mut signature = Signature::new(call_conv);
@@ -1121,12 +1106,13 @@ fn compile_entry(
 
     let flags = MemFlags::trusted();
 
-    let held = builder
-        .func
-        .declare_imported_user_function(UserExternalName::new(
-            NAMESPACE_REGISTERS,
-            0,
-        ));
+    let held =
+        builder
+            .func
+            .declare_imported_user_function(UserExternalName::new(
+                NAMESPACE_REGISTERS,
+                0,
+            ));
     let file = builder.func.create_global_value(GlobalValueData::Symbol {
         name: ExternalName::user(held),
         offset: 0.into(),
@@ -1159,34 +1145,30 @@ fn compile_entry(
         );
     }
 
-    let import = |builder: &mut FunctionBuilder<'_>, slot: u32| {
-        let mut callee = Signature::new(call_conv);
-        callee.params.push(AbiParam::new(types::I64));
-        callee.returns.push(AbiParam::new(types::I32));
-        let reference = builder.import_signature(callee);
-        let name = builder
-            .func
-            .declare_imported_user_function(UserExternalName::new(
-            NAMESPACE_RECORD,
-            slot,
-        ));
-        builder.func.import_function(ExtFuncData {
-            name: ExternalName::user(name),
-            signature: reference,
-            colocated: true,
-            patchable: false,
-        })
-    };
+    let import =
+        |builder: &mut FunctionBuilder<'_>, slot: u32| {
+            let mut callee = Signature::new(call_conv);
+            callee.params.push(AbiParam::new(types::I64));
+            callee.returns.push(AbiParam::new(types::I32));
+            let reference = builder.import_signature(callee);
+            let name = builder.func.declare_imported_user_function(
+                UserExternalName::new(NAMESPACE_RECORD, slot),
+            );
+            builder.func.import_function(ExtFuncData {
+                name: ExternalName::user(name),
+                signature: reference,
+                colocated: true,
+                patchable: false,
+            })
+        };
 
     let placed = match heap {
         Some(heap) => {
-            let bytes = builder
-                .ins()
-                .iconst(types::I64, GUEST_LAYOUT_BYTES as i64);
+            let bytes =
+                builder.ins().iconst(types::I64, GUEST_LAYOUT_BYTES as i64);
             builder.ins().store(flags, bytes, frame, INTEGER_OFFSET);
-            let align = builder
-                .ins()
-                .iconst(types::I64, GUEST_LAYOUT_ALIGN as i64);
+            let align =
+                builder.ins().iconst(types::I64, GUEST_LAYOUT_ALIGN as i64);
             builder.ins().store(flags, align, frame, INTEGER_OFFSET + 8);
             let callee = import(&mut builder, heap);
             builder.ins().call(callee, &[frame]);

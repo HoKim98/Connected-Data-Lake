@@ -20,10 +20,13 @@ extern crate wasm_direct_core;
 // mod unwind;
 
 use core::{fmt, mem, pin::pin};
-use cranelift_codegen::control::ControlPlane;
-use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, types};
-use cranelift_codegen::isa;
-use cranelift_codegen::settings::{self, Configurable};
+
+use cranelift_codegen::{
+    control::ControlPlane,
+    ir::{AbiParam, InstBuilder, Signature, types},
+    isa,
+    settings::{self, Configurable},
+};
 
 unsafe extern "C" {
     unsafe fn native_add_c(a: i32, b: i32) -> i32;
@@ -365,10 +368,11 @@ pub fn translate() {
 
         #[cfg(feature = "std")]
         {
-            use alloc::boxed::Box;
-            use alloc::collections::BTreeMap;
-            use alloc::string::String;
-            use alloc::string::ToString;
+            use alloc::{
+                boxed::Box,
+                collections::BTreeMap,
+                string::{String, ToString},
+            };
 
             // JIT 주소 범위를 이름과 매핑해두는 전역 테이블
             static mut JIT_SYMBOLS: mem::MaybeUninit<

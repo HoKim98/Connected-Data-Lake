@@ -1,14 +1,14 @@
 //! What the price of a body is asserted to be.
 //!
 //! These read the crate the way a compilation would: through the
-//! [`Plugin`] trait and through the options a caller names, never through
+//! [`Guard`] trait and through the options a caller names, never through
 //! anything private. They price bodies; they never time one.
 
 use ::clap::Parser;
 use ::polyasm_format::{executable::Opcode, limits::MAX_EXECUTABLE_FUNCTIONS};
 use ::polytime_plugin_cost::{
-    ChainPlugin, CostClass, CostOptions, CostRefusal, CostPlugin,
-    (), Plugin,
+    ChainPlugin, CostClass, CostOptions, CostPlugin, CostRefusal, Guard,
+    Refusal,
     options::{
         DEFAULT_ATOMIC_PRICE, DEFAULT_BUDGET, DEFAULT_CALL_PRICE,
         DEFAULT_CONTROL_PRICE, DEFAULT_DIVISION_PRICE, DEFAULT_ENTRY_PRICE,
@@ -104,10 +104,7 @@ fn entering_a_record_charges_the_entry_price_and_clears_the_ledger() {
     assert!(plugin.admits_record(0));
     assert_eq!(plugin.spent(), DEFAULT_ENTRY_PRICE);
     assert!(plugin.admits_opcode(tag(Opcode::XDiv64S)));
-    assert_eq!(
-        plugin.spent(),
-        DEFAULT_ENTRY_PRICE + DEFAULT_DIVISION_PRICE
-    );
+    assert_eq!(plugin.spent(), DEFAULT_ENTRY_PRICE + DEFAULT_DIVISION_PRICE);
 
     assert!(plugin.admits_record(1));
     assert_eq!(plugin.record(), 1);
@@ -123,7 +120,7 @@ fn a_record_the_spec_cannot_name_is_refused_rather_than_priced() {
     assert_eq!(plugin.spent(), 0);
     assert!(plugin.within_budget());
     assert_eq!(plugin.refusal(), Some(CostRefusal::Record(record)));
-    assert!(plugin.refuse(record, 0).is_err());
+    assert!(plugin.refuse(record, 0, Refusal::Record).is_err());
 }
 
 #[test]
@@ -138,7 +135,7 @@ fn a_body_is_refused_once_it_has_spent_its_budget() {
     assert!(plugin.admits_opcode(tag(Opcode::Call)));
     assert!(plugin.within_budget());
     assert_eq!(plugin.refusal(), None);
-    assert!(plugin.refuse(7, 0).is_ok());
+    assert!(plugin.refuse(7, 0, Refusal::Opcode).is_ok());
 
     assert!(!plugin.admits_opcode(tag(Opcode::Nop)));
     assert!(!plugin.within_budget());
@@ -148,7 +145,7 @@ fn a_body_is_refused_once_it_has_spent_its_budget() {
             DEFAULT_ENTRY_PRICE + DEFAULT_CALL_PRICE + DEFAULT_SCALAR_PRICE,
         )),
     );
-    assert!(plugin.refuse(7, 4).is_err());
+    assert!(plugin.refuse(7, 4, Refusal::Opcode).is_err());
 }
 
 #[test]
@@ -158,11 +155,11 @@ fn an_opcode_without_a_price_is_refused_and_named_in_the_refusal() {
     assert!(plugin.admits_record(0));
     assert!(!plugin.admits_opcode(0));
     assert_eq!(plugin.refusal(), Some(CostRefusal::Opcode(0)));
-    assert!(plugin.refuse(0, 12).is_err());
+    assert!(plugin.refuse(0, 12, Refusal::Opcode).is_err());
 
     plugin.reset();
     assert_eq!(plugin.refusal(), None);
-    assert!(plugin.refuse(0, 12).is_ok());
+    assert!(plugin.refuse(0, 12, Refusal::Opcode).is_ok());
 }
 
 #[test]
@@ -221,13 +218,13 @@ fn a_division_is_charged_whether_it_is_read_as_an_opcode_or_a_check() {
 #[test]
 fn an_unmetered_turn_is_admitted_only_where_the_options_say_so() {
     let refusing = CostPlugin::default();
-    assert!(!refusing.admits_unmetered());
+    assert!(!refusing.admits_unmetered(0));
 
     let admitting = CostPlugin::new(CostOptions {
         unmetered: true,
         ..Default::default()
     });
-    assert!(admitting.admits_unmetered());
+    assert!(admitting.admits_unmetered(0));
 }
 
 #[test]
@@ -294,7 +291,7 @@ fn a_price_saturates_rather_than_wrapping_back_under_budget() {
     assert_eq!(plugin.spent(), u64::MAX);
     assert!(!plugin.within_budget());
     assert_eq!(plugin.refusal(), Some(CostRefusal::Budget(u64::MAX)));
-    assert!(plugin.refuse(0, 0).is_err());
+    assert!(plugin.refuse(0, 0, Refusal::Access).is_err());
 }
 
 #[test]
@@ -308,7 +305,7 @@ fn chaining_with_the_core_no_op_decides_what_the_price_alone_decides() {
     assert_eq!(chain.name(), "cost");
     assert!(chain.admits_record(0));
     assert!(!chain.admits_opcode(tag(Opcode::Nop)));
-    assert!(chain.refuse(0, 0).is_err());
+    assert!(chain.refuse(0, 0, Refusal::Opcode).is_err());
 }
 
 #[test]

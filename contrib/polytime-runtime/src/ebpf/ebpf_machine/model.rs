@@ -1,10 +1,8 @@
-use crate::hybrid::RegionContext;
-
 pub(super) use crate::consts::{
-    GUEST_BASE, MAX_CALL_DEPTH, MAX_EXECUTED_INSTRUCTIONS,
-    MAX_INSTRUCTIONS, NUM_REGISTERS, STACK_BASE, STACK_BYTES,
-    STACK_STORAGE_BYTES,
+    GUEST_BASE, MAX_CALL_DEPTH, MAX_EXECUTED_INSTRUCTIONS, MAX_INSTRUCTIONS,
+    NUM_REGISTERS, STACK_BASE, STACK_BYTES, STACK_STORAGE_BYTES,
 };
+use crate::hybrid::RegionContext;
 
 pub(in crate::ebpf) struct Machine<'code, 'context> {
     pub(crate) block: u32,

@@ -10,9 +10,8 @@ use core::{
 use futures::stream::FusedStream;
 use pin_project::{pin_project, pinned_drop};
 
-use crate::{error::error, runtime::WorkId};
-
 use super::result::{Result, Return};
+use crate::{error::error, runtime::WorkId};
 
 #[derive(Debug)]
 #[repr(C)]

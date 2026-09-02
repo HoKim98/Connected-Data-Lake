@@ -4,17 +4,19 @@ use alloc::vec::Vec;
 
 use crate::{
     capability::{AnalysisHints, FunctionAnalyzer},
+    emit::{
+        binary::push_u32_leb,
+        wasm::{
+            instruction::{emit_instruction, emit_terminator},
+            model::FunctionMarkers,
+            value::{
+                emit_i32_const, emit_local_get, emit_local_set, push_len,
+                wasm_type,
+            },
+        },
+    },
     error::{Error, ErrorKind, Result},
     graph::{Function, ValueType},
-};
-
-use crate::emit::binary::push_u32_leb;
-use crate::emit::wasm::{
-    instruction::{emit_instruction, emit_terminator},
-    model::FunctionMarkers,
-    value::{
-        emit_i32_const, emit_local_get, emit_local_set, push_len, wasm_type,
-    },
 };
 
 pub(super) fn emit_function(

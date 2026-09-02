@@ -13,8 +13,8 @@ pub enum AdaptiveError<E> {
     Planner(::polytime_compiler::Error),
     /// The runtime refused the epoch before planning -- a stale plan epoch, a
     /// different module, or a geometry that does not match. Kept separate so a
-    /// caller can retry with a fresh snapshot rather than concluding the planner
-    /// cannot help.
+    /// caller can retry with a fresh snapshot rather than concluding the
+    /// planner cannot help.
     Runtime(Error),
     /// The telemetry source itself failed. Generic over the source's own error
     /// type so that a source with no failure mode instantiates it at
@@ -27,8 +27,8 @@ pub enum AdaptiveError<E> {
 pub struct AdaptiveUpdate {
     /// Which functions were replanned, as ordinals into the module.
     pub(crate) affected_functions: Vec<u32>,
-    /// How many compiled regions the replacement invalidated, which is the cost of
-    /// the decision rather than a description of it.
+    /// How many compiled regions the replacement invalidated, which is the
+    /// cost of the decision rather than a description of it.
     pub(crate) invalidated_regions: usize,
     /// The highest observation sequence folded into this epoch, so the next
     /// snapshot can be checked for overlap with this one.
@@ -60,8 +60,9 @@ impl AdaptiveUpdate {
 ///
 /// Reported with `u32::MAX` coordinates because the mismatch is about the
 /// epoch as a whole and there is no instruction to name. Spelled once so that a
-/// stale epoch, a foreign module, and a mismatched geometry are indistinguishable
-/// to the caller -- all three mean the same thing, resample and try again.
+/// stale epoch, a foreign module, and a mismatched geometry are
+/// indistinguishable to the caller -- all three mean the same thing, resample
+/// and try again.
 #[inline]
 pub(super) const fn invalid_feedback() -> Error {
     Error::new(ErrorKind::InvalidModule, u32::MAX, u32::MAX)

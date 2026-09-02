@@ -4,7 +4,7 @@
 //! runs charged at all, and how deep a call may go and still be the one turn
 //! that charge paid for. It never asks what an instruction is worth, it reads
 //! no opcode, and it holds no table keyed by one. It also accumulates
-//! nothing, so [`Plugin::settled`] is left as the trait wrote it: a total
+//! nothing, so [`Guard::settled`] is left as the trait wrote it: a total
 //! is a number, and a number about instructions is a price. Pricing is a
 //! different question, answered by a different crate.
 //!
@@ -20,8 +20,12 @@
 //! its own. `guard-call-depth` is the other end of the same turn, since a
 //! recursion that never returns spends one turn forever.
 //!
-//! Reached through [`Plugin`] like every other check, so a runtime turns
-//! this on by naming [`FuelPlugin`] in a
+//! Reached through [`Guard`] and not through
+//! [`::polytime_core::plugin::Plugin`], because nothing here rewrites the IR:
+//! a record ordinal and a call depth are numbers the asking site already
+//! holds, and naming the write half would have made this crate carry an IR
+//! type parameter that every one of its methods ignored. A runtime turns this
+//! on by naming [`FuelPlugin`] in a
 //! [`::polytime_core::plugin::ChainPlugin`] pair rather than by asking
 //! with a `cfg` whether the check exists.
 //!
@@ -34,13 +38,10 @@
 
 extern crate std;
 
-pub use ::polytime_core::plugin::{Refusal, Plugin};
-
-use ::std::string::String;
-
 use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
-use ::polyasm_format::ir::Program;
 use ::polytime_core::Result;
+pub use ::polytime_core::plugin::{Guard, Refusal};
+use ::std::string::String;
 use ::wasm_direct_core::error::bail;
 
 /// The turn a body is charged for.
@@ -130,7 +131,7 @@ impl FuelPlugin {
 
     /// Whether a body may be opened into its caller.
     ///
-    /// Not a [`Plugin`] method, because the trait carries no question about
+    /// Not a [`Guard`] method, because the trait carries no question about
     /// where a body is placed and inlining is exactly that question. It is
     /// still this check's to answer: an opened body is one that will never be
     /// charged separately.
@@ -141,7 +142,7 @@ impl FuelPlugin {
 
     /// Whether one call may be entered at the depth it would reach.
     ///
-    /// The inherent spelling of [`Plugin::admits_depth`]. The trait method
+    /// The inherent spelling of [`Guard::admits_depth`]. The trait method
     /// and [`FuelPlugin::refused_depths`] both read it, so what this turn
     /// refuses cannot come to mean two things -- and neither of them has to
     /// name an IR type to ask a question that does not depend on one.
@@ -181,7 +182,7 @@ impl FuelPlugin {
     }
 }
 
-impl<Ir: Program + ?Sized> Plugin<Ir> for FuelPlugin {
+impl Guard for FuelPlugin {
     #[inline]
     fn name(&self) -> &str {
         "fuel"
@@ -213,12 +214,12 @@ impl<Ir: Program + ?Sized> Plugin<Ir> for FuelPlugin {
             Refusal::Unmetered | Refusal::Depth => bail!(
                 InvalidInput,
                 "{name} refused {refusal:?} in record {record} at pc {pc}",
-                name = Plugin::<Ir>::name(self),
+                name = Guard::name(self),
             ),
             _ => Ok(()),
         }
     }
 }
 
-mod global;
 mod consts;
+mod global;

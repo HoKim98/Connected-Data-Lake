@@ -9,6 +9,17 @@ where
     M: FixedMemory,
     H: PortableHost,
 {
+    /// Performs the shift group.
+    ///
+    /// The shift amount comes from a register *name* rather than a register's
+    /// contents -- `src2` is used directly as the count. That is the encoding's
+    /// doing: these opcodes carry the amount in the operand byte, and reading
+    /// the register there would shift by whatever the guest last stored in
+    /// it.
+    ///
+    /// `wrapping_shl`/`wrapping_shr` rather than a checked shift because the
+    /// encoding admits counts up to the operand byte's range and the guest's
+    /// semantics for an over-wide shift are the masked ones, not a trap.
     pub(super) fn arithmetic(
         &mut self,
         instruction: &Instruction,
@@ -121,6 +132,13 @@ where
         Ok(())
     }
 
+    /// Performs the integer arithmetic group.
+    ///
+    /// Both widths of both source registers are read before the dispatch rather
+    /// than inside each arm. The reads are from an array already in cache, and
+    /// hoisting them keeps every arm a single expression -- which is what makes
+    /// a missing arm visible as a shape difference rather than as a subtle
+    /// one.
     pub(super) fn integer(
         &mut self,
         instruction: &Instruction,
@@ -247,6 +265,13 @@ where
         Ok(())
     }
 
+    /// Performs everything outside the primary opcode table.
+    ///
+    /// Atomics are split off first, by operand layout rather than by opcode
+    /// range, because an atomic's operands are laid out differently and
+    /// reading them as an ordinary instruction would take the wrong fields
+    /// -- the layout is the fact that decides, and it comes from the format
+    /// rather than from a range check written here.
     pub(super) fn extended(
         &mut self,
         instruction: &Instruction,
@@ -382,6 +407,12 @@ where
     }
 }
 
+/// Signed 32-bit division, distinguishing the two ways it can fail.
+///
+/// `checked_div` answers `None` for both a zero divisor and `i32::MIN / -1`,
+/// whose true quotient has no representation. They are different guest
+/// mistakes, so the kind is chosen by re-testing the divisor rather than
+/// reporting one error for both.
 fn checked_div_i32(a: i32, b: i32, function: u32, pc: u32) -> Result<i32> {
     a.checked_div(b).ok_or_else(|| {
         failure(
@@ -396,6 +427,7 @@ fn checked_div_i32(a: i32, b: i32, function: u32, pc: u32) -> Result<i32> {
     })
 }
 
+/// Signed 64-bit division, splitting the same two failures the same way.
 fn checked_div_i64(a: i64, b: i64, function: u32, pc: u32) -> Result<i64> {
     a.checked_div(b).ok_or_else(|| {
         failure(
@@ -410,6 +442,13 @@ fn checked_div_i64(a: i64, b: i64, function: u32, pc: u32) -> Result<i64> {
     })
 }
 
+/// Signed 32-bit remainder, answering zero for `i32::MIN % -1`.
+///
+/// That case is special-cased ahead of `checked_rem` because the remainder is
+/// mathematically zero and representable, even though the corresponding
+/// division overflows -- `checked_rem` refuses it anyway. Returning zero is
+/// what the guest's semantics call for; only division may fail here, which is
+/// why the remaining error is `DivisionByZero` alone.
 fn checked_rem_i32(a: i32, b: i32, function: u32, pc: u32) -> Result<i32> {
     if a == i32::MIN && b == -1 {
         return Ok(0);
@@ -418,6 +457,8 @@ fn checked_rem_i32(a: i32, b: i32, function: u32, pc: u32) -> Result<i32> {
         .ok_or_else(|| failure(ErrorKind::DivisionByZero, function, pc))
 }
 
+/// Signed 64-bit remainder, with the same `i64::MIN % -1` answer and for the
+/// same reason.
 fn checked_rem_i64(a: i64, b: i64, function: u32, pc: u32) -> Result<i64> {
     if a == i64::MIN && b == -1 {
         return Ok(0);

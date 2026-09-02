@@ -15,26 +15,13 @@
 
 extern crate alloc;
 
-use alloc::vec::Vec;
-// The `clap` derive spells a default value as a `String` it does not import.
+// The `clap` derive spells a default value as a `String` it does not
+// import.
 #[cfg(feature = "clap")]
 use alloc::string::String;
+use alloc::vec::Vec;
 
-use cranelift_codegen::ir::AliasRegion;
-use cranelift_codegen::ir::{
-    AbiParam, AtomicRmwOp, Block, BlockArg, ConstantData, ExtFuncData,
-    ExternalName, FuncRef, Function as ClifFunction, GlobalValueData,
-    InstBuilder, JumpTableData, MemFlags, Signature, UserExternalName,
-    UserFuncName, Value,
-    condcodes::{FloatCC, IntCC},
-    types,
-};
-use cranelift_codegen::isa::OwnedTargetIsa;
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use polyasm_format::executable::Opcode;
-use polyasm_format::executable::{AtomicOperation, ScalarType};
-
-use ::polytime_core::plugin::{Plugin, Refusal};
+use ::polytime_core::plugin::{Guard, Refusal};
 use ::polytime_portable::{
     error::{ErrorKind, Result},
     portable::{
@@ -42,20 +29,35 @@ use ::polytime_portable::{
         memory::PORTABLE_STACK_BASE,
     },
 };
+use cranelift_codegen::{
+    ir::{
+        AbiParam, AliasRegion, AtomicRmwOp, Block, BlockArg, ConstantData,
+        ExtFuncData, ExternalName, FuncRef, Function as ClifFunction,
+        GlobalValueData, InstBuilder, JumpTableData, MemFlags, Signature,
+        UserExternalName, UserFuncName, Value,
+        condcodes::{FloatCC, IntCC},
+        types,
+    },
+    isa::OwnedTargetIsa,
+};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use polyasm_format::executable::{AtomicOperation, Opcode, ScalarType};
 
 use super::refused;
-
-use crate::consts::{LINK_REGISTER_SENTINEL, NAMESPACE_INDEX, NAMESPACE_INDIRECT, NAMESPACE_JUMP, NAMESPACE_RECORD, NAMESPACE_SYSCALL, NAMESPACE_TABLE, POINTER_BYTES, STACK_CEILING, STACK_FLOOR};
 pub(crate) use crate::consts::{
-    CALL_DEPTH_OFFSET, CALL_LIMIT_OFFSET, FAULT_KIND_OFFSET,
-    FAULT_PC_OFFSET, FAULT_RECORD_OFFSET, FLOATING_OFFSET,
-    FLOATING_REGISTERS, FP_OFFSET, FUEL_OFFSET, HOSTCALL_ARGS_OFFSET,
-    HOSTCALL_RESULT_OFFSET, INTEGER_OFFSET, INTEGER_REGISTERS,
-    LINEAR_BASE_OFFSET, LINEAR_LEN_OFFSET, LR_OFFSET, REGISTERS_BYTES,
-    REGISTER_BYTES, STACK_BASE_OFFSET, STACK_FLOOR_OFFSET,
+    CALL_DEPTH_OFFSET, CALL_LIMIT_OFFSET, FAULT_KIND_OFFSET, FAULT_PC_OFFSET,
+    FAULT_RECORD_OFFSET, FLOATING_OFFSET, FLOATING_REGISTERS, FP_OFFSET,
+    FUEL_OFFSET, HOSTCALL_ARGS_OFFSET, HOSTCALL_RESULT_OFFSET, INTEGER_OFFSET,
+    INTEGER_REGISTERS, LINEAR_BASE_OFFSET, LINEAR_LEN_OFFSET, LR_OFFSET,
+    REGISTER_BYTES, REGISTERS_BYTES, STACK_BASE_OFFSET, STACK_FLOOR_OFFSET,
     STACK_LEN_OFFSET, STACK_POINTER, STATUS_FUEL_EXHAUSTED, STATUS_HOST,
     STATUS_KIND, STATUS_MEMORY_OUT_OF_BOUNDS, STATUS_OK, STATUS_RETURN,
     STATUS_TRAP, VECTOR_OFFSET, VECTOR_REGISTERS, VECTOR_SLOT_BYTES,
+};
+use crate::consts::{
+    LINK_REGISTER_SENTINEL, NAMESPACE_INDEX, NAMESPACE_INDIRECT,
+    NAMESPACE_JUMP, NAMESPACE_RECORD, NAMESPACE_SYSCALL, NAMESPACE_TABLE,
+    POINTER_BYTES, STACK_CEILING, STACK_FLOOR,
 };
 
 /// Access flags for the register-file record the body is handed.
@@ -293,17 +295,19 @@ pub struct LoweringOptions {
     pub promoted_floating_registers: usize,
 }
 
-
 impl Default for LoweringOptions {
     #[inline]
     fn default() -> Self {
         Self {
-            promoted_integer_registers: crate::consts::PROMOTED_INTEGER_REGISTERS,
+            promoted_integer_registers:
+                crate::consts::PROMOTED_INTEGER_REGISTERS,
             frame_promotion_limit: crate::consts::FRAME_PROMOTION_LIMIT,
             promotion_by_reference: crate::consts::PROMOTION_BY_REFERENCE,
-            promoted_floating_registers: crate::consts::PROMOTED_FLOATING_REGISTERS,
+            promoted_floating_registers:
+                crate::consts::PROMOTED_FLOATING_REGISTERS,
             inline_instruction_limit: crate::consts::INLINE_INSTRUCTION_LIMIT,
-            inline_free_instruction_limit: crate::consts::INLINE_FREE_INSTRUCTION_LIMIT,
+            inline_free_instruction_limit:
+                crate::consts::INLINE_FREE_INSTRUCTION_LIMIT,
             memory_inline_ceiling: crate::consts::MEMORY_INLINE_CEILING,
             memory_scan_ceiling: crate::consts::MEMORY_SCAN_CEILING,
             frame_forward_reach: crate::consts::FRAME_FORWARD_REACH,
@@ -315,7 +319,7 @@ impl Default for LoweringOptions {
 }
 
 /// Records the record one inlined run's refusal was decoded from.
-fn inline_fault_record<G: Plugin<()> + ?Sized>(
+fn inline_fault_record<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
     record: u32,
@@ -664,11 +668,10 @@ pub(crate) fn open_entries(
             if !transfers(instruction.opcode) || calls(instruction.opcode) {
                 continue;
             }
-            if instruction.target_index
-                != ::polytime_portable::portable::decode::NO_INDEX
-                && local(instruction.target_index).is_none()
+            if let Some(target) = instruction.target_index
+                && local(target).is_none()
             {
-                mark(instruction.target_index, &mut open);
+                mark(target, &mut open);
             }
             for target in &instruction.targets {
                 if local(*target).is_none() {
@@ -880,8 +883,9 @@ pub(crate) fn clobber_closure(
             if calls(instruction.opcode)
                 && instruction.opcode != Opcode::CallIndirect
             {
-                match program
-                    .record_entered_at(instruction.target_index)
+                match instruction
+                    .target_index
+                    .and_then(|target| program.record_entered_at(target))
                     .and_then(|callee| program.record_slot(callee))
                 {
                     Some(callee) => callees[slot].push(callee),
@@ -947,9 +951,11 @@ pub(crate) struct Lowering<'a, G: ?Sized> {
     options: LoweringOptions,
     /// The check that decides what this body is allowed to do.
     ///
-    /// Named through [`Plugin`] alone, so a lowering carries no dependency
+    /// Named through [`Guard`] alone, so a lowering carries no dependency
     /// on which check the runtime assembled, and a runtime that assembled
-    /// none carries no code for one.
+    /// none carries no code for one. The read half is the whole of what a
+    /// lowering needs: it consults the check at every site and rewrites
+    /// nothing, so it never names the IR a `Plugin` would.
     plugin: &'a G,
     /// Whether the emitted body charges an instruction budget as it retires.
     ///
@@ -969,7 +975,7 @@ pub(crate) struct Lowering<'a, G: ?Sized> {
     grown: ::alloc::sync::Arc<::core::sync::atomic::AtomicUsize>,
 }
 
-impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
+impl<'a, G: Guard + ?Sized> Lowering<'a, G> {
     /// Borrows one record's decoded body out of the program.
     pub(crate) fn new(
         program: &'a Program,
@@ -1021,7 +1027,9 @@ impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
         taken: bool,
     ) -> Result<Block> {
         let destination = if taken {
-            self.local(instruction.target_index)
+            instruction
+                .target_index
+                .and_then(|target| self.local(target))
         } else {
             Some(position + 1)
         };
@@ -1033,9 +1041,9 @@ impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
         if !taken || !self.shims.aot {
             return Err(refused(self.record, instruction.pc));
         }
-        let slot = self
-            .program
-            .record_at(instruction.target_index)
+        let slot = instruction
+            .target_index
+            .and_then(|target| self.program.record_at(target))
             .and_then(|record| self.program.record_slot(record))
             .ok_or_else(|| refused(self.record, instruction.pc))?;
         let callee = self.record_function(builder, slot as u32);
@@ -1343,9 +1351,9 @@ impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
         let leaves = self.body.iter().enumerate().any(|(position, held)| {
             reached[position]
                 && transfers(held.opcode)
-                && held.target_index
-                    != ::polytime_portable::portable::decode::NO_INDEX
-                && self.local(held.target_index).is_none()
+                && held
+                    .target_index
+                    .is_some_and(|target| self.local(target).is_none())
         });
         if !poisoned && !leaves {
             plan.promoted = seen
@@ -1411,12 +1419,10 @@ impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
             if !transfers(opcode) {
                 continue;
             }
-            if instruction.target_index
-                != ::polytime_portable::portable::decode::NO_INDEX
+            if let Some(target) = instruction.target_index
+                && let Some(target) = self.local(target)
             {
-                if let Some(target) = self.local(instruction.target_index) {
-                    charge(target, position, &mut edges, &mut from);
-                }
+                charge(target, position, &mut edges, &mut from);
             }
             for target in &instruction.targets {
                 if let Some(target) = self.local(*target) {
@@ -1438,12 +1444,10 @@ impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
             if !reached[position] || !transfers(instruction.opcode) {
                 continue;
             }
-            if instruction.target_index
-                != ::polytime_portable::portable::decode::NO_INDEX
+            if let Some(target) = instruction.target_index
+                && let Some(target) = self.local(target)
             {
-                if let Some(target) = self.local(instruction.target_index) {
-                    leaders[target] = true;
-                }
+                leaders[target] = true;
             }
             for target in &instruction.targets {
                 if let Some(target) = self.local(*target) {
@@ -1477,13 +1481,11 @@ impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
                 // A call names a whole other body, not a position in this
                 // one: it returns here rather than transferring away, so its
                 // target is a compilation root and not a local successor.
-                if instruction.target_index
-                    != ::polytime_portable::portable::decode::NO_INDEX
+                if let Some(target) = instruction.target_index
                     && !calls(opcode)
+                    && let Some(target) = self.local(target)
                 {
-                    if let Some(target) = self.local(instruction.target_index) {
-                        pending.push(target);
-                    }
+                    pending.push(target);
                 }
                 // A jump table names its arms in `targets` rather than in
                 // `target_index`, so a walk that read only the latter would
@@ -1542,11 +1544,9 @@ impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
                     live = self.returning_mask();
                 } else {
                     let mut successors = Vec::new();
-                    if instruction.target_index
-                        != ::polytime_portable::portable::decode::NO_INDEX
+                    if let Some(target) = instruction.target_index
                         && !calls(opcode)
-                        && let Some(target) =
-                            self.local(instruction.target_index)
+                        && let Some(target) = self.local(target)
                     {
                         successors.push(target);
                     }
@@ -1618,15 +1618,11 @@ impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
                 let opcode = instruction.opcode;
                 let mut successors = Vec::new();
                 if opcode != Opcode::Ret && opcode != Opcode::Trap {
-                    if instruction.target_index
-                        != ::polytime_portable::portable::decode::NO_INDEX
+                    if let Some(target) = instruction.target_index
                         && !calls(opcode)
+                        && let Some(target) = self.local(target)
                     {
-                        if let Some(target) =
-                            self.local(instruction.target_index)
-                        {
-                            successors.push(target);
-                        }
+                        successors.push(target);
                     }
                     for target in &instruction.targets {
                         if let Some(target) = self.local(*target) {
@@ -1672,8 +1668,9 @@ impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
 
     /// Returns the same answer for the callee one call instruction names.
     fn callee_clobbers(&self, instruction: &Instruction) -> u32 {
-        self.program
-            .record_entered_at(instruction.target_index)
+        instruction
+            .target_index
+            .and_then(|target| self.program.record_entered_at(target))
             .map_or(u32::MAX, |record| self.record_clobbers(record))
     }
 
@@ -1806,13 +1803,11 @@ impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
                     continue;
                 }
                 let mut successors = Vec::new();
-                if instruction.target_index
-                    != ::polytime_portable::portable::decode::NO_INDEX
+                if let Some(target) = instruction.target_index
                     && !calls(opcode)
+                    && let Some(target) = self.local(target)
                 {
-                    if let Some(target) = self.local(instruction.target_index) {
-                        successors.push(target);
-                    }
+                    successors.push(target);
                 }
                 for target in &instruction.targets {
                     if let Some(target) = self.local(*target) {
@@ -3839,8 +3834,7 @@ impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
                 // is even added: that is the addressing mode's own trap
                 // rather than a window check, and a base of zero displaced
                 // into a window would otherwise be admitted.
-                if based
-                    && guards(windows.plugin, ErrorKind::MemoryOutOfBounds)
+                if based && guards(windows.plugin, ErrorKind::MemoryOutOfBounds)
                 {
                     let base = get(builder, windows, regs[1]);
                     let present =
@@ -4131,9 +4125,9 @@ impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
         };
         // A call that lands anywhere but a record's first instruction is not
         // an entry this lane can reach, so it is refused by position.
-        let record = self
-            .program
-            .record_entered_at(instruction.target_index)
+        let record = instruction
+            .target_index
+            .and_then(|target| self.program.record_entered_at(target))
             .ok_or_else(|| refused(self.record, pc))?;
         let slot = self
             .program
@@ -4563,12 +4557,13 @@ impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
     fn jump_base(&self, builder: &mut FunctionBuilder<'_>) -> Value {
         use ::cranelift_codegen::ir::GlobalValueData;
 
-        let held = builder
-            .func
-            .declare_imported_user_function(UserExternalName::new(
-                NAMESPACE_JUMP,
-                0,
-            ));
+        let held =
+            builder
+                .func
+                .declare_imported_user_function(UserExternalName::new(
+                    NAMESPACE_JUMP,
+                    0,
+                ));
         let base = builder.func.create_global_value(GlobalValueData::Symbol {
             name: ExternalName::user(held),
             offset: 0.into(),
@@ -4583,12 +4578,13 @@ impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
         builder: &mut FunctionBuilder<'_>,
         slot: u32,
     ) -> FuncRef {
-        let name = builder
-            .func
-            .declare_imported_user_function(UserExternalName::new(
-                NAMESPACE_RECORD,
-                slot,
-            ));
+        let name =
+            builder
+                .func
+                .declare_imported_user_function(UserExternalName::new(
+                    NAMESPACE_RECORD,
+                    slot,
+                ));
         let signature = entry_signature(builder.func.signature.call_conv);
         let signature = builder.func.import_signature(signature);
         builder.func.import_function(ExtFuncData {
@@ -4868,7 +4864,7 @@ impl<'a, G: Plugin<()> + ?Sized> Lowering<'a, G> {
             return None;
         }
         let record =
-            self.program.record_entered_at(instruction.target_index)?;
+            self.program.record_entered_at(instruction.target_index?)?;
         self.inlinable(record, instruction)
     }
 
@@ -5832,11 +5828,10 @@ struct Exits {
 /// second decision: the fields a test reads and writes exist only when the
 /// feature that reserved them is on, so a check cannot ask for a test whose
 /// cell was never allocated. See [`STAT_BYTES`] and its neighbours.
-fn guards<G: Plugin<()> + ?Sized>(plugin: &G, kind: ErrorKind) -> bool {
+fn guards<G: Guard + ?Sized>(plugin: &G, kind: ErrorKind) -> bool {
     match kind {
         ErrorKind::MemoryOutOfBounds => {
-            cfg!(feature = "guard-bounds")
-                && !plugin.admits_access(0, u32::MAX)
+            cfg!(feature = "guard-bounds") && !plugin.admits_access(0, u32::MAX)
         }
         ErrorKind::MemoryReadOnly => {
             cfg!(feature = "guard-read-only")
@@ -5846,23 +5841,21 @@ fn guards<G: Plugin<()> + ?Sized>(plugin: &G, kind: ErrorKind) -> bool {
         ErrorKind::DivisionByZero | ErrorKind::NumericOverflow => {
             cfg!(feature = "guard-arithmetic") && !plugin.admits_division()
         }
-        _ => {
-            cfg!(feature = "guard-module") && !plugin.admits_opcode(u32::MAX)
-        }
+        _ => cfg!(feature = "guard-module") && !plugin.admits_opcode(u32::MAX),
     }
 }
 
 /// Whether the emitted body counts the depth it was entered at.
-fn guards_depth<G: Plugin<()> + ?Sized>(plugin: &G) -> bool {
+fn guards_depth<G: Guard + ?Sized>(plugin: &G) -> bool {
     cfg!(feature = "guard-call-depth") && !plugin.admits_depth(u32::MAX)
 }
 
 /// Whether the emitted body is charged for the turn it takes.
-fn guards_fuel<G: Plugin<()> + ?Sized>(plugin: &G, record: u32) -> bool {
+fn guards_fuel<G: Guard + ?Sized>(plugin: &G, record: u32) -> bool {
     cfg!(feature = "guard-fuel") && !plugin.admits_unmetered(record)
 }
 
-fn frame_key<G: Plugin<()> + ?Sized>(
+fn frame_key<G: Guard + ?Sized>(
     windows: &Windows<'_, G>,
     position: usize,
 ) -> Option<(i64, u32)> {
@@ -5880,7 +5873,7 @@ fn frame_key<G: Plugin<()> + ?Sized>(
 /// so a long answer trades one load for a spill and a reload of something
 /// else. The reach is a tuning choice rather than a correctness one.
 /// Answers the variable one promoted frame slot stands in.
-fn frame_variable<G: Plugin<()> + ?Sized>(
+fn frame_variable<G: Guard + ?Sized>(
     windows: &Windows<'_, G>,
     key: (i64, u32),
 ) -> Option<Variable> {
@@ -5894,7 +5887,7 @@ fn frame_variable<G: Plugin<()> + ?Sized>(
         .map(|(_, _, variable)| *variable)
 }
 
-fn frame_lookup<G: Plugin<()> + ?Sized>(
+fn frame_lookup<G: Guard + ?Sized>(
     windows: &Windows<'_, G>,
     key: (i64, u32),
     position: usize,
@@ -5909,7 +5902,7 @@ fn frame_lookup<G: Plugin<()> + ?Sized>(
         .map(|(_, _, value, _)| *value)
 }
 
-fn frame_record<G: Plugin<()> + ?Sized>(
+fn frame_record<G: Guard + ?Sized>(
     windows: &Windows<'_, G>,
     key: (i64, u32),
     value: Value,
@@ -5932,7 +5925,7 @@ fn frame_record<G: Plugin<()> + ?Sized>(
     cache.push((at, bytes, value, position));
 }
 
-fn admit<G: Plugin<()> + ?Sized>(
+fn admit<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     plugin: &G,
     kinds: Block,
@@ -5981,7 +5974,7 @@ fn refusal_arguments(
 /// The window is the private stack alone, ends included: the pointer starts
 /// at the exclusive top and a frame that walks back to it is in range even
 /// though no access at it is.
-fn set_stack_pointer<G: Plugin<()> + ?Sized>(
+fn set_stack_pointer<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
     kinds: Block,
@@ -6194,7 +6187,7 @@ fn comparing_branch(opcode: Opcode) -> bool {
 /// guess -- `machine::control::branch_immediate` sign-extends it for a signed
 /// comparison and zero-extends it for an unsigned one, at each of the two
 /// widths -- so all four extensions are spelled out here.
-fn compare<G: Plugin<()> + ?Sized>(
+fn compare<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
     instruction: &Instruction,
@@ -6305,7 +6298,7 @@ const fn mask_for(bits: i64) -> i64 {
     if bits >= 64 { -1 } else { (1_i64 << bits) - 1 }
 }
 
-fn spend_fuel<G: Plugin<()> + ?Sized>(
+fn spend_fuel<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
     exhausted: Block,
@@ -6336,7 +6329,7 @@ fn spend_fuel<G: Plugin<()> + ?Sized>(
 }
 
 /// Records the program counter a refusal is about to report.
-fn fault_pc<G: Plugin<()> + ?Sized>(
+fn fault_pc<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
     pc: u32,
@@ -6375,7 +6368,7 @@ fn field(
 /// name one without decoding it -- a call's argument landing, a host
 /// operation's result, a frame mask's saved half, the stack pointer -- each
 /// name one below it.
-fn get<G: Plugin<()> + ?Sized>(
+fn get<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
     register: u8,
@@ -6392,7 +6385,7 @@ fn get<G: Plugin<()> + ?Sized>(
 }
 
 /// Answers the variable standing for one vector half, where one stands.
-fn vector_variable<G: Plugin<()> + ?Sized>(
+fn vector_variable<G: Guard + ?Sized>(
     windows: &Windows<'_, G>,
     register: u8,
     half: i32,
@@ -6408,7 +6401,7 @@ fn vector_variable<G: Plugin<()> + ?Sized>(
 }
 
 /// Answers whether this register stands as a variable rather than a cell.
-fn promoted<G: Plugin<()> + ?Sized>(
+fn promoted<G: Guard + ?Sized>(
     windows: &Windows<'_, G>,
     register: usize,
 ) -> bool {
@@ -6417,7 +6410,7 @@ fn promoted<G: Plugin<()> + ?Sized>(
 }
 
 /// Writes one guest integer register.
-fn set<G: Plugin<()> + ?Sized>(
+fn set<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
     register: u8,
@@ -6457,7 +6450,7 @@ fn set<G: Plugin<()> + ?Sized>(
 ///
 /// Emitted wherever something outside this body could read the frame: before
 /// a call, whose callee shares the stack, and at every return.
-fn unslot<G: Plugin<()> + ?Sized>(
+fn unslot<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
 ) {
@@ -6481,7 +6474,7 @@ fn unslot<G: Plugin<()> + ?Sized>(
     }
 }
 
-fn spill<G: Plugin<()> + ?Sized>(
+fn spill<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
     mask: u32,
@@ -6514,7 +6507,7 @@ fn spill<G: Plugin<()> + ?Sized>(
 ///
 /// The variables agree with the file for everything read back, which is what
 /// keeps the next boundary from storing them again.
-fn reload<G: Plugin<()> + ?Sized>(
+fn reload<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
     mask: u32,
@@ -6543,7 +6536,7 @@ fn reload<G: Plugin<()> + ?Sized>(
 /// `machine::state` keeps a single-precision value in a slot's low half, and
 /// the host is little-endian, so a narrow read is the same address as a wide
 /// one.
-fn float_slot<G: Plugin<()> + ?Sized>(
+fn float_slot<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
     register: u8,
@@ -6562,7 +6555,7 @@ fn float_slot<G: Plugin<()> + ?Sized>(
 /// A narrow write reaches the low half alone, which is exactly what
 /// `set_float_bits32` does: the half above it belongs to a double-precision
 /// value and is left as it was found.
-fn set_float_slot<G: Plugin<()> + ?Sized>(
+fn set_float_slot<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
     register: u8,
@@ -6577,7 +6570,7 @@ fn set_float_slot<G: Plugin<()> + ?Sized>(
 }
 
 /// Loads one guest floating register out of the float bank.
-fn get_float<G: Plugin<()> + ?Sized>(
+fn get_float<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
     register: u8,
@@ -6598,7 +6591,7 @@ fn get_float<G: Plugin<()> + ?Sized>(
 }
 
 /// Stores one guest floating register back into the float bank.
-fn set_float<G: Plugin<()> + ?Sized>(
+fn set_float<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
     register: u8,
@@ -6628,7 +6621,7 @@ fn fused_branch_index(opcode: Opcode) -> Option<u32> {
         .filter(|index| (12..=63).contains(index))
 }
 
-fn get32<G: Plugin<()> + ?Sized>(
+fn get32<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
     register: u8,
@@ -6645,7 +6638,7 @@ fn get32<G: Plugin<()> + ?Sized>(
 /// extension where preserving would be a load, a mask and a merge on the
 /// destination's dependency chain, and the loop that carries word-sized
 /// writes is measured on that chain.
-fn set32<G: Plugin<()> + ?Sized>(
+fn set32<G: Guard + ?Sized>(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows<'_, G>,
     register: u8,

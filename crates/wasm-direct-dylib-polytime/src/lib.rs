@@ -4,37 +4,51 @@ extern crate alloc;
 extern crate std;
 
 mod abi;
+mod consts;
+mod emitter;
+mod global;
 mod work;
 
-use alloc::string::String;
-
-pub use ::polyasm_format::work::Work;
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 use core::fmt;
 use std::{fs, path::Path};
 
+pub use ::polyasm_format::work::Work;
 use polytime_host::map_result;
-use wasm_direct_core::{default::TryDefault, result::Result};
-
 // Re-exported so a consumer can assert, at compile time, that the lane it
 // declared is the lane that was actually compiled: `is_compiled` reads
 // `polytime-runtime`'s own `cfg!`, which is the only place that knows.
 pub use polytime_runtime::PortableLane;
+use wasm_direct_core::{default::TryDefault, result::Result};
 
-pub use self::abi::LinkedCoreAbi;
-pub use self::work::{
-    PolytimeWork, PolytimeWorkInstance, PolytimeWorkModule,
-    PolytimeWorkTemplate,
+pub use self::{
+    abi::LinkedCoreAbi,
+    emitter::Emitter,
+    work::{
+        PolytimeWork, PolytimeWorkInstance, PolytimeWorkModule,
+        PolytimeWorkTemplate,
+    },
 };
 
+/// Compiles one `.poly` into the shared object a run then loads.
+///
+/// `emitter` is the whole of what a caller decides here. Both lowerings are
+/// compiled into this binary, so which one a guest is emitted by is answered
+/// once, at the boundary, rather than by a `cfg` that would make the two
+/// measurements come from two different builds.
 #[cfg(feature = "runtime-jit")]
 pub fn compile_shared_object(
     poly: &Path,
     out: &Path,
     exported: &[String],
+    emitter: Emitter,
     options: ::polytime_runtime::JitLoweringOptions,
 ) -> Result<()> {
     use std::process::Command;
+
+    if matches!(emitter, Emitter::MachineHost) {
+        return self::emitter::compile_shared_object(poly, out, exported);
+    }
 
     let bytes = fs::read(poly)?;
     let artifact =
@@ -44,18 +58,14 @@ pub fn compile_shared_object(
     // compiled before any is entered -- and the emission underneath is the
     // implementation that is already measured, unchanged.
     let backend = ::polytime_backend_aot::AheadOfTime::default();
-    let emitted =
-        backend
-            .compile_object(&artifact, exported, options)
-            .map_err(|error| {
-                ::std::eprintln!(
-                    "failed to compile {}: {error}",
-                    poly.display()
-                );
-                ::wasm_direct_core::error::Error::from_kind(
-                    ::wasm_direct_core::error::ErrorKind::InvalidData,
-                )
-            })?;
+    let emitted = backend
+        .compile_object(&artifact, exported, options)
+        .map_err(|error| {
+            ::std::eprintln!("failed to compile {}: {error}", poly.display());
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidData,
+            )
+        })?;
 
     ::std::eprintln!(
         "compiled {}/{} records; unlowered opcodes {:?}",
@@ -187,6 +197,24 @@ pub struct PolytimeEngineBuilder {
     )]
     interpreter: bool,
 
+    /// Which lowering a guest of this engine is emitted by.
+    ///
+    /// `polytime-jit` and `polytime-machine-host` each carry a lowering of
+    /// the same PolyASM image, and whether the first is still needed is a
+    /// measurement rather than a reading. Both are linked in, so this
+    /// selects between them without rebuilding anything, and it defaults to
+    /// the one every recorded number was taken from.
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polytime-emitter",
+            env = "POLYTIME_EMITTER",
+            value_enum,
+            default_value = crate::consts::DEFAULT_EMITTER.name(),
+        )
+    )]
+    emitter: Emitter,
+
     /// Every choice the Polytime lowering makes that nothing else forces.
     ///
     /// Flattened rather than restated: the lowering owns the fields and their
@@ -230,6 +258,7 @@ impl Default for PolytimeEngineBuilder {
     fn default() -> Self {
         Self {
             call_depth: Self::default_call_depth(),
+            emitter: Emitter::default(),
             fuel: Self::default_fuel(),
             interpreter: Self::default_interpreter(),
             #[cfg(feature = "runtime-jit")]
@@ -244,6 +273,7 @@ impl PolytimeEngineBuilder {
         let &Self {
             #[allow(unused_variables)]
             call_depth,
+            emitter,
             #[allow(unused_variables)]
             fuel,
             interpreter,
@@ -260,6 +290,7 @@ impl PolytimeEngineBuilder {
         };
         map_result(lane.compiled())?;
         Ok(PolytimeEngine {
+            emitter,
             lane,
             #[cfg(feature = "runtime-jit")]
             lowering,
@@ -280,6 +311,8 @@ impl PolytimeEngineBuilder {
 /// Nothing here binds a guest to the host's asynchronous runtime.
 #[derive(Copy, Clone, Debug)]
 pub struct PolytimeEngine {
+    /// The lowering every guest of this engine is emitted by.
+    emitter: Emitter,
     lane: PortableLane,
     /// The lowering policy every guest of this engine is compiled under.
     #[cfg(feature = "runtime-jit")]
@@ -294,6 +327,12 @@ impl TryDefault for PolytimeEngine {
 }
 
 impl PolytimeEngine {
+    /// Returns the lowering every guest of this engine is emitted by.
+    #[inline]
+    pub const fn emitter(&self) -> Emitter {
+        self.emitter
+    }
+
     /// Returns the lane every guest of this engine retires its work on.
     #[inline]
     pub const fn lane(&self) -> PortableLane {

@@ -5,6 +5,7 @@ mod tests;
 
 use alloc::{vec, vec::Vec};
 
+use ::polytime_portable::limits::Limits;
 use polytime_compiler::{
     AnalysisHints, CandidateAvailability, CandidateAvailabilityReason,
     DemandEvidence, DemandRoot, ErrorKind as CompilerErrorKind,
@@ -27,18 +28,16 @@ use polytime_compiler::{
 
 use crate::{
     error::Result,
+    hybrid::{
+        ExecutionIdentity, ExecutionStats, FunctionPlan, HybridExecutor,
+        RegionExecutor, RegionPreparation, RuntimePlanReplacement,
+        UnsupportedRegionExecutor, execution_scope, invalid_module,
+    },
     memory::{self, DefaultMemory, GuestMemory},
     portable::{PortableArtifact, memory::Memory},
     syscall::{Host, UnsupportedHost},
     wasm::WasmArtifact,
 };
-
-use crate::hybrid::{
-    ExecutionIdentity, ExecutionStats, FunctionPlan, HybridExecutor,
-    RegionExecutor, RegionPreparation, RuntimePlanReplacement,
-    UnsupportedRegionExecutor, execution_scope, invalid_module,
-};
-use ::polytime_portable::limits::Limits;
 
 /// Precomputes the zeroed measured-demand counters and their region index.
 fn counter_index(
@@ -543,7 +542,7 @@ where
             last_invocation_function: None,
             last_invocation_regions_complete: false,
             last_stats: ExecutionStats::default(),
-            limits: Limits::default(),
+            limits: Limits::unmetered(u32::MAX),
             memory,
             memory_layout,
             measured_counters: None,

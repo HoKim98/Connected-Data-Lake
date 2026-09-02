@@ -12,9 +12,9 @@ use crate::{
     Opcode, Source, SourceLanguage, ValueType,
     error::{Error, ErrorKind},
     format::{
-        ALWAYS_SCOPE_SIZE, DEBUG_PROJECTION_SIZE, DEBUG_RANGE_SIZE,
-        DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE, CONTAINER_HEADER_SIZE, HINT_SIZE,
-        LOCATION_SIZE,
+        ALWAYS_SCOPE_SIZE, CONTAINER_HEADER_SIZE, DEBUG_PROJECTION_SIZE,
+        DEBUG_RANGE_SIZE, DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE,
+        HINT_SIZE, LOCATION_SIZE,
     },
     limits::{
         MAX_ALWAYS_SCOPES, MAX_CODE, MAX_DEBUG_PROJECTIONS, MAX_DEBUG_RANGES,
@@ -57,7 +57,8 @@ impl<'a> Decoder<'a> {
         if function_count > MAX_FUNCTIONS || source_count > MAX_SOURCES {
             return Err(Error::at_offset(ErrorKind::LimitExceeded, 28));
         }
-        let mut cursor = Cursor::new(container.payload(), CONTAINER_HEADER_SIZE);
+        let mut cursor =
+            Cursor::new(container.payload(), CONTAINER_HEADER_SIZE);
         let mut module = Module::new(memory_pages);
         module.set_entry(entry);
 
@@ -367,17 +368,17 @@ mod tests {
 
     use alloc::vec;
 
+    use super::*;
     use crate::{
         DebugProjection, DebugRange, DebugScope, DebugVariable, Function,
         Instruction, encode,
     };
 
-    use super::*;
-
-    /// The allocation is the attack: a container that declares a body larger than
-    /// the bytes it carries must be refused from the declared counts alone, before
-    /// anything is reserved for it. A decoder that allocated first and discovered
-    /// the truncation afterwards would be a memory bomb with a valid header.
+    /// The allocation is the attack: a container that declares a body larger
+    /// than the bytes it carries must be refused from the declared counts
+    /// alone, before anything is reserved for it. A decoder that allocated
+    /// first and discovered the truncation afterwards would be a memory
+    /// bomb with a valid header.
     #[test]
     fn rejects_limit_and_impossible_body_before_allocation() {
         let mut module = Module::new(1);

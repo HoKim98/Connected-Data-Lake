@@ -4,15 +4,16 @@ use alloc::{format, vec::Vec};
 
 use polytime_compiler::graph::{Function, ValueType};
 
-use crate::Result;
-
-use crate::verilog::{
-    elaborate::support::{
-        identifier, indexed_name, indexed_register, invalid, port,
-        port_matches, range_width, register,
+use crate::{
+    Result,
+    verilog::{
+        elaborate::support::{
+            identifier, indexed_name, indexed_register, invalid, port,
+            port_matches, range_width, register,
+        },
+        model::EmittedDesign,
+        syntax::{Direction, Item, Module, NetKind},
     },
-    model::EmittedDesign,
-    syntax::{Direction, Item, Module, NetKind},
 };
 
 pub(super) fn verify_design(
@@ -159,12 +160,11 @@ mod tests {
 
     use polytime_compiler::graph::{Signature, ValueType};
 
+    use super::*;
     use crate::verilog::{
         model::EmittedInstruction,
         syntax::{Assignment, Declaration, Expression, Number, Radix, Range},
     };
-
-    use super::*;
 
     #[test]
     fn register_and_return_bindings_form_one_typed_contract() {

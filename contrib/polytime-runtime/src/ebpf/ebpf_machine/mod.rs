@@ -21,7 +21,6 @@ use polytime_compiler::emit::ebpf::{
     USER_EBPF_STORE_BIG_HELPER, USER_EBPF_STORE_HELPER,
 };
 
+pub(super) use self::{model::Machine, validation::validate_code};
 #[cfg(test)]
 use crate::ebpf::isa::{BPF_CALL, BPF_JMP, Instruction};
-
-pub(super) use self::{model::Machine, validation::validate_code};

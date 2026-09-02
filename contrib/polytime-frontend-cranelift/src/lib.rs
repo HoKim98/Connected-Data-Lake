@@ -26,8 +26,8 @@
 extern crate alloc;
 extern crate std;
 
-mod global;
 mod consts;
+mod global;
 
 pub mod build;
 pub mod lower;

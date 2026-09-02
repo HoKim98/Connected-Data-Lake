@@ -13,14 +13,14 @@
 //!   problems at all: clang has already given each of them a distinct linker
 //!   name, and a distinct linker name is a distinct record.
 //! * A declared but undefined function whose linker name is a registered
-//!   PolyASM host operation becomes one host call. C spells that with an
-//!   `asm` label, which is the only portable way to give a C identifier a
-//!   name containing `::`, and it is read here through the same mangling
-//!   that names a record.
+//!   PolyASM host operation becomes one host call. C spells that with an `asm`
+//!   label, which is the only portable way to give a C identifier a name
+//!   containing `::`, and it is read here through the same mangling that names
+//!   a record.
 //! * A file-scope object becomes bytes in
-//!   [`::polyasm_format::ir::Program::constants`] at a fixed offset, and
-//!   every use of it materialises [`crate::Options::constants_base`] plus
-//!   that offset.
+//!   [`::polyasm_format::ir::Program::constants`] at a fixed offset, and every
+//!   use of it materialises [`crate::Options::constants_base`] plus that
+//!   offset.
 //! * Everything else -- a type, a `typedef`, an uninstantiated template, a
 //!   `using` -- contributes nothing, because clang has already applied it to
 //!   the things that do.
@@ -44,8 +44,6 @@ use crate::{
     clang::{Cursor, CursorKind, Unit},
     layout::{Scalar, Shape, shape_of},
 };
-
-pub use crate::consts::NO_RECORD;
 
 /// What a call site resolves to.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -118,11 +116,7 @@ pub struct Lowering<'a> {
 impl<'a> Lowering<'a> {
     /// Opens a lowering over one parsed unit.
     #[must_use]
-    pub fn new(
-        unit: &'a Unit,
-        options: &'a Options,
-        source: &'a [u8],
-    ) -> Self {
+    pub fn new(unit: &'a Unit, options: &'a Options, source: &'a [u8]) -> Self {
         Self {
             unit,
             options,
@@ -192,6 +186,13 @@ impl<'a> Lowering<'a> {
         Ok(())
     }
 
+    /// Records one function, distinguishing a definition from a declaration.
+    ///
+    /// A declaration becomes an import rather than a record, because there is
+    /// no body to lower and the symbol is resolved outside the unit.
+    /// Virtual methods are refused rather than lowered: dispatch through a
+    /// vtable is an indirect call this frontend has no spelling for, and
+    /// emitting a direct call would silently pick one override.
     fn declare_function(&mut self, cursor: Cursor) -> Result<()> {
         let name = self.name_of(cursor);
         if self.unit.is_definition(cursor) {
@@ -230,6 +231,13 @@ impl<'a> Lowering<'a> {
         Ok(())
     }
 
+    /// Interns one global's initial bytes and records where they landed.
+    ///
+    /// The initialiser is materialised at translation time rather than emitted
+    /// as start-up code, so a global costs nothing to enter the program
+    /// with. The alignment travels with the bytes, because the interner
+    /// packs constants together and a later one must not be placed where it
+    /// straddles this one's alignment.
     fn declare_global(&mut self, cursor: Cursor) -> Result<()> {
         let ty = self.unit.ty(cursor);
         let shape = shape_of(self.unit, ty)?;
@@ -260,6 +268,12 @@ impl<'a> Lowering<'a> {
         Ok(bytes)
     }
 
+    /// Writes one initialiser into the constant image at `at`.
+    ///
+    /// Dispatches on the shape rather than on the cursor's type, so a scalar
+    /// and an aggregate are laid out by the same rules the rest of the
+    /// frontend uses -- reading the type again here is how the two would
+    /// come to disagree.
     fn write_initial(
         &self,
         cursor: Cursor,
@@ -278,6 +292,13 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// Writes one scalar initialiser, and writes nothing if it would not fit.
+    ///
+    /// Returning quietly rather than refusing is deliberate: the buffer was
+    /// sized from the same shape that produced this write, so a scalar that
+    /// does not fit means the two disagree -- and the bounds test is what
+    /// stops that becoming a write past the image while it is being
+    /// investigated.
     fn write_scalar(
         &self,
         cursor: Cursor,
@@ -303,20 +324,24 @@ impl<'a> Lowering<'a> {
             }
             Scalar::Double => {
                 if let Some(value) = self.unit.constant_double(cursor) {
-                    bytes[at..at + width]
-                        .copy_from_slice(&value.to_le_bytes());
+                    bytes[at..at + width].copy_from_slice(&value.to_le_bytes());
                 }
             }
             Scalar::Integer { .. } | Scalar::Pointer => {
                 if let Some(value) = self.unit.constant(cursor) {
                     let carried = value.to_le_bytes();
-                    bytes[at..at + width]
-                        .copy_from_slice(&carried[..width]);
+                    bytes[at..at + width].copy_from_slice(&carried[..width]);
                 }
             }
         }
     }
 
+    /// Writes an aggregate initialiser, string literals included.
+    ///
+    /// A literal is copied clipped to the space left rather than refused,
+    /// because C admits a character array initialised by a string exactly
+    /// as long as itself -- the array holds no terminator, and clipping is
+    /// what produces that layout instead of overrunning by one byte.
     fn write_aggregate(&self, cursor: Cursor, at: usize, bytes: &mut [u8]) {
         if let Some(literal) = self.unit.literal_bytes(cursor) {
             let end = (at + literal.len()).min(bytes.len());
@@ -358,12 +383,7 @@ impl<'a> Lowering<'a> {
             let Ok(shape) = shape_of(self.unit, self.unit.ty(*field)) else {
                 continue;
             };
-            self.write_initial(
-                *part,
-                shape,
-                at + (offset / 8) as usize,
-                bytes,
-            );
+            self.write_initial(*part, shape, at + (offset / 8) as usize, bytes);
         }
     }
 
@@ -381,5 +401,4 @@ impl<'a> Lowering<'a> {
             mangled.trim_start_matches('\u{1}').to_string()
         }
     }
-
 }

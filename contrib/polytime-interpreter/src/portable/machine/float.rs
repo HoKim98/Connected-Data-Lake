@@ -4,12 +4,9 @@ use super::{
     ErrorKind, FixedMemory, Instruction, PortableHost, Result, secondary_index,
     state::{Machine, failure},
 };
-
-/// The number of float-to-integer conversions the trapping group holds, and
-/// the first opcode of that group and of its saturating twin.
-const CONVERSIONS: u32 = 8;
-const FIRST_INTEGER_FROM_FLOAT: u32 = 70;
-const FIRST_SATURATING_FROM_FLOAT: u32 = 78;
+use crate::consts::{
+    CONVERSIONS, FIRST_INTEGER_FROM_FLOAT, FIRST_SATURATING_FROM_FLOAT,
+};
 
 impl<M, H> Machine<'_, M, H>
 where
@@ -149,6 +146,11 @@ where
         Ok(())
     }
 
+    /// Applies a two-operand single-precision operation.
+    ///
+    /// The operation arrives as a function pointer rather than an opcode, so
+    /// the caller's match maps opcode to behaviour once and this holds the
+    /// register plumbing that every one of them shares.
     #[inline]
     fn binary32(
         &mut self,
@@ -160,6 +162,8 @@ where
         self.set_float32(dst, value);
     }
 
+    /// The double-precision twin of [`Machine::binary32`], separate because the
+    /// register accessors differ in width rather than because the shape does.
     #[inline]
     fn binary64(
         &mut self,
@@ -171,6 +175,8 @@ where
         self.set_float64(dst, value);
     }
 
+    /// Applies a one-operand single-precision operation, with the same split
+    /// between plumbing here and opcode mapping at the call site.
     #[inline]
     fn unary32(
         &mut self,
@@ -182,6 +188,7 @@ where
         self.set_float32(dst, value);
     }
 
+    /// The double-precision twin of [`Machine::unary32`].
     #[inline]
     fn unary64(
         &mut self,
@@ -233,13 +240,31 @@ trait Float: Copy + PartialOrd + Add<Output = Self> {
     /// The one NaN a rounding operation answers.
     const NOT_A_NUMBER: Self;
 
+    /// Whether this value is a NaN, which decides whether a rounding operation
+    /// answers [`Float::NOT_A_NUMBER`] instead of the operand.
     fn is_nan(self) -> bool;
+    /// Whether the sign bit is set, including for `-0`. This is what lets the
+    /// minimum and maximum operations order `-0` below `+0`, which `PartialOrd`
+    /// does not.
     fn is_sign_negative(self) -> bool;
+    /// The complement, kept as its own method rather than a negation so that
+    /// the call sites read as the comparison they are making.
     fn is_sign_positive(self) -> bool;
+    /// `core`'s own rounding toward positive infinity, uncorrected.
+    ///
+    /// Named `raw_` because it does not canonicalize NaN; the wrapper above is
+    /// what makes it IEEE 754-2019.
     fn raw_ceil(self) -> Self;
+    /// `core`'s rounding toward negative infinity, uncorrected for the same
+    /// reason.
     fn raw_floor(self) -> Self;
+    /// `core`'s round-half-to-even, uncorrected for the same reason.
     fn raw_nearest(self) -> Self;
+    /// `core`'s rounding toward zero, uncorrected for the same reason.
     fn raw_trunc(self) -> Self;
+    /// Square root, which needs no correction: it is already correctly rounded
+    /// and already propagates NaN the way the spec requires, so there is no
+    /// wrapper.
     fn sqrt(self) -> Self;
 
     /// Rounds up, answering one canonical NaN rather than the operand's own.
@@ -327,43 +352,55 @@ macro_rules! impl_float {
         $trunc:path;
     )*) => {$(
         impl Float for $primitive {
+            /// The primitive's own quiet NaN, which is the canonical pattern this
+            /// interpreter answers with.
             const NOT_A_NUMBER: Self = <$primitive>::NAN;
 
+            /// Forwards to the primitive; the trait exists to name these uniformly across
+            /// widths, not to change them.
             #[inline]
             fn is_nan(self) -> bool {
                 <$primitive>::is_nan(self)
             }
 
+            /// Forwards to the primitive.
             #[inline]
             fn is_sign_negative(self) -> bool {
                 <$primitive>::is_sign_negative(self)
             }
 
+            /// Forwards to the primitive.
             #[inline]
             fn is_sign_positive(self) -> bool {
                 <$primitive>::is_sign_positive(self)
             }
 
+            /// Calls the free function the macro was given, because `core` offers these
+            /// only as free functions in a `no_std` build.
             #[inline]
             fn raw_ceil(self) -> Self {
                 $ceil(self)
             }
 
+            /// Calls the free function the macro was given.
             #[inline]
             fn raw_floor(self) -> Self {
                 $floor(self)
             }
 
+            /// Calls the free function the macro was given.
             #[inline]
             fn raw_nearest(self) -> Self {
                 $nearest(self)
             }
 
+            /// Calls the free function the macro was given.
             #[inline]
             fn raw_trunc(self) -> Self {
                 $trunc(self)
             }
 
+            /// Calls the free function the macro was given.
             #[inline]
             fn sqrt(self) -> Self {
                 $sqrt(self)

@@ -32,11 +32,12 @@ pub struct StaticTransferArtifact {
 /// or a transfer whose request is already built.
 ///
 /// Everything that could be decided at compile time has been. A `Store` keeps
-/// its bytes in the order they will land in, so invocation is a `copy_from_slice`
-/// and the endianness decision is not repeated per call; a `Transfer` keeps a
-/// whole `SyscallRequest` rather than the registers it came from, so invocation
-/// never touches the register file. That is what makes this lane guard-free --
-/// there is nothing left at run time that could fail a check.
+/// its bytes in the order they will land in, so invocation is a
+/// `copy_from_slice` and the endianness decision is not repeated per call; a
+/// `Transfer` keeps a whole `SyscallRequest` rather than the registers it came
+/// from, so invocation never touches the register file. That is what makes this
+/// lane guard-free -- there is nothing left at run time that could fail a
+/// check.
 #[derive(Clone, Debug)]
 enum Step {
     Store {
@@ -282,20 +283,19 @@ const fn unsupported(function: u32, pc: u32) -> Error {
 mod tests {
     use alloc::vec::Vec;
 
+    use super::*;
     use crate::{LinearMemory, LoopbackHost};
 
-    use super::*;
-
-    /// Eight bytes, so a single `U64` store carries the whole payload and the test
-    /// needs no loop; the width also makes a byte-order mistake visible as reversed
-    /// text rather than as a subtly wrong number.
+    /// Eight bytes, so a single `U64` store carries the whole payload and the
+    /// test needs no loop; the width also makes a byte-order mistake
+    /// visible as reversed text rather than as a subtly wrong number.
     const MESSAGE: &[u8; 8] = b"transfer";
 
     /// Builds a function with every capability already asserted on it.
     ///
-    /// Compilation here refuses anything the analyzer cannot prove, so a fixture
-    /// that did not carry the partition would be rejected for the wrong reason and
-    /// the test would pass while proving nothing.
+    /// Compilation here refuses anything the analyzer cannot prove, so a
+    /// fixture that did not carry the partition would be rejected for the
+    /// wrong reason and the test would pass while proving nothing.
     fn explicit_function(
         name: &str,
         params: Vec<::polyasm::ValueType>,
@@ -311,8 +311,9 @@ mod tests {
         function
     }
 
-    /// The canonical shape this lane exists for: store a payload, push it out over
-    /// eDMA, read it back to a different address, then send it on the pipe.
+    /// The canonical shape this lane exists for: store a payload, push it out
+    /// over eDMA, read it back to a different address, then send it on the
+    /// pipe.
     ///
     /// Reading back to offset 32 rather than to 0 is deliberate -- it makes the
     /// round trip observable in guest memory instead of being satisfied by the
@@ -406,8 +407,9 @@ mod tests {
         module
     }
 
-    /// Checks both ends of the plan: the pipe saw the payload and guest memory holds
-    /// the read-back copy. Either alone would pass with half the steps resolved.
+    /// Checks both ends of the plan: the pipe saw the payload and guest memory
+    /// holds the read-back copy. Either alone would pass with half the
+    /// steps resolved.
     #[test]
     fn executes_a_compiler_proven_transfer_without_interpretation() {
         let artifact =
@@ -421,9 +423,10 @@ mod tests {
         assert_eq!(&memory.as_slice()[32..32 + MESSAGE.len()], MESSAGE,);
     }
 
-    /// The store order is folded into the plan at compile time, so a mistake there
-    /// cannot be caught by anything at run time. Storing the same value in both
-    /// orders and asserting the sixteen bytes are exact mirrors is what pins it.
+    /// The store order is folded into the plan at compile time, so a mistake
+    /// there cannot be caught by anything at run time. Storing the same
+    /// value in both orders and asserting the sixteen bytes are exact
+    /// mirrors is what pins it.
     #[test]
     fn preserves_both_explicit_store_orders_in_the_aot_plan() {
         let mut module = ::polyasm::Module::new(1);

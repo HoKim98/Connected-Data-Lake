@@ -13,9 +13,11 @@
 //!                       [--window-slots 256] < input
 //! Build: cargo build -p cxl-experiments --profile production --bin
 //! exp-foldwindow
-use std::io::Read;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
+use std::{
+    io::Read,
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+};
 
 fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
@@ -77,6 +79,7 @@ impl Fold {
             Fold::Crc32c => 0xffff_ffff,
         }
     }
+
     fn fold(self, h: u64, bytes: &[u8]) -> u64 {
         match self {
             Fold::Fnv => fnv1a(h, bytes),

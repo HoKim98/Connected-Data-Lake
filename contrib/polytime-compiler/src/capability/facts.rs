@@ -3,6 +3,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use crate::{
+    capability::{InstructionClass, validate::call_types},
     error::{Error, ErrorKind, Result},
     graph::{
         BinaryOperator, Function, Instruction, MemoryAddress, Operand,
@@ -10,8 +11,6 @@ use crate::{
         signed_integer_division_operators,
     },
 };
-
-use crate::capability::{InstructionClass, validate::call_types};
 
 pub(super) const BACKEND_NATIVE: u8 = 1 << 0;
 pub(super) const BACKEND_RUST: u8 = 1 << 1;
@@ -398,13 +397,15 @@ pub(super) fn validate_static_memory_upper(
 
 #[cfg(test)]
 mod tests {
-    use crate::capability::facts::{
-        BACKEND_NATIVE, BACKEND_RUST, BACKEND_WASM, InstructionFacts,
-        memory_backends,
-    };
-    use crate::graph::{
-        Function, Instruction, MemoryAddress, MemoryWidth, Signature,
-        UnaryOperator, ValueType,
+    use crate::{
+        capability::facts::{
+            BACKEND_NATIVE, BACKEND_RUST, BACKEND_WASM, InstructionFacts,
+            memory_backends,
+        },
+        graph::{
+            Function, Instruction, MemoryAddress, MemoryWidth, Signature,
+            UnaryOperator, ValueType,
+        },
     };
 
     #[test]

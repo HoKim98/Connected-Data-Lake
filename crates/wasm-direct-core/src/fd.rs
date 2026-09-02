@@ -1,12 +1,12 @@
 use core::fmt;
 
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
+
 use crate::{
     error::error,
     primitive::{SignedPrimitive, UnsignedPrimitive},
     result::Result,
 };
-
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 /// Validates the given [`RawFd`].
 #[allow(dead_code)]
@@ -321,6 +321,7 @@ mod tests {
         task::{Context, Poll},
     };
 
+    use super::{CowFd, Fd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
     use crate::{
         builtins::pipe::{self, Pipe, PipeModule},
         default::TryDefault,
@@ -330,8 +331,6 @@ mod tests {
         result::Result,
         runtime::{LocalRuntime, WorkHandle, WorkId, WorkModule},
     };
-
-    use super::{CowFd, Fd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 
     static CLOSE_COUNT: AtomicUsize = AtomicUsize::new(0);
     static LAST_CLOSED: AtomicI32 = AtomicI32::new(-1);

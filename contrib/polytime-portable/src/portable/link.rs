@@ -12,11 +12,12 @@ use polyasm_format::{
     work::{self, Table},
 };
 
-use crate::error::{Error, ErrorKind, Result};
-
-use crate::consts::NULL_DATA_BYTES;
 pub use crate::consts::{
     GUEST_LAYOUT_ALIGN, GUEST_LAYOUT_BYTES, PROTECT_ALIGNMENT,
+};
+use crate::{
+    consts::NULL_DATA_BYTES,
+    error::{Error, ErrorKind, Result},
 };
 
 #[derive(Clone, Debug)]
@@ -256,10 +257,10 @@ fn link_image(
 
 #[cfg(feature = "guard-verify")]
 fn verify_work_abi(image: &Image, table: &Table) -> Result<()> {
-    use polyasm_format::executable::{
-        AbiParam, Extension, Purpose, ScalarType,
+    use polyasm_format::{
+        executable::{AbiParam, Extension, Purpose, ScalarType},
+        work::Role,
     };
-    use polyasm_format::work::Role;
 
     let i32 = AbiParam::normal(ScalarType::I32);
     let guest_poll =

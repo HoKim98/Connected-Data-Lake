@@ -16,8 +16,7 @@ use ::polyasm_format::{
     },
 };
 use ::polytime_backend_aot::{
-    AotBackend, Backend, NoopMachine, Reach,
-    options::AotBackendOptions,
+    AotBackend, Backend, NoopMachine, Reach, options::AotBackendOptions,
 };
 
 /// The register file width every record here is walked against.

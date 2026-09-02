@@ -3,17 +3,16 @@ use cranelift_codegen::ir::{
 };
 
 use crate::{
+    emit::canonical::{
+        effect::byte_order,
+        value::{
+            decode_load, decode_operand_as, decode_store, float_comparison,
+            immediate_as, immediate_from_u32, int_comparison, operand_type,
+            register_ty, value_type, verify_binary_inputs,
+        },
+    },
     error::{Error, ErrorKind, Result},
     graph::{BinaryOperator, Instruction, UnaryOperator, ValueType},
-};
-
-use crate::emit::canonical::{
-    effect::byte_order,
-    value::{
-        decode_load, decode_operand_as, decode_store, float_comparison,
-        immediate_as, immediate_from_u32, int_comparison, operand_type,
-        register_ty, value_type, verify_binary_inputs,
-    },
 };
 
 pub(super) fn decode_nop(

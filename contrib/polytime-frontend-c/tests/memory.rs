@@ -2,8 +2,9 @@
 
 mod support;
 
-use self::support::{Machine, run_c};
 use ::polytime_frontend_c::{CFrontend, Frontend, Options, Program, Shape};
+
+use self::support::{Machine, run_c};
 
 #[test]
 fn a_pointer_reads_and_writes_through_its_pointee() {
@@ -56,7 +57,10 @@ int probe(int *base, int count) {
         machine.memory[slot..slot + 4]
             .copy_from_slice(&((index + 1) * 10).to_le_bytes());
     }
-    assert_eq!(machine.enter(record, &[at as u64, 5]), 10 + 20 + 30 + 40 + 50);
+    assert_eq!(
+        machine.enter(record, &[at as u64, 5]),
+        10 + 20 + 30 + 40 + 50
+    );
 }
 
 #[test]

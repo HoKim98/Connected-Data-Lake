@@ -8,8 +8,9 @@
 
 mod support;
 
-use self::support::{Machine, run_cxx};
 use ::polytime_frontend_c::{CxxFrontend, Frontend, Options, Program};
+
+use self::support::{Machine, run_cxx};
 
 fn names(source: &str) -> Vec<String> {
     let ir = CxxFrontend::new(Options::default())
@@ -67,7 +68,9 @@ int probe(int &cell) { cell = cell * 2; return cell + 1; }
     assert_eq!(machine.enter(record, &[cell as u64]), 41);
     assert_eq!(
         i32::from_le_bytes(
-            machine.memory[cell..cell + 4].try_into().expect("four bytes")
+            machine.memory[cell..cell + 4]
+                .try_into()
+                .expect("four bytes")
         ),
         40
     );

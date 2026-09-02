@@ -6,15 +6,17 @@ use core::{mem, ops::Range};
 use polyasm_format::executable::AtomicOperation;
 use wasm_direct_core::atomic;
 
+#[cfg(any(feature = "guard-scrub", feature = "runtime-jit"))]
+use crate::consts::STACK_RESET_WINDOW;
+pub use crate::consts::{
+    GUEST_ADDRESS_BYTES, PORTABLE_MAX_MEMORY_PAGES, PORTABLE_STACK_BASE,
+    PORTABLE_STACK_BYTES,
+};
 use crate::{
+    consts::{ATOMIC_ALIGNMENT, PORTABLE_STACK_TOP, SEQ_CST},
     error::{Error, ErrorKind, Result},
     fixed::{FixedMemory, MemoryLayout},
 };
-
-use crate::consts::{ATOMIC_ALIGNMENT, PORTABLE_STACK_TOP, SEQ_CST};
-#[cfg(any(feature = "guard-scrub", feature = "runtime-jit"))]
-use crate::consts::STACK_RESET_WINDOW;
-pub use crate::consts::{GUEST_ADDRESS_BYTES, PORTABLE_MAX_MEMORY_PAGES, PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES};
 
 /// Returns whether one guest's non-writable extent is one the host refuses.
 ///
@@ -396,6 +398,23 @@ impl<M> Memory<M>
 where
     M: FixedMemory,
 {
+    impl_atomic_accesses![
+        {
+            atomic_load_little,
+            atomic_store_little,
+            atomic_update_little,
+            from_le,
+            to_le
+        },
+        {
+            atomic_load_big,
+            atomic_store_big,
+            atomic_update_big,
+            from_be,
+            to_be
+        },
+    ];
+
     pub fn new(
         linear: M,
         pages: u32,
@@ -716,23 +735,6 @@ where
             .copy_from_slice(&bytes[mem::size_of::<u64>() - len..]);
         Ok(())
     }
-
-    impl_atomic_accesses![
-        {
-            atomic_load_little,
-            atomic_store_little,
-            atomic_update_little,
-            from_le,
-            to_le
-        },
-        {
-            atomic_load_big,
-            atomic_store_big,
-            atomic_update_big,
-            from_be,
-            to_be
-        },
-    ];
 
     fn atomic_slot(
         &mut self,

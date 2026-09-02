@@ -14,13 +14,18 @@ use polytime_compiler::{
 use crate::{
     Error, ErrorKind, Host, LinearMemory, Result, SyscallBuffer,
     SyscallRequest, UnsupportedHost, Value,
+    hybrid::{
+        ExecutionScope, FallbackEngine, HybridExecutor, RegionContext,
+        RegionExecutor, RegionFailurePolicy,
+    },
 };
 
-use crate::hybrid::{
-    ExecutionScope, FallbackEngine, HybridExecutor, RegionContext,
-    RegionExecutor, RegionFailurePolicy,
-};
-
+/// Builds a function with every capability asserted on it.
+///
+/// The planner refuses to place what it cannot prove, so a fixture without a
+/// proof partition would be declined for the wrong reason and the test would
+/// observe nothing. Asserting everything keeps these tests about placement
+/// rather than about the analyzer.
 pub(super) fn explicit_function(
     name: impl Into<String>,
     params: Vec<ValueType>,
@@ -38,6 +43,11 @@ pub(super) fn explicit_function(
     )
 }
 
+/// The same, with the asserted capability set chosen by the caller.
+///
+/// A test that wants one lane to be the only candidate withholds the others'
+/// capabilities here, which is cleaner than pricing them out -- an excluded
+/// lane cannot win on a tie.
 pub(super) fn explicit_function_with_capabilities(
     name: impl Into<String>,
     params: Vec<ValueType>,
@@ -51,6 +61,11 @@ pub(super) fn explicit_function_with_capabilities(
     function
 }
 
+/// A host that fills the guest's buffer and can be told to over-report.
+///
+/// `overreport` is the point: a host claiming it transferred more than the
+/// buffer holds is the one failure the runtime cannot detect from the buffer
+/// itself, so it has to be checked against the request's declared length.
 #[derive(Default)]
 pub(super) struct ReceiveHost {
     pub(crate) overreport: bool,
@@ -58,6 +73,12 @@ pub(super) struct ReceiveHost {
 }
 
 impl Host for ReceiveHost {
+    /// Writes a recognisable byte over the whole borrow and answers its length,
+    /// plus one when over-reporting.
+    ///
+    /// A read borrow is refused rather than filled, so a test that handed the
+    /// wrong direction fails here instead of silently passing on untouched
+    /// memory.
     fn syscall(
         &mut self,
         request: SyscallRequest,
@@ -75,34 +96,67 @@ impl Host for ReceiveHost {
     }
 }
 
+/// The general-purpose fake: records the scopes it was invoked at and the wasm
+/// receipts it was handed, and can be switched to fail.
+///
+/// Scopes are recorded rather than counted because which scope a region was
+/// entered at is the thing placement decides, and a count cannot show it.
 pub(super) struct RecordingExecutor {
     pub(crate) fail: bool,
     pub(crate) scopes: Vec<ExecutionScope>,
     pub(crate) wasm: Vec<(String, u32, bool)>,
 }
 
+/// An executor that writes to guest memory and then fails.
+///
+/// That order is the whole fixture: a failure with no side effect needs no
+/// rollback, so only an executor that has already touched memory can show
+/// whether the runtime restores it.
 pub(super) struct EffectAwareFailingExecutor;
 
+/// An executor that implements `begin_plan_update` and leaves every other
+/// transaction method at its trait default.
+///
+/// That is the shape of a real executor with nothing to roll back, and it is
+/// how the defaults themselves get exercised rather than assumed.
 pub(super) struct BeginOnlyExecutor;
 
+/// An executor that implements nothing beyond the two required methods.
+///
+/// Every transaction method is the trait's default, so a runtime that called
+/// one and depended on an override would fail against this rather than only
+/// against a real backend that happens not to define it.
 pub(super) struct SilentExecutor;
 
+/// An executor that always refuses, counting how often it was asked.
+///
+/// The count is what distinguishes a region the runtime never attempted from
+/// one it attempted and fell back from -- states the final result cannot tell
+/// apart.
 #[derive(Default)]
 pub(super) struct UnavailableExecutor {
     pub(crate) invocations: usize,
 }
 
 impl RegionExecutor for UnavailableExecutor {
+    /// Succeeds; this fake's refusals happen at invocation, not during
+    /// planning.
     fn begin_plan_update(&mut self) -> Result<()> {
         Ok(())
     }
 
+    /// Nothing to commit -- the invocation counter is this fake's only state,
+    /// and it is not transactional.
     fn commit_plan_update(&mut self) {}
 
+    /// Accepts any region set; this fake holds no compiled state to narrow.
     fn retain_plan_regions(&mut self, _regions: &[Region]) -> Result<()> {
         Ok(())
     }
 
+    /// `Fallback`, so a refusal here becomes a fallback execution rather than a
+    /// guest trap -- which is what makes the invocation count observable at
+    /// all.
     fn failure_policy(
         &self,
         _scope: ExecutionScope,
@@ -111,6 +165,9 @@ impl RegionExecutor for UnavailableExecutor {
         RegionFailurePolicy::Fallback
     }
 
+    /// Counts the attempt and refuses. The count saturates rather than
+    /// wrapping, so a test asserting on it cannot be defeated by an
+    /// unexpected loop.
     fn invoke(
         &mut self,
         _scope: ExecutionScope,
@@ -129,6 +186,8 @@ impl RegionExecutor for UnavailableExecutor {
 }
 
 impl RegionExecutor for SilentExecutor {
+    /// `Fallback`, so every region reaching this executor is run by the
+    /// fallback lane instead.
     fn failure_policy(
         &self,
         _scope: ExecutionScope,
@@ -137,6 +196,8 @@ impl RegionExecutor for SilentExecutor {
         RegionFailurePolicy::Fallback
     }
 
+    /// Refuses without touching guest memory, which is what makes this the
+    /// no-side-effect counterpart to [`EffectAwareFailingExecutor`].
     fn invoke(
         &mut self,
         _scope: ExecutionScope,
@@ -154,10 +215,14 @@ impl RegionExecutor for SilentExecutor {
 }
 
 impl RegionExecutor for BeginOnlyExecutor {
+    /// The one transaction method this fake defines, so the rest are exercised
+    /// as trait defaults.
     fn begin_plan_update(&mut self) -> Result<()> {
         Ok(())
     }
 
+    /// `Fallback`, keeping a refusal survivable so the test observes the plan
+    /// rather than a trap.
     fn failure_policy(
         &self,
         _scope: ExecutionScope,
@@ -166,6 +231,8 @@ impl RegionExecutor for BeginOnlyExecutor {
         RegionFailurePolicy::Fallback
     }
 
+    /// Refuses; this fake exists for its transaction shape and never runs a
+    /// region.
     fn invoke(
         &mut self,
         _scope: ExecutionScope,
@@ -182,12 +249,21 @@ impl RegionExecutor for BeginOnlyExecutor {
     }
 }
 
+/// An executor that stages state and then fails to begin a plan update.
+///
+/// The hardest unwind case, and the reason both cells are shared: the staged
+/// flag shows the failing begin left something behind, and the rollback count
+/// shows it was cleaned up. Either alone would let a rollback that never
+/// happened look like one with nothing to do.
 pub(super) struct BeginMutatingFailExecutor {
     pub(crate) rollback_count: Rc<Cell<u32>>,
     pub(crate) staged: Rc<Cell<bool>>,
 }
 
 impl RegionExecutor for BeginMutatingFailExecutor {
+    /// Stages first, then fails. Failing without staging would test nothing:
+    /// what has to be shown is that the runtime rolls back the executor
+    /// that failed and not only the ones that succeeded before it.
     fn begin_plan_update(&mut self) -> Result<()> {
         self.staged.set(true);
         Err(Error::new(
@@ -197,12 +273,17 @@ impl RegionExecutor for BeginMutatingFailExecutor {
         ))
     }
 
+    /// Clears the staged flag and counts the rollback, which together are the
+    /// assertion the failing-begin test makes.
     fn rollback_plan_update(&mut self) {
         self.staged.set(false);
         self.rollback_count
             .set(self.rollback_count.get().saturating_add(1));
     }
 
+    /// Answers `Ready` for everything except wasm, so a non-wasm region really
+    /// is selected onto this executor and the failing begin is actually
+    /// reached.
     fn probe_candidate(
         &self,
         _scope: ExecutionScope,
@@ -215,6 +296,9 @@ impl RegionExecutor for BeginMutatingFailExecutor {
         }
     }
 
+    /// `FailClosed`, so a failure here stops the guest rather than falling back
+    /// -- which is what makes the rollback the only thing that can restore
+    /// state.
     fn failure_policy(
         &self,
         _scope: ExecutionScope,
@@ -223,6 +307,7 @@ impl RegionExecutor for BeginMutatingFailExecutor {
         RegionFailurePolicy::FailClosed
     }
 
+    /// Refuses; this fake fails during planning and never reaches execution.
     fn invoke(
         &mut self,
         _scope: ExecutionScope,
@@ -240,16 +325,22 @@ impl RegionExecutor for BeginMutatingFailExecutor {
 }
 
 impl RegionExecutor for EffectAwareFailingExecutor {
+    /// Succeeds; this fake's failures are at invocation, not during planning.
     fn begin_plan_update(&mut self) -> Result<()> {
         Ok(())
     }
 
+    /// Nothing to commit -- this fake holds no compiled state a transaction
+    /// could protect.
     fn commit_plan_update(&mut self) {}
 
+    /// Accepts any region set, for the same reason.
     fn retain_plan_regions(&mut self, _regions: &[Region]) -> Result<()> {
         Ok(())
     }
 
+    /// Answers `Ready` for everything except wasm, so a region is really placed
+    /// here and the memory-mutating failure below is reached.
     fn probe_candidate(
         &self,
         _scope: ExecutionScope,
@@ -262,6 +353,8 @@ impl RegionExecutor for EffectAwareFailingExecutor {
         }
     }
 
+    /// Always ready, so nothing before invocation can be the reason a test's
+    /// region failed.
     fn prepare(
         &mut self,
         _function: u32,
@@ -272,6 +365,8 @@ impl RegionExecutor for EffectAwareFailingExecutor {
         Ok(true)
     }
 
+    /// Defers to the region's own function, so the policy under test is the
+    /// real one rather than this fake's opinion of it.
     fn failure_policy(
         &self,
         _scope: ExecutionScope,
@@ -280,6 +375,11 @@ impl RegionExecutor for EffectAwareFailingExecutor {
         RegionFailurePolicy::for_function(region.function())
     }
 
+    /// Writes a recognisable byte into guest memory and then fails.
+    ///
+    /// The write happens first on purpose: it is the side effect a rollback has
+    /// to undo, and a test can only see the rollback by seeing that byte
+    /// gone.
     fn invoke(
         &mut self,
         _scope: ExecutionScope,
@@ -294,16 +394,23 @@ impl RegionExecutor for EffectAwareFailingExecutor {
 }
 
 impl RegionExecutor for RecordingExecutor {
+    /// Succeeds; what this recorder observes happens at invocation.
     fn begin_plan_update(&mut self) -> Result<()> {
         Ok(())
     }
 
+    /// Nothing to commit -- the recorded scopes and receipts are observations,
+    /// not transactional state, so a rollback must not discard them.
     fn commit_plan_update(&mut self) {}
 
+    /// Accepts any region set; narrowing is not what this recorder is here to
+    /// observe.
     fn retain_plan_regions(&mut self, _regions: &[Region]) -> Result<()> {
         Ok(())
     }
 
+    /// Answers `Ready` for everything except wasm, so regions reach this
+    /// recorder rather than staying on the internal lane.
     fn probe_candidate(
         &self,
         _scope: ExecutionScope,
@@ -316,6 +423,8 @@ impl RegionExecutor for RecordingExecutor {
         }
     }
 
+    /// Always ready, so what the recorder observes is invocation rather than
+    /// preparation.
     fn prepare(
         &mut self,
         _function: u32,
@@ -326,6 +435,11 @@ impl RegionExecutor for RecordingExecutor {
         Ok(true)
     }
 
+    /// Records the name, block and completion of each wasm receipt handed in.
+    ///
+    /// All three, because a receipt is only meaningful as a triple: the same
+    /// block can be reached under different names after specialization, and
+    /// completion is what separates an attempt from a success.
     fn observe_wasm(
         &mut self,
         _function: u32,
@@ -339,6 +453,8 @@ impl RegionExecutor for RecordingExecutor {
         Ok(())
     }
 
+    /// `RollbackGuestMemory` when failing, `Fallback` otherwise, so one fake
+    /// covers both the surviving and the state-restoring paths.
     fn failure_policy(
         &self,
         _scope: ExecutionScope,
@@ -351,6 +467,11 @@ impl RegionExecutor for RecordingExecutor {
         }
     }
 
+    /// Records the scope, then either dirties guest memory and fails or answers
+    /// a recognisable value.
+    ///
+    /// The scope is recorded before the branch, so a failing invocation is
+    /// still evidence about where placement sent the region.
     fn invoke(
         &mut self,
         scope: ExecutionScope,
@@ -369,6 +490,11 @@ impl RegionExecutor for RecordingExecutor {
     }
 }
 
+/// A two-function guest: a callee and an entry that calls it.
+///
+/// Two functions rather than one because a call is what makes region boundaries
+/// and cross-lane placement possible at all -- a single straight-line body has
+/// nothing to place apart.
 pub(super) fn module() -> Module {
     let mut module = Module::new(1);
     module.push_function(explicit_function(
@@ -397,12 +523,22 @@ pub(super) fn module() -> Module {
     module
 }
 
+/// A model where eBPF is a hundred times cheaper than wasm.
+///
+/// The spread is deliberate: wide enough that choosing eBPF is a decision the
+/// model forced rather than a tie broken arbitrarily, so a test asserting on
+/// the choice is asserting on the cost model.
 pub(super) fn costs() -> CostModel {
     let mut model = CostModel::new(cost(Target::Wasm, 100)).unwrap();
     model.insert(cost(Target::Ebpf, 1));
     model
 }
 
+/// A cost with a free boundary and no setup, carrying only a per-query time.
+///
+/// `TransferCost::LOCAL` because every target here runs in this process, and
+/// zero setup so the only term that varies between two targets is the one the
+/// test set.
 pub(super) fn cost(target: Target, ns_per_query: u64) -> TargetCost {
     TargetCost {
         target,
@@ -414,6 +550,11 @@ pub(super) fn cost(target: Target, ns_per_query: u64) -> TargetCost {
     }
 }
 
+/// The standard executor these tests drive: the shared module, a real linear
+/// memory, and a [`RecordingExecutor`] that either fails or succeeds.
+///
+/// A real memory rather than a stub, because the rollback tests assert on bytes
+/// in it -- a fake memory would make the property they check unobservable.
 pub(super) fn executor(
     fail: bool,
 ) -> HybridExecutor<UnsupportedHost, LinearMemory, RecordingExecutor> {

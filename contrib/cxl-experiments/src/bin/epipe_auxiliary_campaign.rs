@@ -4,39 +4,44 @@
 //! GNU time and strace remain measurement tools; scheduling, process lifetime,
 //! parsing, validation, statistics, provenance, and CSV emission are Rust.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::env;
-use std::ffi::{CString, OsStr, OsString};
-use std::fmt;
-use std::fs::{self, File, OpenOptions};
-use std::io::{
-    self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write,
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    ffi::{CString, OsStr, OsString},
+    fmt,
+    fs::{self, File, OpenOptions},
+    io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    net::{Ipv4Addr, SocketAddrV4, TcpListener},
+    os::{
+        fd::{AsRawFd, FromRawFd, RawFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+            process::CommandExt,
+        },
+    },
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus, Stdio},
+    sync::{
+        atomic::{AtomicBool, AtomicI32, Ordering},
+        Arc, Condvar, Mutex,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod primary_cli_schema;
+use dynstat::{
+    embedded_source_bytes as linked_dynstat_source_bytes,
+    CLOCK_ID as PRIMARY_DYNSTAT_CLOCK_ID,
+    TRIAL_SCHEMA as PRIMARY_DYNSTAT_TRIAL_SCHEMA,
+};
 use primary_cli_schema::{
     PRIMARY_DELEGATED_PROVENANCE_SCHEMA,
     PRIMARY_DELEGATED_PROVENANCE_SCHEMA_KEY,
     PRIMARY_DELEGATED_RUNTIME_PROVENANCE_KEYS, PRIMARY_FLAG_OPTIONS,
     PRIMARY_SOURCE_WATCH_MODE_FALLBACK, PRIMARY_SOURCE_WATCH_MODE_INOTIFY,
     PRIMARY_VALUE_OPTIONS,
-};
-
-use dynstat::{
-    embedded_source_bytes as linked_dynstat_source_bytes,
-    CLOCK_ID as PRIMARY_DYNSTAT_CLOCK_ID,
-    TRIAL_SCHEMA as PRIMARY_DYNSTAT_TRIAL_SCHEMA,
 };
 
 type AppResult<T> = Result<T, String>;
@@ -18371,8 +18376,9 @@ fn validated_finite_field(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+    use super::*;
 
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 

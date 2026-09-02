@@ -2,7 +2,7 @@
 
 #[cfg(feature = "compiler-graph")]
 use crate::ExecutionIdentity;
-
+pub use crate::consts::MAX_WORK_OUTPUT_BYTES;
 use crate::portable::work::{
     Arc, BTreeMap, BackendExecution, BuiltinCost, CandidateAvailability,
     CandidateAvailabilityReason, Cost, DemandEvidence, DemandRoot,
@@ -11,8 +11,6 @@ use crate::portable::work::{
     RegionExecution, RegionPreparation, RegionRoute, Result, Target, Vec, fmt,
     invalid,
 };
-
-pub use crate::consts::MAX_WORK_OUTPUT_BYTES;
 
 /// Actual target activity accumulated by one work lifecycle.
 #[cfg(feature = "compiler-graph")]

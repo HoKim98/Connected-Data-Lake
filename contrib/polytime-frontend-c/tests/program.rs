@@ -8,11 +8,12 @@
 
 mod support;
 
-use self::support::{Machine, run_c};
 use ::polyasm_format::{executable::Opcode, ir::NO_STEP};
 use ::polytime_frontend_c::{
     CFrontend, CIr, Frontend, Options, Program, Shape, Step,
 };
+
+use self::support::{Machine, run_c};
 
 fn lower(source: &str) -> CIr {
     CFrontend::new(Options::default())
@@ -103,16 +104,14 @@ fn a_replaced_step_is_what_the_next_walk_reads() {
         if step.opcode == Opcode::Xadd64 {
             let mut carried = step;
             carried.opcode = Opcode::Xsub64;
-            ir.replace_step(0, index, carried).expect("the rewrite lands");
+            ir.replace_step(0, index, carried)
+                .expect("the rewrite lands");
             replaced = Some(index);
             break;
         }
     }
     let replaced = replaced.expect("the body carries an addition");
-    assert_eq!(
-        ir.step(0, replaced).expect("a step").opcode,
-        Opcode::Xsub64
-    );
+    assert_eq!(ir.step(0, replaced).expect("a step").opcode, Opcode::Xsub64);
     assert!(
         ir.replace_step(0, ir.steps(0), ir.step(0, 0).expect("a step"))
             .is_err(),
@@ -129,13 +128,13 @@ fn nothing_moves_until_a_commit_and_everything_is_repaired_by_one() {
         registers: [0; 6],
         immediate: 0,
         auxiliary: 0,
-        target: NO_STEP,
+        target: None,
         pc: 0,
     };
     let transfers: Vec<(u32, u32)> = (0..before)
         .filter_map(|index| {
             let step = ir.step(0, index)?;
-            step.transfers().then_some((index, step.target))
+            step.target.map(|target| (index, target))
         })
         .collect();
     assert!(!transfers.is_empty(), "a loop carries transfers");
@@ -153,7 +152,7 @@ fn nothing_moves_until_a_commit_and_everything_is_repaired_by_one() {
         let moved = ir.step(0, index * 2 + 1).expect("the displaced step");
         assert_eq!(
             moved.target,
-            target * 2 + 1,
+            Some(target * 2 + 1),
             "a transfer follows the step it named"
         );
     }
@@ -219,7 +218,7 @@ int probe(int value) {
         registers: [0; 6],
         immediate: 0,
         auxiliary: 0,
-        target: NO_STEP,
+        target: None,
         pc: 0,
     };
     for index in 0..ir.steps(0) {

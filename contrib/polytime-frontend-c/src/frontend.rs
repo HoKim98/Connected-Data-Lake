@@ -42,9 +42,8 @@
 use ::alloc::{boxed::Box, string::String, vec::Vec};
 use ::wasm_direct_core::result::Result;
 
-use crate::{CIr, Options, clang::Unit, lower::Lowering};
-
 pub use crate::consts::{LANGUAGE_C, LANGUAGE_CXX, LANGUAGE_NONE};
+use crate::{CIr, Options, clang::Unit, lower::Lowering};
 
 /// Which of the two languages one unit is read as.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -104,11 +103,17 @@ impl Frontend for () {
     /// The program that carries nothing, which is also `()`.
     type Output = ();
 
+    /// Answers [`LANGUAGE_NONE`], because a frontend that accepts no language
+    /// must not claim one -- a caller dispatching on the name would
+    /// otherwise route a unit here to have it discarded.
     #[inline]
     fn language(&self) -> &str {
         LANGUAGE_NONE
     }
 
+    /// Answers the empty program rather than refusing, so a pipeline assembled
+    /// without a frontend fails where the program is run and not where it is
+    /// built.
     #[inline]
     fn translate(&self, _source: &[u8]) -> Result<Self::Output> {
         Ok(())
@@ -116,13 +121,18 @@ impl Frontend for () {
 }
 
 impl<T: Frontend + ?Sized> Frontend for &T {
+    /// The borrowed frontend's own program, unchanged: a borrow adds no
+    /// representation of its own.
     type Output = T::Output;
 
+    /// Forwards to the borrowed frontend.
     #[inline]
     fn language(&self) -> &str {
         (**self).language()
     }
 
+    /// Forwards to the borrowed frontend, so a shared borrow can stand wherever
+    /// a frontend is asked for.
     #[inline]
     fn translate(&self, source: &[u8]) -> Result<Self::Output> {
         (**self).translate(source)
@@ -130,13 +140,18 @@ impl<T: Frontend + ?Sized> Frontend for &T {
 }
 
 impl<T: Frontend + ?Sized> Frontend for Box<T> {
+    /// The boxed frontend's own program, unchanged.
     type Output = T::Output;
 
+    /// Forwards to the boxed frontend.
     #[inline]
     fn language(&self) -> &str {
         (**self).language()
     }
 
+    /// Forwards to the boxed frontend. With this and the borrow above, `dyn`
+    /// stays a means of storage: a collection of unlike frontends is held
+    /// boxed and each one is still passed on by generic parameter.
     #[inline]
     fn translate(&self, source: &[u8]) -> Result<Self::Output> {
         (**self).translate(source)
@@ -195,23 +210,38 @@ macro_rules! frontend {
             pub const fn options(&self) -> &Options {
                 &self.options
             }
-
         }
 
         impl Frontend for $name {
+            /// The representation this frontend builds.
+            ///
+            /// [`CIr`] rather than a container, because clang gives this
+            /// frontend a syntax tree and the lowering builds steps from it
+            /// -- there are no bytes until something encodes them. A
+            /// frontend that already had a container would answer
+            /// one that wraps the bytes instead; both satisfy
+            /// [`crate::Program`], which is the whole point of the bound.
             type Output = CIr;
 
+            /// Answers the language this instantiation was generated for, so
+            /// the two frontends the macro produces are distinguishable at
+            /// run time as well as by type.
             #[inline]
             fn language(&self) -> &str {
                 $language.name()
             }
 
+            /// Runs clang over the unit and lowers what it produced.
+            ///
+            /// The language is the macro's, not a parameter, so a caller cannot
+            /// ask a C frontend to read C++: the two are separate types and
+            /// the choice was made when the frontend was named.
             #[cfg_attr(feature = "tracing", ::tracing::instrument(
-                name = "c_translate",
-                level = ::tracing::Level::INFO,
-                skip(self, source),
-                err(Display),
-            ))]
+                                                name = "c_translate",
+                                                level = ::tracing::Level::INFO,
+                                                skip(self, source),
+                                                err(Display),
+                                            ))]
             fn translate(&self, source: &[u8]) -> Result<CIr> {
                 translate(&self.options, $language, source)
             }

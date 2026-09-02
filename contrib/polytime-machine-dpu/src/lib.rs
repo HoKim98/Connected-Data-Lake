@@ -20,14 +20,13 @@
 //!   for the bus. A caller crossing into this machine has to hand it the base
 //!   of that window, in the register this convention reserves, and an address
 //!   outside it is unreachable rather than merely slow.
-//! * A call **out** of this machine is a bus crossing, and a record that
-//!   makes one has to be a work's `poll`
-//!   ([`::polyasm_format::work::Role::Poll`]). It returns rather than
-//!   blocking, so the unit runs another of its threads while the doorbell is
-//!   answered, and it is entered again. That is why
-//!   [`Machine::emit_host_call`] is refused here rather than spelled as a
-//!   call: the format already fixes how a record ends and resumes, and a
-//!   second convention beside it would be an invention.
+//! * A call **out** of this machine is a bus crossing, and a record that makes
+//!   one has to be a work's `poll` ([`::polyasm_format::work::Role::Poll`]). It
+//!   returns rather than blocking, so the unit runs another of its threads
+//!   while the doorbell is answered, and it is entered again. That is why
+//!   [`Machine::emit_host_call`] is refused here rather than spelled as a call:
+//!   the format already fixes how a record ends and resumes, and a second
+//!   convention beside it would be an invention.
 //!
 //! See [`machine`] for the four places the trait and this device disagree.
 //!

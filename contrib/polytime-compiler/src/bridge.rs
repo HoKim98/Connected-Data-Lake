@@ -34,7 +34,6 @@ fn verify(_function: &ClifFunction) -> Result<()> {
 #[cfg(feature = "cranelift")]
 use self::lowering::uses_guest_memory;
 use self::lowering::{MemoryEncoding, lower_graph};
-
 pub(crate) use self::{
     eligibility::validate_llvm_eligibility,
     lowering::{GuestMemory, memory_flags},

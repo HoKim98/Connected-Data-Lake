@@ -26,9 +26,8 @@ use alloc::vec::Vec;
 
 use ::polyasm_format::executable::{Opcode, OperandLayout};
 use ::polytime_analysis::{
-    Bodies,
-    passes,
-    steps::{Body, NO_STEP, Step},
+    Bodies, passes,
+    steps::{Body, Step},
 };
 use ::polytime_core::{Result, environment::Environment};
 use ::wasm_direct_core::error::bail;
@@ -102,7 +101,11 @@ where
             continue;
         }
         match taken::<REGISTERS, E>(
-            bodies, step, environment, options, &mut stack,
+            bodies,
+            step,
+            environment,
+            options,
+            &mut stack,
         )? {
             Next::Onward => index += 1,
             Next::At(target) => index = landing(bodies, body, target)?,
@@ -157,17 +160,31 @@ fn entered(bodies: &Bodies, record: u32) -> Result<usize> {
         .iter()
         .position(|body| body.record == record)
     else {
-        bail!(InvalidData, "a run entered record {record}, which is not here")
+        bail!(
+            InvalidData,
+            "a run entered record {record}, which is not here"
+        )
     };
     Ok(at)
 }
 
+/// Answers the target one transferring step names, or refuses.
+///
+/// A step whose opcode transfers but whose target never resolved is a broken
+/// program rather than a step that falls through, so it is refused here
+/// instead of being read as index zero.
+fn transfer(step: &Step) -> Result<u32> {
+    let Some(target) = step.target else {
+        bail!(InvalidData, "a transfer names no step at all")
+    };
+    Ok(target)
+}
+
 /// Answers the step index one transfer target names in this body.
 fn landing(bodies: &Bodies, body: &Body, target: u32) -> Result<u32> {
-    let resolved = bodies.live_at(target);
-    if resolved == NO_STEP {
+    let Some(resolved) = bodies.live_at(Some(target)) else {
         bail!(InvalidData, "a transfer names a step nothing survived")
-    }
+    };
     if resolved < body.first || resolved >= body.first + body.count {
         bail!(InvalidData, "a transfer reaches outside its own record")
     }
@@ -210,7 +227,7 @@ where
     Ok(match step.opcode {
         Opcode::Nop => Next::Onward,
         Opcode::Ret => Next::Leave,
-        Opcode::Jump => Next::At(step.target),
+        Opcode::Jump => Next::At(transfer(step)?),
         Opcode::Call
         | Opcode::Call1
         | Opcode::Call2
@@ -250,10 +267,9 @@ where
 
 /// Answers the record one call enters.
 fn record_of(bodies: &Bodies, step: &Step) -> Result<u32> {
-    let target = bodies.live_at(step.target);
-    if target == NO_STEP {
+    let Some(target) = bodies.live_at(step.target) else {
         bail!(InvalidData, "a call names nothing that survived")
-    }
+    };
     let Some(body) = bodies
         .bodies()
         .iter()
@@ -289,7 +305,11 @@ where
         Opcode::BrIfNot => left == 0,
         _ => compared(step.opcode, left, right)?,
     };
-    Ok(Some(if taken { Next::At(step.target) } else { Next::Onward }))
+    Ok(Some(if taken {
+        Next::At(transfer(step)?)
+    } else {
+        Next::Onward
+    }))
 }
 
 /// Answers whether one comparison holds.
@@ -621,16 +641,32 @@ const fn paired(opcode: Opcode, left: u64, right: u64) -> Option<u64> {
             }
         }
         Opcode::Xmin32U => {
-            if narrow < other { narrow as u64 } else { other as u64 }
+            if narrow < other {
+                narrow as u64
+            } else {
+                other as u64
+            }
         }
         Opcode::Xmin64U => {
-            if left < right { left } else { right }
+            if left < right {
+                left
+            } else {
+                right
+            }
         }
         Opcode::Xmax32U => {
-            if narrow > other { narrow as u64 } else { other as u64 }
+            if narrow > other {
+                narrow as u64
+            } else {
+                other as u64
+            }
         }
         Opcode::Xmax64U => {
-            if left > right { left } else { right }
+            if left > right {
+                left
+            } else {
+                right
+            }
         }
         Opcode::Xmin32S => {
             if (narrow as i32) < other as i32 {
@@ -640,7 +676,11 @@ const fn paired(opcode: Opcode, left: u64, right: u64) -> Option<u64> {
             }
         }
         Opcode::Xmin64S => {
-            if (left as i64) < right as i64 { left } else { right }
+            if (left as i64) < right as i64 {
+                left
+            } else {
+                right
+            }
         }
         Opcode::Xmax32S => {
             if narrow as i32 > other as i32 {
@@ -650,7 +690,11 @@ const fn paired(opcode: Opcode, left: u64, right: u64) -> Option<u64> {
             }
         }
         Opcode::Xmax64S => {
-            if left as i64 > right as i64 { left } else { right }
+            if left as i64 > right as i64 {
+                left
+            } else {
+                right
+            }
         }
         Opcode::Xeq32 => (narrow == other) as u64,
         Opcode::Xeq64 => (left == right) as u64,

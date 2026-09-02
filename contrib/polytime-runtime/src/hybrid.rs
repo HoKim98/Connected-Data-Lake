@@ -9,6 +9,7 @@ mod test_support;
 
 use alloc::{string::String, vec::Vec};
 
+use ::polytime_portable::limits::Limits;
 use polytime_compiler::{
     CandidateAvailability, CandidateAvailabilityReason, DemandEvidence,
     DemandRoot, GlobalPlacementEvidence, GraphPlan, PlacementCandidate, Region,
@@ -21,6 +22,10 @@ use polytime_compiler::{
     target::Target,
 };
 
+pub use self::lane_measurement::{
+    LaneMeasurement, LaneMeasurements, MonotonicClock,
+    publish_lane_measurements,
+};
 use crate::{
     error::{Error, ErrorKind, Result},
     memory::{DefaultMemory, GuestMemory, MemoryLayout},
@@ -28,12 +33,6 @@ use crate::{
     syscall::{Host, UnsupportedHost},
     value::Value,
     wasm::WasmArtifact,
-};
-use ::polytime_portable::limits::Limits;
-
-pub use self::lane_measurement::{
-    LaneMeasurement, LaneMeasurements, MonotonicClock,
-    publish_lane_measurements,
 };
 
 /// One replanning result produced from a measured telemetry epoch.
@@ -278,8 +277,8 @@ pub trait RegionExecutor {
 pub struct UnsupportedRegionExecutor;
 
 impl RegionExecutor for UnsupportedRegionExecutor {
-    /// Succeeds with nothing to do: this executor holds no compiled state, so there
-    /// is nothing a transaction could protect.
+    /// Succeeds with nothing to do: this executor holds no compiled state, so
+    /// there is nothing a transaction could protect.
     #[inline]
     fn begin_plan_update(&mut self) -> Result<()> {
         Ok(())
@@ -295,8 +294,10 @@ impl RegionExecutor for UnsupportedRegionExecutor {
     fn retain_plan_regions(&mut self, _regions: &[Region]) -> Result<()> {
         Ok(())
     }
-    /// Always `Fallback`: this executor never starts target work, so every region
-    /// reaching it must be run by the fallback lane rather than failed.
+
+    /// Always `Fallback`: this executor never starts target work, so every
+    /// region reaching it must be run by the fallback lane rather than
+    /// failed.
     #[inline]
     fn failure_policy(
         &self,
@@ -425,6 +426,24 @@ pub struct HybridExecutor<
     last_invocation_function: Option<u32>,
     last_invocation_regions_complete: bool,
     last_stats: ExecutionStats,
+    /// The budget this instance spends from, and what is left of it.
+    ///
+    /// Instance state rather than a per-call argument, because fuel is
+    /// *spent*: a budget handed in fresh on every call would be refilled on
+    /// every call, so a guest that exhausts it across many small invocations
+    /// would never trip the guard and the guard could not fire at all.
+    /// `PortableInstance` holds it the same way for the same reason.
+    ///
+    /// Every lane that consumes fuel reads it here and writes the remainder
+    /// back, which is what keeps two lanes running one guest from reporting
+    /// different remainders.
+    ///
+    /// Built unmetered with an unreachable call depth, so a build carrying the
+    /// fuel or call-depth guards behaves identically to one without them until
+    /// a caller arms a real ceiling through
+    /// [`set_limits`](HybridExecutor::set_limits). Starting from a default
+    /// budget would trip a guard nobody asked for.
+    limits: Limits,
     memory: Memory<M>,
     memory_layout: MemoryLayout,
     measured_counters: Option<Vec<MeasuredRegionCounter>>,
@@ -547,9 +566,9 @@ where
     /// Turns per-invocation evidence collection on or off.
     ///
     /// Crate-private because evidence is not free -- it disables the fast entry
-    /// path in [`fast_role_entry`](Self::fast_role_entry) -- so a measurement run
-    /// and a production run must be distinguishable, and only the runtime that
-    /// knows which one it is may set it.
+    /// path in [`fast_role_entry`](Self::fast_role_entry) -- so a measurement
+    /// run and a production run must be distinguishable, and only the
+    /// runtime that knows which one it is may set it.
     #[inline]
     pub(crate) fn set_execution_evidence(&mut self, enabled: bool) {
         self.execution_evidence = enabled;
@@ -563,9 +582,9 @@ where
 
     /// Hands out the shared handle rather than the slice.
     ///
-    /// A replan publishes a new `Arc` instead of mutating this one, so a holder of
-    /// the handle keeps a consistent view of the plan it was taken from. Callers
-    /// that only read this invocation take the slice through
+    /// A replan publishes a new `Arc` instead of mutating this one, so a holder
+    /// of the handle keeps a consistent view of the plan it was taken from.
+    /// Callers that only read this invocation take the slice through
     /// [`candidate_availability`](Self::candidate_availability) instead.
     #[inline]
     pub(crate) fn candidate_availability_arc(
@@ -663,7 +682,8 @@ where
         &self.memory
     }
 
-    /// The same memory under an exclusive borrow, for the portable lane's stores.
+    /// The same memory under an exclusive borrow, for the portable lane's
+    /// stores.
     #[inline]
     pub(crate) fn portable_memory_mut(
         &mut self,
@@ -681,8 +701,8 @@ where
     }
 
     /// The shared handle behind [`preparations`](Self::preparations), published
-    /// anew on each plan update for the same reason as the availability handle: a
-    /// holder must not observe a plan half-replaced.
+    /// anew on each plan update for the same reason as the availability handle:
+    /// a holder must not observe a plan half-replaced.
     #[inline]
     pub(crate) fn preparations_arc(
         &self,
@@ -752,25 +772,24 @@ where
     #[cfg(feature = "runtime-jit")]
     pub fn prepare_portable(&mut self, entries: &[u32]) -> Result<()> {
         match self.portable.as_mut() {
-            Some(portable) => {
-                portable.prepare_domain_lane::<M, H>(entries)
-            }
+            Some(portable) => portable.prepare_domain_lane::<M, H>(entries),
             None => Ok(()),
         }
     }
 
-    /// Resolves the direct JIT entry for a function that is nothing but a portable
-    /// fallback, or declines.
+    /// Resolves the direct JIT entry for a function that is nothing but a
+    /// portable fallback, or declines.
     ///
     /// Every condition here exists to make the entry safe to take without going
     /// through the invocation machinery. Evidence, measurement, and measured
     /// counters each require that machinery to observe the call, so any of them
-    /// present declines. The body must be a single empty block whose terminator is
-    /// a `PortableFallback` naming this very function -- anything else means the
-    /// region has work of its own that the direct entry would skip.
+    /// present declines. The body must be a single empty block whose terminator
+    /// is a `PortableFallback` naming this very function -- anything else
+    /// means the region has work of its own that the direct entry would
+    /// skip.
     ///
-    /// Declining costs one slow invocation; taking it wrongly executes the wrong
-    /// code, which is why every check fails closed.
+    /// Declining costs one slow invocation; taking it wrongly executes the
+    /// wrong code, which is why every check fails closed.
     #[cfg(feature = "runtime-jit")]
     pub(crate) fn fast_role_entry(
         &mut self,
@@ -809,12 +828,12 @@ where
         Some(entry)
     }
 
-    /// The same entry, bound together with the host pointer so the caller can hold
-    /// one value across many calls.
+    /// The same entry, bound together with the host pointer so the caller can
+    /// hold one value across many calls.
     ///
-    /// The host is passed as a raw pointer through a slot the caller owns because
-    /// the compiled code reaches it without a Rust borrow; taking `&mut self.host`
-    /// here as well would alias that access.
+    /// The host is passed as a raw pointer through a slot the caller owns
+    /// because the compiled code reaches it without a Rust borrow; taking
+    /// `&mut self.host` here as well would alias that access.
     #[cfg(feature = "runtime-jit")]
     pub(crate) fn direct_role_entry(
         &mut self,
@@ -849,8 +868,9 @@ where
 
     /// Counts the fallback entries that have actually been resolved.
     ///
-    /// Test-only: the number is evidence that resolution is memoized rather than
-    /// repeated per call, and nothing in production has a reason to ask.
+    /// Test-only: the number is evidence that resolution is memoized rather
+    /// than repeated per call, and nothing in production has a reason to
+    /// ask.
     #[cfg(all(test, feature = "runtime-jit"))]
     #[inline]
     pub(crate) fn compiled_fallback_entries(&self) -> usize {
@@ -863,12 +883,13 @@ where
     /// Enters a portable record from compiled code, resolving and memoizing its
     /// entry on first use.
     ///
-    /// The memo table is grown to the record ordinal rather than pre-sized, because
-    /// the ordinals a run actually reaches are usually a small prefix and the table
-    /// is on the call path. Arguments are copied into a fixed array rather than
-    /// passed as a slice so the callee sees the ABI's own layout; more arguments
-    /// than `MAX_ENTRY_ARGUMENTS` declines instead of truncating, since a truncated
-    /// call would run with uninitialized parameters.
+    /// The memo table is grown to the record ordinal rather than pre-sized,
+    /// because the ordinals a run actually reaches are usually a small
+    /// prefix and the table is on the call path. Arguments are copied into
+    /// a fixed array rather than passed as a slice so the callee sees the
+    /// ABI's own layout; more arguments than `MAX_ENTRY_ARGUMENTS` declines
+    /// instead of truncating, since a truncated call would run with
+    /// uninitialized parameters.
     #[cfg(feature = "runtime-jit")]
     #[inline(always)]
     pub(crate) fn dispatch_fallback(
@@ -911,12 +932,13 @@ where
         })
     }
 
-    /// Calls a resolved entry directly, with no dispatch and no bookkeeping except
-    /// fuel.
+    /// Calls a resolved entry directly, with no dispatch and no bookkeeping
+    /// except fuel.
     ///
-    /// This is the shortest path into compiled code that exists here, which is why
-    /// the arguments arrive already laid out in the ABI array -- building it inside
-    /// would put an array write between the caller and the call.
+    /// This is the shortest path into compiled code that exists here, which is
+    /// why the arguments arrive already laid out in the ABI array --
+    /// building it inside would put an array write between the caller and
+    /// the call.
     ///
     /// The fuel remainder is written back rather than discarded: this lane
     /// spends from the same instance budget every other one does, so dropping
@@ -952,7 +974,8 @@ where
     /// The graph as it was lowered, before any placement was applied.
     ///
     /// Replanning starts from this rather than from the current plan, so that a
-    /// sequence of replans cannot accumulate the effects of the plans in between.
+    /// sequence of replans cannot accumulate the effects of the plans in
+    /// between.
     #[inline]
     pub(crate) const fn source_graph_module(&self) -> &GraphModule {
         &self.source_graph

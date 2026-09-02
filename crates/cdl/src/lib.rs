@@ -17,14 +17,13 @@ pub mod prelude {
     pub use super::{ConnectedDataLake, ObjectMetadata};
 }
 
-use core::{fmt, ops, pin::pin};
-
 use alloc::{
     borrow::Cow,
     format,
     string::{String, ToString},
     vec::Vec,
 };
+use core::{fmt, ops, pin::pin};
 
 use cdl_model_s3::api::list_buckets::{BucketContainer, BucketInfo};
 use jiff::{Timestamp, fmt::rfc2822::DateTimePrinter};

@@ -4,8 +4,13 @@ extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
 
-use crate::consts::{ATOMIC_ADDRESS_SIZE, ATOMIC_HEADER_SIZE, ATOMIC_SPELLINGS};
-pub use crate::consts::{ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, EXTENDED_OPCODE_ESCAPE, INTERCHANGE_VERSION, NO_SYSCALL_ID, REGISTER_COUNT};
+use crate::consts::{
+    ATOMIC_ADDRESS_SIZE, ATOMIC_HEADER_SIZE, ATOMIC_SPELLINGS,
+};
+pub use crate::consts::{
+    ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, EXTENDED_OPCODE_ESCAPE,
+    INTERCHANGE_VERSION, NO_SYSCALL_ID, REGISTER_COUNT,
+};
 
 stable_enum! {
     /// Interchange ABI scalar and vector types emitted by Cranelift.

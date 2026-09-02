@@ -5,7 +5,7 @@ extern crate alloc;
 #[cfg(feature = "clap")]
 extern crate std;
 
-mod global;
 mod consts;
+mod global;
 
 pub mod portable;

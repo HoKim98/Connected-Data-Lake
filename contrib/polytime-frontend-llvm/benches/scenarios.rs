@@ -12,20 +12,50 @@ use ::polytime_frontend_llvm::{
 const IMAGE_BYTES: usize = 4 * 1024 * 1024;
 
 const SCENARIOS: &[(&str, &str)] = &[
-    ("empty-body", include_str!("../tests/fixtures/empty-body.ll")),
-    ("copy-one-word", include_str!("../tests/fixtures/copy-one-word.ll")),
-    ("copy-one-cache-line", include_str!("../tests/fixtures/copy-one-cache-line.ll")),
-    ("copy-one-page", include_str!("../tests/fixtures/copy-one-page.ll")),
-    ("copy-one-word-in-loop", include_str!("../tests/fixtures/copy-one-word-in-loop.ll")),
-    ("allocate-one-word", include_str!("../tests/fixtures/allocate-one-word.ll")),
+    (
+        "empty-body",
+        include_str!("../tests/fixtures/empty-body.ll"),
+    ),
+    (
+        "copy-one-word",
+        include_str!("../tests/fixtures/copy-one-word.ll"),
+    ),
+    (
+        "copy-one-cache-line",
+        include_str!("../tests/fixtures/copy-one-cache-line.ll"),
+    ),
+    (
+        "copy-one-page",
+        include_str!("../tests/fixtures/copy-one-page.ll"),
+    ),
+    (
+        "copy-one-word-in-loop",
+        include_str!("../tests/fixtures/copy-one-word-in-loop.ll"),
+    ),
+    (
+        "allocate-one-word",
+        include_str!("../tests/fixtures/allocate-one-word.ll"),
+    ),
     (
         "allocate-one-word-in-loop",
         include_str!("../tests/fixtures/allocate-one-word-in-loop.ll"),
     ),
-    ("pattern-build", include_str!("../tests/fixtures/pattern-build.ll")),
-    ("pattern-match", include_str!("../tests/fixtures/pattern-match.ll")),
-    ("pipeline-build", include_str!("../tests/fixtures/pipeline-build.ll")),
-    ("pipeline-run", include_str!("../tests/fixtures/pipeline-run.ll")),
+    (
+        "pattern-build",
+        include_str!("../tests/fixtures/pattern-build.ll"),
+    ),
+    (
+        "pattern-match",
+        include_str!("../tests/fixtures/pattern-match.ll"),
+    ),
+    (
+        "pipeline-build",
+        include_str!("../tests/fixtures/pipeline-build.ll"),
+    ),
+    (
+        "pipeline-run",
+        include_str!("../tests/fixtures/pipeline-run.ll"),
+    ),
 ];
 
 fn scenarios(criterion: &mut Criterion) {

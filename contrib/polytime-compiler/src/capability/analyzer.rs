@@ -3,22 +3,21 @@ extern crate alloc;
 use alloc::vec;
 
 use crate::{
+    capability::{
+        AnalysisHints, ArchitectureEligibility, Capability, CapabilityMarker,
+        CapabilityReport, InstructionClass, RejectionCollector,
+        RejectionReason, Verified, arch, cfg, clock,
+        facts::{
+            BACKEND_NATIVE, BACKEND_RUST, BACKEND_WASM, InstructionFacts,
+            native_abi_admits, validate_native_memory,
+            validate_static_memory_upper,
+        },
+        proof::AnalysisMetadata,
+        scope, validate,
+    },
     error::Result,
     graph::{Function, Terminator, ValueType},
     target::Target,
-};
-
-use crate::capability::proof::AnalysisMetadata;
-use crate::capability::{
-    AnalysisHints, ArchitectureEligibility, Capability, CapabilityMarker,
-    CapabilityReport, InstructionClass, RejectionCollector, RejectionReason,
-    Verified, arch, cfg, clock,
-    facts::{
-        BACKEND_NATIVE, BACKEND_RUST, BACKEND_WASM, InstructionFacts,
-        native_abi_admits, validate_native_memory,
-        validate_static_memory_upper,
-    },
-    scope, validate,
 };
 
 macro_rules! reject_capabilities {

@@ -66,13 +66,8 @@ fn emission(criterion: &mut Criterion) {
         0,
         1,
     );
-    let _ = machine.emit_branch(
-        u32::from(Opcode::BrIfXult64.tag()),
-        0,
-        1,
-        0,
-        2,
-    );
+    let _ =
+        machine.emit_branch(u32::from(Opcode::BrIfXult64.tag()), 0, 1, 0, 2);
     let _ = machine.emit_return();
     let _ = machine.close();
     group.bench_function("counted-loop", |bencher| {

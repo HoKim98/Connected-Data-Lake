@@ -156,28 +156,36 @@ pub(crate) const LOCAL_DISPATCH: u32 = 0;
 /// value many times -- so two locals exist for it and nothing else uses them.
 pub(crate) const LOCAL_SCRATCH_LEFT: u32 = 1;
 
-/// The prefixed selector answering a thirty-two-bit float as a signed thirty-two-bit integer, clamped rather than refused.
+/// The prefixed selector answering a thirty-two-bit float as a signed
+/// thirty-two-bit integer, clamped rather than refused.
 pub(crate) const MISC_I32_TRUNC_SAT_F32_S: u32 = 0;
 
-/// The prefixed selector answering a thirty-two-bit float as an unsigned thirty-two-bit integer, clamped rather than refused.
+/// The prefixed selector answering a thirty-two-bit float as an unsigned
+/// thirty-two-bit integer, clamped rather than refused.
 pub(crate) const MISC_I32_TRUNC_SAT_F32_U: u32 = 1;
 
-/// The prefixed selector answering a sixty-four-bit float as a signed thirty-two-bit integer, clamped rather than refused.
+/// The prefixed selector answering a sixty-four-bit float as a signed
+/// thirty-two-bit integer, clamped rather than refused.
 pub(crate) const MISC_I32_TRUNC_SAT_F64_S: u32 = 2;
 
-/// The prefixed selector answering a sixty-four-bit float as an unsigned thirty-two-bit integer, clamped rather than refused.
+/// The prefixed selector answering a sixty-four-bit float as an unsigned
+/// thirty-two-bit integer, clamped rather than refused.
 pub(crate) const MISC_I32_TRUNC_SAT_F64_U: u32 = 3;
 
-/// The prefixed selector answering a thirty-two-bit float as a signed sixty-four-bit integer, clamped rather than refused.
+/// The prefixed selector answering a thirty-two-bit float as a signed
+/// sixty-four-bit integer, clamped rather than refused.
 pub(crate) const MISC_I64_TRUNC_SAT_F32_S: u32 = 4;
 
-/// The prefixed selector answering a thirty-two-bit float as an unsigned sixty-four-bit integer, clamped rather than refused.
+/// The prefixed selector answering a thirty-two-bit float as an unsigned
+/// sixty-four-bit integer, clamped rather than refused.
 pub(crate) const MISC_I64_TRUNC_SAT_F32_U: u32 = 5;
 
-/// The prefixed selector answering a sixty-four-bit float as a signed sixty-four-bit integer, clamped rather than refused.
+/// The prefixed selector answering a sixty-four-bit float as a signed
+/// sixty-four-bit integer, clamped rather than refused.
 pub(crate) const MISC_I64_TRUNC_SAT_F64_S: u32 = 6;
 
-/// The prefixed selector answering a sixty-four-bit float as an unsigned sixty-four-bit integer, clamped rather than refused.
+/// The prefixed selector answering a sixty-four-bit float as an unsigned
+/// sixty-four-bit integer, clamped rather than refused.
 pub(crate) const MISC_I64_TRUNC_SAT_F64_U: u32 = 7;
 
 /// The prefixed selector that copies one run of memory over another.
@@ -211,7 +219,8 @@ pub(crate) const OP_CALL: u8 = 0x10;
 /// The instruction that enters whichever function a table slot names.
 pub(crate) const OP_CALL_INDIRECT: u8 = 0x11;
 
-/// The instruction that closes a structure, and the byte an expression ends with.
+/// The instruction that closes a structure, and the byte an expression ends
+/// with.
 pub(crate) const OP_END: u8 = 0x0b;
 
 /// The instruction that answers the magnitude of a thirty-two-bit float.
@@ -223,22 +232,27 @@ pub(crate) const OP_F32_ADD: u8 = 0x92;
 /// The instruction that answers a thirty-two-bit float rounded up.
 pub(crate) const OP_F32_CEIL: u8 = 0x8d;
 
-/// The instruction that answers a signed thirty-two-bit integer as a thirty-two-bit float.
+/// The instruction that answers a signed thirty-two-bit integer as a
+/// thirty-two-bit float.
 pub(crate) const OP_F32_CONVERT_I32_S: u8 = 0xb2;
 
-/// The instruction that answers an unsigned thirty-two-bit integer as a thirty-two-bit float.
+/// The instruction that answers an unsigned thirty-two-bit integer as a
+/// thirty-two-bit float.
 pub(crate) const OP_F32_CONVERT_I32_U: u8 = 0xb3;
 
-/// The instruction that answers a signed sixty-four-bit integer as a thirty-two-bit float.
+/// The instruction that answers a signed sixty-four-bit integer as a
+/// thirty-two-bit float.
 pub(crate) const OP_F32_CONVERT_I64_S: u8 = 0xb4;
 
-/// The instruction that answers an unsigned sixty-four-bit integer as a thirty-two-bit float.
+/// The instruction that answers an unsigned sixty-four-bit integer as a
+/// thirty-two-bit float.
 pub(crate) const OP_F32_CONVERT_I64_U: u8 = 0xb5;
 
 /// The instruction that answers a thirty-two-bit float wearing another's sign.
 pub(crate) const OP_F32_COPYSIGN: u8 = 0x98;
 
-/// The instruction that answers a sixty-four-bit float narrowed to thirty-two bits.
+/// The instruction that answers a sixty-four-bit float narrowed to thirty-two
+/// bits.
 pub(crate) const OP_F32_DEMOTE_F64: u8 = 0xb6;
 
 /// The instruction that answers a thirty-two-bit float quotient.
@@ -274,7 +288,8 @@ pub(crate) const OP_F32_NEAREST: u8 = 0x90;
 /// The instruction that answers a thirty-two-bit float with its sign flipped.
 pub(crate) const OP_F32_NEG: u8 = 0x8c;
 
-/// The instruction that answers the bits of a thirty-two-bit integer as a float.
+/// The instruction that answers the bits of a thirty-two-bit integer as a
+/// float.
 pub(crate) const OP_F32_REINTERPRET_I32: u8 = 0xbe;
 
 /// The instruction that answers the square root of a thirty-two-bit float.
@@ -295,16 +310,20 @@ pub(crate) const OP_F64_ADD: u8 = 0xa0;
 /// The instruction that answers a sixty-four-bit float rounded up.
 pub(crate) const OP_F64_CEIL: u8 = 0x9b;
 
-/// The instruction that answers a signed thirty-two-bit integer as a sixty-four-bit float.
+/// The instruction that answers a signed thirty-two-bit integer as a
+/// sixty-four-bit float.
 pub(crate) const OP_F64_CONVERT_I32_S: u8 = 0xb7;
 
-/// The instruction that answers an unsigned thirty-two-bit integer as a sixty-four-bit float.
+/// The instruction that answers an unsigned thirty-two-bit integer as a
+/// sixty-four-bit float.
 pub(crate) const OP_F64_CONVERT_I32_U: u8 = 0xb8;
 
-/// The instruction that answers a signed sixty-four-bit integer as a sixty-four-bit float.
+/// The instruction that answers a signed sixty-four-bit integer as a
+/// sixty-four-bit float.
 pub(crate) const OP_F64_CONVERT_I64_S: u8 = 0xb9;
 
-/// The instruction that answers an unsigned sixty-four-bit integer as a sixty-four-bit float.
+/// The instruction that answers an unsigned sixty-four-bit integer as a
+/// sixty-four-bit float.
 pub(crate) const OP_F64_CONVERT_I64_U: u8 = 0xba;
 
 /// The instruction that answers a sixty-four-bit float wearing another's sign.
@@ -343,10 +362,12 @@ pub(crate) const OP_F64_NEAREST: u8 = 0x9e;
 /// The instruction that answers a sixty-four-bit float with its sign flipped.
 pub(crate) const OP_F64_NEG: u8 = 0x9a;
 
-/// The instruction that answers a thirty-two-bit float widened to sixty-four bits.
+/// The instruction that answers a thirty-two-bit float widened to sixty-four
+/// bits.
 pub(crate) const OP_F64_PROMOTE_F32: u8 = 0xbb;
 
-/// The instruction that answers the bits of a sixty-four-bit integer as a float.
+/// The instruction that answers the bits of a sixty-four-bit integer as a
+/// float.
 pub(crate) const OP_F64_REINTERPRET_I64: u8 = 0xbf;
 
 /// The instruction that answers the square root of a sixty-four-bit float.
@@ -376,7 +397,8 @@ pub(crate) const OP_I32_CLZ: u8 = 0x67;
 /// The instruction that places a thirty-two-bit integer.
 pub(crate) const OP_I32_CONST: u8 = 0x41;
 
-/// The instruction that answers the trailing zeroes of a thirty-two-bit integer.
+/// The instruction that answers the trailing zeroes of a thirty-two-bit
+/// integer.
 pub(crate) const OP_I32_CTZ: u8 = 0x68;
 
 /// The instruction that answers a signed thirty-two-bit quotient.
@@ -427,7 +449,8 @@ pub(crate) const OP_I32_OR: u8 = 0x72;
 /// The instruction that answers the set bits of a thirty-two-bit integer.
 pub(crate) const OP_I32_POPCNT: u8 = 0x69;
 
-/// The instruction that answers the bits of a thirty-two-bit float as an integer.
+/// The instruction that answers the bits of a thirty-two-bit float as an
+/// integer.
 pub(crate) const OP_I32_REINTERPRET_F32: u8 = 0xbc;
 
 /// The instruction that answers a signed thirty-two-bit remainder.
@@ -454,19 +477,24 @@ pub(crate) const OP_I32_SHR_U: u8 = 0x76;
 /// The instruction that answers a thirty-two-bit difference.
 pub(crate) const OP_I32_SUB: u8 = 0x6b;
 
-/// The instruction that answers a thirty-two-bit float as a signed thirty-two-bit integer.
+/// The instruction that answers a thirty-two-bit float as a signed
+/// thirty-two-bit integer.
 pub(crate) const OP_I32_TRUNC_F32_S: u8 = 0xa8;
 
-/// The instruction that answers a thirty-two-bit float as an unsigned thirty-two-bit integer.
+/// The instruction that answers a thirty-two-bit float as an unsigned
+/// thirty-two-bit integer.
 pub(crate) const OP_I32_TRUNC_F32_U: u8 = 0xa9;
 
-/// The instruction that answers a sixty-four-bit float as a signed thirty-two-bit integer.
+/// The instruction that answers a sixty-four-bit float as a signed
+/// thirty-two-bit integer.
 pub(crate) const OP_I32_TRUNC_F64_S: u8 = 0xaa;
 
-/// The instruction that answers a sixty-four-bit float as an unsigned thirty-two-bit integer.
+/// The instruction that answers a sixty-four-bit float as an unsigned
+/// thirty-two-bit integer.
 pub(crate) const OP_I32_TRUNC_F64_U: u8 = 0xab;
 
-/// The instruction that answers a sixty-four-bit integer narrowed to thirty-two bits.
+/// The instruction that answers a sixty-four-bit integer narrowed to thirty-two
+/// bits.
 pub(crate) const OP_I32_WRAP_I64: u8 = 0xa7;
 
 /// The instruction that answers a thirty-two-bit exclusive disjunction.
@@ -484,7 +512,8 @@ pub(crate) const OP_I64_CLZ: u8 = 0x79;
 /// The instruction that places a sixty-four-bit integer.
 pub(crate) const OP_I64_CONST: u8 = 0x42;
 
-/// The instruction that answers the trailing zeroes of a sixty-four-bit integer.
+/// The instruction that answers the trailing zeroes of a sixty-four-bit
+/// integer.
 pub(crate) const OP_I64_CTZ: u8 = 0x7a;
 
 /// The instruction that answers a signed sixty-four-bit quotient.
@@ -499,13 +528,16 @@ pub(crate) const OP_I64_EQ: u8 = 0x51;
 /// The instruction that answers whether a sixty-four-bit integer is zero.
 pub(crate) const OP_I64_EQZ: u8 = 0x50;
 
-/// The instruction that answers the low two bytes of a sixty-four-bit integer widened with its sign.
+/// The instruction that answers the low two bytes of a sixty-four-bit integer
+/// widened with its sign.
 pub(crate) const OP_I64_EXTEND16_S: u8 = 0xc3;
 
-/// The instruction that answers the low four bytes of a sixty-four-bit integer widened with its sign.
+/// The instruction that answers the low four bytes of a sixty-four-bit integer
+/// widened with its sign.
 pub(crate) const OP_I64_EXTEND32_S: u8 = 0xc4;
 
-/// The instruction that answers the low byte of a sixty-four-bit integer widened with its sign.
+/// The instruction that answers the low byte of a sixty-four-bit integer
+/// widened with its sign.
 pub(crate) const OP_I64_EXTEND8_S: u8 = 0xc2;
 
 /// The instruction that answers a thirty-two-bit integer widened with zeroes.
@@ -532,22 +564,28 @@ pub(crate) const OP_I64_LE_U: u8 = 0x58;
 /// The instruction that reads a sixty-four-bit integer from memory.
 pub(crate) const OP_I64_LOAD: u8 = 0x29;
 
-/// The instruction that reads two bytes, signed, into a sixty-four-bit integer from memory.
+/// The instruction that reads two bytes, signed, into a sixty-four-bit integer
+/// from memory.
 pub(crate) const OP_I64_LOAD16_S: u8 = 0x32;
 
-/// The instruction that reads two bytes, unsigned, into a sixty-four-bit integer from memory.
+/// The instruction that reads two bytes, unsigned, into a sixty-four-bit
+/// integer from memory.
 pub(crate) const OP_I64_LOAD16_U: u8 = 0x33;
 
-/// The instruction that reads four bytes, signed, into a sixty-four-bit integer from memory.
+/// The instruction that reads four bytes, signed, into a sixty-four-bit integer
+/// from memory.
 pub(crate) const OP_I64_LOAD32_S: u8 = 0x34;
 
-/// The instruction that reads four bytes, unsigned, into a sixty-four-bit integer from memory.
+/// The instruction that reads four bytes, unsigned, into a sixty-four-bit
+/// integer from memory.
 pub(crate) const OP_I64_LOAD32_U: u8 = 0x35;
 
-/// The instruction that reads one byte, signed, into a sixty-four-bit integer from memory.
+/// The instruction that reads one byte, signed, into a sixty-four-bit integer
+/// from memory.
 pub(crate) const OP_I64_LOAD8_S: u8 = 0x30;
 
-/// The instruction that reads one byte, unsigned, into a sixty-four-bit integer from memory.
+/// The instruction that reads one byte, unsigned, into a sixty-four-bit integer
+/// from memory.
 pub(crate) const OP_I64_LOAD8_U: u8 = 0x31;
 
 /// The instruction that answers a signed sixty-four-bit less-than.
@@ -568,7 +606,8 @@ pub(crate) const OP_I64_OR: u8 = 0x84;
 /// The instruction that answers the set bits of a sixty-four-bit integer.
 pub(crate) const OP_I64_POPCNT: u8 = 0x7b;
 
-/// The instruction that answers the bits of a sixty-four-bit float as an integer.
+/// The instruction that answers the bits of a sixty-four-bit float as an
+/// integer.
 pub(crate) const OP_I64_REINTERPRET_F64: u8 = 0xbd;
 
 /// The instruction that answers a signed sixty-four-bit remainder.
@@ -595,28 +634,35 @@ pub(crate) const OP_I64_SHR_U: u8 = 0x88;
 /// The instruction that writes a sixty-four-bit integer into memory.
 pub(crate) const OP_I64_STORE: u8 = 0x37;
 
-/// The instruction that writes the low two bytes of a sixty-four-bit integer into memory.
+/// The instruction that writes the low two bytes of a sixty-four-bit integer
+/// into memory.
 pub(crate) const OP_I64_STORE16: u8 = 0x3d;
 
-/// The instruction that writes the low four bytes of a sixty-four-bit integer into memory.
+/// The instruction that writes the low four bytes of a sixty-four-bit integer
+/// into memory.
 pub(crate) const OP_I64_STORE32: u8 = 0x3e;
 
-/// The instruction that writes the low byte of a sixty-four-bit integer into memory.
+/// The instruction that writes the low byte of a sixty-four-bit integer into
+/// memory.
 pub(crate) const OP_I64_STORE8: u8 = 0x3c;
 
 /// The instruction that answers a sixty-four-bit difference.
 pub(crate) const OP_I64_SUB: u8 = 0x7d;
 
-/// The instruction that answers a thirty-two-bit float as a signed sixty-four-bit integer.
+/// The instruction that answers a thirty-two-bit float as a signed
+/// sixty-four-bit integer.
 pub(crate) const OP_I64_TRUNC_F32_S: u8 = 0xae;
 
-/// The instruction that answers a thirty-two-bit float as an unsigned sixty-four-bit integer.
+/// The instruction that answers a thirty-two-bit float as an unsigned
+/// sixty-four-bit integer.
 pub(crate) const OP_I64_TRUNC_F32_U: u8 = 0xaf;
 
-/// The instruction that answers a sixty-four-bit float as a signed sixty-four-bit integer.
+/// The instruction that answers a sixty-four-bit float as a signed
+/// sixty-four-bit integer.
 pub(crate) const OP_I64_TRUNC_F64_S: u8 = 0xb0;
 
-/// The instruction that answers a sixty-four-bit float as an unsigned sixty-four-bit integer.
+/// The instruction that answers a sixty-four-bit float as an unsigned
+/// sixty-four-bit integer.
 pub(crate) const OP_I64_TRUNC_F64_U: u8 = 0xb1;
 
 /// The instruction that answers a sixty-four-bit exclusive disjunction.

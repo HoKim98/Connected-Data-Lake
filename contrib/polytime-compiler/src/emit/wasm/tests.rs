@@ -9,14 +9,13 @@ use std::{
 
 use polyasm::Syscall;
 
-use crate::graph::{
-    AtomicOperator, BasicBlock, BinaryOperator, DebugSource, Function,
-    Instruction, MemoryAddress, MemoryWidth, Module, Operand, Signature,
-    Terminator, UnaryOperator, ValueType,
-};
-
-use crate::emit::wasm::{
-    ATOMIC_SECTION, ENTRY_SECTION, SYSCALL_SECTION, WasmEmitter,
+use crate::{
+    emit::wasm::{ATOMIC_SECTION, ENTRY_SECTION, SYSCALL_SECTION, WasmEmitter},
+    graph::{
+        AtomicOperator, BasicBlock, BinaryOperator, DebugSource, Function,
+        Instruction, MemoryAddress, MemoryWidth, Module, Operand, Signature,
+        Terminator, UnaryOperator, ValueType,
+    },
 };
 
 #[test]

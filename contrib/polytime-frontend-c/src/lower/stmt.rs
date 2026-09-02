@@ -175,6 +175,12 @@ impl Body<'_, '_> {
         }
     }
 
+    /// Gives one local a home, in a register or in the frame.
+    ///
+    /// A local whose address is taken must live in the frame, because a
+    /// register has no address to hand out. That is why escape analysis
+    /// runs before this rather than a local being promoted afterwards --
+    /// the decision has to be made before the first reference is lowered.
     fn declare_local(&mut self, cursor: Cursor) -> Result<()> {
         let ty = self.lowering.unit.ty(cursor);
         let shape = shape_of(self.lowering.unit, ty)?;
@@ -267,6 +273,13 @@ impl Body<'_, '_> {
         Ok(())
     }
 
+    /// Lowers a `return`, converting to the declared result type.
+    ///
+    /// The conversion happens here rather than at the epilogue because each
+    /// return carries its own expression and its own type; converting at
+    /// the single exit would need the type of whichever return reached it.
+    /// A bare `return` in a non-void function leaves the result register
+    /// untouched, which is what C leaves undefined.
     fn answer(&mut self, cursor: Cursor) -> Result<()> {
         let parts = self.lowering.unit.parts(cursor);
         if let Some(expression) = parts.first().copied() {
@@ -285,6 +298,12 @@ impl Body<'_, '_> {
         Ok(())
     }
 
+    /// Lowers `if`, with or without an `else`.
+    ///
+    /// The condition is reduced to a truth value first, because C admits any
+    /// scalar where a condition is expected and the emitted branch tests
+    /// against zero. Without that a pointer or a float would be branched on
+    /// as raw bits.
     fn branch(&mut self, cursor: Cursor) -> Result<()> {
         let parts = self.lowering.unit.parts(cursor);
         if parts.len() < 2 {
@@ -306,6 +325,11 @@ impl Body<'_, '_> {
         Ok(())
     }
 
+    /// Lowers `while`, testing before the body.
+    ///
+    /// The condition is re-emitted at the top of each turn rather than the loop
+    /// being rotated, so a `continue` has one place to branch to and the shape
+    /// matches what the source says.
     fn repeat_while(&mut self, cursor: Cursor) -> Result<()> {
         let parts = self.lowering.unit.parts(cursor);
         if parts.len() < 2 {
@@ -334,6 +358,11 @@ impl Body<'_, '_> {
         Ok(())
     }
 
+    /// Lowers `do`/`while`, testing after the body.
+    ///
+    /// The enclosing frame is pushed before the body is walked, so a `break` or
+    /// `continue` inside it resolves against this loop. The body always runs
+    /// once, which is the whole difference from [`Self::repeat_while`].
     fn repeat_until(&mut self, cursor: Cursor) -> Result<()> {
         let parts = self.lowering.unit.parts(cursor);
         if parts.len() < 2 {
@@ -361,6 +390,13 @@ impl Body<'_, '_> {
         Ok(())
     }
 
+    /// Lowers `for`, including the forms that omit clauses.
+    ///
+    /// An absent condition is an unconditional loop rather than an error, which
+    /// is how `for (;;)` is written. The step clause is emitted at the
+    /// point `continue` branches to, not at the end of the body -- a
+    /// `continue` must run it, and placing it after the body's last
+    /// statement would skip it.
     fn repeat_for(&mut self, cursor: Cursor) -> Result<()> {
         let clauses = self.for_clauses(cursor)?;
         for part in &clauses.initial {
@@ -403,6 +439,13 @@ impl Body<'_, '_> {
         Ok(())
     }
 
+    /// Lowers `switch`, as a jump table where the arms are dense enough and as
+    /// a chain of comparisons otherwise.
+    ///
+    /// The control value is materialised into a register it owns, because the
+    /// table index is computed from it by subtracting the low bound --
+    /// doing that in place would clobber a value the fallback chain still
+    /// needs.
     fn dispatch(&mut self, cursor: Cursor) -> Result<()> {
         let parts = self.lowering.unit.parts(cursor);
         if parts.len() < 2 {
@@ -436,11 +479,7 @@ impl Body<'_, '_> {
     /// becomes a chain of compare-and-branch, because a table over a sparse
     /// range would be an arm per unnamed value and the limit that stops that
     /// is [`crate::Options::jump_table_limit`].
-    fn emit_dispatch(
-        &mut self,
-        control: u8,
-        arms: &Arms,
-    ) -> Result<Vec<u32>> {
+    fn emit_dispatch(&mut self, control: u8, arms: &Arms) -> Result<Vec<u32>> {
         let mut missed = Vec::new();
         if arms.cases.is_empty() {
             return match arms.default {
@@ -459,9 +498,9 @@ impl Body<'_, '_> {
         let low = arms.cases.iter().map(|(value, _)| *value).min();
         let high = arms.cases.iter().map(|(value, _)| *value).max();
         if let (Some(low), Some(high)) = (low, high)
-            && let Some(span) = high.checked_sub(low).and_then(|span| {
-                u32::try_from(span).ok()?.checked_add(1)
-            })
+            && let Some(span) = high
+                .checked_sub(low)
+                .and_then(|span| u32::try_from(span).ok()?.checked_add(1))
             && span <= self.lowering.options.jump_table_limit
             && arms.cases.len() * 2 >= span as usize
         {
@@ -480,7 +519,7 @@ impl Body<'_, '_> {
                     Self::pack(&[control]),
                     0,
                     carried,
-                    NO_STEP,
+                    None,
                 )?
             } else {
                 let held = self.registers.take(Bank::Integer)?;
@@ -490,7 +529,7 @@ impl Body<'_, '_> {
                     Self::pack(&[control, held]),
                     0,
                     0,
-                    NO_STEP,
+                    None,
                 )?;
                 self.registers.release(Bank::Integer, held);
                 index
@@ -505,6 +544,15 @@ impl Body<'_, '_> {
         Ok(missed)
     }
 
+    /// Emits the jump table itself and answers the arms that fell outside it.
+    ///
+    /// The control value is biased by `low` so the table starts at zero, which
+    /// is what lets a switch over a narrow range of large values cost a
+    /// table of `span` entries rather than of the values themselves.
+    ///
+    /// The returned misses are the cases the table could not hold; the caller
+    /// emits those as comparisons, so a switch that is mostly dense still
+    /// pays a chain only for its outliers.
     fn emit_table(
         &mut self,
         control: u8,
@@ -523,7 +571,7 @@ impl Body<'_, '_> {
                 Self::pack(&[index, index, base]),
                 0,
                 0,
-                NO_STEP,
+                None,
             )?;
             self.registers.release(Bank::Integer, base);
         }
@@ -532,7 +580,7 @@ impl Body<'_, '_> {
             Self::pack(&[index]),
             0,
             span,
-            NO_STEP,
+            None,
         )?;
         let default_step = arms.default;
         let landing: Vec<u32> = (0..span)
@@ -551,7 +599,7 @@ impl Body<'_, '_> {
             Self::pack(&[index]),
             0,
             span,
-            NO_STEP,
+            None,
         )?;
         self.registers.release(Bank::Integer, index);
         if self.lowering.ir.attach_table(table, &landing).is_err() {

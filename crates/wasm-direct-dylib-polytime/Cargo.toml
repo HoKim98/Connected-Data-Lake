@@ -43,7 +43,9 @@ runtime-interpreter = [
     "polytime-runtime/runtime-interpreter",
 ]
 runtime-jit = [
+    "dep:polytime-artifact",
     "dep:polytime-backend-aot",
+    "dep:polytime-machine-host",
     "polytime-host/runtime-jit",
     "polytime-runtime/runtime-jit",
 ]
@@ -56,8 +58,10 @@ wasm-direct-core = { workspace = true, features = ["alloc"] }
 
 clap = { workspace = true, optional = true, features = ["derive", "env"] }
 polyasm-format = { workspace = true }
+polytime-artifact = { workspace = true, optional = true }
 polytime-backend-aot = { workspace = true, optional = true }
 polytime-host = { workspace = true, features = ["epipe-runtime", "host-linux"] }
+polytime-machine-host = { workspace = true, optional = true }
 polytime-runtime = { workspace = true, features = ["runtime-portable"] }
 serde = { workspace = true }
 serde-json = { workspace = true, features = ["alloc"] }

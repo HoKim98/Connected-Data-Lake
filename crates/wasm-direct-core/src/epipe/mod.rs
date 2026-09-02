@@ -16,13 +16,14 @@ pub use self::buf::{EPipeBuf, EPipeBufMut, EPipeBufQueue, RawEPipeBufQueue};
 
 // Element
 mod element;
+#[cfg(feature = "epipe-runtime")]
+pub use wasm_direct_bindgen::attribute_static_element as static_element;
+
 pub use self::element::{
     DynElement, DynElementList, Element, ElementBuilder, ElementContext,
     ElementFeedResult, ElementList, ElementResult, ElementState, NopHandler,
     StaticElement, Value, from_value, to_value,
 };
-#[cfg(feature = "epipe-runtime")]
-pub use wasm_direct_bindgen::attribute_static_element as static_element;
 
 // Graph
 mod graph;

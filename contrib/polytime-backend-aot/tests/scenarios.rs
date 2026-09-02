@@ -22,13 +22,13 @@ use ::polyasm_format::{
 };
 use ::polytime_backend_aot::{
     AheadOfTime, Backend, Capabilities, JitBackend, Reach, decode_image,
-    object::{self, Edge, NO_RECORD, Placed as PlacedBody},
+    object::{self, Edge, Placed as PlacedBody},
     options::AotBackendOptions,
 };
 use ::polytime_machine_host::{
     NativeMachine,
     encode::Entry,
-    native::{Placed, Pending},
+    native::{Pending, Placed},
     options::NativeMachineOptions,
 };
 
@@ -82,8 +82,8 @@ impl Room {
 fn call_to(record: u32, name: &str) -> (Vec<InstructionRecord>, u32) {
     let call = InstructionRecord::new(Opcode::Call, 6, 2, vec![0; 4])
         .expect("a call frames");
-    let ret =
-        InstructionRecord::new(Opcode::Ret, 2, 2, Vec::new()).expect("a return frames");
+    let ret = InstructionRecord::new(Opcode::Ret, 2, 2, Vec::new())
+        .expect("a return frames");
     let _ = name;
     (vec![call, ret], record)
 }
@@ -100,7 +100,9 @@ fn defined(
             let offset = stream
                 .operand_wire_offset(0, 0)
                 .expect("the first operand is placed");
-            vec![Relocation::new(offset, 0, kind, target, symbol, 0, index, 0)]
+            vec![Relocation::new(
+                offset, 0, kind, target, symbol, 0, index, 0,
+            )]
         }
     };
     Function::defined(
@@ -126,9 +128,12 @@ fn program() -> Vec<u8> {
         .expect("the host operation is registered");
     let (alpha_body, _) = call_to(BETA, "beta");
     let beta_body = vec![
-        InstructionRecord::new(Opcode::CallIndirectHost, 3, 2, vec![
-            host.id() as u8,
-        ])
+        InstructionRecord::new(
+            Opcode::CallIndirectHost,
+            3,
+            2,
+            vec![host.id() as u8],
+        )
         .expect("a host call frames"),
         InstructionRecord::new(Opcode::Ret, 2, 2, Vec::new())
             .expect("a return frames"),
@@ -174,7 +179,6 @@ fn program() -> Vec<u8> {
     encode_container(header, &[], &sections).expect("the container encodes")
 }
 
-
 /// Walks one program eagerly and answers what the machine was left holding.
 fn opened(options: AotBackendOptions, reach: Reach) -> (usize, Vec<u32>) {
     let backend = AheadOfTime::new(JitBackend::default(), options);
@@ -189,8 +193,11 @@ fn opened(options: AotBackendOptions, reach: Reach) -> (usize, Vec<u32>) {
         &mut machine,
     )
     .expect("the program is walked");
-    let records =
-        machine.placed().iter().map(|placed| placed.record).collect();
+    let records = machine
+        .placed()
+        .iter()
+        .map(|placed| placed.record)
+        .collect();
     (count, records)
 }
 
@@ -272,7 +279,7 @@ fn a_call_naming_a_record_in_the_image_loses_its_trampoline() {
         edges.iter().filter(|edge| edge.is_bound()).collect();
     assert_eq!(bound.len(), 1, "{edges:?} bound the record call");
     assert_eq!(bound[0].caller, ALPHA, "{bound:?}");
-    assert_eq!(bound[0].callee, BETA, "{bound:?}");
+    assert_eq!(bound[0].callee, Some(BETA), "{bound:?}");
 }
 
 #[test]
@@ -284,7 +291,7 @@ fn refusing_to_bind_leaves_every_call_site_trampolined() {
     let edges = backend.edges(&image).expect("the call graph reads");
 
     assert!(
-        edges.iter().all(|edge| edge.callee == NO_RECORD),
+        edges.iter().all(|edge| edge.callee.is_none()),
         "{edges:?} is the lazy shape"
     );
 }

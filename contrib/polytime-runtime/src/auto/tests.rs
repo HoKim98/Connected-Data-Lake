@@ -18,19 +18,36 @@ use polytime_compiler::{
     lower_module, specialize_closed_calls,
 };
 
+use super::*;
 use crate::{
     FallbackEngine, HybridExecutor, LinearMemory, LoopbackHost, PAGE_SIZE,
     RegionExecutor, RuntimeOptimizer,
+    consts::{
+        DESELECTED_EXACT_NS, PAPER_OFFLOAD_ELAPSED_NS, PAPER_SYNC_LATENCY_NS,
+        PAPER_SYNC_SETUP_NS,
+    },
 };
 
-use super::*;
-
-use crate::consts::{DESELECTED_EXACT_NS, PAPER_OFFLOAD_ELAPSED_NS};
-
+/// The one runtime identity every fake device in this file answers.
+///
+/// Placement matches a region to a device on the fingerprint as well as the
+/// device name, so a fake that answered a different one would be skipped rather
+/// than exercised -- and the test would pass by never running the lane it
+/// claims to test.
 fn test_device_runtime_fingerprint() -> ModuleId {
     ModuleId::new("auto-test-device-runtime").expect("valid runtime name")
 }
 
+/// Rewrites a function's proof scopes so every block asserts
+/// `root_capabilities`.
+///
+/// The planner refuses to place anything it cannot prove, so a fixture built
+/// without scopes would be declined for the wrong reason and the test would
+/// observe nothing. Asserting the capabilities directly is what keeps these
+/// tests about placement rather than about the analyzer.
+///
+/// The scopes are cleared first, so calling this twice replaces rather than
+/// accumulates.
 fn scope_explicit_function(function: &mut Function, root_capabilities: u32) {
     function.always_scopes_mut().clear();
     function.push_always_scope(AlwaysScope::new(
@@ -72,6 +89,8 @@ fn scope_explicit_function(function: &mut Function, root_capabilities: u32) {
     }
 }
 
+/// Builds a function with every capability already asserted on it, which is the
+/// shape most fixtures here want.
 fn explicit_function(
     name: &str,
     params: Vec<ValueType>,
@@ -84,6 +103,13 @@ fn explicit_function(
     function
 }
 
+/// Answers a measurement only for generation-two candidates.
+///
+/// A generation-one candidate has no bound runtime identity, so pricing one
+/// would let a placement be chosen on evidence that does not name the runtime
+/// it would run against. Candidates this declines fall to
+/// `DESELECTED_EXACT_NS`, which is how a lane is priced out of the search
+/// without being removed from it.
 fn generation_two_exact(
     candidate: &PlacementCandidate,
     selected: Option<u64>,
@@ -92,6 +118,10 @@ fn generation_two_exact(
         .then_some(selected.unwrap_or(DESELECTED_EXACT_NS))
 }
 
+/// The general fixture: eight no-ops, then a branch over a small body.
+///
+/// The leading no-ops give the partitioner something to split, so the module
+/// produces more than one region and a placement has an actual choice to make.
 fn guest() -> Module {
     let mut code = vec![Instruction::nop(); 8];
     code.extend([
@@ -128,6 +158,11 @@ fn guest() -> Module {
     module
 }
 
+/// A fixture small enough that the Verilog emitter accepts all of it.
+///
+/// Deliberately trivial -- a constant and a return -- so a failure in these
+/// tests is about placement or about the device transaction, never about
+/// whether the design could be emitted.
 fn verilog_guest() -> Module {
     let mut module = Module::new(1);
     module.push_function(explicit_function(
@@ -143,6 +178,13 @@ fn verilog_guest() -> Module {
     module
 }
 
+/// A placement where a real FPGA device is registered and priced to win.
+///
+/// The numbers are the point: the device at one nanosecond, the emulator at
+/// ninety, wasm at a thousand. That ordering is wide enough that a plan
+/// choosing anything but the device is a real decision rather than a tie broken
+/// differently, and it puts the emulator between the two so a fallback to it is
+/// distinguishable from a fallback all the way to wasm.
 fn prepared_fpga_placement() -> AutoPlacement {
     let mut placement = AutoPlacement::local(Workload::queries(1)).unwrap();
     let target = Target::Verilog(String::from(AUTO_FPGA_TARGET));
@@ -171,6 +213,13 @@ fn prepared_fpga_placement() -> AutoPlacement {
     placement
 }
 
+/// Prices every candidate the planner produced, through a caller's closure.
+///
+/// Measurements are pushed per candidate rather than per target because a
+/// target reached through two different devices is two candidates, and pricing
+/// by target alone could not tell them apart. The closure answers `None` for
+/// candidates it does not wish to price, which leaves them unmeasured rather
+/// than priced at zero.
 fn push_exact_region_measurements<F>(
     module: &Module,
     placement: &mut AutoPlacement,
@@ -240,6 +289,12 @@ fn push_exact_region_measurements<F>(
     }
 }
 
+/// Runs the real planner and collects every candidate it kept.
+///
+/// Goes through `specialize_closed_calls` and the real cost model rather than
+/// reaching into the plan, so what these tests assert on is what the planner
+/// actually produced. A candidate missing from this list was excluded by the
+/// planner, which is usually the thing under test.
 fn retained_candidates(
     module: &Module,
     placement: &AutoPlacement,
@@ -269,6 +324,11 @@ fn retained_candidates(
         .collect()
 }
 
+/// Asserts every capability except Verilog and native.
+///
+/// That leaves eBPF as the only accelerator a region can prove itself for, so a
+/// test can watch the eBPF lane without the other two competing for the same
+/// region and winning on cost.
 fn exclude_non_ebpf_accelerators(function: &mut Function) {
     scope_explicit_function(
         function,
@@ -278,6 +338,13 @@ fn exclude_non_ebpf_accelerators(function: &mut Function) {
     );
 }
 
+/// A registered device backed by the Verilog emulator, with each failure mode
+/// switchable.
+///
+/// One type with flags rather than four fakes, because every one of them must
+/// agree about device identity, fingerprint and target support -- three
+/// separate fakes drifting on any of those would be skipped by placement rather
+/// than exercised, and the test would still pass.
 struct PreparedVerilogRuntime {
     device_id: String,
     emulator: VerilogEmulator,
@@ -287,6 +354,7 @@ struct PreparedVerilogRuntime {
 }
 
 impl PreparedVerilogRuntime {
+    /// The well-behaved device: transactional, prepares, and executes.
     fn new(device_id: &str, board: FpgaBoard) -> Self {
         Self {
             device_id: String::from(device_id),
@@ -297,6 +365,9 @@ impl PreparedVerilogRuntime {
         }
     }
 
+    /// A device that cannot take part in a plan transaction, so placement must
+    /// exclude it with `NonTransactionalRuntime` rather than begin one across
+    /// it.
     fn nontransactional(device_id: &str, board: FpgaBoard) -> Self {
         Self {
             device_id: String::from(device_id),
@@ -307,6 +378,8 @@ impl PreparedVerilogRuntime {
         }
     }
 
+    /// A device that transacts but declines to prepare, which is the case that
+    /// must roll back and reselect rather than fail the plan.
     fn rejecting(device_id: &str, board: FpgaBoard) -> Self {
         Self {
             device_id: String::from(device_id),
@@ -317,6 +390,12 @@ impl PreparedVerilogRuntime {
         }
     }
 
+    /// A device that runs and answers values its region's signature does not
+    /// admit.
+    ///
+    /// The one failure that cannot be caught before execution: the output is
+    /// only wrong once it exists, so this is what proves the runtime
+    /// validates a device's answer rather than trusting it.
     fn with_invalid_output(
         device_id: &str,
         board: FpgaBoard,
@@ -333,14 +412,21 @@ impl PreparedVerilogRuntime {
 }
 
 impl PreparedDeviceRuntime for PreparedVerilogRuntime {
+    /// The name this fake was registered under, so a placement naming it finds
+    /// it.
     fn device_id(&self) -> &str {
         &self.device_id
     }
 
+    /// The shared test fingerprint, which is what makes a placement built
+    /// against this device match it.
     fn runtime_fingerprint(&self) -> ModuleId {
         test_device_runtime_fingerprint()
     }
 
+    /// Accepts only Verilog targets whose board matches the emulator's own, so
+    /// a region emitted for another board is declined here rather than executed
+    /// against the wrong design.
     fn supports(&self, target: &Target) -> bool {
         matches!(
             target,
@@ -349,22 +435,31 @@ impl PreparedDeviceRuntime for PreparedVerilogRuntime {
         )
     }
 
+    /// Answers the configured flag, which is the single switch that turns this
+    /// into the non-transactional fake.
     fn supports_plan_transactions(&self) -> bool {
         self.transactional
     }
 
+    /// Succeeds without recording anything: this fake's transaction behaviour
+    /// is exercised through the flag above, not through staged state.
     fn begin_plan_update(&mut self) -> Result<()> {
         Ok(())
     }
 
+    /// Nothing to commit, because nothing was staged.
     fn commit_plan_update(&mut self) {}
 
+    /// Nothing to undo, for the same reason.
     fn rollback_plan_update(&mut self) {}
 
+    /// Accepts any region set; narrowing is not what this fake is here to test.
     fn retain_plan_regions(&mut self, _regions: &[Region]) -> Result<()> {
         Ok(())
     }
 
+    /// Answers `Rejected` or `Ready` from the configured flag, which is how the
+    /// reject-on-prepare case is reached without a real emitter failure.
     fn prepare(
         &mut self,
         _target: &Target,
@@ -377,10 +472,16 @@ impl PreparedDeviceRuntime for PreparedVerilogRuntime {
         })
     }
 
+    /// Defers to the region's own function, so a failure here is judged the
+    /// same way it would be on a real device.
     fn failure_policy(&self, region: &Region) -> RegionFailurePolicy {
         RegionFailurePolicy::for_function(region.function())
     }
 
+    /// Runs the region on the real emulator, then substitutes the configured
+    /// invalid output if one was set. Running for real first matters: the
+    /// invalid-output case has to be a device that worked and answered wrongly,
+    /// not one that never ran.
     fn invoke(
         &mut self,
         target: &Target,
@@ -405,12 +506,22 @@ impl PreparedDeviceRuntime for PreparedVerilogRuntime {
     }
 }
 
+/// A registered device standing in for a kernel eBPF loader.
+///
+/// Separate from the Verilog fake because the two lanes are admitted
+/// differently -- eBPF through loader and verifier readiness, Verilog through
+/// board and emitter -- and a single fake would have to claim both.
 struct PreparedEbpfRuntime {
     device_id: String,
     executor: EbpfUserSpaceExecutor,
 }
 
 impl PreparedEbpfRuntime {
+    /// Wraps a real user-space eBPF executor under a device name.
+    ///
+    /// The executor is real rather than stubbed, so what these tests exercise
+    /// is the eBPF lane's own compilation and caching reached through the
+    /// device boundary.
     fn new(device_id: &str) -> Self {
         Self {
             device_id: String::from(device_id),
@@ -420,38 +531,54 @@ impl PreparedEbpfRuntime {
 }
 
 impl PreparedDeviceRuntime for PreparedEbpfRuntime {
+    /// The name this fake was registered under.
     fn device_id(&self) -> &str {
         &self.device_id
     }
 
+    /// The shared test fingerprint, for the same reason as the Verilog fake.
     fn runtime_fingerprint(&self) -> ModuleId {
         test_device_runtime_fingerprint()
     }
 
+    /// Accepts the eBPF targets, which is what routes a region planned for the
+    /// kernel lane here.
     fn supports(&self, target: &Target) -> bool {
         *target == Target::Ebpf
     }
 
+    /// Transactional, so this fake exercises the committed path rather than the
+    /// exclusion path.
     fn supports_plan_transactions(&self) -> bool {
         true
     }
 
+    /// Forwards to the real user-space eBPF executor, so the transaction being
+    /// tested is the real one and not a stub of it.
     fn begin_plan_update(&mut self) -> Result<()> {
         self.executor.begin_plan_update()
     }
 
+    /// Forwards to the real executor.
     fn commit_plan_update(&mut self) {
         self.executor.commit_plan_update();
     }
 
+    /// Forwards to the real executor, so a rollback restores the real
+    /// compiled-code cache.
     fn rollback_plan_update(&mut self) {
         self.executor.rollback_plan_update();
     }
 
+    /// Forwards to the real executor, which is where retention actually evicts
+    /// compiled regions.
     fn retain_plan_regions(&mut self, regions: &[Region]) -> Result<()> {
         self.executor.retain_plan_regions(regions)
     }
 
+    /// Prepares through the real executor at user-space scope, so what is being
+    /// tested is the executor's own admission rather than a fake's opinion of
+    /// it.
     fn prepare(
         &mut self,
         _target: &Target,
@@ -468,11 +595,17 @@ impl PreparedDeviceRuntime for PreparedEbpfRuntime {
             })
     }
 
+    /// Asks the real executor, so the policy is the one the eBPF lane would
+    /// really apply.
     fn failure_policy(&self, region: &Region) -> RegionFailurePolicy {
         self.executor
             .failure_policy(ExecutionScope::UserSpace, region)
     }
 
+    /// Runs the region on the real executor and copies out only the values it
+    /// wrote. The output buffer is fixed-size, so the count the executor
+    /// answers is what bounds the copy -- taking the whole buffer would return
+    /// zeroed slots as results.
     fn invoke(
         &mut self,
         target: &Target,
@@ -497,12 +630,25 @@ impl PreparedDeviceRuntime for PreparedEbpfRuntime {
     }
 }
 
+/// What a fake device has committed and what it has staged but not yet
+/// committed.
+///
+/// Held apart, because the whole point of a plan transaction is that a staged
+/// set is not observable until commit and disappears on rollback. A single
+/// field could not express a device that has staged nothing versus one that has
+/// staged the empty set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TransactionState {
     committed: Vec<u32>,
     staged: Option<Vec<u32>>,
 }
 
+/// A device whose `retain_plan_regions` can be made to fail on demand.
+///
+/// Retain is the last step before commit, so a failure there is the case that
+/// must unwind a transaction that has already been begun and prepared across
+/// every lane. The shared cells let a test flip the failure and then read how
+/// many times retain was reached.
 struct FailRetainRuntime {
     fail: Rc<Cell<bool>>,
     retain_count: Rc<Cell<u32>>,
@@ -510,22 +656,30 @@ struct FailRetainRuntime {
 }
 
 impl PreparedDeviceRuntime for FailRetainRuntime {
+    /// A fixed name, since only one of these is ever registered at a time.
     fn device_id(&self) -> &str {
         "fpga0"
     }
 
+    /// The shared test fingerprint.
     fn runtime_fingerprint(&self) -> ModuleId {
         test_device_runtime_fingerprint()
     }
 
+    /// Accepts the target under test, so the region reaches this device and the
+    /// retain failure is actually exercised.
     fn supports(&self, target: &Target) -> bool {
         matches!(target, Target::Verilog(_))
     }
 
+    /// Transactional, which it must be: a device that could not transact would
+    /// be excluded before retain was ever reached.
     fn supports_plan_transactions(&self) -> bool {
         true
     }
 
+    /// Opens a staged set alongside the committed one, so a test can see that
+    /// beginning alone changes nothing observable.
     fn begin_plan_update(&mut self) -> Result<()> {
         let mut state = self.state.borrow_mut();
         if state.staged.is_some() {
@@ -535,6 +689,8 @@ impl PreparedDeviceRuntime for FailRetainRuntime {
         Ok(())
     }
 
+    /// Promotes the staged set to committed, which is the only point at which a
+    /// plan update becomes visible.
     fn commit_plan_update(&mut self) {
         let mut state = self.state.borrow_mut();
         if let Some(staged) = state.staged.take() {
@@ -542,10 +698,15 @@ impl PreparedDeviceRuntime for FailRetainRuntime {
         }
     }
 
+    /// Drops the staged set and leaves the committed one untouched, which is
+    /// the property a failed retain has to preserve.
     fn rollback_plan_update(&mut self) {
         self.state.borrow_mut().staged = None;
     }
 
+    /// Counts the call and fails when the flag is set. The count is what
+    /// distinguishes a retain that was never reached from one that was reached
+    /// and refused -- two states a plan's contents cannot tell apart.
     fn retain_plan_regions(&mut self, regions: &[Region]) -> Result<()> {
         self.retain_count
             .set(self.retain_count.get().saturating_add(1));
@@ -558,6 +719,8 @@ impl PreparedDeviceRuntime for FailRetainRuntime {
         Ok(())
     }
 
+    /// Always ready, so nothing before retain can be the reason a test's plan
+    /// failed.
     fn prepare(
         &mut self,
         _target: &Target,
@@ -566,6 +729,8 @@ impl PreparedDeviceRuntime for FailRetainRuntime {
         Ok(DevicePreparation::Ready)
     }
 
+    /// Refuses, because this fake exists to fail during planning and is never
+    /// meant to execute a region.
     fn invoke(
         &mut self,
         _target: &Target,
@@ -577,41 +742,58 @@ impl PreparedDeviceRuntime for FailRetainRuntime {
     }
 }
 
+/// A device that counts how often it was begun and prepared.
+///
+/// Counting is the only way to observe what a plan update did *not* do: a test
+/// that an unselected device is never begun cannot be written from the plan's
+/// contents, only from the device having been left alone.
 struct CountingRuntime {
     begin_count: Rc<Cell<u32>>,
     prepare_count: Rc<Cell<u32>>,
 }
 
 impl PreparedDeviceRuntime for CountingRuntime {
+    /// A fixed name, since only one of these is registered at a time.
     fn device_id(&self) -> &str {
         "fpga0"
     }
 
+    /// The shared test fingerprint.
     fn runtime_fingerprint(&self) -> ModuleId {
         test_device_runtime_fingerprint()
     }
 
+    /// Accepts the target under test, so being left alone is a decision the
+    /// planner made rather than a mismatch.
     fn supports(&self, target: &Target) -> bool {
         matches!(target, Target::Verilog(_))
     }
 
+    /// Transactional, so exclusion cannot be the reason it went untouched.
     fn supports_plan_transactions(&self) -> bool {
         true
     }
 
+    /// Counts the call. That an unselected device is never begun cannot be read
+    /// from the resulting plan, only from this counter staying at zero.
     fn begin_plan_update(&mut self) -> Result<()> {
         self.begin_count.set(self.begin_count.get() + 1);
         Ok(())
     }
 
+    /// Nothing to commit; the counters are the whole of this fake's state.
     fn commit_plan_update(&mut self) {}
 
+    /// Nothing to undo.
     fn rollback_plan_update(&mut self) {}
 
+    /// Accepts any region set, since retention is not what this fake observes.
     fn retain_plan_regions(&mut self, _regions: &[Region]) -> Result<()> {
         Ok(())
     }
 
+    /// Counts the call and answers ready, so a test can distinguish a device
+    /// that was begun but never prepared from one that was both.
     fn prepare(
         &mut self,
         _target: &Target,
@@ -621,6 +803,8 @@ impl PreparedDeviceRuntime for CountingRuntime {
         Ok(DevicePreparation::Ready)
     }
 
+    /// Refuses: this fake measures what the planner touched, and is never
+    /// selected to run.
     fn invoke(
         &mut self,
         _target: &Target,
@@ -632,50 +816,80 @@ impl PreparedDeviceRuntime for CountingRuntime {
     }
 }
 
+/// Whether this device staged anything, and how many times it was rolled back.
+///
+/// Both are needed: the staged flag shows the failing begin did leave state
+/// behind, and the count shows that state was cleaned up. Either alone would
+/// let a rollback that never happened look the same as one that had nothing to
+/// do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct BeginFailureState {
     rollback_count: u32,
     staged: bool,
 }
 
+/// A device that stages state and then fails to begin a plan update.
+///
+/// The hardest unwind case: the failing runtime has already touched itself, so
+/// rolling back only the runtimes whose begin succeeded would leave this one
+/// holding tentative state that nothing later would clear.
 struct BeginFailureRuntime {
     state: Rc<RefCell<BeginFailureState>>,
 }
 
 impl PreparedDeviceRuntime for BeginFailureRuntime {
+    /// A fixed name, since only one of these is registered.
     fn device_id(&self) -> &str {
         "fpga0"
     }
 
+    /// The shared test fingerprint, so a placement built for this device
+    /// matches it.
     fn runtime_fingerprint(&self) -> ModuleId {
         test_device_runtime_fingerprint()
     }
 
+    /// Accepts the target under test, so the failure happens because this
+    /// device refused to begin and not because it was skipped.
     fn supports(&self, target: &Target) -> bool {
         matches!(target, Target::Verilog(_))
     }
 
+    /// Transactional, which it must claim to be: a device that could not
+    /// transact would be excluded before `begin_plan_update` was ever called.
     fn supports_plan_transactions(&self) -> bool {
         true
     }
 
+    /// Marks itself staged and then fails. Staging first is the point -- a
+    /// device that failed without leaving state behind would not test anything,
+    /// and what must be shown is that the failing runtime is rolled back too,
+    /// not only the ones that succeeded.
     fn begin_plan_update(&mut self) -> Result<()> {
         self.state.borrow_mut().staged = true;
         Err(invalid_module())
     }
 
+    /// Never reached, because this device always fails to begin.
     fn commit_plan_update(&mut self) {}
 
+    /// Counts the rollback and clears the staged mark. The count is the
+    /// assertion: a failed begin must roll back the runtime that failed as well
+    /// as every runtime already begun.
     fn rollback_plan_update(&mut self) {
         let mut state = self.state.borrow_mut();
         state.staged = false;
         state.rollback_count += 1;
     }
 
+    /// Accepts, though it is never reached from a transaction this device is
+    /// part of.
     fn retain_plan_regions(&mut self, _regions: &[Region]) -> Result<()> {
         Ok(())
     }
 
+    /// Refuses; this fake exists to fail during a plan update and never runs a
+    /// region.
     fn invoke(
         &mut self,
         _target: &Target,
@@ -687,6 +901,12 @@ impl PreparedDeviceRuntime for BeginFailureRuntime {
     }
 }
 
+/// How many times a device was begun, and its committed and staged region
+/// counts.
+///
+/// The staged count is an `Option` so that a device which has begun but staged
+/// nothing is distinguishable from one that never began -- the difference a
+/// replan's correctness turns on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct TrackingState {
     begin_count: u32,
@@ -694,6 +914,11 @@ struct TrackingState {
     staged_regions: Option<usize>,
 }
 
+/// A device that records every step of a plan update it takes part in.
+///
+/// Several are registered at once, so each carries its own name: what these
+/// tests assert is which devices a replan touched and which it left alone, and
+/// that is only visible from the devices themselves.
 struct TrackingRuntime {
     device_id: String,
     fail_retain: Rc<Cell<bool>>,
@@ -701,22 +926,30 @@ struct TrackingRuntime {
 }
 
 impl PreparedDeviceRuntime for TrackingRuntime {
+    /// The name this fake was registered under, so several can be registered at
+    /// once and told apart.
     fn device_id(&self) -> &str {
         &self.device_id
     }
 
+    /// The shared test fingerprint.
     fn runtime_fingerprint(&self) -> ModuleId {
         test_device_runtime_fingerprint()
     }
 
+    /// Accepts the target under test.
     fn supports(&self, target: &Target) -> bool {
         matches!(target, Target::Verilog(_))
     }
 
+    /// Transactional, so it takes part in the replan being observed.
     fn supports_plan_transactions(&self) -> bool {
         true
     }
 
+    /// Counts the begin and opens a staged region set. The count is what shows
+    /// a replan began across this device and not merely that it ended up in the
+    /// result.
     fn begin_plan_update(&mut self) -> Result<()> {
         let mut state = self.state.borrow_mut();
         if state.staged_regions.is_some() {
@@ -727,6 +960,8 @@ impl PreparedDeviceRuntime for TrackingRuntime {
         Ok(())
     }
 
+    /// Promotes the staged region count to committed, which is the only moment
+    /// a replan becomes observable from outside.
     fn commit_plan_update(&mut self) {
         let mut state = self.state.borrow_mut();
         if let Some(staged) = state.staged_regions.take() {
@@ -734,10 +969,16 @@ impl PreparedDeviceRuntime for TrackingRuntime {
         }
     }
 
+    /// Drops the staged count and leaves the committed one alone, which is what
+    /// a rolled-back replan has to look like.
     fn rollback_plan_update(&mut self) {
         self.state.borrow_mut().staged_regions = None;
     }
 
+    /// Records how many regions survived, and fails when the flag is set.
+    /// Recording the count rather than the regions is enough: what the tests
+    /// ask is whether a device kept any regions at all, which is what decides
+    /// if it stays in the committed set.
     fn retain_plan_regions(&mut self, regions: &[Region]) -> Result<()> {
         if self.fail_retain.get() {
             return Err(invalid_module());
@@ -748,6 +989,8 @@ impl PreparedDeviceRuntime for TrackingRuntime {
         Ok(())
     }
 
+    /// Always ready, so a device dropping out of a plan is the planner's
+    /// decision rather than this fake's.
     fn prepare(
         &mut self,
         _target: &Target,
@@ -756,6 +999,7 @@ impl PreparedDeviceRuntime for TrackingRuntime {
         Ok(DevicePreparation::Ready)
     }
 
+    /// Refuses; this fake observes plan updates rather than executing regions.
     fn invoke(
         &mut self,
         _target: &Target,
@@ -767,6 +1011,11 @@ impl PreparedDeviceRuntime for TrackingRuntime {
     }
 }
 
+/// Choosing wasm must not narrow the plan to wasm.
+///
+/// Every other lane stays a retained candidate, because a later replan can only
+/// move a region to a lane the plan still carries. A planner that pruned the
+/// losers would make the first decision permanent.
 #[test]
 fn one_guest_selects_wasm_and_retains_every_auto_lane() {
     let module = guest();
@@ -818,6 +1067,9 @@ fn one_guest_selects_wasm_and_retains_every_auto_lane() {
     }
 }
 
+/// A receipt handed in without an armed identity is refused rather than
+/// attributed to whatever invocation happened to be current. Accepting it would
+/// credit one invocation's work to another epoch's evidence.
 #[test]
 fn wasm_observation_without_coordinator_identity_fails_closed() {
     let placement = AutoPlacement::local(Workload::queries(1)).unwrap();
@@ -848,6 +1100,11 @@ fn wasm_observation_without_coordinator_identity_fails_closed() {
     assert!(regions.events().is_empty());
 }
 
+/// The kernel lane's cost is per packet, not per byte.
+///
+/// Pricing it by payload would make a large guest look expensive on a lane
+/// whose actual cost does not move with payload size, and every crossover in
+/// the model would shift with it.
 #[test]
 fn kernel_fixed_packet_cost_is_independent_of_guest_payload_bytes() {
     let mut module = Module::new(1);
@@ -898,6 +1155,11 @@ fn kernel_fixed_packet_cost_is_independent_of_guest_payload_bytes() {
     );
 }
 
+/// The shipped default model must reproduce the published crossover exactly.
+///
+/// This is what stops the cost constants drifting: any edit to them that moves
+/// the crossover fails here rather than silently changing every placement
+/// decision the paper reported.
 #[test]
 fn production_default_reproduces_paper_six_seven_crossover() {
     let placement = AutoPlacement::local(Workload::queries(1)).unwrap();
@@ -919,6 +1181,9 @@ fn production_default_reproduces_paper_six_seven_crossover() {
     assert_eq!(evidence.offload_elapsed_ns, 18_935_000_000);
 }
 
+/// Adding a native regional measurement must leave the published reference
+/// untouched. A measurement that rewrote the anchor would make the baseline
+/// move with the thing being measured against it.
 #[cfg(feature = "compiler-cranelift")]
 #[test]
 fn native_regional_anchor_never_rewrites_the_paper_reference() {
@@ -941,6 +1206,10 @@ fn native_regional_anchor_never_rewrites_the_paper_reference() {
     );
 }
 
+/// A lane running in this process pays no transfer, and one across a link does.
+///
+/// Getting this backwards is not a small error: it inverts which side of every
+/// offload decision wins, and nothing downstream would notice.
 #[test]
 fn local_and_remote_lane_transfer_costs_match_actual_boundaries() {
     let mut module = Module::new(1);
@@ -1026,6 +1295,10 @@ fn local_and_remote_lane_transfer_costs_match_actual_boundaries() {
     assert_eq!(emulator.cost.execute_ns, zero_emulator.cost.execute_ns);
 }
 
+/// Region pricing must not absorb telemetry taken over a whole activation.
+///
+/// An activation-wide sample covers work no single region did, so folding it
+/// into a region's cost prices that region for its neighbours' time.
 #[test]
 fn regional_cost_ignores_broad_activation_execution_telemetry() {
     let mut module = Module::new(1);
@@ -1113,6 +1386,11 @@ fn regional_cost_ignores_broad_activation_execution_telemetry() {
     assert_eq!(kernel.assignments()[0].lane, ExecutionLane::EbpfKernel);
 }
 
+/// A reachable region nobody visited stays an input to the solve without
+/// forcing the plan back into bootstrap.
+///
+/// Zero visits is a measurement, not a missing one -- treating it as absent
+/// would discard an exact plan every time a branch went untaken.
 #[test]
 fn zero_demand_regions_do_not_force_a_reached_exact_plan_to_bootstrap() {
     let mut module = verilog_guest();
@@ -1176,6 +1454,9 @@ fn zero_demand_regions_do_not_force_a_reached_exact_plan_to_bootstrap() {
     }));
 }
 
+/// Both inputs reach the same plan. Telemetry and device availability are
+/// gathered separately, so a plan that responded to one and not the other would
+/// look responsive while ignoring half of what it was told.
 #[test]
 fn telemetry_and_dra_change_the_shared_auto_plan() {
     let module = verilog_guest();
@@ -1220,6 +1501,12 @@ fn telemetry_and_dra_change_the_shared_auto_plan() {
     }));
 }
 
+/// A device name a caller may register must never be mistaken for the
+/// runtime's own emulator.
+///
+/// The emulator is reached by a reserved identity; if a caller's device could
+/// claim it, registering a device under the right name would silently redirect
+/// regions into the runtime's internal lane.
 #[test]
 fn public_reserved_cpu_device_never_executes_as_the_internal_emulator() {
     let module = verilog_guest();
@@ -1280,6 +1567,11 @@ fn public_reserved_cpu_device_never_executes_as_the_internal_emulator() {
     }));
 }
 
+/// A candidate with no registered runtime is kept out of the search entirely.
+///
+/// Not merely priced badly -- excluded, because an exhaustive solve over
+/// candidates that cannot be prepared spends its budget on plans that will be
+/// rejected at the last step.
 #[test]
 fn missing_dra_candidates_never_enter_the_exhaustive_search_domain() {
     let module = verilog_guest();
@@ -1348,6 +1640,9 @@ fn missing_dra_candidates_never_enter_the_exhaustive_search_domain() {
     }));
 }
 
+/// The end-to-end path: a registered device is selected, prepared, and actually
+/// runs the region. Each step alone is testable; only together do they show a
+/// placement decision reached the hardware.
 #[test]
 fn registered_prepared_dra_runtime_executes_the_selected_device() {
     let module = verilog_guest();
@@ -1430,6 +1725,11 @@ fn registered_prepared_dra_runtime_executes_the_selected_device() {
     assert!(!forged.receipt_cycles_are_valid());
 }
 
+/// A device that answered values its region's signature does not admit must not
+/// be recorded as having completed.
+///
+/// Recording it would feed a successful receipt into the evidence a later
+/// replan trusts, so a broken device would keep winning placements.
 #[test]
 fn invalid_device_output_never_records_backend_completion() {
     for output in [vec![], vec![Value::f32(42.0)]] {
@@ -1481,6 +1781,11 @@ fn invalid_device_output_never_records_backend_completion() {
     }
 }
 
+/// The eBPF device path end to end, and once only.
+///
+/// The transfer must not be counted twice -- a region reached through a device
+/// boundary pays one crossing, and double-counting it would price the lane out
+/// of decisions it should win.
 #[test]
 fn exact_dra_ebpf_lane_is_selected_prepared_and_executed_without_transfer_duplication()
  {
@@ -1577,6 +1882,11 @@ fn exact_dra_ebpf_lane_is_selected_prepared_and_executed_without_transfer_duplic
     }));
 }
 
+/// A device that cannot transact is excluded, and the reason says so.
+///
+/// The exact reason matters because placement acts on the three cases
+/// differently: a missing runtime, one that cannot transact, and one that
+/// refused are not interchangeable.
 #[test]
 fn nontransactional_dra_runtime_is_excluded_with_exact_reason() {
     let module = verilog_guest();
@@ -1614,6 +1924,11 @@ fn nontransactional_dra_runtime_is_excluded_with_exact_reason() {
     );
 }
 
+/// A device the plan did not select must be left completely untouched.
+///
+/// Only the device's own counters can show this: the resulting plan looks
+/// identical whether an unselected device was begun and rolled back or never
+/// begun at all, and beginning one costs real work on real hardware.
 #[test]
 fn unselected_expensive_dra_is_never_begun_or_prepared() {
     let module = verilog_guest();
@@ -1678,6 +1993,12 @@ fn unselected_expensive_dra_is_never_begun_or_prepared() {
     }
 }
 
+/// The runtime whose begin failed is rolled back too, not just the ones that
+/// succeeded before it.
+///
+/// A failing begin may already have staged state, and nothing later in the
+/// plan update would reach it -- so skipping it leaves a device holding
+/// tentative state permanently.
 #[test]
 fn failing_dra_transaction_begin_is_explicitly_rolled_back() {
     let module = verilog_guest();
@@ -1713,6 +2034,13 @@ fn failing_dra_transaction_begin_is_explicitly_rolled_back() {
     );
 }
 
+/// A replan must span the devices it is leaving as well as those it is moving
+/// to, and nothing else.
+///
+/// The old ones need the transaction to release their regions; the new ones to
+/// accept them. A device involved in neither must stay untouched, which is
+/// what keeps a replan's cost proportional to the change rather than to the
+/// inventory.
 #[test]
 fn replan_transactions_cover_old_and_new_but_never_unused_devices() {
     let module = verilog_guest();
@@ -1843,6 +2171,12 @@ fn replan_transactions_cover_old_and_new_but_never_unused_devices() {
     assert_eq!(states[2].borrow().begin_count, 0);
 }
 
+/// A device that refuses at prepare does not fail the plan -- it is rolled back
+/// and another candidate is chosen.
+///
+/// That is the whole reason placement keeps losing candidates: a rejection at
+/// the last step has to be survivable, or a device going offline would make the
+/// guest unrunnable.
 #[test]
 fn selected_dra_rejection_rolls_back_and_reselects_an_alternative() {
     let module = verilog_guest();
@@ -1877,6 +2211,11 @@ fn selected_dra_rejection_rolls_back_and_reselects_an_alternative() {
     }));
 }
 
+/// A failed replan restores both halves: the runtime's own caches and every
+/// device's staged state.
+///
+/// Restoring one and not the other is the failure that leaves a device holding
+/// a plan whose compiled code has already been evicted.
 #[test]
 fn tier_one_replan_failure_restores_internal_and_external_state() {
     let module = verilog_guest();
@@ -1985,6 +2324,11 @@ fn tier_one_replan_failure_restores_internal_and_external_state() {
     assert_eq!(executor.candidate_availability(), before_availability,);
 }
 
+/// Bootstrap runs the guest without claiming the plan is optimal.
+///
+/// A first invocation has no measurements, so any plan it makes is a guess.
+/// Recording it as an optimum would let a later replan see an exact plan where
+/// none was ever measured.
 #[test]
 fn composite_executor_runs_portable_bootstrap_without_an_optimum_claim() {
     let module = guest();
@@ -2041,6 +2385,10 @@ fn composite_executor_runs_portable_bootstrap_without_an_optimum_claim() {
     assert!(executor.last_stats().fallback_regions != 0);
 }
 
+/// The native lane is reachable from telemetry like any other.
+///
+/// It is the one lane that needs no device registration, so it is also the one
+/// most easily left out of the selection path while every device lane works.
 #[cfg(feature = "compiler-cranelift")]
 #[test]
 fn telemetry_can_select_and_execute_cranelift_native() {

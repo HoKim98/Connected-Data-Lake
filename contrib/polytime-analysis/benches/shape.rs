@@ -36,8 +36,8 @@ fn measure(scenario: &scenarios::Scenario) -> Measured {
 fn main() {
     let mut removed = 0_u32;
     let mut rotated = 0_u32;
-    for scenario in scenarios::all()
-        .expect("a scenario that will not be written")
+    for scenario in
+        scenarios::all().expect("a scenario that will not be written")
     {
         let measured = measure(&scenario);
         assert!(

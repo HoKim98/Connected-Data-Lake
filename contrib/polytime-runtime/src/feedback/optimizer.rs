@@ -8,12 +8,11 @@ use polytime_compiler::{
 
 use crate::{
     GuestMemory, Host, HybridExecutor, RegionExecutor,
+    feedback::{
+        replacement::global_replacements_with_roots,
+        types::{AdaptiveError, AdaptiveUpdate, invalid_feedback},
+    },
     hybrid::RuntimePlanReplacement,
-};
-
-use crate::feedback::{
-    replacement::global_replacements_with_roots,
-    types::{AdaptiveError, AdaptiveUpdate, invalid_feedback},
 };
 
 /// Connects normalized runtime profiles to a live hybrid executor.

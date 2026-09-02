@@ -23,9 +23,9 @@
 extern crate std;
 
 mod consts;
-mod global;
 pub mod decode;
 pub mod emit;
+mod global;
 pub mod machine;
 pub mod options;
 mod sink;

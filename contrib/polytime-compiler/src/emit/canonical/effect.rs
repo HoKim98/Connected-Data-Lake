@@ -12,14 +12,13 @@ use cranelift_codegen::{
 
 use crate::{
     bridge::{AotSourceKind, memory_flags},
+    emit::canonical::value::{decode_load, decode_store, register_ty},
     error::{Error, ErrorKind, Result},
     graph::{
         AtomicOperator, ByteOrder, Function, Instruction, MemoryAddress,
         MemoryUpperBound, MemoryWidth, ValueType, for_each_atomic_rmw_operator,
     },
 };
-
-use crate::emit::canonical::value::{decode_load, decode_store, register_ty};
 
 macro_rules! claim_group_value {
     ($clif:expr, $value:expr, $group:expr, $used:expr, $error:ident) => {{

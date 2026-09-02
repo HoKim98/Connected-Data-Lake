@@ -267,7 +267,7 @@ pub trait Machine<const REGISTERS: usize> {
 
     /// Directs the refusal one guard decided on.
     ///
-    /// A [`crate::plugin::Plugin`] decides whether a site needs one; this
+    /// A [`crate::plugin::Guard`] decides whether a site needs one; this
     /// is what the site becomes when it does.
     fn emit_trap(&mut self, kind: u32, pc: u32) -> Result<()>;
 
@@ -344,6 +344,7 @@ impl<const REGISTERS: usize> Machine<REGISTERS> for NoopMachine<REGISTERS> {
     ) -> Result<usize> {
         Ok(0)
     }
+
     /// Opens nothing. Accepted rather than refused so that a backend can walk a
     /// whole program against this machine, which is what makes it usable as the
     /// baseline a real machine's output is compared against.

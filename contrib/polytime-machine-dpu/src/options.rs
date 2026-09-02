@@ -7,9 +7,8 @@
 //! [`::polytime_core::capability::Windows`]. It is an option here so that the
 //! decision is visible and a caller owns it.
 
-use ::std::string::String;
-
 use ::clap::Parser;
+use ::std::string::String;
 
 /// The policy one data-path emission is asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Parser)]

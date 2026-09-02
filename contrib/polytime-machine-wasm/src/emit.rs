@@ -49,53 +49,56 @@ use ::polytime_core::{
     Result,
     capability::{
         Arch, Cache, Capabilities, Endian, Ground, Instructions, Ordering,
-        Timing, Windows,
+        Windows,
     },
     machine::Machine,
 };
 use ::polytime_portable::portable::decode::MemoryHelper;
 use ::wasm_direct_core::error::bail;
 
-use crate::consts::{
-    BLOCK_TYPE_EMPTY, FUNCTION_FOREIGN, FUNCTION_HOST, FUNCTION_TRAP,
-    IMPORTED_FUNCTIONS, LOCAL_DISPATCH, LOCAL_SCRATCH_LEFT,
-    MISC_MEMORY_COPY, MISC_MEMORY_FILL, OP_BLOCK, OP_BR,
-    OP_BR_IF, OP_BR_TABLE, OP_CALL, OP_CALL_INDIRECT, OP_END,
-    OP_F32_ABS, OP_F32_ADD, OP_F32_CEIL, OP_F32_COPYSIGN, OP_F32_DEMOTE_F64,
-    OP_F32_DIV, OP_F32_EQ, OP_F32_FLOOR, OP_F32_LE, OP_F32_LT, OP_F32_MAX, OP_F32_MIN, OP_F32_MUL, OP_F32_NE, OP_F32_NEAREST,
-    OP_F32_NEG, OP_F32_REINTERPRET_I32, OP_F32_SQRT, OP_F32_SUB, OP_F32_TRUNC,
-    OP_F64_ABS, OP_F64_ADD, OP_F64_CEIL, OP_F64_COPYSIGN, OP_F64_DIV,
-    OP_F64_EQ, OP_F64_FLOOR, OP_F64_LE, OP_F64_LT,
-    OP_F64_MAX, OP_F64_MIN, OP_F64_MUL, OP_F64_NE, OP_F64_NEAREST, OP_F64_NEG,
-    OP_F64_PROMOTE_F32, OP_F64_REINTERPRET_I64, OP_F64_SQRT, OP_F64_SUB,
-    OP_F64_TRUNC, OP_GLOBAL_GET, OP_GLOBAL_SET, OP_I32_ADD, OP_I32_AND,
-    OP_I32_CLZ, OP_I32_CONST, OP_I32_CTZ, OP_I32_DIV_S, OP_I32_DIV_U,
-    OP_I32_EQ, OP_I32_EQZ, OP_I32_GE_S, OP_I32_GE_U, OP_I32_GT_S, OP_I32_GT_U,
-    OP_I32_LE_S, OP_I32_LE_U, OP_I32_LT_S, OP_I32_LT_U, OP_I32_MUL, OP_I32_NE,
-    OP_I32_OR, OP_I32_POPCNT, OP_I32_REINTERPRET_F32, OP_I32_REM_S,
-    OP_I32_REM_U, OP_I32_ROTL, OP_I32_ROTR, OP_I32_SHL, OP_I32_SHR_S,
-    OP_I32_SHR_U, OP_I32_SUB, OP_I32_WRAP_I64, OP_I32_XOR, OP_I64_ADD,
-    OP_I64_AND, OP_I64_CLZ, OP_I64_CONST, OP_I64_CTZ, OP_I64_DIV_S,
-    OP_I64_DIV_U, OP_I64_EQ, OP_I64_EQZ, OP_I64_EXTEND16_S, OP_I64_EXTEND32_S,
-    OP_I64_EXTEND8_S, OP_I64_EXTEND_I32_U, OP_I64_GE_S, OP_I64_GE_U,
-    OP_I64_GT_S, OP_I64_GT_U, OP_I64_LE_S, OP_I64_LE_U, OP_I64_LOAD,
-    OP_I64_LOAD16_S, OP_I64_LOAD16_U, OP_I64_LOAD32_S, OP_I64_LOAD32_U,
-    OP_I64_LOAD8_S, OP_I64_LOAD8_U, OP_I64_LT_S, OP_I64_LT_U, OP_I64_MUL,
-    OP_I64_NE, OP_I64_OR, OP_I64_POPCNT, OP_I64_REINTERPRET_F64, OP_I64_REM_S,
-    OP_I64_REM_U, OP_I64_ROTL, OP_I64_ROTR, OP_I64_SHL, OP_I64_SHR_S,
-    OP_I64_SHR_U, OP_I64_STORE, OP_I64_STORE16, OP_I64_STORE32, OP_I64_STORE8,
-    OP_I64_SUB, OP_I64_XOR, OP_LOCAL_GET, OP_LOCAL_SET,
-    OP_F32_CONVERT_I32_S, OP_F32_CONVERT_I32_U, OP_F32_CONVERT_I64_S,
-    OP_F32_CONVERT_I64_U, OP_F64_CONVERT_I32_S, OP_F64_CONVERT_I32_U,
-    OP_F64_CONVERT_I64_S, OP_F64_CONVERT_I64_U, OP_I32_TRUNC_F32_S,
-    OP_I32_TRUNC_F32_U, OP_I32_TRUNC_F64_S, OP_I32_TRUNC_F64_U,
-    OP_I64_TRUNC_F32_S, OP_I64_TRUNC_F32_U, OP_I64_TRUNC_F64_S,
-    OP_I64_TRUNC_F64_U, OP_LOOP, OP_PREFIX_MISC, OP_RETURN, OP_SELECT,
-    OP_UNREACHABLE, PAGE_BYTES,
-};
 pub use crate::consts::NO_STEP;
-use crate::leb;
-use crate::options::WasmMachineOptions;
+use crate::{
+    consts::{
+        BLOCK_TYPE_EMPTY, FUNCTION_FOREIGN, FUNCTION_HOST, FUNCTION_TRAP,
+        IMPORTED_FUNCTIONS, LOCAL_DISPATCH, LOCAL_SCRATCH_LEFT,
+        MISC_MEMORY_COPY, MISC_MEMORY_FILL, OP_BLOCK, OP_BR, OP_BR_IF,
+        OP_BR_TABLE, OP_CALL, OP_CALL_INDIRECT, OP_END, OP_F32_ABS, OP_F32_ADD,
+        OP_F32_CEIL, OP_F32_CONVERT_I32_S, OP_F32_CONVERT_I32_U,
+        OP_F32_CONVERT_I64_S, OP_F32_CONVERT_I64_U, OP_F32_COPYSIGN,
+        OP_F32_DEMOTE_F64, OP_F32_DIV, OP_F32_EQ, OP_F32_FLOOR, OP_F32_LE,
+        OP_F32_LT, OP_F32_MAX, OP_F32_MIN, OP_F32_MUL, OP_F32_NE,
+        OP_F32_NEAREST, OP_F32_NEG, OP_F32_REINTERPRET_I32, OP_F32_SQRT,
+        OP_F32_SUB, OP_F32_TRUNC, OP_F64_ABS, OP_F64_ADD, OP_F64_CEIL,
+        OP_F64_CONVERT_I32_S, OP_F64_CONVERT_I32_U, OP_F64_CONVERT_I64_S,
+        OP_F64_CONVERT_I64_U, OP_F64_COPYSIGN, OP_F64_DIV, OP_F64_EQ,
+        OP_F64_FLOOR, OP_F64_LE, OP_F64_LT, OP_F64_MAX, OP_F64_MIN, OP_F64_MUL,
+        OP_F64_NE, OP_F64_NEAREST, OP_F64_NEG, OP_F64_PROMOTE_F32,
+        OP_F64_REINTERPRET_I64, OP_F64_SQRT, OP_F64_SUB, OP_F64_TRUNC,
+        OP_GLOBAL_GET, OP_GLOBAL_SET, OP_I32_ADD, OP_I32_AND, OP_I32_CLZ,
+        OP_I32_CONST, OP_I32_CTZ, OP_I32_DIV_S, OP_I32_DIV_U, OP_I32_EQ,
+        OP_I32_EQZ, OP_I32_GE_S, OP_I32_GE_U, OP_I32_GT_S, OP_I32_GT_U,
+        OP_I32_LE_S, OP_I32_LE_U, OP_I32_LT_S, OP_I32_LT_U, OP_I32_MUL,
+        OP_I32_NE, OP_I32_OR, OP_I32_POPCNT, OP_I32_REINTERPRET_F32,
+        OP_I32_REM_S, OP_I32_REM_U, OP_I32_ROTL, OP_I32_ROTR, OP_I32_SHL,
+        OP_I32_SHR_S, OP_I32_SHR_U, OP_I32_SUB, OP_I32_TRUNC_F32_S,
+        OP_I32_TRUNC_F32_U, OP_I32_TRUNC_F64_S, OP_I32_TRUNC_F64_U,
+        OP_I32_WRAP_I64, OP_I32_XOR, OP_I64_ADD, OP_I64_AND, OP_I64_CLZ,
+        OP_I64_CONST, OP_I64_CTZ, OP_I64_DIV_S, OP_I64_DIV_U, OP_I64_EQ,
+        OP_I64_EQZ, OP_I64_EXTEND_I32_U, OP_I64_EXTEND8_S, OP_I64_EXTEND16_S,
+        OP_I64_EXTEND32_S, OP_I64_GE_S, OP_I64_GE_U, OP_I64_GT_S, OP_I64_GT_U,
+        OP_I64_LE_S, OP_I64_LE_U, OP_I64_LOAD, OP_I64_LOAD8_S, OP_I64_LOAD8_U,
+        OP_I64_LOAD16_S, OP_I64_LOAD16_U, OP_I64_LOAD32_S, OP_I64_LOAD32_U,
+        OP_I64_LT_S, OP_I64_LT_U, OP_I64_MUL, OP_I64_NE, OP_I64_OR,
+        OP_I64_POPCNT, OP_I64_REINTERPRET_F64, OP_I64_REM_S, OP_I64_REM_U,
+        OP_I64_ROTL, OP_I64_ROTR, OP_I64_SHL, OP_I64_SHR_S, OP_I64_SHR_U,
+        OP_I64_STORE, OP_I64_STORE8, OP_I64_STORE16, OP_I64_STORE32,
+        OP_I64_SUB, OP_I64_TRUNC_F32_S, OP_I64_TRUNC_F32_U, OP_I64_TRUNC_F64_S,
+        OP_I64_TRUNC_F64_U, OP_I64_XOR, OP_LOCAL_GET, OP_LOCAL_SET, OP_LOOP,
+        OP_PREFIX_MISC, OP_RETURN, OP_SELECT, OP_UNREACHABLE, PAGE_BYTES,
+    },
+    leb,
+    options::WasmMachineOptions,
+};
 
 /// Which register file a step names.
 ///
@@ -349,10 +352,13 @@ impl<
     /// Answers one record's body, or `None` where it was never opened.
     #[inline]
     pub fn record(&self, record: u32) -> Option<&[u8]> {
-        let opened =
-            self.opened().iter().find(|opened| opened.record == record)?;
+        let opened = self
+            .opened()
+            .iter()
+            .find(|opened| opened.record == record)?;
         let first = opened.first as usize;
-        self.instructions().get(first..first + opened.bytes as usize)
+        self.instructions()
+            .get(first..first + opened.bytes as usize)
     }
 
     /// Answers how many records this module has to declare.
@@ -642,11 +648,7 @@ impl<
             self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
             self.put(OP_I64_CONST)?;
             self.put_signed(shift.abs())?;
-            self.put(if *shift < 0 {
-                OP_I64_SHR_U
-            } else {
-                OP_I64_SHL
-            })?;
+            self.put(if *shift < 0 { OP_I64_SHR_U } else { OP_I64_SHL })?;
             self.put(OP_I64_CONST)?;
             self.put_signed(*mask as i64)?;
             self.put(OP_I64_AND)?;
@@ -667,9 +669,7 @@ impl<
         let segment_at = self.put_padded(0)?;
         self.put_indexed(OP_LOCAL_SET, LOCAL_DISPATCH)?;
         Ok(())
-            .and_then(|()| {
-                self.put(if conditional { OP_BR_IF } else { OP_BR })
-            })
+            .and_then(|()| self.put(if conditional { OP_BR_IF } else { OP_BR }))
             .and_then(|()| {
                 let depth_at = self.put_padded(0)?;
                 self.fixups[self.fixup_count] = Fixup {
@@ -705,7 +705,8 @@ impl<
     /// takes and the dispatch is written into the gap.
     fn dispatch(&mut self) -> Result<usize> {
         let count = self.segment_count;
-        let mut bytes = 2 + 2 * count + 1 + leb::width(u64::from(LOCAL_DISPATCH));
+        let mut bytes =
+            2 + 2 * count + 1 + leb::width(u64::from(LOCAL_DISPATCH));
         bytes += 1 + leb::width(count as u64);
         for index in 0..count {
             bytes += leb::width(index as u64);
@@ -714,7 +715,8 @@ impl<
         if self.written + bytes > CODE {
             bail!(OutOfMemory, "this machine holds no further instruction")
         }
-        self.code.copy_within(self.body..self.written, self.body + bytes);
+        self.code
+            .copy_within(self.body..self.written, self.body + bytes);
         self.written += bytes;
         let mut at = self.body;
         at = leb::byte(&mut self.code, at, OP_LOOP)?;
@@ -765,8 +767,7 @@ impl<
             arch: if wide { Arch::Wasm64 } else { Arch::Wasm32 },
             ground: Ground::Virtual,
             pointer_width: if wide { 64 } else { 32 },
-            paged: true,
-            page_bytes: PAGE_BYTES,
+            page_bytes: Some(PAGE_BYTES),
             word_bytes: ::core::mem::size_of::<u64>() as u32,
             endian: Endian::Little,
             ordering: Ordering::Single,
@@ -789,7 +790,9 @@ impl<
             },
             inline_copy_bytes: u32::MAX,
             held_registers: 0,
-            timing: Timing::UNCOUNTED,
+            timing: None,
+            instruction_limit: None,
+            bounded_loops: false,
             design: ::polytime_core::capability::Design::NONE,
             windows: Windows {
                 linear_bytes: self.options.pages() * u64::from(PAGE_BYTES),
@@ -894,11 +897,7 @@ impl<
                 fixup.segment_at as usize + shift,
                 segment,
             )?;
-            leb::patch(
-                &mut self.code,
-                fixup.depth_at as usize + shift,
-                depth,
-            )?;
+            leb::patch(&mut self.code, fixup.depth_at as usize + shift, depth)?;
         }
         let bytes = (self.written - self.body) as u32;
         self.opened[self.opened_count] = Opened {
@@ -1133,9 +1132,7 @@ impl<
         self.indirect = true;
         self.push(Bank::Integer, register, Kind::I32)?;
         self.put(OP_CALL_INDIRECT)?;
-        self.put_unsigned(u64::from(
-            crate::consts::SIGNATURE_RECORD,
-        ))?;
+        self.put_unsigned(u64::from(crate::consts::SIGNATURE_RECORD))?;
         self.put_unsigned(0)
     }
 
@@ -1180,12 +1177,7 @@ impl<
         self.put_indexed(OP_GLOBAL_SET, pointer)
     }
 
-    fn emit_unary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        from: u8,
-    ) -> Result<()> {
+    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         let opcode = self.named(operation)?;
         match opcode {
             Opcode::Xmov | Opcode::Fmov => {

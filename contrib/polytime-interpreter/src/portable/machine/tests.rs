@@ -1,16 +1,15 @@
 use alloc::{vec, vec::Vec};
 use core::mem;
 
-use polyasm_format::executable::{
-    AbiParam, AtomicOperation, AtomicSpelling, ByteOrder,
-    Extension as AbiExtension, InstructionRecord, InstructionStream, Opcode,
-    Purpose as AbiPurpose, ScalarType as AbiType,
-};
-
 use ::polyasm::PAGE_SIZE;
 use ::polytime_portable::portable::{
     decode, hostcall::UnsupportedPortableHost, link::RawFunction,
     memory::PortableGuestMemory,
+};
+use polyasm_format::executable::{
+    AbiParam, AtomicOperation, AtomicSpelling, ByteOrder,
+    Extension as AbiExtension, InstructionRecord, InstructionStream, Opcode,
+    Purpose as AbiPurpose, ScalarType as AbiType,
 };
 
 use super::*;
@@ -19,8 +18,19 @@ use super::*;
 /// each side of them that no atomic in the table may touch, and the seed the
 /// sweep starts from, whose two byte-order readings differ at every width.
 const ATOMIC_ADDRESS: usize = 16;
+/// The byte written on both sides of the accessed window.
+///
+/// A value with bits set in both halves, so an atomic that overran its width
+/// leaves a recognisable pattern rather than a zero that could have come from
+/// anywhere.
 const ATOMIC_GUARD: u8 = 0xa5;
+/// The eight bytes every swept atomic starts from.
+///
+/// Chosen so its little- and big-endian readings differ at every width, which
+/// is what makes a byte-order mistake visible at one byte as well as at eight.
 const ATOMIC_SEED: [u8; 8] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x7e];
+/// How much guest memory the sweep sets up around the accessed address, so
+/// there is guard on both sides of the eight bytes under test.
 const ATOMIC_WINDOW: usize = 32;
 
 /// The displacement the sweep folds into every address, so the base register
@@ -33,6 +43,11 @@ const ATOMIC_DISPLACEMENT: i32 = -8;
 /// leave the same bytes behind; the second has its sign bit set at every
 /// width, so the signed and the unsigned orderings disagree on it.
 const ATOMIC_BETWEEN: u64 = 0x4040_4040_2020_1bbb;
+/// The second sweep operand, with its sign bit set at every width.
+///
+/// That is what makes the signed and the unsigned orderings disagree about it,
+/// so a minimum or maximum that used the wrong signedness is caught at one byte
+/// as well as at eight.
 const ATOMIC_NEGATIVE: u64 = 0x8081_8283_8485_8687;
 
 /// The registers one swept atomic names. The destination is the result
@@ -40,9 +55,21 @@ const ATOMIC_NEGATIVE: u64 = 0x8081_8283_8485_8687;
 /// destination must leave in that slot, so a store that wrote a destination
 /// would be caught rather than hidden.
 const ATOMIC_BASE_REGISTER: u8 = 1;
+/// Where a swept atomic puts what it observed.
+///
+/// Deliberately the result register, so an operation that names no destination
+/// and wrongly wrote one is caught by the returned value rather than passing
+/// unnoticed.
 const ATOMIC_DESTINATION_REGISTER: u8 = 0;
+/// Where a swept atomic reads its operand from. Distinct from both the base and
+/// the destination so no aliasing between the three can hide a mistake.
 const ATOMIC_SOURCE_REGISTER: u8 = 2;
 
+/// One atomic instruction the sweep will encode and run.
+///
+/// A record rather than a tuple because the sweep builds these in nested loops
+/// over operation, spelling and width; six positional arguments at a
+/// construction site that deep is where a base and a source get transposed.
 #[derive(Copy, Clone)]
 struct AtomicAccess {
     operation: AtomicOperation,
@@ -54,6 +81,8 @@ struct AtomicAccess {
 }
 
 impl AtomicAccess {
+    /// Builds one access. `const` so the sweep's tables can be built at compile
+    /// time rather than assembled per run.
     const fn new(
         operation: AtomicOperation,
         spelling: AtomicSpelling,
@@ -72,40 +101,70 @@ impl AtomicAccess {
         }
     }
 
+    /// The read-modify-write this access performs.
     const fn operation(self) -> AtomicOperation {
         self.operation
     }
+
+    /// The width and byte order the opcode spells it at.
     const fn spelling(self) -> AtomicSpelling {
         self.spelling
     }
+
+    /// The register the observed value lands in.
     const fn destination(self) -> u8 {
         self.destination
     }
+
+    /// The register holding the address before the displacement is folded in.
     const fn base(self) -> u8 {
         self.base
     }
+
+    /// The displacement added to the base, which is why the base register never
+    /// names the accessed address by itself.
     const fn offset(self) -> i32 {
         self.offset
     }
+
+    /// The register holding the operand, for the operations that take one.
     const fn source(self) -> u8 {
         self.source
     }
 }
 
+/// What the sweep can encode: an access, or a fence.
+///
+/// A fence carries no operands at all, so it cannot be an [`AtomicAccess`] with
+/// unused fields -- that shape would let the encoder read register numbers an
+/// instruction does not have.
 #[derive(Copy, Clone)]
 enum AtomicInstruction {
     Access(AtomicAccess),
     Fence,
 }
 
+/// Decodes a body that returns nothing, which is most of them.
 fn program(code: &[u8]) -> Program {
     program_returning(code, Vec::new())
 }
 
+/// Decodes a body with a result but no parameters.
+///
+/// The result type matters because the entry's signature decides which register
+/// bank the returned value is read from -- a test that returns a float through
+/// an integer signature reads the wrong bank and passes for the wrong reason.
 fn program_returning(code: &[u8], returns: Vec<AbiParam>) -> Program {
     program_with_signature(code, Vec::new(), returns)
 }
 
+/// Decodes a body with a full signature, going through the real
+/// `InstructionStream` encoder and the real decoder.
+///
+/// Building the program the way the pipeline does, rather than hand-assembling
+/// a `Program`, is what makes these tests exercise the decoder as well as the
+/// machine: a body that encodes to something the decoder reads differently
+/// fails here rather than in production.
 fn program_with_signature(
     code: &[u8],
     params: Vec<AbiParam>,
@@ -126,6 +185,12 @@ fn program_with_signature(
     .unwrap()
 }
 
+/// Splits a flat byte string into the records the encoder expects.
+///
+/// The tests write bodies as raw opcode bytes because that is the level the
+/// machine is being tested at; this walks that byte string with the format's
+/// own operand-length rules so a test never has to state where one instruction
+/// ends and the next begins.
 fn executable_records(code: &[u8]) -> Vec<InstructionRecord> {
     let mut cursor = 0;
     let mut records = Vec::new();
@@ -166,6 +231,14 @@ fn executable_records(code: &[u8]) -> Vec<InstructionRecord> {
     records
 }
 
+/// Runs one extended-opcode instruction with its operands preloaded, and
+/// answers what it left in `result`.
+///
+/// Constants are materialised with the widest form so the test states a value
+/// rather than an encoding, and the result is moved into register zero when it
+/// is not already there -- the entry signature reads its answer from that one
+/// slot, so a test asserting on any other register would be asserting on
+/// nothing.
 fn run_wide_integer(
     opcode: u16,
     operands: &[u8],
@@ -192,6 +265,15 @@ fn run_wide_integer(
     invoke(&program, &mut memory, &mut host, 0, &[], Limits::default()).unwrap()
 }
 
+/// Runs one immediate branch and answers whether it was taken.
+///
+/// The branch's displacement is computed from the encoded length rather than
+/// written as a literal, because the narrow and wide immediate forms differ in
+/// size: a fixed displacement would jump into the middle of an instruction in
+/// one of the two cases.
+///
+/// Taken and not-taken land on different constants, so the answer distinguishes
+/// them rather than relying on the branch not trapping.
 fn run_unsigned_immediate_branch(
     opcode: Opcode,
     value: u64,
@@ -219,6 +301,11 @@ fn run_unsigned_immediate_branch(
         != 0
 }
 
+/// Invokes a body that does nothing but return, to test the entry boundary
+/// alone.
+///
+/// The body is a single return, so anything this answers or refuses came from
+/// argument marshalling and signature checking rather than from execution.
 fn invoke_params(params: Vec<AbiParam>, args: &[u64]) -> Result<u64> {
     let program = program_with_signature(&[1], params, Vec::new());
     let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
@@ -226,6 +313,9 @@ fn invoke_params(params: Vec<AbiParam>, args: &[u64]) -> Result<u64> {
     invoke(&program, &mut memory, &mut host, 0, args, Limits::default())
 }
 
+/// The base case: a body that is decoded once and then run must produce the
+/// same answer as its instructions describe. Everything else here assumes this
+/// path works.
 #[test]
 fn executes_predecoded_integer_program() {
     let program = program_returning(
@@ -249,6 +339,10 @@ fn executes_predecoded_integer_program() {
     );
 }
 
+/// The immediate branch opcodes are decoded arithmetically from their position,
+/// so the relation each one means is decided by that arithmetic rather than by
+/// a table. This walks the whole group to pin that the order is what the
+/// encoding says it is.
 #[test]
 fn unsigned_immediate_branches_follow_opcode_relation_order() {
     let cases = [
@@ -321,6 +415,9 @@ fn unsigned_immediate_branches_follow_opcode_relation_order() {
     assert_eq!(checks, 48);
 }
 
+/// The two register files are indexed independently, so an integer in slot two
+/// and a float in slot two are different registers. A machine that shared one
+/// counter across the banks would pass every single-bank test and fail here.
 #[test]
 fn mixed_arguments_use_independent_integer_and_float_banks() {
     let f32_bits = u64::from(1.25_f32.to_bits());
@@ -355,6 +452,9 @@ fn mixed_arguments_use_independent_integer_and_float_banks() {
     assert_eq!(machine.run().unwrap().0, f64_bits);
 }
 
+/// The entry boundary is where a caller's mistake has to be caught, because
+/// past it the machine reads registers the caller never set. Both the wrong
+/// count and a type the ABI cannot pass are refused rather than truncated.
 #[test]
 fn entry_signature_rejects_arity_and_unrepresentable_types() {
     let i64_param = vec![AbiParam::normal(AbiType::I64)];
@@ -383,6 +483,10 @@ fn entry_signature_rejects_arity_and_unrepresentable_types() {
     );
 }
 
+/// A narrow result must reach the caller in the canonical form its type names,
+/// not with whatever the machine happened to leave in the register's upper
+/// half. Otherwise two runs that computed the same value could return different
+/// words.
 #[test]
 fn entry_results_are_canonical_at_the_public_boundary() {
     let dirty = 0xfeed_beef_dead_cafe_u64;
@@ -442,6 +546,10 @@ fn entry_results_are_canonical_at_the_public_boundary() {
     );
 }
 
+/// An indirect transfer reads a 32-bit program counter out of a 64-bit
+/// register. This dirties the upper half first, so a machine that read the
+/// whole register would resolve a target that does not exist rather than the
+/// one the guest named.
 #[test]
 fn indirect_pc_uses_the_portable32_half_of_a_dirty_register() {
     let target = 12_u64;
@@ -465,6 +573,11 @@ fn indirect_pc_uses_the_portable32_half_of_a_dirty_register() {
     );
 }
 
+/// A host that keeps what it was handed and answers a fixed value.
+///
+/// Both halves are needed: the recorded arguments show what the machine
+/// marshalled outward, and the fixed result shows what it marshalled back. A
+/// host that only recorded would leave the return direction untested.
 #[derive(Default)]
 struct RecordingHost {
     args: Vec<u64>,
@@ -472,6 +585,8 @@ struct RecordingHost {
 }
 
 impl PortableHost for RecordingHost {
+    /// Records the arguments and answers the canned result, so both directions
+    /// of the boundary are observable from the test.
     fn call(
         &mut self,
         id: Id,
@@ -485,11 +600,16 @@ impl PortableHost for RecordingHost {
         Ok(self.result)
     }
 
+    /// Claims every syscall, so a refusal seen in a test came from the
+    /// machine's own checks and not from this host declining.
     fn supports(&self, id: Id) -> bool {
         id == Id::FilesystemMkdirRaw
     }
 }
 
+/// A syscall's descriptor names the width of each argument and result, and the
+/// machine has to narrow in both directions. Testing only the outward direction
+/// would miss a host answer that arrives wider than its descriptor allows.
 #[test]
 fn host_call_canonicalizes_descriptor_widths_in_both_directions() {
     let values: [u64; 5] = [
@@ -529,11 +649,17 @@ fn host_call_canonicalizes_descriptor_widths_in_both_directions() {
         ],
     );
     assert_eq!(
-        ::polytime_portable::portable::abi::canonical_argument(AbiType::I16, u64::MAX),
+        ::polytime_portable::portable::abi::canonical_argument(
+            AbiType::I16,
+            u64::MAX
+        ),
         u16::MAX as u64,
     );
 }
 
+/// Each bank has its own argument-register count, so a signature that fits the
+/// integer limit can still overflow the float one. Checking a single combined
+/// limit would admit exactly that case.
 #[test]
 fn entry_signature_enforces_each_register_bank_limit() {
     let integer = AbiParam::normal(AbiType::I64);
@@ -573,6 +699,9 @@ fn entry_signature_enforces_each_register_bank_limit() {
     );
 }
 
+/// The packed form encodes its operand in the opcode byte itself, so it must
+/// execute without touching a register at all. Sweeping the whole range is what
+/// catches an off-by-one at either end of the packing.
 #[test]
 fn executes_the_complete_packed_u6_range_without_register_access() {
     let program = program_returning(
@@ -589,6 +718,9 @@ fn executes_the_complete_packed_u6_range_without_register_access() {
     );
 }
 
+/// Both budget exhaustion and an explicit trap must stop the guest rather than
+/// letting it continue with a failure recorded. A lane that reported the error
+/// and kept running would produce a result nobody should trust.
 #[test]
 fn fuel_and_trap_fail_closed() {
     let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
@@ -621,6 +753,9 @@ fn fuel_and_trap_fail_closed() {
     );
 }
 
+/// A float constant must land in the float bank, and the entry must read its
+/// result from there. Writing it to the integer bank would still return the
+/// right bits for some values and the wrong ones for others.
 #[test]
 fn float_constants_use_the_float_result_register() {
     let bits = 3.75_f32.to_bits();
@@ -639,6 +774,9 @@ fn float_constants_use_the_float_result_register() {
     );
 }
 
+/// The exact bits matter, not the numeric value: a constant that round-tripped
+/// through an arithmetic operation would quiet a signalling NaN and still
+/// compare equal as a number.
 #[test]
 fn fconst64_returns_its_exact_bit_pattern() {
     let bits = (-9.5_f64).to_bits();
@@ -657,6 +795,9 @@ fn fconst64_returns_its_exact_bit_pattern() {
     );
 }
 
+/// A bitcast is the one operation whose whole contract is that no bit changes,
+/// including the ones that make a NaN signalling. Anything that went through a
+/// float value on the way would silently quiet them.
 #[test]
 fn bitcasts_carry_every_bit_between_the_integer_and_float_banks() {
     // A bitcast is the only instruction that reads one register bank and
@@ -682,6 +823,9 @@ fn bitcasts_carry_every_bit_between_the_integer_and_float_banks() {
     }
 }
 
+/// Three properties at once because they are only separable in principle: a
+/// store and load pair that got any one of width, byte order or bank wrong
+/// produces bits that differ from what went in.
 #[test]
 fn float_o32_round_trip_preserves_bits_endianness_and_register_banks() {
     let bits = (-9.5_f64).to_bits();
@@ -710,6 +854,9 @@ fn float_o32_round_trip_preserves_bits_endianness_and_register_banks() {
     assert_eq!(&memory.linear().as_slice()[16..24], &bits.to_le_bytes());
 }
 
+/// A float store is still a store: it must be refused past the end of memory
+/// and into a read-only region. Testing the integer path alone would leave the
+/// float path able to write where nothing else can.
 #[test]
 fn float_o32_store_obeys_bounds_and_read_only_permissions() {
     let mut code = vec![71, 1];
@@ -763,6 +910,9 @@ fn float_o32_store_obeys_bounds_and_read_only_permissions() {
     );
 }
 
+/// Byte order is part of the atomic opcode, so each order has to be exercised
+/// separately -- with a seed whose two readings differ at every width, so a
+/// swapped order cannot coincidentally produce the same bytes.
 #[test]
 fn atomic_access_round_trip_names_each_explicit_byte_order() {
     let value = 0x0123_4567_89ab_cdef_u64;
@@ -791,6 +941,9 @@ fn atomic_access_round_trip_names_each_explicit_byte_order() {
     assert_eq!(&memory.linear().as_slice()[16..24], &value.to_le_bytes());
 }
 
+/// The base register is read as 32 bits and zero-extended. This sets the upper
+/// half so that a machine reading all 64 would compute an address far outside
+/// memory instead of the one the guest named.
 #[test]
 fn atomic_o32_zero_extends_its_portable32_base() {
     let access = AtomicAccess::new(
@@ -821,6 +974,9 @@ fn atomic_o32_zero_extends_its_portable32_base() {
     );
 }
 
+/// The three ways an atomic address can be illegal, together. Misalignment is
+/// the one unique to atomics -- a plain access at the same address would be
+/// fine -- so it cannot be inherited from the ordinary memory tests.
 #[test]
 fn atomic_access_rejects_misaligned_out_of_bounds_and_read_only_addresses() {
     let mut store = vec![71, 1];
@@ -893,6 +1049,9 @@ fn atomic_access_rejects_misaligned_out_of_bounds_and_read_only_addresses() {
     );
 }
 
+/// An atomic answers what was there before it wrote, not what it wrote. A
+/// caller loops on that previous value, so reporting the new one turns every
+/// such loop into an infinite one.
 #[test]
 fn atomic_read_modify_write_reports_the_value_it_observed() {
     let mut code = vec![71, 1];
@@ -921,6 +1080,9 @@ fn atomic_read_modify_write_reports_the_value_it_observed() {
     assert_eq!(&memory.linear().as_slice()[16..24], &14_u64.to_le_bytes());
 }
 
+/// Both halves: it swaps when the comparison holds and leaves memory untouched
+/// when it does not. A compare-and-swap that wrote unconditionally would pass
+/// any test that only checked the success case.
 #[test]
 fn atomic_compare_and_swap_replaces_only_the_value_it_expected() {
     let mut code = vec![71, 1];
@@ -1002,6 +1164,14 @@ fn atomic_window() -> [u8; ATOMIC_WINDOW] {
     window
 }
 
+/// Encodes one swept atomic, or answers `None` where the table has no opcode.
+///
+/// The opcode is computed as `323 + operation * 7 + spelling` rather than
+/// looked up, which is the encoding's own layout: operations are blocks of
+/// seven spellings. Computing it means the sweep covers combinations nobody
+/// listed by hand, and `None` is how it skips the holes -- so a combination
+/// that becomes encodable later is swept automatically rather than needing this
+/// table extended.
 fn encode_atomic(instruction: AtomicInstruction) -> Option<Vec<u8>> {
     let (opcode, access) = match instruction {
         AtomicInstruction::Fence => (421, None),
@@ -1119,6 +1289,12 @@ fn checked_atomic(
     executed
 }
 
+/// The sweep. Every combination the encoder can produce must execute, so an
+/// opcode the emitter can reach but the machine cannot is caught here rather
+/// than by whichever guest happens to use it first.
+///
+/// The guard bytes on both sides are checked too, so an access that executed
+/// but overran its width fails rather than passing on its return value alone.
 #[test]
 fn atomic_table_executes_every_opcode_the_emitter_can_encode() {
     let mut accesses = 0;
@@ -1188,6 +1364,9 @@ fn atomic_table_executes_every_opcode_the_emitter_can_encode() {
     assert!(sibling.is_none());
 }
 
+/// A wide operation writes a register pair, and the two halves may alias its
+/// sources. This runs the aliasing cases so a machine that wrote the low half
+/// before reading the high one is caught.
 #[test]
 fn wide_integer_extensions_preserve_aliases_and_signedness() {
     let add_operands = [1, 0, 0, 1, 2, 3];
@@ -1297,6 +1476,9 @@ fn run_unary64(opcode: u16, value: f64) -> f64 {
     f64::from_bits(bits)
 }
 
+/// A single-precision value lives in the low half of a slot and a
+/// double-precision one occupies all of it. An operation that used the wrong
+/// half would still produce a float, just not the one the guest asked for.
 #[test]
 fn float_arithmetic_runs_each_width_in_its_own_half_of_the_bank() {
     // Every operand carries a nonzero upper half, so a single-precision
@@ -1342,6 +1524,9 @@ fn float_arithmetic_runs_each_width_in_its_own_half_of_the_bank() {
     assert_eq!(run_unary64(128, b64), b64.abs());
 }
 
+/// The two cases where `PartialOrd` and IEEE 754-2019 disagree: NaN, and the
+/// ordering of `-0` against `+0`. A minimum written with `<` alone is wrong on
+/// both and right everywhere else.
 #[test]
 fn float_extrema_are_ieee_2019_over_nan_and_signed_zero() {
     // `maximum` and `minimum` differ from `max` and `min` exactly here: a NaN
@@ -1364,6 +1549,9 @@ fn float_extrema_are_ieee_2019_over_nan_and_signed_zero() {
     assert_eq!(run_binary64(119, 2.5, -4.0), -4.0);
 }
 
+/// `core` returns the operand's own NaN when it rounds one; the spec says a
+/// single canonical NaN. Both widths are checked because the correction is
+/// applied per width and could be missed on one.
 #[test]
 fn float_rounding_answers_one_canonical_nan_at_both_widths() {
     for (value, trunc, floor, ceil, nearest) in [
@@ -1413,6 +1601,9 @@ fn float_rounding_answers_one_canonical_nan_at_both_widths() {
     assert!(run_unary64(126, -1.0).is_nan());
 }
 
+/// A float comparison produces an integer and a select consumes one, so these
+/// opcodes are the seam between the banks. Getting the bank wrong on either
+/// side produces a value that is well-formed and meaningless.
 #[test]
 fn float_comparisons_and_selects_cross_the_two_banks() {
     // A comparison writes the integer bank from two float operands, so the
@@ -1513,6 +1704,9 @@ fn float_comparisons_and_selects_cross_the_two_banks() {
     }
 }
 
+/// Conversions move between widths and between banks in every combination, and
+/// each direction has its own opcode. Sweeping them is what stops one direction
+/// being implemented as the other's inverse when it is not.
 #[test]
 fn float_conversions_widen_narrow_and_reach_both_banks() {
     assert_eq!(
@@ -1572,6 +1766,9 @@ fn float_conversions_widen_narrow_and_reach_both_banks() {
     }
 }
 
+/// The two conversion groups differ only out of range, which is precisely where
+/// a test is easy not to write. Running the same value through both is what
+/// shows the pair is a pair.
 #[test]
 fn float_to_integer_traps_where_its_saturating_twin_answers_a_bound() {
     // The sixteen opcodes pair one trapping conversion with one saturating
@@ -1674,6 +1871,9 @@ fn float_to_integer_traps_where_its_saturating_twin_answers_a_bound() {
     }
 }
 
+/// Each addressing form carries its own bound, and a float access must not
+/// inherit the integer form's. A shared guard would let one form reach where
+/// the other is refused.
 #[test]
 fn float_z_and_g32_accesses_keep_their_own_guards() {
     // A `z` access traps on a null base before it adds its displacement.
@@ -1749,10 +1949,21 @@ fn float_z_and_g32_accesses_keep_their_own_guards() {
     );
 }
 
+/// The guarded forms bound an address against a register, and that bound must
+/// not admit an address that lands in the private stack.
+///
+/// This is the containment property the whole memory model rests on: linear
+/// memory and the guest stack share an address space, so a guard that checked
+/// only the declared length would let a guest reach its own return addresses.
 #[test]
 fn guarded_addresses_cannot_escape_linear_memory_into_the_private_stack() {
+    /// The register holding the base address in the guarded-access sweep.
     const BASE: u32 = 1;
+    /// The register holding the bound the guarded forms check against.
     const BOUND: u32 = 2;
+    /// The register holding the wasm-form offset, kept distinct from the other
+    /// two so an access that read the wrong operand names a register that
+    /// was never set for it.
     const WASM: u32 = 3;
 
     for (opcode, bound_in_memory) in

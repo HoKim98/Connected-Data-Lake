@@ -6,14 +6,31 @@
 //! deliberately gathered in one struct so a caller can see what it is buying
 //! by running in its own process rather than in the kernel.
 
-use ::std::string::String;
-
 use ::clap::Parser;
+use ::std::string::String;
 
 /// The policy one userspace BPF machine is built with.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
 #[command(next_help_heading = "Polytime userspace BPF machine")]
 pub struct UbpfMachineOptions {
+    /// Whether a body's loops must be shown to end before it is admitted.
+    ///
+    /// Off. There is no verifier above this machine, so nothing has to be
+    /// proved before a body runs and a loop that never ends is stopped by
+    /// [`Self::step_limit`] instead. Naming it on is what
+    /// [`Self::as_the_kernel_would`] does, and with this field stated the
+    /// difference between the two machines that share this instruction set is
+    /// carried entirely by
+    /// [`::polytime_core::capability::Capabilities`] -- nothing downstream
+    /// branches on which machine it is looking at.
+    #[arg(
+        long = "machine-ubpf-bounded-loops",
+        env = "POLYTIME_MACHINE_UBPF_BOUNDED_LOOPS",
+        default_value_t = crate::consts::BOUNDED_LOOPS,
+        action = ::clap::ArgAction::Set
+    )]
+    pub bounded_loops: bool,
+
     /// How deep a run may call before it is given up on.
     ///
     /// The kernel refuses a program that could reach past eight frames. A
@@ -26,6 +43,20 @@ pub struct UbpfMachineOptions {
         default_value_t = crate::consts::CALL_DEPTH_LIMIT
     )]
     pub call_depth_limit: u32,
+
+    /// How many instructions one program may hold, where a caller caps it.
+    ///
+    /// Absent by default, and absent is not "a ceiling nothing reaches": it is
+    /// this machine stating no ceiling at all, which is the honest answer when
+    /// there is no verifier to have a complexity budget. It is an `Option` for
+    /// that reason and because
+    /// [`::polytime_core::capability::Capabilities::instruction_limit`] is
+    /// one, so the two claims stay distinguishable all the way to a placement.
+    #[arg(
+        long = "machine-ubpf-instruction-limit",
+        env = "POLYTIME_MACHINE_UBPF_INSTRUCTION_LIMIT"
+    )]
+    pub instruction_limit: Option<u32>,
 
     /// How many bytes of frame one record reserves.
     ///
@@ -98,8 +129,12 @@ impl UbpfMachineOptions {
     #[inline]
     pub const fn as_the_kernel_would() -> Self {
         Self {
+            bounded_loops: ::polytime_machine_ebpf::consts::BOUNDED_LOOPS,
             call_depth_limit: ::polytime_machine_ebpf::CALL_DEPTH_LIMIT,
             frame_bytes: ::polytime_machine_ebpf::MAX_STACK_BYTES,
+            instruction_limit: Some(
+                ::polytime_machine_ebpf::consts::INSTRUCTION_LIMIT,
+            ),
             signed_division: false,
             step_limit: crate::consts::STEP_LIMIT,
         }
@@ -112,11 +147,12 @@ impl UbpfMachineOptions {
     /// hand that emitter a different set of numbers. Nothing else about the
     /// lowering differs.
     #[inline]
-    pub const fn emission(
-        &self,
-    ) -> ::polytime_machine_ebpf::BpfMachineOptions {
+    pub const fn emission(&self) -> ::polytime_machine_ebpf::BpfMachineOptions {
         ::polytime_machine_ebpf::BpfMachineOptions {
-            instruction_limit: u32::MAX,
+            instruction_limit: match self.instruction_limit {
+                Some(limit) => limit,
+                None => u32::MAX,
+            },
             signed_division: self.signed_division,
             stack_bytes: self.frame_bytes,
             synthesise_compares: true,

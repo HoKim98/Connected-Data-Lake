@@ -1,21 +1,26 @@
 //! The check that prices one body and refuses the one that costs too much.
 //!
-//! Pricing is a running total, and every [`Plugin`] method answers from
+//! Pricing is a running total, and every [`Guard`] method answers from
 //! `&self`, so the total lives in a [`Cell`]: the trait is a predicate over
-//! one site, and a price is what those sites add up to. One plugin prices
-//! one body at a time; [`Plugin::admits_record`] is what starts a body, and
+//! one site, and a price is what those sites add up to. One check prices
+//! one body at a time; [`Guard::admits_record`] is what starts a body, and
 //! it is what clears the ledger the body before it left behind.
 //!
 //! A refusal is remembered rather than recomputed, so the answer
-//! [`Plugin::refuse`] gives names the first thing that went wrong instead of
+//! [`Guard::refuse`] gives names the first thing that went wrong instead of
 //! whatever is still wrong by the time it is asked.
+//!
+//! Read through [`Guard`] and not through
+//! [`::polytime_core::plugin::Plugin`]: a price is charged at sites that hand
+//! over an opcode tag, a width and a depth, and nothing here rewrites the IR
+//! those sites came from.
 
 use core::cell::Cell;
 
-use ::polyasm_format::{ir::Program, limits::MAX_EXECUTABLE_FUNCTIONS};
+use ::polyasm_format::limits::MAX_EXECUTABLE_FUNCTIONS;
 use ::polytime_core::{
     Result,
-    plugin::{Refusal, Plugin},
+    plugin::{Guard, Refusal},
 };
 use ::wasm_direct_core::error::bail;
 
@@ -187,7 +192,7 @@ impl CostPlugin {
     }
 }
 
-impl<Ir: Program + ?Sized> Plugin<Ir> for CostPlugin {
+impl Guard for CostPlugin {
     #[inline]
     fn name(&self) -> &str {
         "cost"

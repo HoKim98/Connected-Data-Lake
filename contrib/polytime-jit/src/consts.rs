@@ -16,8 +16,6 @@
 //! wants. Each name is re-exported from the module that owns its subject, so
 //! the paths its users know are unchanged.
 
-use ::polytime_portable::portable::memory::PORTABLE_STACK_BASE;
-
 /// The register bank widths, taken from the crate that owns the ABI.
 ///
 /// Both lanes size their banks from one declaration in
@@ -27,6 +25,7 @@ use ::polytime_portable::portable::memory::PORTABLE_STACK_BASE;
 pub(crate) use ::polytime_portable::portable::abi::{
     FLOATING_REGISTERS, INTEGER_REGISTERS,
 };
+use ::polytime_portable::portable::memory::PORTABLE_STACK_BASE;
 
 /// The byte offset of the call-depth counter.
 ///
@@ -45,6 +44,31 @@ pub(crate) const CALL_LIMIT_OFFSET: i32 = CALL_DEPTH_OFFSET + 8;
 ///
 /// One past [`CPUID_EXTENDED_LEAF`]. It is the leaf that reports `lzcnt`,
 /// which is the only extended feature Cranelift is told about here.
+/// What the register file holds where a caller named no call-depth ceiling.
+///
+/// `Limits::call_depth` is an `Option` because absence is not a number, but
+/// [`Registers`](crate::portable::native::Registers) is `#[repr(C)]` and
+/// emitted machine code reads this slot at a fixed offset -- an `Option` has
+/// no place a compiled comparison could index. So absence is saturated here,
+/// at one boundary, rather than being spelled `u64::MAX` wherever a ceiling is
+/// installed.
+///
+/// The cost is real and worth naming: past this point the compiled lane cannot
+/// tell "no ceiling" from "a ceiling of `u64::MAX`". Nothing reaches that
+/// depth, so the two behave alike -- but they are no longer distinguishable,
+/// which is why the distinction is kept in `Limits` and given up only here.
+pub(crate) const NO_CALL_DEPTH_CEILING: u64 = u64::MAX;
+
+/// What the register file holds where a caller named no instruction budget.
+///
+/// The same saturation as [`NO_CALL_DEPTH_CEILING`], and the same cost: the
+/// emitted counter decrements towards zero either way, so an unmetered guest
+/// runs against a budget it cannot exhaust rather than against none. A guest
+/// that genuinely retired `u64::MAX` instructions would be wrongly trapped,
+/// which no run reaches and which the `Limits` type now records as a real
+/// difference even though this lane cannot carry it.
+pub(crate) const NO_FUEL_CEILING: u64 = u64::MAX;
+
 pub(crate) const CPUID_EXTENDED_FEATURES_LEAF: u32 = 0x8000_0001;
 
 /// The CPUID leaf that answers the highest extended leaf this processor has.
@@ -78,9 +102,9 @@ pub(crate) const FAULT_RECORD_OFFSET: i32 = FAULT_PC_OFFSET + 8;
 /// The byte offset of the floating register bank in the record.
 ///
 /// Directly after the integer bank, so it is that bank's width. Deriving it
-/// rather than writing it means a change to the integer bank's width carries the
-/// floating bank with it, and the assertion at the end of this file checks the
-/// result against the record's real layout.
+/// rather than writing it means a change to the integer bank's width carries
+/// the floating bank with it, and the assertion at the end of this file checks
+/// the result against the record's real layout.
 pub(crate) const FLOATING_OFFSET: i32 =
     INTEGER_OFFSET + (INTEGER_REGISTERS * REGISTER_BYTES) as i32;
 
@@ -102,15 +126,15 @@ pub(crate) const FUEL_OFFSET: i32 = LR_OFFSET + 8 + STAT_BYTES;
 /// The byte offset of the host call argument block.
 ///
 /// Directly after the result word. The block is eight `u64`s, which is the
-/// widest argument list the closed syscall table has, so no host call ever needs
-/// to spill past it.
+/// widest argument list the closed syscall table has, so no host call ever
+/// needs to spill past it.
 pub(crate) const HOSTCALL_ARGS_OFFSET: i32 = HOSTCALL_RESULT_OFFSET + 8;
 
 /// The byte offset of the word a host call's result is returned in.
 ///
-/// One word, written by the host shim and read by the body immediately after the
-/// call, so it sits adjacent to the argument block rather than in the register
-/// banks.
+/// One word, written by the host shim and read by the body immediately after
+/// the call, so it sits adjacent to the argument block rather than in the
+/// register banks.
 pub(crate) const HOSTCALL_RESULT_OFFSET: i32 = MEMORY_OFFSET + 8;
 
 /// The Cranelift name of the architecture this process runs on.
@@ -156,9 +180,9 @@ pub(crate) const INTEGER_OFFSET: i32 = 0;
 
 /// The byte offset of the guest linear-memory base pointer.
 ///
-/// The first of the four memory-window fields, placed after both register banks.
-/// `lower` reads all four once at entry rather than per access, which is what
-/// makes those loads loop-invariant and lets them hoist.
+/// The first of the four memory-window fields, placed after both register
+/// banks. `lower` reads all four once at entry rather than per access, which is
+/// what makes those loads loop-invariant and lets them hoist.
 pub(crate) const LINEAR_BASE_OFFSET: i32 =
     FLOATING_OFFSET + (FLOATING_REGISTERS * REGISTER_BYTES) as i32;
 
@@ -170,7 +194,8 @@ pub(crate) const LINEAR_LEN_OFFSET: i32 = LINEAR_BASE_OFFSET + 8;
 
 /// The absent link register, narrowed to what Cranelift compares against.
 ///
-/// The same value [`::polytime_portable::portable::abi::LINK_REGISTER_SENTINEL`]
+/// The same value
+/// [`::polytime_portable::portable::abi::LINK_REGISTER_SENTINEL`]
 /// declares, cast to `i64` because that is the width the emitted comparison is
 /// built at. It is imported rather than restated so the compiled lane and the
 /// interpreting lane cannot come to disagree about which return ends a call.
@@ -243,16 +268,16 @@ pub(crate) const POINTER_BYTES: i64 =
 ///
 /// The vector bank's offset plus its full width, which is the last field, so
 /// this is the whole record. The assertion at the end of this file checks it
-/// against `size_of` of the real declaration, so a field added without an offset
-/// fails the build.
+/// against `size_of` of the real declaration, so a field added without an
+/// offset fails the build.
 pub(crate) const REGISTERS_BYTES: usize =
     VECTOR_OFFSET as usize + VECTOR_REGISTERS * VECTOR_SLOT_BYTES;
 
 /// The bytes one guest register occupies in the register-file record.
 ///
 /// Written as the size of a `u64` rather than as eight, so it stays tied to the
-/// type the banks are actually declared as. Every offset into a bank is an index
-/// scaled by this.
+/// type the banks are actually declared as. Every offset into a bank is an
+/// index scaled by this.
 pub(crate) const REGISTER_BYTES: usize = size_of::<u64>();
 
 /// The ELF relocation type for a full sixty-four-bit absolute address.
@@ -282,8 +307,8 @@ pub(crate) const R_X86_64_PC32: u32 = 2;
 /// The ELF relocation type for a call through the procedure linkage table.
 ///
 /// The System V x86-64 ABI's own number. Emitted for calls rather than
-/// [`R_X86_64_PC32`] so the link editor is free to route the call through a stub
-/// when the target ends up out of range.
+/// [`R_X86_64_PC32`] so the link editor is free to route the call through a
+/// stub when the target ends up out of range.
 pub(crate) const R_X86_64_PLT32: u32 = 4;
 
 /// The byte offset of the guest stack base pointer.
@@ -307,8 +332,8 @@ pub(crate) const STACK_FLOOR_OFFSET: i32 = CALL_DEPTH_OFFSET + DEPTH_BYTES;
 
 /// The byte offset of the guest stack length.
 ///
-/// The last of the four memory-window fields, paired with the stack base exactly
-/// as the linear length is paired with the linear base.
+/// The last of the four memory-window fields, paired with the stack base
+/// exactly as the linear length is paired with the linear base.
 pub(crate) const STACK_LEN_OFFSET: i32 = STACK_BASE_OFFSET + 8;
 
 /// The integer register holding the guest stack pointer.
@@ -391,8 +416,8 @@ pub(crate) const VECTOR_OFFSET: i32 = STACK_FLOOR_OFFSET + FLOOR_BYTES;
 /// How many vector registers the bank names.
 ///
 /// The same [`::polytime_portable::portable::abi::REGISTER_SET_WIDTH`] the
-/// integer and floating banks use, because a register set is one machine word of
-/// bits whichever bank it describes.
+/// integer and floating banks use, because a register set is one machine word
+/// of bits whichever bank it describes.
 pub(crate) const VECTOR_REGISTERS: usize =
     ::polytime_portable::portable::abi::REGISTER_SET_WIDTH;
 
@@ -437,28 +462,26 @@ const DEPTH_BYTES: i32 = if cfg!(feature = "guard-call-depth") {
 /// One `u64` under `guard-scrub`, nothing without it. It is the lowest stack
 /// offset a body reached, reported once on the way out so the next reset knows
 /// what to zero.
-const FLOOR_BYTES: i32 =
-    if cfg!(feature = "guard-scrub") { 8 } else { 0 };
+const FLOOR_BYTES: i32 = if cfg!(feature = "guard-scrub") { 8 } else { 0 };
 
 /// The bytes the fuel counter adds to the register-file record.
 ///
 /// One `u64` under `guard-fuel`, nothing without it, for the same reason
 /// [`STAT_BYTES`] is conditional: the record is on the hot path of every body,
 /// so a field nobody reads does not get to occupy it.
-const FUEL_BYTES: i32 =
-    if cfg!(feature = "guard-fuel") { 8 } else { 0 };
+const FUEL_BYTES: i32 = if cfg!(feature = "guard-fuel") { 8 } else { 0 };
 
 /// The byte offset of the host context pointer.
 ///
-/// What a compiled body passes back to the runtime when it makes a host call. It
-/// follows the memory windows because it is read on the host-call path only, not
-/// on the access path.
+/// What a compiled body passes back to the runtime when it makes a host call.
+/// It follows the memory windows because it is read on the host-call path only,
+/// not on the access path.
 const HOST_OFFSET: i32 = STACK_LEN_OFFSET + 8;
 
 /// The byte offset of the guest memory object pointer.
 ///
-/// The second half of what a host call needs, kept beside [`HOST_OFFSET`] so the
-/// host-call prologue reads two adjacent words.
+/// The second half of what a host call needs, kept beside [`HOST_OFFSET`] so
+/// the host-call prologue reads two adjacent words.
 const MEMORY_OFFSET: i32 = HOST_OFFSET + 8;
 
 /// Holds every declared offset against the record's real field layout.

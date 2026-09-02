@@ -28,6 +28,18 @@
 //! they are read off the steps rather than declared. The split is that the
 //! plugin proves and the policy places.
 //!
+//! # A request is not a proof
+//!
+//! An image may say which conditions each of its records satisfies. That value
+//! has no trust at all: whoever produced the image wrote it, and once the
+//! image is a file it is bytes anyone may forge. It arrives here as
+//! [`Demands::requested`] and it is an *offload request* -- something a policy
+//! may weigh when deciding which machine is worth trying -- and never
+//! evidence. What a machine is allowed to be chosen on is
+//! [`Demands::proven`], which is what something that read the record's own
+//! steps was prepared to state. [`Demands::met_by`] reads the second and not
+//! the first, and where the two disagree the request loses.
+//!
 //! # Nothing accepting a record is not a failure
 //!
 //! [`Placed::Interpreted`] is an ordinary answer. A record no machine will
@@ -38,6 +50,7 @@
 //! program cannot run.
 
 use ::alloc::boxed::Box;
+use ::polyasm_format::ir::Attributes;
 
 use crate::capability::{Capabilities, Ground};
 
@@ -68,6 +81,22 @@ pub struct Demands {
     pub widest_access: u32,
     /// How many steps the record carries once the passes are done.
     pub steps: u32,
+    /// What the image *claimed* this record satisfies.
+    ///
+    /// Zero trust. Whoever produced the image wrote these bits and whoever
+    /// holds the file may rewrite them, so a policy may read them to decide
+    /// which machines are worth weighing and may never read them to decide
+    /// that a machine will accept the record. [`Demands::met_by`] does not
+    /// look at this field at all, which is the enforcement rather than the
+    /// convention.
+    pub requested: Attributes,
+    /// What a walk over this record's own steps established about it.
+    ///
+    /// The verdict, and the only attribute set anything is allowed to rely
+    /// on. It is empty unless something read the record and said otherwise --
+    /// so a build with no plugins proves nothing, and every machine that
+    /// demands a condition declines every record.
+    pub proven: Attributes,
 }
 
 impl Demands {
@@ -83,6 +112,8 @@ impl Demands {
         indirect_call: false,
         widest_access: 0,
         steps: 0,
+        requested: Attributes::NONE,
+        proven: Attributes::NONE,
     };
 
     /// Whether one machine can spell everything this record asks for.
@@ -97,6 +128,12 @@ impl Demands {
     /// machine without a bulk instruction still runs the record, as the loop
     /// the backend expands it into. Every other field names something that has
     /// no expansion at all.
+    ///
+    /// [`Demands::requested`] is not read here and must not become read here.
+    /// It is what the image asked for, and an image is bytes: a machine chosen
+    /// because the bytes said so is a machine chosen by whoever last edited
+    /// the file. What is read instead is [`Demands::proven`], which is what a
+    /// walk over the record's own steps established.
     #[inline]
     pub const fn met_by(&self, capabilities: &Capabilities) -> bool {
         if self.floating && !capabilities.instructions.floating {
@@ -116,6 +153,16 @@ impl Demands {
         }
         if self.widest_access > capabilities.windows.max_access_bytes
             && capabilities.windows.max_access_bytes != 0
+        {
+            return false;
+        }
+        if let Some(limit) = capabilities.instruction_limit {
+            if self.steps > limit {
+                return false;
+            }
+        }
+        if capabilities.bounded_loops
+            && !self.proven.contains(Attributes::BOUNDED_LOOPS)
         {
             return false;
         }

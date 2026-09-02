@@ -11,6 +11,13 @@ where
     M: FixedMemory,
     H: PortableHost,
 {
+    /// Performs a host call on the guest's behalf.
+    ///
+    /// Two refusals before anything is marshalled: an identifier no syscall
+    /// claims, and one this host does not serve. They report the same kind
+    /// because from the guest's side they are the same thing -- the call it
+    /// asked for is not available here -- and telling them apart would let
+    /// a guest probe which syscalls a host implements.
     pub(super) fn host_call(
         &mut self,
         instruction: &Instruction,

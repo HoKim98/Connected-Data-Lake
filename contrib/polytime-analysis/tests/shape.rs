@@ -7,11 +7,10 @@
 
 use ::polyasm_format::executable::Opcode;
 use ::polytime_analysis::{
-    Metrics, ShapeOptions,
-    passes,
+    Metrics, ShapeOptions, passes,
     scenarios::{self, ALLOCATOR, Scenario},
     shape,
-    steps::{Bodies, Body, NO_STEP, Step},
+    steps::{Bodies, Body, Step},
 };
 
 struct Shaped {
@@ -66,9 +65,12 @@ impl Shaped {
         self.live(name)
             .into_iter()
             .filter(|(index, step)| {
-                step.target != NO_STEP
+                step.target.is_some()
                     && step.reads_target()
-                    && (self.bodies.live_at(step.target) as usize) <= *index
+                    && self
+                        .bodies
+                        .live_at(step.target)
+                        .is_some_and(|at| (at as usize) <= *index)
             })
             .count()
     }
@@ -78,8 +80,11 @@ impl Shaped {
             .into_iter()
             .filter(|(index, step)| {
                 step.opcode == Opcode::Jump
-                    && step.target != NO_STEP
-                    && (self.bodies.live_at(step.target) as usize) <= *index
+                    && step.target.is_some()
+                    && self
+                        .bodies
+                        .live_at(step.target)
+                        .is_some_and(|at| (at as usize) <= *index)
             })
             .count()
     }
@@ -128,7 +133,9 @@ impl Shaped {
                     .bodies
                     .bodies()
                     .iter()
-                    .find(|body| self.bodies.live_at(body.first) == target)
+                    .find(|body| {
+                        self.bodies.live_at(Some(body.first)) == target
+                    })
                     .expect("a call reaching no body's first step");
                 self.bodies.name(body)
             })
@@ -183,11 +190,12 @@ fn every_surviving_transfer_names_a_step_that_survived() {
             shape(&scenario.program, &ShapeOptions::default(), &mut metrics)
                 .expect("the passes refused a scenario");
         for step in bodies.steps().iter().filter(|step| step.live) {
-            if step.target == NO_STEP || !step.reads_target() {
+            if step.target.is_none() || !step.reads_target() {
                 continue;
             }
-            let resolved = bodies.live_at(step.target);
-            assert_ne!(resolved, NO_STEP, "{}", scenario.name);
+            let resolved = bodies
+                .live_at(step.target)
+                .unwrap_or_else(|| panic!("{}", scenario.name));
             assert!(
                 bodies.steps()[resolved as usize].live,
                 "{}",
@@ -320,7 +328,10 @@ fn malloc_8_keeps_the_frame_it_reads_the_pointer_of() {
 fn malloc_8_reaches_the_allocator_without_the_thunk_between() {
     let shaped = shaped("allocate-one-word-uninitialized");
 
-    assert_eq!(shaped.entered("allocate-one-word-uninitialized"), [ALLOCATOR.as_bytes()]);
+    assert_eq!(
+        shaped.entered("allocate-one-word-uninitialized"),
+        [ALLOCATOR.as_bytes()]
+    );
     assert!(shaped.metrics.calls_threaded >= 1);
 }
 
@@ -353,15 +364,26 @@ fn every_malloc_scenario_that_loops_tests_its_loop_at_the_bottom() {
 
 #[test]
 fn malloc_0_and_malloc_4kib_do_not_shape_to_the_same_body() {
-    assert_eq!(shaped("allocate-zero-bytes-uninitialized").calls("allocate-zero-bytes-uninitialized"), 0);
-    assert_eq!(shaped("allocate-one-page-uninitialized").calls("allocate-one-page-uninitialized"), 1);
+    assert_eq!(
+        shaped("allocate-zero-bytes-uninitialized")
+            .calls("allocate-zero-bytes-uninitialized"),
+        0
+    );
+    assert_eq!(
+        shaped("allocate-one-page-uninitialized")
+            .calls("allocate-one-page-uninitialized"),
+        1
+    );
 }
 
 #[test]
 fn regex_stage_1_reaches_past_every_trampoline_in_the_chain() {
     let shaped = shaped("host-call-result-returned");
 
-    assert_eq!(shaped.entered("host-call-result-returned"), [ALLOCATOR.as_bytes()]);
+    assert_eq!(
+        shaped.entered("host-call-result-returned"),
+        [ALLOCATOR.as_bytes()]
+    );
 }
 
 #[test]
@@ -401,13 +423,14 @@ fn epipe_stage_2_rotates_the_loop_its_host_calls_sit_in() {
 
 #[test]
 fn turning_every_pass_off_leaves_every_step_where_it_was() {
-    for name in ["copy-one-word", "copy-one-word-in-loop", "allocate-one-word-uninitialized", "host-call-result-returned"]
-    {
+    for name in [
+        "copy-one-word",
+        "copy-one-word-in-loop",
+        "allocate-one-word-uninitialized",
+        "host-call-result-returned",
+    ] {
         let shaped = shaped_with(name, ShapeOptions::inert());
-        assert_eq!(
-            shaped.metrics.steps_in, shaped.metrics.steps_out,
-            "{name}",
-        );
+        assert_eq!(shaped.metrics.steps_in, shaped.metrics.steps_out, "{name}",);
         assert!(shaped.uses_frame(name), "{name}");
     }
 }
@@ -424,7 +447,10 @@ fn turning_one_pass_off_leaves_only_that_pass_undone() {
 
     assert_eq!(shaped.metrics.loops_rotated, 0);
     assert_eq!(shaped.unconditional_jumps("copy-one-word-in-loop"), 1);
-    assert!(!shaped.uses_frame("copy-one-word-in-loop"), "the frame still went");
+    assert!(
+        !shaped.uses_frame("copy-one-word-in-loop"),
+        "the frame still went"
+    );
     assert_eq!(shaped.metrics.loads_forwarded, 1, "the load still went");
 }
 

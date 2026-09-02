@@ -67,9 +67,8 @@ fn direct<const WIDE: usize>(machine: &mut impl Machine<WIDE>) {
 
 #[test]
 fn the_same_directives_become_the_same_words_on_both_machines() {
-    let mut kernel = BpfMachine::<REGISTERS, STEPS>::new(
-        BpfMachineOptions::literal(),
-    );
+    let mut kernel =
+        BpfMachine::<REGISTERS, STEPS>::new(BpfMachineOptions::literal());
     let mut linear = vec![0_u8; LINEAR];
     let mut user = UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
         &mut linear,
@@ -86,9 +85,8 @@ fn the_same_directives_become_the_same_words_on_both_machines() {
 
 #[test]
 fn what_separates_the_two_machines_is_what_capabilities_answers() {
-    let kernel = BpfMachine::<REGISTERS, STEPS>::new(
-        BpfMachineOptions::literal(),
-    );
+    let kernel =
+        BpfMachine::<REGISTERS, STEPS>::new(BpfMachineOptions::literal());
     let mut linear = vec![0_u8; LINEAR];
     let user = UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
         &mut linear,
@@ -103,7 +101,10 @@ fn what_separates_the_two_machines_is_what_capabilities_answers() {
     assert_eq!(kernel.endian, user.endian);
     assert_eq!(kernel.ordering, user.ordering);
     assert_eq!(kernel.held_registers, user.held_registers);
-    assert_eq!(kernel.instructions.fused_branch, user.instructions.fused_branch);
+    assert_eq!(
+        kernel.instructions.fused_branch,
+        user.instructions.fused_branch
+    );
     assert_eq!(
         kernel.instructions.fold_immediate,
         user.instructions.fold_immediate
@@ -126,9 +127,8 @@ fn what_separates_the_two_machines_is_what_capabilities_answers() {
 
 #[test]
 fn a_frame_the_kernel_refuses_is_a_frame_userspace_takes() {
-    let mut kernel = BpfMachine::<REGISTERS, STEPS>::new(
-        BpfMachineOptions::literal(),
-    );
+    let mut kernel =
+        BpfMachine::<REGISTERS, STEPS>::new(BpfMachineOptions::literal());
     let mut linear = vec![0_u8; LINEAR];
     let mut user = UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
         &mut linear,

@@ -1,6 +1,7 @@
-use crate::error::{Error, ErrorKind, Result};
-
-use crate::ebpf::ebpf_machine::model::{Machine, NUM_REGISTERS};
+use crate::{
+    ebpf::ebpf_machine::model::{Machine, NUM_REGISTERS},
+    error::{Error, ErrorKind, Result},
+};
 
 impl<'code, 'context> Machine<'code, 'context> {
     #[inline]

@@ -7,9 +7,12 @@ use alloc::vec;
 
 use polytime_compiler::{DemandRoot, feedback::MeasuredDemandSnapshot};
 
-use crate::{error::Result, memory::GuestMemory, syscall::Host};
-
-use crate::hybrid::{HybridExecutor, RegionExecutor, invalid_module};
+use crate::{
+    error::Result,
+    hybrid::{HybridExecutor, RegionExecutor, invalid_module},
+    memory::GuestMemory,
+    syscall::Host,
+};
 
 impl<H, M, R> HybridExecutor<H, M, R>
 where

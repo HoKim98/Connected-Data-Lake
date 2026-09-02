@@ -107,6 +107,16 @@ wasm-direct-core = { workspace = true, features = [
     "foreign-lang-items",
 ] }
 
+# The unit tests build guests with `Function::push_always_partition` and check
+# them with `polyasm::verify`, both of which are `guard-verify` items. Naming
+# the feature here rather than in `[features]` turns it on for `cargo test`
+# only, so the shipping build still carries no verifier while the test suite
+# compiles without the caller having to know which features it needs.
+[dev-dependencies]
+polyasm = { workspace = true, features = ["guard-verify"] }
+polyasm-format = { workspace = true, features = ["guard-verify"] }
+polytime-portable = { workspace = true, features = ["guard-verify"] }
+
 [[test]]
 name = "verilog_differential"
 required-features = ["compiler"]

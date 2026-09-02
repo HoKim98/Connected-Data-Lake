@@ -38,8 +38,8 @@ use ::polytime_core::{
 };
 use ::wasm_direct_core::error::bail;
 
-use crate::consts::SCRATCH;
 pub use crate::consts::NO_STEP;
+use crate::consts::SCRATCH;
 
 /// One instruction this machine wrote, described the way the format asks.
 ///
@@ -251,8 +251,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     /// Answers one record's instructions.
     #[inline]
     pub fn record(&self, record: u32) -> Option<&[Frame]> {
-        let opened =
-            self.opened().iter().find(|opened| opened.record == record)?;
+        let opened = self
+            .opened()
+            .iter()
+            .find(|opened| opened.record == record)?;
         let first = opened.first as usize;
         self.frames().get(first..first + opened.count as usize)
     }
@@ -396,7 +398,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
             bail!(InvalidInput, "a directive names no PolyASM opcode")
         };
         let Some(opcode) = Opcode::from_tag(tag) else {
-            bail!(InvalidInput, "a directive names opcode {tag}, which PolyASM does not carry")
+            bail!(
+                InvalidInput,
+                "a directive names opcode {tag}, which PolyASM does not carry"
+            )
         };
         Ok(opcode)
     }
@@ -553,7 +558,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
             };
             let distance = i64::from(landing) - i64::from(fixup.origin);
             let Ok(distance) = i32::try_from(distance) else {
-                bail!(InvalidData, "a transfer reaches further than PolyASM spells")
+                bail!(
+                    InvalidData,
+                    "a transfer reaches further than PolyASM spells"
+                )
             };
             let at = fixup.at as usize;
             self.code[at..at + 4].copy_from_slice(&distance.to_le_bytes());
@@ -878,12 +886,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         self.stepped()
     }
 
-    fn emit_unary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        from: u8,
-    ) -> Result<()> {
+    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         let opcode = self.named(operation)?;
         if !matches!(opcode.operand_layout(), OperandLayout::TwoRegisters) {
             bail!(

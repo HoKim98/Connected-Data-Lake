@@ -3,23 +3,23 @@ extern crate alloc;
 use alloc::{vec, vec::Vec};
 
 use crate::{
+    emit::ebpf::{
+        USER_EBPF_RESULT_REGISTER,
+        encoding::{
+            BPF_CALL, BPF_JMP, BPF_K, BPF_LDX, BPF_MEM, BPF_NEG, BPF_STX,
+            BPF_XOR, EbpfInstruction, KERNEL_RESULT_REGISTER,
+            MAX_EBPF_INSTRUCTIONS, TEMP_REGISTER, USER_EBPF_LOAD_BIG_HELPER,
+            USER_EBPF_LOAD_HELPER, USER_EBPF_STORE_BIG_HELPER,
+            USER_EBPF_STORE_HELPER, alu_class, emit_atomic, emit_binary,
+            emit_byte_order, emit_compare, emit_load_immediate,
+            emit_mov_register, emit_terminator, insn, integer_type,
+            memory_address, register, size,
+        },
+    },
     error::{Error, ErrorKind, Result},
     graph::{
         ByteOrder, Function, Immediate, Instruction, MemoryAddress,
         UnaryOperator,
-    },
-};
-
-use crate::emit::ebpf::{
-    USER_EBPF_RESULT_REGISTER,
-    encoding::{
-        BPF_CALL, BPF_JMP, BPF_K, BPF_LDX, BPF_MEM, BPF_NEG, BPF_STX, BPF_XOR,
-        EbpfInstruction, KERNEL_RESULT_REGISTER, MAX_EBPF_INSTRUCTIONS,
-        TEMP_REGISTER, USER_EBPF_LOAD_BIG_HELPER, USER_EBPF_LOAD_HELPER,
-        USER_EBPF_STORE_BIG_HELPER, USER_EBPF_STORE_HELPER, alu_class,
-        emit_atomic, emit_binary, emit_byte_order, emit_compare,
-        emit_load_immediate, emit_mov_register, emit_terminator, insn,
-        integer_type, memory_address, register, size,
     },
 };
 

@@ -3,6 +3,6 @@
 
 extern crate alloc;
 
-mod global;
 mod consts;
+mod global;
 pub mod portable;

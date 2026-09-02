@@ -22,6 +22,11 @@
 //! pages** — only the dynamically-requested window is shared, the rest of each
 //! guest's CXL arena stays private. Run `init` once, then `echo` and `ping`.
 
+use core::{
+    ffi::c_void,
+    mem::size_of,
+    sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering},
+};
 use std::{
     fs::{File, OpenOptions},
     os::{
@@ -30,13 +35,15 @@ use std::{
     },
 };
 
-use core::{
-    ffi::c_void,
-    mem::size_of,
-    sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering},
-};
-
 use clap::{Parser, Subcommand};
+// ePipe elements that bridge a pipeline to the shared CXL region (a real
+// ePipe slab pool in CXL + an idle child work owning the mmap), zero-copy
+// by index.
+use demo_cxl_guest_runner::epipe_cxl::{
+    CxlfilesrcBuilder, CxlsrcBuilder, EPipeSuccessTerminal, EPipeTerminalRole,
+    RegionsrcBuilder, clear_epipe_success_terminal, clear_region_capabilities,
+    register_region_capability, take_epipe_success_terminal,
+};
 use wasm_direct_core::{
     RuntimeBuilder,
     buf::BufMut,
@@ -56,14 +63,6 @@ use wasm_direct_core::{
     page::PAGE_SIZE,
     path::PathBuf,
     result::Result,
-};
-
-// ePipe elements that bridge a pipeline to the shared CXL region (a real ePipe
-// slab pool in CXL + an idle child work owning the mmap), zero-copy by index.
-use demo_cxl_guest_runner::epipe_cxl::{
-    CxlfilesrcBuilder, CxlsrcBuilder, EPipeSuccessTerminal, EPipeTerminalRole,
-    RegionsrcBuilder, clear_epipe_success_terminal, clear_region_capabilities,
-    register_region_capability, take_epipe_success_terminal,
 };
 
 const ROLE_INIT: u64 = 0;

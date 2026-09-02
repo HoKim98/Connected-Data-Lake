@@ -190,9 +190,8 @@ where
 mod tests {
     use core::task::Poll;
 
-    use crate::ring::{CompletionQueueRef, CompletionQueueRxExt};
-
     use super::*;
+    use crate::ring::{CompletionQueueRef, CompletionQueueRxExt};
 
     #[test]
     fn test_dense_buf_pool() {

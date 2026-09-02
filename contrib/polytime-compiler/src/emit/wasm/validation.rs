@@ -3,14 +3,13 @@ use crate::{
         AnalysisHints, FunctionAnalyzer, validate_module_call_types,
         validate_store_types, validate_syscall_types,
     },
+    emit::wasm::model::WASM_MAX_PAGES,
     error::{Error, ErrorKind, Result},
     graph::{
         AtomicOperator, Function, Instruction, MemoryAddress, MemoryWidth,
         Module, ValueType,
     },
 };
-
-use crate::emit::wasm::model::WASM_MAX_PAGES;
 
 pub(super) fn validate_module(module: &Module) -> Result<()> {
     if module.functions.is_empty() {

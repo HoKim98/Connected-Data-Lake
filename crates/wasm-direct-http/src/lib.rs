@@ -48,12 +48,11 @@ use wasm_direct_core::{
     primitive::{Primitive, SignedPrimitive, U64Primitive},
     result::Result,
 };
-
-pub use self::{client::*, h1::Http1Spec, server::*, url::Url};
-
 // Re-exports
 #[cfg(feature = "macros")]
 pub use wasm_direct_http_bindgen::attribute_offload as offload;
+
+pub use self::{client::*, h1::Http1Spec, server::*, url::Url};
 
 const CHUNK_SIZE: usize = 1 << 16; // 65536
 const DEFAULT_HOST: &str = "localhost";
@@ -468,8 +467,8 @@ const impl<'a, T> IntoIterator for HttpHeaderMap<'a, T>
 where
     T: [const] Primitive,
 {
-    type Item = Header<'a>;
     type IntoIter = HttpHeaderIter<'a, T>;
+    type Item = Header<'a>;
 
     #[inline]
     fn into_iter(self) -> Self::IntoIter {

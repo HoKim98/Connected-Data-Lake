@@ -9,14 +9,13 @@ use crate::{
     cost::{ActivationIdentity, Workload},
     error::{Error, ErrorKind, Result},
     partition::{GraphPlan, Region},
+    placement::{
+        CandidateAvailability, CandidateAvailabilityIndex,
+        CandidateAvailabilityReason, ExecutionLane, MAX_ACTIVATIONS,
+        MAX_STATE_CANDIDATES, SemanticCandidateKey, candidate_available,
+        compare_activations,
+    },
     target::Target,
-};
-
-use crate::placement::{
-    CandidateAvailability, CandidateAvailabilityIndex,
-    CandidateAvailabilityReason, ExecutionLane, MAX_ACTIVATIONS,
-    MAX_STATE_CANDIDATES, SemanticCandidateKey, candidate_available,
-    compare_activations,
 };
 
 const MAX_CANDIDATES_PER_REGION: usize = 16;

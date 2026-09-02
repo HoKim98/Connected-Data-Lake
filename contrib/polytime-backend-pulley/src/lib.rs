@@ -38,9 +38,9 @@
 extern crate alloc;
 extern crate std;
 
-mod global;
-mod consts;
 pub mod backend;
+mod consts;
+mod global;
 pub mod interpret;
 pub mod options;
 

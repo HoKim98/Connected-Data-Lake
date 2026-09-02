@@ -16,10 +16,10 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use ::polytime_portable::portable::{decode::decode, link::link};
 use ::polytime_frontend_llvm::{
     LlvmFrontend, analysis::shape, options::LlvmFrontendOptions,
 };
+use ::polytime_portable::portable::{decode::decode, link::link};
 use ::tracing::{
     Event, Metadata, Subscriber,
     field::{Field, Visit},
@@ -161,8 +161,7 @@ fn real_compiler_output_lowers_or_says_why() {
             }
             Ok(view) => view,
         };
-        let sections = match ::polyasm_format::decode_sections(view.payload())
-        {
+        let sections = match ::polyasm_format::decode_sections(view.payload()) {
             Err(error) => {
                 let _ = writeln!(answer, "{entry}\tno sections\t{error:?}");
                 continue;
@@ -189,8 +188,7 @@ fn real_compiler_output_lowers_or_says_why() {
                 );
                 match decode(&linked.functions) {
                     Err(error) => {
-                        let _ =
-                            writeln!(answer, "\tundecodable\t{error:?}");
+                        let _ = writeln!(answer, "\tundecodable\t{error:?}");
                     }
                     Ok(program) => {
                         let _ = writeln!(
@@ -225,12 +223,8 @@ fn real_compiler_output_lowers_or_says_why() {
                 if filter.is_empty() || !function.name().contains(&filter) {
                     continue;
                 }
-                let _ = writeln!(
-                    answer,
-                    "\t{}\t{}",
-                    function.name(),
-                    held.len()
-                );
+                let _ =
+                    writeln!(answer, "\t{}\t{}", function.name(), held.len());
             }
             let _ = writeln!(answer, "\ttrapping_records\t{traps}");
         }
@@ -249,77 +243,77 @@ fn real_compiler_output_lowers_or_says_why() {
         let _ = taken();
         match frontend.image(&bytes) {
             Err(error) => {
-                let _ = writeln!(
-                    answer,
-                    "{entry}\trefused\t{error}\t{}",
-                    taken()
-                );
+                let _ =
+                    writeln!(answer, "{entry}\trefused\t{error}\t{}", taken());
             }
             Ok(image) => {
                 if let Ok(out) = std::env::var("POLYTIME_LLVM_POLY_OUT") {
                     let _ = fs::write(out, &image);
                 }
                 match shape(&image) {
-                Err(error) => {
-                    let _ = writeln!(
-                        answer,
-                        "{entry}\tunreadable\t{error}\t{}",
-                        taken()
-                    );
-                }
-                Ok(shape) => {
-                    let total: u32 = shape
-                        .records
-                        .iter()
-                        .map(|record| record.instructions)
-                        .sum();
-                    let stubs = shape
-                        .records
-                        .iter()
-                        .filter(|record| record.instructions == 1)
-                        .count();
-                    let _ = writeln!(
-                        answer,
-                        "{entry}\tlowered\tbytes={}\trecords={}\tinstructions={total}\tone_instruction_records={stubs}\timports={}",
-                        image.len(),
-                        shape.records.len(),
-                        shape.imports.len()
-                    );
-                    let _ = taken();
-                    if let Ok(held) = pairs().lock() {
-                        let mut counted: Vec<(String, usize)> = Vec::new();
-                        for (record, cause) in held.iter() {
-                            let _ =
-                                writeln!(answer, "STUB\t{record}\t{cause}");
-                            match counted
-                                .iter_mut()
-                                .find(|(text, _)| text == cause)
-                            {
-                                Some((_, count)) => *count += 1,
-                                None => counted.push((cause.clone(), 1)),
-                            }
-                        }
-                        counted.sort_by(|left, right| right.1.cmp(&left.1));
-                        for (cause, count) in counted {
-                            let _ = writeln!(answer, "REASON\t{count}\t{cause}");
-                        }
-                    }
-                    for record in &shape.records {
+                    Err(error) => {
                         let _ = writeln!(
                             answer,
-                            "\t{}\t{}\tloads={}\tstores={}\tmoves={}\tconstants={}\tcalls={}\tframes={}\tstack={}",
-                            record.name,
-                            record.instructions,
-                            record.loads,
-                            record.stores,
-                            record.moves,
-                            record.constants,
-                            record.bound_calls + record.host_calls,
-                            record.frame_pushes,
-                            record.stack_bytes
+                            "{entry}\tunreadable\t{error}\t{}",
+                            taken()
                         );
                     }
-                }
+                    Ok(shape) => {
+                        let total: u32 = shape
+                            .records
+                            .iter()
+                            .map(|record| record.instructions)
+                            .sum();
+                        let stubs = shape
+                            .records
+                            .iter()
+                            .filter(|record| record.instructions == 1)
+                            .count();
+                        let _ = writeln!(
+                            answer,
+                            "{entry}\tlowered\tbytes={}\trecords={}\tinstructions={total}\tone_instruction_records={stubs}\timports={}",
+                            image.len(),
+                            shape.records.len(),
+                            shape.imports.len()
+                        );
+                        let _ = taken();
+                        if let Ok(held) = pairs().lock() {
+                            let mut counted: Vec<(String, usize)> = Vec::new();
+                            for (record, cause) in held.iter() {
+                                let _ =
+                                    writeln!(answer, "STUB\t{record}\t{cause}");
+                                match counted
+                                    .iter_mut()
+                                    .find(|(text, _)| text == cause)
+                                {
+                                    Some((_, count)) => *count += 1,
+                                    None => counted.push((cause.clone(), 1)),
+                                }
+                            }
+                            counted.sort_by(|left, right| right.1.cmp(&left.1));
+                            for (cause, count) in counted {
+                                let _ = writeln!(
+                                    answer,
+                                    "REASON\t{count}\t{cause}"
+                                );
+                            }
+                        }
+                        for record in &shape.records {
+                            let _ = writeln!(
+                                answer,
+                                "\t{}\t{}\tloads={}\tstores={}\tmoves={}\tconstants={}\tcalls={}\tframes={}\tstack={}",
+                                record.name,
+                                record.instructions,
+                                record.loads,
+                                record.stores,
+                                record.moves,
+                                record.constants,
+                                record.bound_calls + record.host_calls,
+                                record.frame_pushes,
+                                record.stack_bytes
+                            );
+                        }
+                    }
                 }
             }
         }

@@ -29,9 +29,6 @@ use alloc::{
     vec::Vec,
 };
 
-use ::polytime_core::Result;
-use ::wasm_direct_core::error::bail;
-
 use ::polyasm_format::{
     container::{self, Header},
     executable::{
@@ -39,6 +36,8 @@ use ::polyasm_format::{
         InstructionStream, Linkage, Opcode, encode,
     },
 };
+use ::polytime_core::Result;
+use ::wasm_direct_core::error::bail;
 
 pub use crate::consts::{ALLOCATOR, DST, EMPTY, SRC, TRAMPOLINE, TURNS};
 
@@ -77,7 +76,12 @@ impl Body {
         self.raw[at].reach = Reach::Step(to);
     }
 
-    fn push(&mut self, opcode: Opcode, operands: Vec<u8>, reach: Reach) -> usize {
+    fn push(
+        &mut self,
+        opcode: Opcode,
+        operands: Vec<u8>,
+        reach: Reach,
+    ) -> usize {
         let at = self.raw.len();
         self.raw.push(Raw {
             opcode,
@@ -193,7 +197,12 @@ impl Body {
     }
 
     /// Writes a byte load.
-    pub fn load_byte(&mut self, destination: u8, base: u8, offset: i32) -> usize {
+    pub fn load_byte(
+        &mut self,
+        destination: u8,
+        base: u8,
+        offset: i32,
+    ) -> usize {
         let mut operands = vec![destination, base];
         operands.extend_from_slice(&offset.to_le_bytes());
         self.push(Opcode::XLoad8U32O32, operands, Reach::Nowhere)
@@ -205,7 +214,12 @@ impl Body {
     }
 
     /// Writes a branch taken when `left` is at least `right`.
-    pub fn branch_unless_less(&mut self, left: u8, right: u8, to: Reach) -> usize {
+    pub fn branch_unless_less(
+        &mut self,
+        left: u8,
+        right: u8,
+        to: Reach,
+    ) -> usize {
         let mut operands = vec![right, left];
         operands.extend_from_slice(&0_i32.to_le_bytes());
         self.push(Opcode::BrIfXulteq64, operands, to)
@@ -316,12 +330,10 @@ impl Guest {
                     Reach::Step(step) => {
                         Some(i64::from(pcs[step]) - i64::from(pcs[index]))
                     }
-                    Reach::Record(record) => {
-                        Some(
-                            i64::from(starts[position[record]])
-                                - i64::from(pcs[index]),
-                        )
-                    }
+                    Reach::Record(record) => Some(
+                        i64::from(starts[position[record]])
+                            - i64::from(pcs[index]),
+                    ),
                 };
                 if let Some(distance) = distance {
                     let at = operands.len() - 4;
@@ -359,7 +371,8 @@ impl Guest {
             self.records.len() as u32,
             0,
         );
-        let Ok(container) = container::encode_container(header, &[], &[section])
+        let Ok(container) =
+            container::encode_container(header, &[], &[section])
         else {
             bail!(InvalidInput, "a scenario wrote an invalid container")
         };
@@ -550,9 +563,15 @@ pub fn all() -> Result<Vec<Scenario>> {
     scenarios.push(guest("copy-one-word", copy_body(1, None))?);
     scenarios.push(guest("copy-one-word-in-loop", copy_body(1, Some(TURNS)))?);
     scenarios.push(guest("copy-one-cache-line", copy_body(8, None))?);
-    scenarios.push(guest("copy-one-cache-line-in-loop", copy_body(8, Some(TURNS)))?);
+    scenarios.push(guest(
+        "copy-one-cache-line-in-loop",
+        copy_body(8, Some(TURNS)),
+    )?);
     scenarios.push(guest("copy-one-page", stride_body(512, None))?);
-    scenarios.push(guest("copy-one-page-in-loop", stride_body(512, Some(TURNS)))?);
+    scenarios.push(guest(
+        "copy-one-page-in-loop",
+        stride_body(512, Some(TURNS)),
+    )?);
 
     for (bytes, size) in [(0_u32, "0"), (8, "8"), (64, "64"), (4096, "4kib")] {
         for zeroed in [false, true] {
@@ -561,19 +580,31 @@ pub fn all() -> Result<Vec<Scenario>> {
                 let body = malloc_body(bytes, zeroed, turns, allocator);
                 let name = match (size, zeroed, turns.is_some()) {
                     ("0", false, false) => "allocate-zero-bytes-uninitialized",
-                    ("0", false, true) => "allocate-zero-bytes-uninitialized-in-loop",
+                    ("0", false, true) => {
+                        "allocate-zero-bytes-uninitialized-in-loop"
+                    }
                     ("0", true, false) => "allocate-zero-bytes-zeroed",
                     ("0", true, true) => "allocate-zero-bytes-zeroed-in-loop",
                     ("8", false, false) => "allocate-one-word-uninitialized",
-                    ("8", false, true) => "allocate-one-word-uninitialized-in-loop",
+                    ("8", false, true) => {
+                        "allocate-one-word-uninitialized-in-loop"
+                    }
                     ("8", true, false) => "allocate-one-word-zeroed",
                     ("8", true, true) => "allocate-one-word-zeroed-in-loop",
-                    ("64", false, false) => "allocate-one-cache-line-uninitialized",
-                    ("64", false, true) => "allocate-one-cache-line-uninitialized-in-loop",
+                    ("64", false, false) => {
+                        "allocate-one-cache-line-uninitialized"
+                    }
+                    ("64", false, true) => {
+                        "allocate-one-cache-line-uninitialized-in-loop"
+                    }
                     ("64", true, false) => "allocate-one-cache-line-zeroed",
-                    ("64", true, true) => "allocate-one-cache-line-zeroed-in-loop",
+                    ("64", true, true) => {
+                        "allocate-one-cache-line-zeroed-in-loop"
+                    }
                     (_, false, false) => "allocate-one-page-uninitialized",
-                    (_, false, true) => "allocate-one-page-uninitialized-in-loop",
+                    (_, false, true) => {
+                        "allocate-one-page-uninitialized-in-loop"
+                    }
                     (_, true, false) => "allocate-one-page-zeroed",
                     (_, true, true) => "allocate-one-page-zeroed-in-loop",
                 };

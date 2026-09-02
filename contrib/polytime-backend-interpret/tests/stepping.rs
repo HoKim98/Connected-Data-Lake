@@ -100,7 +100,9 @@ fn guest(body: Body) -> Vec<u8> {
 
 /// Answers the record a guest of one body was given.
 fn only(program: &[u8]) -> u32 {
-    Bodies::open(program).expect("a program that will not open").entry()
+    Bodies::open(program)
+        .expect("a program that will not open")
+        .entry()
 }
 
 /// Arithmetic is performed where it stands, and the answer is in the file.

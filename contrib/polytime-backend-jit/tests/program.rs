@@ -34,7 +34,11 @@ fn guest() -> Vec<u8> {
     root.add(1, 1, 1);
     root.store(2, 8, 1);
     root.call(leaf);
-    root.branch_if_below_constant(1, 4, ::polytime_analysis::scenarios::Reach::Step(top));
+    root.branch_if_below_constant(
+        1,
+        4,
+        ::polytime_analysis::scenarios::Reach::Step(top),
+    );
     root.ret();
     let root = guest.record("program/root", root);
     guest.enter(root);

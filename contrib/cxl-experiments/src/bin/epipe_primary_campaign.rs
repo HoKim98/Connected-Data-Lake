@@ -7,27 +7,35 @@
 //! Every failed or timed-out arm remains in the raw CSV and makes the campaign
 //! incomplete. No retry or outlier-removal path exists.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::env;
-use std::error::Error;
-use std::ffi::{CString, OsStr, OsString};
-use std::fmt::{self, Write as _};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::mem;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
-use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{
-    AtomicBool, AtomicI32, AtomicU64, Ordering as AtomicOrdering,
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    env,
+    error::Error,
+    ffi::{CString, OsStr, OsString},
+    fmt::{self, Write as _},
+    fs::{self, File, OpenOptions},
+    io::{self, BufReader, BufWriter, Read, Write},
+    mem,
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, PermissionsExt},
+            process::{CommandExt, ExitStatusExt},
+        },
+    },
+    path::{Component, Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{
+        atomic::{
+            AtomicBool, AtomicI32, AtomicU64, Ordering as AtomicOrdering,
+        },
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dynstat::{
     clock_resolution_ns, embedded_source_bytes as linked_dynstat_source_bytes,

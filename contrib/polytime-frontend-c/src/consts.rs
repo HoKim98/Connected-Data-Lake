@@ -135,13 +135,6 @@ pub const LIBCLANG_SEARCH: &str = "libclang.so.1:libclang.so:\
 /// pinning one library writes one entry.
 pub const LIBRARY_SEPARATOR: char = ':';
 
-/// The record ordinal that names no record.
-///
-/// `u32::MAX`, the same sentinel [`::polyasm_format::ir::NO_STEP`] uses for
-/// a step, spelled separately because one is a record and the other is a
-/// step and a reader should not have to know they coincide.
-pub const NO_RECORD: u32 = u32::MAX;
-
 /// The clang parse options one unit is read under.
 ///
 /// `CXTranslationUnit_KeepGoing`, so a unit whose later declarations depend

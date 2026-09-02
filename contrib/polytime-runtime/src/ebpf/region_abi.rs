@@ -150,9 +150,7 @@ mod tests {
 
     use polytime_compiler::graph::{Function, Signature, ValueType};
 
-    use crate::{ErrorKind, Value};
-
-    use crate::ebpf::region_abi::UserRegionAbi;
+    use crate::{ErrorKind, Value, ebpf::region_abi::UserRegionAbi};
 
     #[test]
     fn binds_integer_and_canonical_boolean_values_in_signature_order() {

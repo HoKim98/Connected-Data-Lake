@@ -1,16 +1,18 @@
 use crate::{
+    ebpf::{
+        ebpf_machine::{
+            model::{
+                CallFrame, GUEST_BASE, MAX_CALL_DEPTH,
+                MAX_EXECUTED_INSTRUCTIONS, Machine, NUM_REGISTERS, STACK_BASE,
+                STACK_STORAGE_BYTES,
+            },
+            validation::validate_code_for_abi,
+        },
+        region_abi::UserRegionAbi,
+    },
     error::{Error, ErrorKind, Result},
     hybrid::RegionContext,
 };
-
-use crate::ebpf::ebpf_machine::{
-    model::{
-        CallFrame, GUEST_BASE, MAX_CALL_DEPTH, MAX_EXECUTED_INSTRUCTIONS,
-        Machine, NUM_REGISTERS, STACK_BASE, STACK_STORAGE_BYTES,
-    },
-    validation::validate_code_for_abi,
-};
-use crate::ebpf::region_abi::UserRegionAbi;
 
 impl<'code, 'context> Machine<'code, 'context> {
     #[cfg(test)]

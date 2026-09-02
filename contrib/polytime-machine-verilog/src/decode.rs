@@ -211,11 +211,7 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
         }
         OperandLayout::AddressOffset => {
             let Some(shape) = access(frame.opcode()) else {
-                bail!(
-                    Unsupported,
-                    "this design has no {:?}",
-                    frame.opcode()
-                )
+                bail!(Unsupported, "this design has no {:?}", frame.opcode())
             };
             if shape.load {
                 fields.regs[0] = operands.register()?;

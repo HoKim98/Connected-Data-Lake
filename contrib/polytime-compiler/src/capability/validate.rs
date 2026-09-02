@@ -307,10 +307,8 @@ pub(crate) fn instruction_types(
 mod tests {
     use alloc::vec;
 
-    use crate::capability::validate::{
-        function as validate_function, store_types,
-    };
     use crate::{
+        capability::validate::{function as validate_function, store_types},
         error::ErrorKind,
         graph::{
             BasicBlock, Function, MemoryWidth, Signature, Terminator, ValueType,

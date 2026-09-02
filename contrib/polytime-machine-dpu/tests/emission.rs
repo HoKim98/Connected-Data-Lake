@@ -259,7 +259,9 @@ fn the_refusals_this_target_owes_are_each_refused_by_name() {
         "a bulk move is a descriptor rather than an instruction"
     );
     assert!(
-        !machine.emit_memory_constant(0, 1, 2, 8).expect("it answers"),
+        !machine
+            .emit_memory_constant(0, 1, 2, 8)
+            .expect("it answers"),
         "the constant form is declined rather than refused"
     );
     assert!(
@@ -296,9 +298,8 @@ fn a_file_wider_than_the_convention_is_refused_before_anything_is_written() {
 #[test]
 fn what_this_machine_offers_is_what_a_placement_reads() {
     let mut object = vec![0_u8; OBJECT_BYTES];
-    let machine =
-        DpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
-            .expect("the machine takes the buffer");
+    let machine = DpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
+        .expect("the machine takes the buffer");
     let capabilities = machine.capabilities();
     assert_eq!(capabilities.arch, Arch::Aarch64);
     assert_eq!(capabilities.ground, Ground::Bare);

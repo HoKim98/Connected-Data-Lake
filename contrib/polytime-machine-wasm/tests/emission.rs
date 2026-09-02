@@ -10,8 +10,7 @@
 //! says so and checks the module's shape instead of its validity, rather than
 //! passing quietly.
 
-use std::io::Write;
-use std::process::Command;
+use std::{io::Write, process::Command};
 
 use ::polyasm_format::executable::Opcode;
 use ::polytime_core::{capability::Arch, machine::Machine};
@@ -286,7 +285,7 @@ fn every_capability_holds_at_once() {
         assert!(!capabilities.instructions.fused_branch);
         assert!(capabilities.instructions.bulk_memory);
         assert!(capabilities.instructions.floating);
-        assert_eq!(capabilities.page_bytes, 64 << 10);
+        assert_eq!(capabilities.page_bytes, Some(64 << 10));
         assert_eq!(capabilities.held_registers, 0);
     }
 }

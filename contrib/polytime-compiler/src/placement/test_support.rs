@@ -17,10 +17,9 @@ use crate::{
     },
     error::Result,
     lower::{explicit_function, lower_module},
+    placement::ExecutionLane,
     target::Target,
 };
-
-use crate::placement::ExecutionLane;
 
 pub(super) const FPGA: &str = "xilinx-alveo-u250-250mhz";
 

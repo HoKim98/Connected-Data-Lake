@@ -4,14 +4,13 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+pub use crate::consts::{CONTAINER_HEADER_SIZE, SECTION_HEADER_SIZE};
 use crate::{
     FORMAT_VERSION, HAS_SECTIONS, POLY_MAGIC, Section,
     error::{Error, ErrorKind},
     limits::{MAX_PAYLOAD_BYTES, MAX_SECTION_BYTES, MAX_SECTIONS},
     result::Result,
 };
-
-pub use crate::consts::{CONTAINER_HEADER_SIZE, SECTION_HEADER_SIZE};
 
 /// Domain-independent fields in a v6 `.poly` header.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

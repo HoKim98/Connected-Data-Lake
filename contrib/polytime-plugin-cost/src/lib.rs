@@ -1,6 +1,6 @@
 //! The check that prices what a body does.
 //!
-//! Reached through [`::polytime_core::plugin::Plugin`] like every other
+//! Reached through [`::polytime_core::plugin::Guard`] like every other
 //! check, and never linked into a benchmark: a measurement that carries a
 //! price is measuring the price. Nothing here may appear in a benchmark
 //! target, in `benches/`, or in `benchmarks/progressing`, in any form and
@@ -24,16 +24,16 @@
 extern crate alloc;
 extern crate std;
 
-mod global;
 pub mod class;
 mod consts;
+mod global;
 pub mod options;
 pub mod plugin;
 
-pub use ::polytime_core::plugin::{ChainPlugin, Plugin};
+pub use ::polytime_core::plugin::{ChainPlugin, Guard, Refusal};
 
 pub use self::{
     class::CostClass,
     options::CostOptions,
-    plugin::{CostRefusal, CostPlugin},
+    plugin::{CostPlugin, CostRefusal},
 };

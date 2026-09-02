@@ -14,19 +14,18 @@ use cranelift_codegen::{
 };
 
 use crate::{
+    bridge::{
+        source::{AotSourceKind, aot_instruction_kind, aot_source_loc},
+        value::{
+            binary, clif_type, float_condition, immediate, int_condition, load,
+            operand, register_stack_alignment, store, zero,
+        },
+    },
     error::{Error, ErrorKind, Result},
     graph::{
         AtomicOperator, ByteOrder, Function, Instruction, MemoryAddress,
         MemoryWidth, Terminator, UnaryOperator, ValueType,
         for_each_atomic_rmw_operator,
-    },
-};
-
-use crate::bridge::{
-    source::{AotSourceKind, aot_instruction_kind, aot_source_loc},
-    value::{
-        binary, clif_type, float_condition, immediate, int_condition, load,
-        operand, register_stack_alignment, store, zero,
     },
 };
 

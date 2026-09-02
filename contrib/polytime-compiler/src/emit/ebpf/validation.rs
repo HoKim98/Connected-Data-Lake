@@ -4,17 +4,16 @@ use alloc::{vec, vec::Vec};
 
 use crate::{
     capability::FunctionCfg,
+    emit::ebpf::{
+        UserEbpfAbi,
+        encoding::{EbpfProgramKind, STACK_BYTES},
+        lowering::{lower_program, lower_user_program},
+    },
     error::{Error, ErrorKind, Result},
     graph::{
         AtomicOperator, Function, Instruction, MemoryAddress, Terminator,
         ValueType, integer_division_operators,
     },
-};
-
-use crate::emit::ebpf::{
-    UserEbpfAbi,
-    encoding::{EbpfProgramKind, STACK_BYTES},
-    lowering::{lower_program, lower_user_program},
 };
 
 pub(crate) fn validate_program(

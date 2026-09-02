@@ -14,6 +14,20 @@ where
     M: FixedMemory,
     H: PortableHost,
 {
+    /// Builds an activation at one entry, with its arguments already in place.
+    ///
+    /// Everything that can fail does so here rather than on the first step: an
+    /// entry that names no record, a record with no function, a signature the
+    /// arguments do not fit. That is what lets [`Machine::run`] have no
+    /// start-up case and treat every iteration identically.
+    ///
+    /// The link register starts at `LINK_REGISTER_SENTINEL` rather than at a
+    /// real index, which is how a return from the outermost frame is told
+    /// from a return into a caller -- the loop reads that sentinel to know
+    /// the guest is done.
+    ///
+    /// The stack is reset before the pointer is read, so the entry sees a stack
+    /// in a known state whatever the previous activation left.
     pub(super) fn new(
         program: &'a Program,
         memory: &'a mut Memory<M>,
@@ -56,44 +70,53 @@ where
             floating,
             fp: sp,
             fuel: limits.fuel,
-            metered: limits.metered,
             host,
             lr: LINK_REGISTER_SENTINEL,
             memory,
-            ip,
+            ip: Some(ip),
             program,
             registers,
             result_register,
         })
     }
 
-    pub(super) fn run(mut self) -> Result<(u64, u64)> {
-        // The program outlives this machine, so its address is taken once and
-        // every fetch borrows out of it directly. The per-step clone this
-        // replaces existed only to end the borrow on `self` before `execute`
-        // takes `&mut self`, and it copied an `Instruction` -- a record that
-        // owns a `Vec` of branch targets -- once for every instruction the
-        // guest retires.
+    /// Retires instructions until the guest returns from its outermost frame.
+    ///
+    /// Takes `self` by value: an activation runs exactly once, and consuming it
+    /// means no caller can restart a machine whose registers already hold the
+    /// results of a finished run.
+    ///
+    /// The program's borrow is taken once, before the loop, rather than per
+    /// step. The clone this replaces existed only to end the borrow on
+    /// `self` before `execute` takes `&mut self`, and it copied an
+    /// `Instruction` -- a record owning a `Vec` of branch targets -- once
+    /// for every instruction retired.
+    ///
+    /// Fuel is charged only when `metered` is set, because the engine turns its
+    /// budget off with a flag and this lane has to read the same flag: charging
+    /// where the engine asked for no charge is a per-instruction cost the lane
+    /// beside it never pays, and it would also leave the two lanes reporting
+    /// different remainders for one guest.
+    ///
+    /// `ip` advances before `execute` runs, so a transfer simply overwrites it
+    /// and a fall-through needs no separate step.
+    pub(super) fn run(mut self) -> Result<(u64, Option<u64>)> {
         let program: &'a Program = self.program;
         loop {
-            let instruction = program.at(self.ip).ok_or_else(|| {
-                failure(ErrorKind::InvalidModule, u32::MAX, u32::MAX)
-            })?;
+            let instruction =
+                self.ip.and_then(|ip| program.at(ip)).ok_or_else(|| {
+                    failure(ErrorKind::InvalidModule, u32::MAX, u32::MAX)
+                })?;
             let function = instruction.function;
-            // The engine turns its budget off with a flag, so this lane reads
-            // the flag too: charging one an engine asked not to charge is a
-            // per-instruction cost the engine beside it never pays, and it is
-            // also a cost the compiled lane does not pay, which would leave
-            // the two lanes reporting different remainders for one guest.
-            if self.metered {
-                if self.fuel == 0 {
+            if let Some(remaining) = &mut self.fuel {
+                let Some(spent) = remaining.checked_sub(1) else {
                     return Err(failure(
                         ErrorKind::FuelExhausted,
                         function,
                         instruction.pc,
                     ));
-                }
-                self.fuel -= 1;
+                };
+                *remaining = spent;
             }
             self.ip = instruction.next_index;
             if self.execute(function, instruction)? {
@@ -105,6 +128,15 @@ where
         }
     }
 
+    /// Performs one instruction and answers whether the guest has finished.
+    ///
+    /// A `bool` rather than an enum because there are exactly two outcomes the
+    /// loop acts on -- keep going, or return the result -- and every other
+    /// decision is already expressed by what the instruction did to `ip`.
+    ///
+    /// An opcode outside the primary table is routed to the extended decoder
+    /// rather than refused, which is what keeps the primary dispatch a
+    /// dense jump table instead of a table with holes in it.
     fn execute(
         &mut self,
         function: u32,
@@ -120,36 +152,41 @@ where
                 if self.lr == LINK_REGISTER_SENTINEL {
                     return Ok(true);
                 }
-                self.ip = self.program.index_of(self.lr).ok_or_else(|| {
-                    failure(ErrorKind::InvalidModule, function, instruction.pc)
-                })?;
+                self.ip =
+                    Some(self.program.index_of(self.lr).ok_or_else(|| {
+                        failure(
+                            ErrorKind::InvalidModule,
+                            function,
+                            instruction.pc,
+                        )
+                    })?);
                 self.call_depth = self.call_depth.saturating_sub(1);
             }
             2..=6 => self.call(instruction, function)?,
             7 => {
                 self.call_indirect(instruction.regs[0], instruction, function)?
             }
-            8 => self.ip = target(instruction, function)?,
+            8 => self.ip = Some(target(instruction, function)?),
             9 => {
-                self.ip = self.register_pc(
+                self.ip = Some(self.register_pc(
                     instruction.regs[0],
                     instruction,
                     function,
-                )?
+                )?);
             }
             10 => {
                 if self.get32(instruction.regs[0]) != 0 {
-                    self.ip = target(instruction, function)?;
+                    self.ip = Some(target(instruction, function)?);
                 }
             }
             11 => {
                 if self.get32(instruction.regs[0]) == 0 {
-                    self.ip = target(instruction, function)?;
+                    self.ip = Some(target(instruction, function)?);
                 }
             }
             12..=23 => {
                 if self.branch_register(opcode, instruction.regs) {
-                    self.ip = target(instruction, function)?;
+                    self.ip = Some(target(instruction, function)?);
                 }
             }
             24..=63 => {
@@ -158,13 +195,13 @@ where
                     instruction.regs[0],
                     instruction.aux,
                 ) {
-                    self.ip = target(instruction, function)?;
+                    self.ip = Some(target(instruction, function)?);
                 }
             }
             64 => {
                 let index = (self.get32(instruction.regs[0]) as usize)
                     .min(instruction.targets.len() - 1);
-                self.ip = instruction.targets[index];
+                self.ip = Some(instruction.targets[index]);
             }
             65 => {
                 self.set64(instruction.regs[0], self.get64(instruction.regs[1]))
@@ -197,6 +234,13 @@ where
         Ok(false)
     }
 
+    /// Enters a direct call, moving the argument registers into place.
+    ///
+    /// All four candidate arguments are read before any is written, because the
+    /// destinations overlap the sources: a call passing `r1` into `r0` would
+    /// otherwise clobber `r1` before reading it. The arity comes from the
+    /// opcode rather than from the callee's signature, so the copy is
+    /// exactly as wide as the call site declared.
     fn call(&mut self, instruction: &Instruction, function: u32) -> Result<()> {
         self.enter_call(function, instruction.pc)?;
         let values = [
@@ -212,10 +256,15 @@ where
                 })?;
         self.registers[..arity].copy_from_slice(&values[..arity]);
         self.lr = instruction.next;
-        self.ip = target(instruction, function)?;
+        self.ip = Some(target(instruction, function)?);
         Ok(())
     }
 
+    /// Enters a call whose destination the guest computed.
+    ///
+    /// No argument shuffle: an indirect call in this encoding passes its
+    /// arguments already in place, so the only work is the depth check and
+    /// the transfer.
     #[inline]
     fn call_indirect(
         &mut self,
@@ -225,24 +274,34 @@ where
     ) -> Result<()> {
         self.enter_call(function, instruction.pc)?;
         self.lr = instruction.next;
-        self.ip = self.register_pc(register, instruction, function)?;
+        self.ip = Some(self.register_pc(register, instruction, function)?);
         Ok(())
     }
 
+    /// Charges one frame against the call-depth budget, or refuses.
+    ///
+    /// Checked before the depth is raised rather than after, so a guest that is
+    /// exactly at the limit is refused instead of being allowed one frame past
+    /// it. Both call paths go through here, which is the only reason a
+    /// limit means the same thing for direct and indirect calls.
     #[inline]
     fn enter_call(&mut self, function: u32, pc: u32) -> Result<()> {
-        if self.call_depth >= self.call_limit() {
+        if self
+            .call_limit
+            .is_some_and(|limit| self.call_depth >= limit)
+        {
             return Err(failure(ErrorKind::CallDepthExceeded, function, pc));
         }
         self.call_depth += 1;
         Ok(())
     }
 
-    #[inline]
-    fn call_limit(&self) -> u32 {
-        self.call_limit
-    }
-
+    /// Materialises an immediate, sign-extended to the width its opcode names.
+    ///
+    /// Each narrow form extends through the signed type of its own width, so a
+    /// small negative constant reaches the register as a full 64-bit negative
+    /// rather than as a small positive. The `unreachable!` arm is sound because
+    /// the caller dispatched on exactly these four opcodes.
     fn constant(&mut self, instruction: &Instruction) {
         let value = match primary_index(instruction.opcode).unwrap() {
             68 => i64::from(instruction.immediate as i8),
@@ -254,6 +313,15 @@ where
         self.set64(instruction.regs[0], value as u64);
     }
 
+    /// Evaluates a register-against-register branch condition.
+    ///
+    /// Both widths of both operands are read up front rather than inside the
+    /// match. The reads are from an array already in cache and the branch
+    /// on width would cost more than the two loads it saves.
+    ///
+    /// An unknown opcode answers `false` -- not taken -- rather than trapping,
+    /// because `decode` already refused any opcode that reaches here, so the
+    /// arm exists to make the match total and not to handle a real case.
     fn branch_register(&self, opcode: u32, registers: [u8; 6]) -> bool {
         let a32 = self.get32(registers[0]);
         let b32 = self.get32(registers[1]);
@@ -276,6 +344,18 @@ where
         }
     }
 
+    /// Evaluates a register-against-constant branch condition.
+    ///
+    /// The opcode is decoded arithmetically rather than through a table: the
+    /// encoding lays these out as pairs, one narrow and one wide immediate per
+    /// comparison, so `(opcode - 24) / 2` names the comparison and the low bit
+    /// names the immediate's width. That is why the table is dense and why
+    /// adding a comparison means extending the range rather than editing
+    /// arms.
+    ///
+    /// The narrow forms sign- or zero-extend according to whether the
+    /// comparison is signed, which is what makes `-1` as a narrow signed
+    /// immediate compare equal to a register holding all ones.
     fn branch_immediate(&self, opcode: u32, register: u8, bits: u32) -> bool {
         let pair = (opcode - 24) / 2;
         let narrow = opcode.is_multiple_of(2);
@@ -330,6 +410,11 @@ where
     }
 }
 
+/// The six signed comparisons, indexed by the position the encoding gives them.
+///
+/// Both operands arrive already widened to `i64`, so one function serves the
+/// 32- and 64-bit forms and there is one place a comparison could be spelled
+/// wrong rather than two.
 fn compare_signed(operation: u32, a: i64, b: i64) -> bool {
     match operation {
         0 => a == b,
@@ -342,6 +427,11 @@ fn compare_signed(operation: u32, a: i64, b: i64) -> bool {
     }
 }
 
+/// The unsigned comparisons, indexed the same way.
+///
+/// This table has four entries where the signed one has six: equality and
+/// inequality do not depend on signedness, so the encoding carries them once,
+/// in the signed arm. The indices are the encoding's, not a choice made here.
 fn compare_unsigned(operation: u32, a: u64, b: u64) -> bool {
     match operation {
         0 => a < b,

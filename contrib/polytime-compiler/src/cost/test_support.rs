@@ -4,6 +4,7 @@ use alloc::{string::String, vec};
 
 use crate::{
     capability::{AnalysisHints, CapabilityReport, FunctionAnalyzer},
+    cost::{ExecutionCost, TargetCost, TransferCost},
     emit::verilog::FpgaBoard,
     environment::{DeviceClass, DeviceResource, PlacementEnvironment},
     graph::{
@@ -12,8 +13,6 @@ use crate::{
     },
     target::Target,
 };
-
-use crate::cost::{ExecutionCost, TargetCost, TransferCost};
 
 pub(super) fn empty_report() -> CapabilityReport {
     let mut function = Function::new("empty", Signature::default());

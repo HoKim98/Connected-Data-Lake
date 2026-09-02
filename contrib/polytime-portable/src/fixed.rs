@@ -227,9 +227,8 @@ mod tests {
         ErrorKind, GuestMemory, HybridExecutor, Interpreter, Limits,
         LinearMemory, PAGE_SIZE, UnsupportedHost, UnsupportedRegionExecutor,
         Value, WasmArtifact,
+        fixed::{FixedMemory, MemoryLayout},
     };
-
-    use crate::fixed::{FixedMemory, MemoryLayout};
 
     struct RelocatingMemory {
         active: usize,

@@ -21,7 +21,6 @@
 use ::wasm_direct_core::{error::bail, result::Result};
 
 use crate::clang::{Type, TypeKind, Unit};
-
 pub use crate::consts::{PREDICATE, REGISTER_BYTES};
 
 /// One value that fits a single PolyASM register.
@@ -116,7 +115,6 @@ impl Scalar {
     pub const fn whole(self) -> bool {
         self.bytes() == REGISTER_BYTES
     }
-
 }
 
 impl Shape {
@@ -189,7 +187,9 @@ pub fn shape_of(unit: &Unit, ty: Type) -> Result<Shape> {
         | TypeKind::Int
         | TypeKind::Long
         | TypeKind::LongLong => integer(width(unit, ty)?, true),
-        TypeKind::Enum => integer(width(unit, ty)?, enumeration_signed(unit, ty)),
+        TypeKind::Enum => {
+            integer(width(unit, ty)?, enumeration_signed(unit, ty))
+        }
         TypeKind::Float => Ok(Shape::Scalar(Scalar::Single)),
         TypeKind::Double => Ok(Shape::Scalar(Scalar::Double)),
         TypeKind::Pointer
@@ -280,6 +280,12 @@ pub fn is_record(unit: &Unit, ty: Type) -> bool {
     matches!(unit.type_kind(ty), TypeKind::Record)
 }
 
+/// The size of one C type in bytes, as clang computed it.
+///
+/// Refused rather than defaulted when clang has no size: an incomplete type
+/// reports a negative size, and treating that as zero would lay out a struct
+/// whose fields all share an offset. The type is named in the error because at
+/// this point the source site is no longer available.
 fn width(unit: &Unit, ty: Type) -> Result<u32> {
     let bytes = unit.size_of(ty);
     match u32::try_from(bytes) {
@@ -292,6 +298,12 @@ fn width(unit: &Unit, ty: Type) -> Result<u32> {
     }
 }
 
+/// The alignment of one C type, never zero.
+///
+/// Clamped to one because an alignment of zero would divide by zero in every
+/// rounding computation downstream, and a type with no stated alignment is
+/// byte-aligned rather than unaligned. Refused for the same reason as
+/// [`width`] when clang reports none at all.
 fn alignment(unit: &Unit, ty: Type) -> Result<u32> {
     let align = unit.align_of(ty);
     match u32::try_from(align) {

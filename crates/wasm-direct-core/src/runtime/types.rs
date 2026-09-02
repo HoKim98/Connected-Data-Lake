@@ -153,10 +153,9 @@ pub const trait KnownTypeTuple<const LEN: usize> {
 
 const impl<T: KnownType> KnownTypeTuple<1> for T {
     const GENERIC: [GenericType; 1] = [T::GENERIC];
+    const HAVE_POINTERS: bool = T::GENERIC.is_pointer();
     const OFFSETS: [usize; 1] = [0];
     const SIZES: [usize; 1] = [size_of::<T>()];
-
-    const HAVE_POINTERS: bool = T::GENERIC.is_pointer();
 }
 
 macro_rules! impl_known_type_tuple {

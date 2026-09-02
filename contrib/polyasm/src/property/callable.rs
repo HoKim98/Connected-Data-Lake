@@ -139,10 +139,7 @@ const impl<
     Rhs,
     LhsArch,
     RhsArch,
-    /// The left body's proven cycle count, part of its type so that
-    /// understating it is not something a caller can do at a call site.
     const LHS_CYCLES: u64,
-    /// The right body's proven cycle count.
     const RHS_CYCLES: u64,
 > ClockEq<StaticCallable<Rhs, RhsArch, RHS_CYCLES>>
     for StaticCallable<Lhs, LhsArch, LHS_CYCLES>
@@ -153,7 +150,6 @@ where
     /// The architecture the left body was proven on, carried so a caller can
     /// name which side of a comparison came from which board.
     type LhsArch = LhsArch;
-
     /// The architecture the right body was proven on.
     type RhsArch = RhsArch;
 
@@ -185,9 +181,7 @@ const impl<
     Rhs,
     LhsArch,
     RhsArch,
-    /// The left body's proven cycle count.
     const LHS_CYCLES: u64,
-    /// The right body's proven cycle count.
     const RHS_CYCLES: u64,
 > ClockOrd<StaticCallable<Rhs, RhsArch, RHS_CYCLES>>
     for StaticCallable<Lhs, LhsArch, LHS_CYCLES>
@@ -323,10 +317,7 @@ pub fn invoke_static_faster_proven<
     LhsArch,
     RhsArch,
     Output,
-    /// The left callable's proven cycle count, taken from its type so the
-    /// selection below can be decided in a `const` block.
     const LHS_CYCLES: u64,
-    /// The right callable's proven cycle count.
     const RHS_CYCLES: u64,
 >(
     lhs: StaticCallable<Lhs, LhsArch, LHS_CYCLES>,
@@ -384,10 +375,7 @@ pub fn invoke_static_faster_exact<
     LhsArch,
     RhsArch,
     Output,
-    /// The left body's cycle count, which the `CompilerStaticClockEvidence`
-    /// bound requires to match the analyzed schedule exactly.
     const LHS_CYCLES: u64,
-    /// The right body's cycle count, bound to its evidence the same way.
     const RHS_CYCLES: u64,
 >(
     lhs: Lhs,
@@ -496,15 +484,9 @@ pub const fn runtime_tick_eq(lhs: TickSample, rhs: TickSample) -> Option<bool> {
 /// Compares two const schedules without rounding.
 #[inline]
 pub const fn static_tick_cmp<
-    /// The left schedule's cycle count.
     const LHS_CYCLES: u64,
-    /// The left schedule's clock. Passed separately from the cycles because
-    /// this entry point takes a bare schedule rather than a proof, so
-    /// there is no architecture to read the rate from.
     const LHS_CLOCK_HZ: u64,
-    /// The right schedule's cycle count.
     const RHS_CYCLES: u64,
-    /// The right schedule's clock.
     const RHS_CLOCK_HZ: u64,
 >() -> Option<Ordering> {
     let lhs = match ClockSchedule::new(LHS_CYCLES, LHS_CLOCK_HZ) {
@@ -524,13 +506,9 @@ pub const fn static_tick_cmp<
 /// Tests two const schedules for exact elapsed-time equality.
 #[inline]
 pub const fn static_tick_eq<
-    /// The left schedule's cycle count.
     const LHS_CYCLES: u64,
-    /// The left schedule's clock.
     const LHS_CLOCK_HZ: u64,
-    /// The right schedule's cycle count.
     const RHS_CYCLES: u64,
-    /// The right schedule's clock.
     const RHS_CLOCK_HZ: u64,
 >() -> Option<bool> {
     match static_tick_cmp::<LHS_CYCLES, LHS_CLOCK_HZ, RHS_CYCLES, RHS_CLOCK_HZ>(
@@ -544,9 +522,8 @@ pub const fn static_tick_eq<
 mod tests {
     use core::{cell::Cell, cmp::Ordering};
 
-    use crate::property::{Architecture, Proof, StaticClock, arch};
-
     use super::*;
+    use crate::property::{Architecture, Proof, StaticClock, arch};
 
     /// Builds a schedule proof from literal cycles and hertz, for tests only.
     ///

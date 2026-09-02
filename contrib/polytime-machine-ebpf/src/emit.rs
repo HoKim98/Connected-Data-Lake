@@ -32,12 +32,12 @@ use ::wasm_direct_core::error::bail;
 
 use crate::consts::{
     ALU32, ALU64, ATOMIC_CMPXCHG, ATOMIC_FETCH, ATOMIC_XCHG, CALL_PSEUDO,
-    FRAME_POINTER, JMP, JMP32, LD, LDX, MODE_ATOMIC, SIGNED,
-    MODE_IMM, MODE_MEM, NIBBLE, OP_ADD, OP_AND, OP_ARSH, OP_CALL, OP_DIV,
-    OP_END, OP_EXIT, OP_JA, OP_JEQ, OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE,
-    OP_JSGE, OP_JSGT, OP_JSLE, OP_JSLT, OP_LSH, OP_MOD, OP_MOV, OP_MUL,
-    OP_NEG, OP_OR, OP_RSH, OP_SUB, OP_XOR, SIZE_B, SIZE_DW, SIZE_H, SIZE_W,
-    SOURCE_IMMEDIATE, SOURCE_REGISTER, STX,
+    FRAME_POINTER, JMP, JMP32, LD, LDX, MODE_ATOMIC, MODE_IMM, MODE_MEM,
+    NIBBLE, OP_ADD, OP_AND, OP_ARSH, OP_CALL, OP_DIV, OP_END, OP_EXIT, OP_JA,
+    OP_JEQ, OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSGE, OP_JSGT, OP_JSLE,
+    OP_JSLT, OP_LSH, OP_MOD, OP_MOV, OP_MUL, OP_NEG, OP_OR, OP_RSH, OP_SUB,
+    OP_XOR, SIGNED, SIZE_B, SIZE_DW, SIZE_H, SIZE_W, SOURCE_IMMEDIATE,
+    SOURCE_REGISTER, STX,
 };
 pub use crate::consts::{
     CALL_DEPTH_LIMIT, INSTRUCTION_BYTES, MAX_STACK_BYTES, NO_STEP,
@@ -262,10 +262,13 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
     /// Answers one record's instructions.
     #[inline]
     pub fn record(&self, record: u32) -> Option<&[Insn]> {
-        let opened =
-            self.opened().iter().find(|opened| opened.record == record)?;
+        let opened = self
+            .opened()
+            .iter()
+            .find(|opened| opened.record == record)?;
         let first = opened.first as usize;
-        self.instructions().get(first..first + opened.count as usize)
+        self.instructions()
+            .get(first..first + opened.count as usize)
     }
 
     /// Answers the policy this machine spells by.
@@ -383,11 +386,8 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
         if self.relocation_count == STEPS {
             bail!(OutOfMemory, "this machine holds no further call")
         }
-        self.relocations[self.relocation_count] = Relocation {
-            at,
-            record,
-            within,
-        };
+        self.relocations[self.relocation_count] =
+            Relocation { at, record, within };
         self.relocation_count += 1;
         Ok(())
     }
@@ -485,7 +485,9 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
             Opcode::XDiv64U => (ALU64, OP_DIV, 0),
             Opcode::XRem32U => (ALU32, OP_MOD, 0),
             Opcode::XRem64U => (ALU64, OP_MOD, 0),
-            Opcode::XDiv32S | Opcode::XDiv64S | Opcode::XRem32S
+            Opcode::XDiv32S
+            | Opcode::XDiv64S
+            | Opcode::XRem32S
             | Opcode::XRem64S => {
                 if !self.options.signed_division {
                     bail!(
@@ -557,9 +559,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
             Opcode::BrIfXslteq64 => (JMP, OP_JSLE, false),
             Opcode::BrIfXult64 => (JMP, OP_JLT, false),
             Opcode::BrIfXulteq64 => (JMP, OP_JLE, false),
-            Opcode::BrIfXeq32I8 | Opcode::BrIfXeq32I32 => {
-                (JMP32, OP_JEQ, true)
-            }
+            Opcode::BrIfXeq32I8 | Opcode::BrIfXeq32I32 => (JMP32, OP_JEQ, true),
             Opcode::BrIfXneq32I8 | Opcode::BrIfXneq32I32 => {
                 (JMP32, OP_JNE, true)
             }
@@ -588,9 +588,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
                 (JMP32, OP_JGE, true)
             }
             Opcode::BrIfXeq64I8 | Opcode::BrIfXeq64I32 => (JMP, OP_JEQ, true),
-            Opcode::BrIfXneq64I8 | Opcode::BrIfXneq64I32 => {
-                (JMP, OP_JNE, true)
-            }
+            Opcode::BrIfXneq64I8 | Opcode::BrIfXneq64I32 => (JMP, OP_JNE, true),
             Opcode::BrIfXslt64I8 | Opcode::BrIfXslt64I32 => {
                 (JMP, OP_JSLT, true)
             }
@@ -603,22 +601,15 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
             Opcode::BrIfXsgteq64I8 | Opcode::BrIfXsgteq64I32 => {
                 (JMP, OP_JSGE, true)
             }
-            Opcode::BrIfXult64U8 | Opcode::BrIfXult64U32 => {
-                (JMP, OP_JLT, true)
-            }
-            Opcode::BrIfXugt64U8 | Opcode::BrIfXugt64U32 => {
-                (JMP, OP_JGT, true)
-            }
+            Opcode::BrIfXult64U8 | Opcode::BrIfXult64U32 => (JMP, OP_JLT, true),
+            Opcode::BrIfXugt64U8 | Opcode::BrIfXugt64U32 => (JMP, OP_JGT, true),
             Opcode::BrIfXulteq64U8 | Opcode::BrIfXulteq64U32 => {
                 (JMP, OP_JLE, true)
             }
             Opcode::BrIfXugteq64U8 | Opcode::BrIfXugteq64U32 => {
                 (JMP, OP_JGE, true)
             }
-            _ => bail!(
-                Unsupported,
-                "{opcode:?} is not a transfer eBPF spells"
-            ),
+            _ => bail!(Unsupported, "{opcode:?} is not a transfer eBPF spells"),
         };
         Ok(answer)
     }
@@ -628,9 +619,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
         let answer = match opcode {
             Opcode::XLoad8U32O32 | Opcode::XStore8O32 => (SIZE_B, false),
             Opcode::XLoad8S32O32 => (SIZE_B, true),
-            Opcode::XLoad16LeU32O32 | Opcode::XStore16LeO32 => {
-                (SIZE_H, false)
-            }
+            Opcode::XLoad16LeU32O32 | Opcode::XStore16LeO32 => (SIZE_H, false),
             Opcode::XLoad16LeS32O32 => (SIZE_H, true),
             Opcode::XLoad32LeO32 | Opcode::XStore32LeO32 => (SIZE_W, false),
             Opcode::XLoad64LeO32 | Opcode::XStore64LeO32 => (SIZE_DW, false),
@@ -687,11 +676,19 @@ impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
     ///
     /// The pointer is thirty-two bits behind a sixty-four-bit word, which is
     /// [`Arch::Bpf`]'s own answer and is why the two fields differ.
+    ///
+    /// The two verifier limits are stated here as well. A body past the
+    /// instruction budget and a body whose loops nothing bounded are both
+    /// refused by the loader, and a placement that could not read either
+    /// would send them anyway -- so both are answers this machine gives
+    /// before a record is walked rather than refusals it discovers after.
     #[inline]
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             arch: Arch::Bpf,
+            bounded_loops: crate::consts::BOUNDED_LOOPS,
             held_registers: u32::from(FRAME_POINTER),
+            instruction_limit: Some(self.options.instruction_limit),
             instructions: Instructions {
                 fused_branch: true,
                 fold_immediate: true,
@@ -1137,13 +1134,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
 
     /// Writes a call and leaves its displacement to a linker.
     fn emit_call(&mut self, record: u32) -> Result<()> {
-        let at = self.write(Insn::new(
-            JMP | OP_CALL,
-            0,
-            CALL_PSEUDO,
-            0,
-            0,
-        ))?;
+        let at = self.write(Insn::new(JMP | OP_CALL, 0, CALL_PSEUDO, 0, 0))?;
         self.relocate(at, record)?;
         self.stepped()
     }
@@ -1213,12 +1204,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
     }
 
     /// Writes a widening, a negation or a byte swap as eBPF spells it.
-    fn emit_unary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        from: u8,
-    ) -> Result<()> {
+    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         let opcode = self.named(operation)?;
         let into = self.holds(into)?;
         let from = self.holds(from)?;

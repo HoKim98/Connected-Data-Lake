@@ -6,9 +6,8 @@ use crate::{
 };
 
 mod sealed {
-    use crate::fd::RawFd;
-
     use super::Ioctl;
+    use crate::fd::RawFd;
 
     trait IoctlArg {}
 

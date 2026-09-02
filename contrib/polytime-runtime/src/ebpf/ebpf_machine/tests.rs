@@ -1,8 +1,10 @@
-use crate::{ErrorKind, LinearMemory, RegionContext, UnsupportedHost};
-
-use crate::ebpf::ebpf_machine::{
-    BPF_CALL, BPF_JMP, Instruction, Machine, USER_EBPF_LOAD_BIG_HELPER,
-    USER_EBPF_LOAD_HELPER, USER_EBPF_STORE_BIG_HELPER, USER_EBPF_STORE_HELPER,
+use crate::{
+    ErrorKind, LinearMemory, RegionContext, UnsupportedHost,
+    ebpf::ebpf_machine::{
+        BPF_CALL, BPF_JMP, Instruction, Machine, USER_EBPF_LOAD_BIG_HELPER,
+        USER_EBPF_LOAD_HELPER, USER_EBPF_STORE_BIG_HELPER,
+        USER_EBPF_STORE_HELPER,
+    },
 };
 
 #[test]

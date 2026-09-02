@@ -22,11 +22,28 @@ use crate::interchange::{AtomicOperation, AtomicSpelling};
 /// The version of the ABI description carried in an executable section.
 ///
 /// Numbered apart from [`ISA_VERSION`] because the two change for different
-/// reasons: the ISA version moves when the instruction encoding changes, this one
-/// moves when the way a function's parameters and returns are described changes.
-/// Still 1 because the parameter record has not changed since the section was
-/// introduced.
+/// reasons: the ISA version moves when the instruction encoding changes, this
+/// one moves when the way a function's parameters and returns are described
+/// changes. Still 1 because the parameter record has not changed since the
+/// section was introduced.
 pub const ABI_VERSION: u16 = 1;
+
+/// How many spellings the registry gives one memory access family.
+///
+/// Ten, because a family carries six loads -- one, two and four bytes each
+/// signed and unsigned, then the whole four- and eight-byte forms -- and four
+/// stores, one per width. It is the stride [`crate::access::access`] divides
+/// a tag by, so a family added to the registry keeps that arithmetic true
+/// only while every family is laid out the same way.
+pub const ACCESS_FAMILY_WIDTH: u16 = 10;
+
+/// How many of one family's spellings read rather than write.
+///
+/// Six, and the registry places all of them before the stores, so a tag whose
+/// offset within its family is below this is a load and one at or above it is
+/// a store. Written as a count rather than a range because the layout is what
+/// makes the comparison legal.
+pub const ACCESS_LOADS_PER_FAMILY: u16 = 6;
 
 /// The extended interchange opcode of the sequentially consistent fence.
 ///
@@ -148,10 +165,10 @@ pub const INTERCHANGE_VERSION: u16 = 1;
 
 /// The version of the instruction encoding carried in an executable section.
 ///
-/// A reader that does not know this version cannot safely decode the code bytes,
-/// so it is written in the header before anything else that depends on it. It is
-/// 2 rather than 1 because the extended opcode escape was added after the first
-/// release.
+/// A reader that does not know this version cannot safely decode the code
+/// bytes, so it is written in the header before anything else that depends on
+/// it. It is 2 rather than 1 because the extended opcode escape was added after
+/// the first release.
 pub const ISA_VERSION: u16 = 2;
 
 /// Last PolyASM-owned atomic instruction.
@@ -265,9 +282,9 @@ pub const REGISTER_SET_WIDTH: usize = u32::BITS as usize;
 
 /// The version of the relocation record carried in an executable section.
 ///
-/// The third of the three independently versioned parts of a section, so a change
-/// to how a relocation is spelled does not force readers to reject images whose
-/// instructions and ABI they still understand.
+/// The third of the three independently versioned parts of a section, so a
+/// change to how a relocation is spelled does not force readers to reject
+/// images whose instructions and ABI they still understand.
 pub const RELOCATION_VERSION: u16 = 1;
 
 /// Fixed byte size of one section-table record header.
@@ -339,16 +356,17 @@ pub(crate) const ATOMIC_ADDRESS_SIZE: usize = 5;
 
 /// The encoded bytes preceding the operands of one interchange atomic.
 ///
-/// The extended opcode escape byte and the two-byte extended opcode itself. Every
-/// atomic instruction begins with exactly these three bytes, so a decoder knows
-/// how far to skip before the operand layout of the specific atomic applies.
+/// The extended opcode escape byte and the two-byte extended opcode itself.
+/// Every atomic instruction begins with exactly these three bytes, so a decoder
+/// knows how far to skip before the operand layout of the specific atomic
+/// applies.
 #[cfg(any(feature = "compiler-private", test))]
 pub(crate) const ATOMIC_HEADER_SIZE: usize = 3;
 
 /// The number of width-and-byte-order spellings each atomic operation has.
 ///
-/// One eight-bit form, which has no byte order, and little- and big-endian forms
-/// at sixteen, thirty-two and sixty-four bits: seven. Multiplied by
+/// One eight-bit form, which has no byte order, and little- and big-endian
+/// forms at sixteen, thirty-two and sixty-four bits: seven. Multiplied by
 /// [`ATOMIC_OPERATIONS`] this gives the size of the opcode block PolyASM owns,
 /// and the two assertions at the end of this file check that the first and last
 /// opcode of that block land exactly where they are declared to.
@@ -363,7 +381,8 @@ pub(crate) const ATOMIC_SPELLINGS: u16 = 7;
 /// the relocations follow at the lengths this header gives.
 pub(crate) const DATA_HEADER_BYTES: usize = 16;
 
-/// The encoded bytes of one data object's fixed header in an interchange section.
+/// The encoded bytes of one data object's fixed header in an interchange
+/// section.
 ///
 /// The same sixteen-byte layout the canonical executable uses, declared
 /// separately because the two sections are versioned independently.
@@ -372,50 +391,54 @@ pub(crate) const DATA_HEADER_SIZE: usize = 16;
 
 /// The argument list of the ePipe spawn call.
 ///
-/// Eight arguments, but a mixture of words and thirty-two-bit values rather than
-/// eight words, which is why it cannot share [`EIGHT_I64`]. The pattern -- two
-/// narrow, one wide, one narrow, one wide, three narrow -- is the descriptor,
-/// argument-pointer and flag layout that call takes, and it is spelled once here
-/// so the descriptor table and the host implementation cannot disagree.
+/// Eight arguments, but a mixture of words and thirty-two-bit values rather
+/// than eight words, which is why it cannot share [`EIGHT_I64`]. The pattern --
+/// two narrow, one wide, one narrow, one wide, three narrow -- is the
+/// descriptor, argument-pointer and flag layout that call takes, and it is
+/// spelled once here so the descriptor table and the host implementation cannot
+/// disagree.
 pub(crate) const EIGHT_EPIPE_SPAWN: &[AbiParam] =
     &[I32, I32, I64, I32, I64, I32, I32, I32];
 
 /// An argument list of eight machine words.
 ///
 /// The widest all-word signature in the table. Eight is also the number of
-/// integer argument registers the host ABI passes in, so a call of this shape is
-/// still made without touching the stack.
-pub(crate) const EIGHT_I64: &[AbiParam] = &[I64, I64, I64, I64, I64, I64, I64, I64];
+/// integer argument registers the host ABI passes in, so a call of this shape
+/// is still made without touching the stack.
+pub(crate) const EIGHT_I64: &[AbiParam] =
+    &[I64, I64, I64, I64, I64, I64, I64, I64];
 
 /// An argument list of four machine words.
 ///
 /// The shape of the eDMA transfers: source, destination, length and flags.
 pub(crate) const FOUR_I64: &[AbiParam] = &[I64, I64, I64, I64];
 
-/// The encoded bytes preceding one instruction's operands in a `.poly` executable.
+/// The encoded bytes preceding one instruction's operands in a `.poly`
+/// executable.
 ///
-/// The opcode as a `u16`, the operand length, the program counter advance and the
-/// operand offset as three more `u16`s: ten bytes. Carrying the operand length in
-/// the frame is what lets a reader walk a code section without knowing any
-/// opcode's schema, which is what keeps a decoder forward-compatible with
-/// instructions it has never seen.
+/// The opcode as a `u16`, the operand length, the program counter advance and
+/// the operand offset as three more `u16`s: ten bytes. Carrying the operand
+/// length in the frame is what lets a reader walk a code section without
+/// knowing any opcode's schema, which is what keeps a decoder
+/// forward-compatible with instructions it has never seen.
 pub(crate) const FRAME_HEADER_BYTES: usize = 10;
 
 /// The encoded bytes of one function's fixed header in a `.poly` executable.
 ///
 /// The name length as a `u16`, then linkage, defined, call convention and one
 /// reserved byte, the parameter and return counts as `u16`s, the alignment, the
-/// code length, the code size and the relocation count as `u32`s, and the syscall
-/// id as a `u16`: twenty-eight bytes. It is four wider than its interchange
-/// counterpart because the canonical form also carries `code_size`, the size the
-/// code occupies once linked, which the interchange has no need of.
+/// code length, the code size and the relocation count as `u32`s, and the
+/// syscall id as a `u16`: twenty-eight bytes. It is four wider than its
+/// interchange counterpart because the canonical form also carries `code_size`,
+/// the size the code occupies once linked, which the interchange has no need
+/// of.
 pub(crate) const FUNCTION_HEADER_BYTES: usize = 28;
 
 /// The encoded bytes of one function's fixed header in an interchange section.
 ///
 /// The same fields as the canonical executable's function header minus
-/// `code_size`, which the interchange does not carry: twenty-four bytes. The two
-/// are declared separately precisely so this difference is expressible.
+/// `code_size`, which the interchange does not carry: twenty-four bytes. The
+/// two are declared separately precisely so this difference is expressible.
 #[cfg(any(feature = "compiler-private", test))]
 pub(crate) const FUNCTION_HEADER_SIZE: usize = 24;
 
@@ -423,15 +446,15 @@ pub(crate) const FUNCTION_HEADER_SIZE: usize = 24;
 ///
 /// The four magic bytes, the ISA, ABI and relocation versions and one reserved
 /// `u16`, then the function count, the data count and the entry record as
-/// `u32`s: twenty-four bytes. Everything else in the section is found by walking
-/// from here, so this is the one offset a reader may assume.
+/// `u32`s: twenty-four bytes. Everything else in the section is found by
+/// walking from here, so this is the one offset a reader may assume.
 pub(crate) const HEADER_BYTES: usize = 24;
 
 /// One ordinary thirty-two-bit ABI parameter.
 ///
-/// The shape of every descriptor, count, and status in the table. `normal` means
-/// no extension and no special purpose, which is what a value narrower than a
-/// register gets when the ABI does not care about its upper bits.
+/// The shape of every descriptor, count, and status in the table. `normal`
+/// means no extension and no special purpose, which is what a value narrower
+/// than a register gets when the ABI does not care about its upper bits.
 pub(crate) const I32: AbiParam = AbiParam::normal(ScalarType::I32);
 
 /// A return list of one thirty-two-bit value.
@@ -441,8 +464,8 @@ pub(crate) const I32_RESULT: &[AbiParam] = &[I32];
 
 /// One ordinary sixty-four-bit ABI parameter.
 ///
-/// The shape of every guest address, length and timestamp in the table -- a full
-/// machine word, so no extension question arises.
+/// The shape of every guest address, length and timestamp in the table -- a
+/// full machine word, so no extension question arises.
 pub(crate) const I64: AbiParam = AbiParam::normal(ScalarType::I64);
 
 /// A return list of one sixty-four-bit value.
@@ -462,9 +485,9 @@ pub(crate) const INTERCHANGE_HEADER_SIZE: usize = 16;
 
 /// The empty parameter list.
 ///
-/// Named rather than written as an empty slice at each site so that a call which
-/// genuinely takes nothing is spelled the same way every time, and so the table
-/// reads as a table.
+/// Named rather than written as an empty slice at each site so that a call
+/// which genuinely takes nothing is spelled the same way every time, and so the
+/// table reads as a table.
 pub(crate) const NONE: &[AbiParam] = &[];
 
 /// The record index that names no function in a work record.
@@ -522,11 +545,12 @@ pub(crate) const PXE2_MAGIC: [u8; 4] = *b"PXE2";
 /// name length as a `u16`, the addend as an `i64`, then the target offset and
 /// target index as `u32`s: twenty-eight bytes. It is four wider than its
 /// interchange counterpart because the canonical form also carries
-/// `place_offset`, which distinguishes where the fixup is written from what it is
-/// computed relative to.
+/// `place_offset`, which distinguishes where the fixup is written from what it
+/// is computed relative to.
 pub(crate) const RELOCATION_HEADER_BYTES: usize = 28;
 
-/// The encoded bytes of one relocation's fixed header in an interchange section.
+/// The encoded bytes of one relocation's fixed header in an interchange
+/// section.
 ///
 /// The same fields as the canonical executable's relocation header minus
 /// `place_offset`: twenty-four bytes.
@@ -536,8 +560,8 @@ pub(crate) const RELOCATION_HEADER_SIZE: usize = 24;
 /// The plain return list: one status.
 ///
 /// Almost every call in the table answers exactly this, so it is the default
-/// shape and the longer `RET_*` lists are the exceptions that carry an out-value
-/// alongside the status.
+/// shape and the longer `RET_*` lists are the exceptions that carry an
+/// out-value alongside the status.
 pub(crate) const RET: &[AbiParam] = &[I32];
 
 /// A return list of a status and one guest address.
@@ -561,7 +585,8 @@ pub(crate) const RET_PATH: &[AbiParam] = &[I32, I32, I64];
 ///
 /// The flag is [`I8_U`] rather than `I32` because it is a boolean and the ABI
 /// has to say that its upper bits are zero, not sign.
-pub(crate) const RET_PATH_MODE_RECURSIVE: &[AbiParam] = &[I32, I32, I64, I32, I8_U];
+pub(crate) const RET_PATH_MODE_RECURSIVE: &[AbiParam] =
+    &[I32, I32, I64, I32, I8_U];
 
 /// A return list of a status, a descriptor, a path address and an options word.
 pub(crate) const RET_PATH_OPTIONS: &[AbiParam] = &[I32, I32, I64, I32];
@@ -589,8 +614,8 @@ pub(crate) const RET_RANDOM_FILL: &[AbiParam] = &[I32, I32, I64];
 /// remaining count.
 pub(crate) const RET_SLEEP: &[AbiParam] = &[I32, I64, I32];
 
-/// A return list for a socket receive: a status, a descriptor, a length, a buffer
-/// address and a blocking flag.
+/// A return list for a socket receive: a status, a descriptor, a length, a
+/// buffer address and a blocking flag.
 pub(crate) const RET_SOCKET_READ: &[AbiParam] = &[I32, I32, I32, I64, I8_U];
 
 /// A return list for a socket send: a status, a descriptor, a length, a buffer
@@ -600,9 +625,9 @@ pub(crate) const RET_SOCKET_WRITE: &[AbiParam] = &[I32, I32, I32, I64, I8_U];
 /// Every atomic width and byte-order spelling, in the order the interchange
 /// numbers them.
 ///
-/// Eight-bit first, which has no byte order, then little- and big-endian at each
-/// wider width. The length is written into the type so that adding a spelling
-/// without also raising [`ATOMIC_SPELLINGS`] fails to compile.
+/// Eight-bit first, which has no byte order, then little- and big-endian at
+/// each wider width. The length is written into the type so that adding a
+/// spelling without also raising [`ATOMIC_SPELLINGS`] fails to compile.
 #[cfg(test)]
 pub(crate) const SPELLINGS: [AtomicSpelling; 7] = [
     AtomicSpelling::I8,
@@ -616,14 +641,15 @@ pub(crate) const SPELLINGS: [AtomicSpelling; 7] = [
 
 /// An argument list of three machine words.
 ///
-/// The shape of the ePipe transfers: a buffer address, a length and an endpoint.
+/// The shape of the ePipe transfers: a buffer address, a length and an
+/// endpoint.
 pub(crate) const THREE_I64: &[AbiParam] = &[I64, I64, I64];
 
 /// The encoded bytes of one work record's fixed header.
 ///
 /// The seven `u32` fields a work lifecycle names -- its id, the records that
-/// begin, step and end it, and the counts that follow -- at four bytes each. The
-/// JSON payload follows at the length the header gives.
+/// begin, step and end it, and the counts that follow -- at four bytes each.
+/// The JSON payload follows at the length the header gives.
 pub(crate) const WORK_HEADER_SIZE: usize = 28;
 
 /// The work identifier the work-table tests build their fixtures around.
@@ -645,10 +671,10 @@ pub(crate) const WORK_TABLE_HEADER_SIZE: usize = 12;
 
 /// The number of distinct atomic operations PolyASM spells in the interchange.
 ///
-/// Load, store, compare-and-swap, add, sub, and, nand, or, xor, exchange, and the
-/// four signed and unsigned minimum and maximum forms. Together with
-/// [`ATOMIC_SPELLINGS`] it is what sizes the opcode range PolyASM claims, so the
-/// count is written here rather than derived from the enum: a fifteenth
+/// Load, store, compare-and-swap, add, sub, and, nand, or, xor, exchange, and
+/// the four signed and unsigned minimum and maximum forms. Together with
+/// [`ATOMIC_SPELLINGS`] it is what sizes the opcode range PolyASM claims, so
+/// the count is written here rather than derived from the enum: a fifteenth
 /// operation added without widening the claimed range would silently overlap
 /// whatever follows it.
 #[cfg(any(feature = "compiler-private", test))]

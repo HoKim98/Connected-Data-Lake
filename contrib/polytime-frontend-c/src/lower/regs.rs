@@ -5,18 +5,17 @@
 //! something deferred to a backend. The policy is one paragraph long.
 //!
 //! * `x0` answers a record's result and carries its first argument.
-//! * [`crate::Options::first_temporary`] upward are temporaries, taken from
-//!   the **top downward** so that the low registers an argument list wants
-//!   are the last ones a temporary claims, and an ordinary call therefore
-//!   moves its arguments into place without a single collision.
-//! * [`crate::Options::address_register`] is kept back so that an address
-//!   never competes with the value stored through it.
+//! * [`crate::Options::first_temporary`] upward are temporaries, taken from the
+//!   **top downward** so that the low registers an argument list wants are the
+//!   last ones a temporary claims, and an ordinary call therefore moves its
+//!   arguments into place without a single collision.
+//! * [`crate::Options::address_register`] is kept back so that an address never
+//!   competes with the value stored through it.
 //! * [`crate::global::CALLEE_SAVED`] carries a C local for the whole of a
-//!   record, which is what makes a local survive a call: those are exactly
-//!   the registers PolyASM's frame-save spellings can name.
-//! * The stack pointer is
-//!   [`::polytime_portable::portable::abi::STACK_POINTER`] and nothing here
-//!   ever allocates it.
+//!   record, which is what makes a local survive a call: those are exactly the
+//!   registers PolyASM's frame-save spellings can name.
+//! * The stack pointer is [`::polytime_portable::portable::abi::STACK_POINTER`]
+//!   and nothing here ever allocates it.
 //!
 //! A temporary is never live across a call, because a call may write every
 //! register below the saved bank. [`Registers::live`] answers which are held
@@ -59,6 +58,11 @@ struct Pool {
 }
 
 impl Pool {
+    /// Builds a pool over a half-open register range.
+    ///
+    /// Half-open because `last` is the first register the pool must not touch
+    /// -- the banks are adjacent, so an inclusive bound here would hand out
+    /// the neighbour's first register.
     #[inline]
     fn new(first: u8, last: u8) -> Self {
         Self {
@@ -67,6 +71,15 @@ impl Pool {
         }
     }
 
+    /// Takes the highest free register.
+    ///
+    /// `pop` from a sorted vector, so allocation is O(1) and the register
+    /// handed out is the one least recently released -- which keeps a
+    /// short-lived temporary from immediately reusing a register a nearby
+    /// step still reads in the emitted text.
+    ///
+    /// `None` rather than an error, because running out is a lowering decision
+    /// the caller turns into its own diagnostic with the site attached.
     #[inline]
     fn take(&mut self) -> Option<u8> {
         let register = self.free.pop()?;
@@ -74,6 +87,16 @@ impl Pool {
         Some(register)
     }
 
+    /// Returns a register to the pool, ignoring one that was never taken.
+    ///
+    /// Silently, because release is called on paths that may not have allocated
+    /// -- an expression that folded to a constant never took a register,
+    /// and making every such path track that would put the bookkeeping in
+    /// the caller.
+    ///
+    /// The free list is re-sorted so [`Pool::take`] keeps handing out the
+    /// highest, which is what makes allocation order reproducible across
+    /// runs.
     fn release(&mut self, register: u8) {
         let Some(position) =
             self.held.iter().position(|held| *held == register)
@@ -141,6 +164,12 @@ impl Registers {
         })
     }
 
+    /// Selects the bank's pool.
+    ///
+    /// The two banks are separate pools rather than one because a register
+    /// number means a different register in each: integer three and float
+    /// three are unrelated, and a shared pool would leak one bank's
+    /// pressure into the other.
     #[inline]
     fn pool(&mut self, bank: Bank) -> &mut Pool {
         match bank {

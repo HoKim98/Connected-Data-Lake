@@ -105,45 +105,44 @@ impl<'a, P: Program + ?Sized> Machine<'a, P> {
                 .step(record, index)
                 .expect("a step inside the record");
             let r = step.registers;
-            let (a, b, c) = (
-                r[0] as usize,
-                r[1] as usize,
-                r[2] as usize,
-            );
+            let (a, b, c) = (r[0] as usize, r[1] as usize, r[2] as usize);
             let mut next = index + 1;
             match step.opcode {
                 Opcode::Nop => {}
                 Opcode::Ret => return,
-                Opcode::Jump => next = step.target,
+                Opcode::Jump => {
+                    next = step
+                        .target
+                        .expect("a jump names a step")
+                }
                 Opcode::BrIf => {
                     if self.x[a] != 0 {
-                        next = step.target;
+                        next = step.target.expect("a taken transfer names a step");
                     }
                 }
                 Opcode::BrIfNot => {
                     if self.x[a] == 0 {
-                        next = step.target;
+                        next = step.target.expect("a taken transfer names a step");
                     }
                 }
                 Opcode::BrIfXeq64 => {
                     if self.x[a] == self.x[b] {
-                        next = step.target;
+                        next = step.target.expect("a taken transfer names a step");
                     }
                 }
                 Opcode::BrIfXeq64I32 => {
                     if self.x[a] as i64 == i64::from(step.auxiliary as i32) {
-                        next = step.target;
+                        next = step.target.expect("a taken transfer names a step");
                     }
                 }
                 Opcode::BrIfXugteq64U32 => {
                     if self.x[a] >= u64::from(step.auxiliary) {
-                        next = step.target;
+                        next = step.target.expect("a taken transfer names a step");
                     }
                 }
                 Opcode::BrTable32 => {
                     let mut arms = vec![0_u32; step.auxiliary as usize];
-                    let written =
-                        self.program.table(record, index, &mut arms);
+                    let written = self.program.table(record, index, &mut arms);
                     let slot = self.x[a] as usize;
                     if slot < written {
                         next = arms[slot];
@@ -183,13 +182,15 @@ impl<'a, P: Program + ?Sized> Machine<'a, P> {
                         .wrapping_mul(i64::from(step.auxiliary as i32) as u64);
                 }
                 Opcode::XDiv64S => {
-                    self.x[a] =
-                        (self.x[b] as i64).wrapping_div(self.x[c] as i64) as u64;
+                    self.x[a] = (self.x[b] as i64)
+                        .wrapping_div(self.x[c] as i64)
+                        as u64;
                 }
                 Opcode::XDiv64U => self.x[a] = self.x[b] / self.x[c],
                 Opcode::XRem64S => {
-                    self.x[a] =
-                        (self.x[b] as i64).wrapping_rem(self.x[c] as i64) as u64;
+                    self.x[a] = (self.x[b] as i64)
+                        .wrapping_rem(self.x[c] as i64)
+                        as u64;
                 }
                 Opcode::XRem64U => self.x[a] = self.x[b] % self.x[c],
                 Opcode::Xshl64 => self.x[a] = self.x[b] << (self.x[c] & 63),
@@ -206,7 +207,9 @@ impl<'a, P: Program + ?Sized> Machine<'a, P> {
                 Opcode::XBor64 => self.x[a] = self.x[b] | self.x[c],
                 Opcode::XBxor64 => self.x[a] = self.x[b] ^ self.x[c],
                 Opcode::XBnot64 => self.x[a] = !self.x[b],
-                Opcode::Xneg64 => self.x[a] = (self.x[b] as i64).wrapping_neg() as u64,
+                Opcode::Xneg64 => {
+                    self.x[a] = (self.x[b] as i64).wrapping_neg() as u64
+                }
                 Opcode::Xeq64 => self.x[a] = u64::from(self.x[b] == self.x[c]),
                 Opcode::Xneq64 => self.x[a] = u64::from(self.x[b] != self.x[c]),
                 Opcode::Xslt64 => {
@@ -222,8 +225,12 @@ impl<'a, P: Program + ?Sized> Machine<'a, P> {
                     self.x[a] = u64::from(self.x[b] <= self.x[c]);
                 }
                 Opcode::Sext8 => self.x[a] = i64::from(self.x[b] as i8) as u64,
-                Opcode::Sext16 => self.x[a] = i64::from(self.x[b] as i16) as u64,
-                Opcode::Sext32 => self.x[a] = i64::from(self.x[b] as i32) as u64,
+                Opcode::Sext16 => {
+                    self.x[a] = i64::from(self.x[b] as i16) as u64
+                }
+                Opcode::Sext32 => {
+                    self.x[a] = i64::from(self.x[b] as i32) as u64
+                }
                 Opcode::Zext8 => self.x[a] = u64::from(self.x[b] as u8),
                 Opcode::Zext16 => self.x[a] = u64::from(self.x[b] as u16),
                 Opcode::Zext32 => self.x[a] = u64::from(self.x[b] as u32),
@@ -336,8 +343,7 @@ impl<'a, P: Program + ?Sized> Machine<'a, P> {
                     self.f[a] = (self.x[b] as f64).to_bits();
                 }
                 Opcode::F32FromX64S => {
-                    self.f[a] =
-                        u64::from((self.x[b] as i64 as f32).to_bits());
+                    self.f[a] = u64::from((self.x[b] as i64 as f32).to_bits());
                 }
                 Opcode::F32FromX64U => {
                     self.f[a] = u64::from((self.x[b] as f32).to_bits());
@@ -350,8 +356,7 @@ impl<'a, P: Program + ?Sized> Machine<'a, P> {
                     self.x[a] = f64::from_bits(self.f[b]) as u64;
                 }
                 Opcode::X64FromF32S => {
-                    self.x[a] =
-                        f32::from_bits(self.f[b] as u32) as i64 as u64;
+                    self.x[a] = f32::from_bits(self.f[b] as u32) as i64 as u64;
                 }
                 Opcode::X64FromF32U => {
                     self.x[a] = f32::from_bits(self.f[b] as u32) as u64;
@@ -448,14 +453,12 @@ pub fn run_cxx(source: &str, mangled: &str, arguments: &[u64]) -> u64 {
     let ir = CxxFrontend::new(options)
         .translate(source.as_bytes())
         .unwrap_or_else(|error| panic!("{mangled}: {error}"));
-    let record = ir
-        .ordinal(mangled)
-        .unwrap_or_else(|| {
-            let names: Vec<&str> = (0..ir.records())
-                .map(|ordinal| ir.record_name(ordinal))
-                .collect();
-            panic!("the unit defines no `{mangled}`; it has {names:?}")
-        });
+    let record = ir.ordinal(mangled).unwrap_or_else(|| {
+        let names: Vec<&str> = (0..ir.records())
+            .map(|ordinal| ir.record_name(ordinal))
+            .collect();
+        panic!("the unit defines no `{mangled}`; it has {names:?}")
+    });
     let mut machine = Machine::new(&ir, base);
     machine.enter(record, arguments)
 }

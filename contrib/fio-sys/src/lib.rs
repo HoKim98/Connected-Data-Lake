@@ -43,12 +43,10 @@ pub unsafe fn fio_ro_check(td: *const thread_data, io_u: *mut io_u) {
                 && !(td_trim(td) || td.trim_verify)),
     );
 
-    /*
-     * The last line above allows trim operations during trim/verify
-     * workloads. For these workloads we cannot simply set the trim bit for
-     * the thread's ddir because then fio would assume that
-     * ddir={trimewrite, randtrimwrite}.
-     */
+    // The last line above allows trim operations during trim/verify
+    // workloads. For these workloads we cannot simply set the trim bit for
+    // the thread's ddir because then fio would assume that
+    // ddir={trimewrite, randtrimwrite}.
 }
 
 #[cfg(feature = "ioengine")]

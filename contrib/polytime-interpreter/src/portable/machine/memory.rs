@@ -9,21 +9,23 @@ use super::{
     secondary_index,
     state::{Machine, POINTER_BYTES, failure},
 };
-
-/// Access widths of the ordinary `o32` suite, indexed by its local opcode:
-/// the six loads first, then the four stores. Every other addressing mode
-/// repeats the same local order.
-const ACCESS_BYTES: [usize; 10] = [1, 1, 2, 2, 4, 8, 1, 2, 4, 8];
-
-/// The width that separates a single-precision float access from a
-/// double-precision one.
-const FLOAT32_BYTES: usize = 4;
+use crate::consts::{ACCESS_BYTES, FLOAT32_BYTES};
 
 impl<'a, M, H> Machine<'a, M, H>
 where
     M: FixedMemory,
     H: PortableHost,
 {
+    /// Performs a load or a store from the primary access group.
+    ///
+    /// The opcode's position within its block of ten decides both the width and
+    /// the direction: the first six are loads and the rest stores, and the
+    /// index also selects the byte count. That arithmetic is why the group
+    /// is contiguous in the encoding, and why adding a width means widening
+    /// the block rather than editing a table.
+    ///
+    /// The address is computed before either side runs, so an out-of-bounds
+    /// access is refused without having read or written anything.
     #[inline]
     pub(super) fn memory(
         &mut self,
@@ -55,6 +57,13 @@ where
         Ok(())
     }
 
+    /// Computes an access's effective address by its addressing family.
+    ///
+    /// Four families, each a block of ten opcodes: register-plus-immediate,
+    /// register-plus-register, the wasm form that bounds-checks against the
+    /// declared memory, and the absolute form. The family is read off the
+    /// opcode range because that is what the encoding assigns; nothing here
+    /// chooses it.
     #[inline]
     fn address(
         &self,
@@ -160,6 +169,12 @@ where
         Ok(offset)
     }
 
+    /// Adds a signed immediate to a base register.
+    ///
+    /// Goes through [`add_signed`], so a negative offset that would take the
+    /// address below zero is a bounds failure rather than a wrap to the top of
+    /// the address space -- which would otherwise pass a naive upper-bound
+    /// check.
     #[inline]
     fn offset_address(
         &self,
@@ -196,6 +211,14 @@ where
         }
     }
 
+    /// Places a loaded integer in the register at the width and signedness its
+    /// opcode named.
+    ///
+    /// The narrow signed forms extend through the signed type of their own
+    /// width, so a loaded `0xff` at byte width reaches the register as `-1`
+    /// and not as 255. The `unreachable!` arm is sound because the caller
+    /// derived `local` from the opcode's position in a block of ten and
+    /// only passes loads here.
     fn extend(&mut self, register: u8, local: u32, value: u64) {
         match local {
             0 | 2 | 4 => self.set32(register, value as u32),
@@ -206,6 +229,8 @@ where
         }
     }
 
+    /// Performs the extended access group -- the float and atomic accesses that
+    /// do not fit the primary table's block of ten.
     pub(super) fn extended_o32(
         &mut self,
         instruction: &Instruction,
@@ -356,6 +381,12 @@ fn atomic_shape(
         .ok_or_else(|| failure(ErrorKind::UnsupportedInstruction, function, pc))
 }
 
+/// Refuses an access that runs past the memory, including one that wraps.
+///
+/// The end is computed with a checked add rather than compared as
+/// `address <= bound - len`: the latter underflows when the memory is shorter
+/// than the access, which would admit exactly the accesses this exists to
+/// refuse.
 fn checked_bound(
     address: u64,
     len: usize,
@@ -371,6 +402,13 @@ fn checked_bound(
     Ok(())
 }
 
+/// Adds a signed offset to an unsigned address, in `i128`, refusing anything
+/// outside `u64`.
+///
+/// The wider intermediate is what makes both directions exact: a negative
+/// offset larger than the base and a positive one past `u64::MAX` both leave
+/// the range and answer `None`, where 64-bit wrapping arithmetic would turn
+/// either into a plausible-looking address.
 #[inline]
 fn add_signed(value: u64, offset: i64) -> Option<u64> {
     u64::try_from(i128::from(value) + i128::from(offset)).ok()

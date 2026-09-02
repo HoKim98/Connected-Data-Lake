@@ -19,8 +19,7 @@ use polytime_machine_host::{
     step::STEP_BYTES,
 };
 use polytime_machine_verilog::{
-    Machine, NoopMachine, VerilogMachine, VerilogMachineOptions,
-    decode::fields,
+    Machine, NoopMachine, VerilogMachine, VerilogMachineOptions, decode::fields,
 };
 
 /// How much room an emitted design is given.
@@ -228,9 +227,18 @@ fn a_thousand_passes_cost_a_thousand_times_what_one_pass_costs() {
         ("copy-one-word", "copy-one-word-in-loop"),
         ("copy-one-cache-line", "copy-one-cache-line-in-loop"),
         ("copy-one-page", "copy-one-page-in-loop"),
-        ("allocate-one-word-zeroed", "allocate-one-word-zeroed-in-loop"),
-        ("allocate-one-page-zeroed", "allocate-one-page-zeroed-in-loop"),
-        ("allocate-one-page-uninitialized", "allocate-one-page-uninitialized-in-loop"),
+        (
+            "allocate-one-word-zeroed",
+            "allocate-one-word-zeroed-in-loop",
+        ),
+        (
+            "allocate-one-page-zeroed",
+            "allocate-one-page-zeroed-in-loop",
+        ),
+        (
+            "allocate-one-page-uninitialized",
+            "allocate-one-page-uninitialized-in-loop",
+        ),
     ] {
         let (_, single, _) = run(&program, once, options());
         let (_, many, _) = run(&program, repeatedly, options());
@@ -255,7 +263,9 @@ fn a_record_that_outruns_its_cycle_limit_is_given_up_on() {
         },
     )
     .expect("the design takes the image");
-    let record = program.record("copy-one-page-in-loop").expect("it is there");
+    let record = program
+        .record("copy-one-page-in-loop")
+        .expect("it is there");
     assert!(machine.enter(record).is_err());
     let record = program.record("constant-return").expect("it is there");
     assert!(machine.enter(record).is_ok());
@@ -299,7 +309,11 @@ fn a_host_call_answers_into_the_slice_it_was_given_or_refuses() {
     );
     assert_eq!(answers[0], u64::from(options().identity));
     assert_eq!(answers[1], u64::MAX);
-    assert!(machine.call(Id::RuntimeCurrentId as u32, &[], &mut []).is_err());
+    assert!(
+        machine
+            .call(Id::RuntimeCurrentId as u32, &[], &mut [])
+            .is_err()
+    );
     assert!(
         machine
             .call(Id::TimeSleepRaw as u32, &[], &mut [0; 4])
@@ -443,19 +457,12 @@ fn walk<const WIDE: usize>(
         let fields = fields(frame, pc).expect("the operands read");
         let [first, second, _] = fields.regs;
         match frame.opcode() {
-            Opcode::Xzero => {
-                machine.emit_const(first, 0).expect("a constant")
-            }
+            Opcode::Xzero => machine.emit_const(first, 0).expect("a constant"),
             Opcode::Xconst64 => machine
                 .emit_const(first, fields.immediate as u64)
                 .expect("a constant"),
             Opcode::XLoad64LeO32 => machine
-                .emit_load(
-                    tag(frame.opcode()),
-                    first,
-                    second,
-                    fields.immediate,
-                )
+                .emit_load(tag(frame.opcode()), first, second, fields.immediate)
                 .expect("a load"),
             Opcode::XStore64LeO32 => machine
                 .emit_store(
@@ -522,10 +529,7 @@ fn one_directive_stream_reaches_both_machines_and_both_answer_for_it() {
     let directed = direct(&mut host, record);
     assert_eq!(directed, direct(&mut design, record));
 
-    for (name, refused) in [
-        ("a vector step", true),
-        ("an atomic step", true),
-    ] {
+    for (name, refused) in [("a vector step", true), ("an atomic step", true)] {
         assert_eq!(host.emit_vector(0, 1, 2, 3).is_err(), refused, "{name}");
         assert_eq!(design.emit_vector(0, 1, 2, 3).is_err(), refused, "{name}");
         assert_eq!(host.emit_atomic(0, 1, 2, 3).is_err(), refused, "{name}");
@@ -720,10 +724,12 @@ fn a_host_call_names_the_ordinal_it_hands_the_host() {
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
     assert!(text.contains("host_request <= 1'b1;"));
-    assert!(text.contains(&format!(
-        "host_ordinal <= 8'd{};",
-        Id::TimeSleepRaw as u8
-    )));
+    assert!(
+        text.contains(&format!(
+            "host_ordinal <= 8'd{};",
+            Id::TimeSleepRaw as u8
+        ))
+    );
     assert!(text.contains("if (host_ready) begin"));
     assert!(text.contains("x[0] <= host_answer;"));
 }
@@ -755,9 +761,9 @@ fn the_shape_of_the_design_is_the_shape_the_options_named() {
     assert!(text.starts_with("module acme_r0 #("));
     assert!(text.contains("parameter integer XLEN = 32,"));
     assert!(text.contains("parameter integer ALEN = 16,"));
-    assert!(text.contains(&format!(
-        "parameter integer REGISTERS = {REGISTERS},"
-    )));
+    assert!(
+        text.contains(&format!("parameter integer REGISTERS = {REGISTERS},"))
+    );
     assert!(text.contains("if (!rst) begin"));
     assert!(text.contains("x[1] <= 32'h7;"));
     assert!(text.contains("16'd0: begin"));
@@ -781,9 +787,21 @@ fn a_register_the_design_has_not_is_refused() {
     design.emit_const(3, 1).expect("a register it has");
     assert!(design.emit_const(4, 1).is_err());
     assert!(design.emit_move(0, 9).is_err());
-    assert!(design.emit_load(tag(Opcode::XLoad64LeO32), 9, 0, 0).is_err());
-    assert!(design.emit_load(tag(Opcode::XLoad64LeG32), 0, 0, 0).is_err());
-    assert!(design.emit_store(tag(Opcode::XLoad64LeO32), 0, 0, 0).is_err());
+    assert!(
+        design
+            .emit_load(tag(Opcode::XLoad64LeO32), 9, 0, 0)
+            .is_err()
+    );
+    assert!(
+        design
+            .emit_load(tag(Opcode::XLoad64LeG32), 0, 0, 0)
+            .is_err()
+    );
+    assert!(
+        design
+            .emit_store(tag(Opcode::XLoad64LeO32), 0, 0, 0)
+            .is_err()
+    );
 }
 
 #[test]
@@ -818,7 +836,8 @@ fn the_same_record_is_emitted_the_same_way_twice() {
             options(),
         )
         .expect("the design takes the image");
-        let record = program.record("copy-one-cache-line").expect("it is there");
+        let record =
+            program.record("copy-one-cache-line").expect("it is there");
         walk(&program, record, &mut design);
         design.close().expect("the record closes");
         design.emit_top().expect("the top module is written");
@@ -847,18 +866,20 @@ fn what_this_design_can_be_asked_for_is_what_it_was_parameterised_with() {
     let capabilities = design.capabilities();
     assert_eq!(capabilities.ground, Ground::Bare);
     assert!(!capabilities.hosted());
-    assert!(!capabilities.paged);
-    assert_eq!(capabilities.page_bytes, 0);
+    assert_eq!(capabilities.page_bytes, None);
     assert_eq!(capabilities.pointer_width, 32);
     assert_eq!(capabilities.word_bytes, 4);
     assert_eq!(capabilities.design.address_bits, 24);
     assert_eq!(capabilities.design.data_bits, 32);
     assert!(capabilities.design.synthesised);
     assert!(capabilities.design.reset_low != options().reset_active_high);
-    assert!(capabilities.timing.counted);
-    assert_eq!(capabilities.timing.scalar, options().instruction_cycles as u32);
+    let timing = capabilities.timing.expect("a design states its cycles");
     assert_eq!(
-        capabilities.timing.load,
+        timing.scalar,
+        options().instruction_cycles as u32
+    );
+    assert_eq!(
+        timing.load,
         (options().instruction_cycles + options().memory_cycles) as u32
     );
     assert!(capabilities.checked().is_ok());
@@ -897,9 +918,7 @@ fn a_branch_carries_its_own_comparator_rather_than_reading_a_predicate() {
         .emit_branch(tag(Opcode::BrIf), 4, 0, 0, 6)
         .expect("a branch on a register alone");
     assert!(
-        design
-            .emit_branch(tag(Opcode::Xadd64), 1, 2, 0, 6)
-            .is_err(),
+        design.emit_branch(tag(Opcode::Xadd64), 1, 2, 0, 6).is_err(),
         "an arithmetic tag is no transfer"
     );
     design.close().expect("the record closes");
@@ -1049,9 +1068,9 @@ fn a_narrow_load_widens_the_way_its_tag_asks_and_no_other_way() {
     assert!(
         text.contains("x[2] <= {{(XLEN-8){mem_rdata[7]}}, mem_rdata[7:0]};")
     );
-    assert!(text.contains(
-        "x[3] <= {{(XLEN-16){mem_rdata[15]}}, mem_rdata[15:0]};"
-    ));
+    assert!(
+        text.contains("x[3] <= {{(XLEN-16){mem_rdata[15]}}, mem_rdata[15:0]};")
+    );
     assert_eq!(text.matches("mem_strobe <= 8'h1;").count(), 2);
     assert_eq!(text.matches("mem_strobe <= 8'h3;").count(), 1);
 }

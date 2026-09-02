@@ -1,11 +1,12 @@
 #[cfg(test)]
 mod tests;
 
-use crate::error::{Error, ErrorKind, Result};
-
-use crate::cost::{
-    AdditiveCost, BuiltinCost, Cost, CostBreakdown, CostEquation,
-    PaperIndis2026, SteadyState, TargetCost, Workload,
+use crate::{
+    cost::{
+        AdditiveCost, BuiltinCost, Cost, CostBreakdown, CostEquation,
+        PaperIndis2026, SteadyState, TargetCost, Workload,
+    },
+    error::{Error, ErrorKind, Result},
 };
 
 impl AdditiveCost {

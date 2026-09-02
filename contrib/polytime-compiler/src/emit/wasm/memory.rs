@@ -3,13 +3,12 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use crate::{
+    emit::wasm::value::{
+        emit_i32_const, emit_i64_const, emit_local_get, emit_local_set,
+        emit_local_tee, emit_memarg,
+    },
     error::{Error, ErrorKind, Result},
     graph::{Function, MemoryAddress, MemoryWidth, ValueType},
-};
-
-use crate::emit::wasm::value::{
-    emit_i32_const, emit_i64_const, emit_local_get, emit_local_set,
-    emit_local_tee, emit_memarg,
 };
 
 macro_rules! wasm_integer_carrier {

@@ -2,15 +2,17 @@ extern crate std;
 
 use alloc::{format, string::String, vec, vec::Vec};
 
-use crate::graph::{
-    BasicBlock, BinaryOperator, CompareOperator, DebugProjection, DebugRange,
-    DebugScope, DebugSource, DebugVariable, Function, Immediate, Instruction,
-    MemoryAddress, MemoryWidth, Module, Operand, Signature, Terminator,
-    ValueType,
-};
-
-use crate::emit::rust::{
-    CanonicalModule, RegisterNames, RustEmitMode, RustEmitter, emit_structural,
+use crate::{
+    emit::rust::{
+        CanonicalModule, RegisterNames, RustEmitMode, RustEmitter,
+        emit_structural,
+    },
+    graph::{
+        BasicBlock, BinaryOperator, CompareOperator, DebugProjection,
+        DebugRange, DebugScope, DebugSource, DebugVariable, Function,
+        Immediate, Instruction, MemoryAddress, MemoryWidth, Module, Operand,
+        Signature, Terminator, ValueType,
+    },
 };
 
 #[test]

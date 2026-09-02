@@ -2,9 +2,14 @@ extern crate alloc;
 
 use alloc::{string::String, vec, vec::Vec};
 
+use super::super::*;
 use crate::{
     ExecutionLane,
     capability::{Capability, CapabilityReport},
+    cost::test_support::{
+        empty_report, fpga_environment, runtime_report, static_clock_report,
+        target_cost, user_ebpf_report,
+    },
     environment::{
         ActivationTelemetrySample, DeviceClass, DeviceInventory,
         DeviceResource, DraClaim, INTERNAL_VERILOG_EMULATOR_DEVICE, MetricKind,
@@ -13,12 +18,6 @@ use crate::{
     },
     error::ErrorKind,
     target::Target,
-};
-
-use super::super::*;
-use crate::cost::test_support::{
-    empty_report, fpga_environment, runtime_report, static_clock_report,
-    target_cost, user_ebpf_report,
 };
 
 #[test]

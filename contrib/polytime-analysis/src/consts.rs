@@ -48,15 +48,6 @@ pub const EMPTY: &str = "shape/allocator-empty";
 /// mismatch is impossible.
 pub const FIELDS: usize = 14;
 
-/// The step index that names no step.
-///
-/// Steps are addressed by `u32` index into one flat array, so the sentinel
-/// has to be a `u32` that no real index can take. `u32::MAX` is that value:
-/// the array would have to hold 2^32 steps to reach it, which the container
-/// limits already forbid. Using an in-band sentinel rather than `Option<u32>`
-/// keeps a step edge four bytes wide.
-pub const NO_STEP: u32 = u32::MAX;
-
 /// The guest linear address every scenario reads its input from.
 ///
 /// It is one 4 KiB page in, so the region never starts at zero -- a null

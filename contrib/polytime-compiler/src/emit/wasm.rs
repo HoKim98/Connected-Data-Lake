@@ -12,10 +12,7 @@ mod value;
 
 use alloc::vec::Vec;
 
-use crate::{error::Result, graph::Module};
-
-use crate::emit::binary::push_u32_leb;
-
+pub use self::model::{ATOMIC_SECTION, ENTRY_SECTION, SYSCALL_SECTION};
 use self::{
     model::{WASM_MAGIC, WASM_VERSION},
     sections::{
@@ -25,8 +22,7 @@ use self::{
     },
     validation::validate_module,
 };
-
-pub use self::model::{ATOMIC_SECTION, ENTRY_SECTION, SYSCALL_SECTION};
+use crate::{emit::binary::push_u32_leb, error::Result, graph::Module};
 
 define_canonical_module! {
     visibility = private;

@@ -24,25 +24,24 @@
 
 extern crate alloc;
 
-mod global;
 mod consts;
+mod global;
 pub mod options;
 pub mod walk;
 
+use alloc::vec::Vec;
+
+use ::polyasm_format::ir::Program;
 pub use ::polytime_analysis::Metrics;
+use ::polytime_analysis::{Bodies, shape, shape_ir};
 pub use ::polytime_core::{
     Result,
     backend::{Backend, Extent, Reach},
     capability::Capabilities,
     machine::Machine,
     placement::{Placed, Placement},
-    plugin::{Refusal, Plugin},
+    plugin::{Guard, Plugin, Refusal},
 };
-
-use alloc::vec::Vec;
-
-use ::polyasm_format::ir::Program;
-use ::polytime_analysis::{Bodies, shape, shape_ir};
 use ::wasm_direct_core::error::bail;
 
 pub use self::{options::JitOptions, walk::Counting};
@@ -121,8 +120,16 @@ impl JitBackend {
     /// settled for *every* record before any is directed, because a call
     /// becomes one thing where the callee is on this machine and another
     /// where it is not, and the first record directed may call the last.
+    ///
+    /// The program is read here for one thing the shaped bodies do not carry:
+    /// what each record *claimed* about itself. That claim is a request and
+    /// not evidence -- an image is bytes, and whoever holds the file wrote
+    /// them -- so it travels beside the plugin's own verdict rather than in
+    /// place of it, and a policy that cannot tell them apart cannot be
+    /// written.
     fn spread<const REGISTERS: usize, P, G, L, M>(
         &self,
+        program: &P,
         bodies: &Bodies,
         reach: Reach,
         plugin: &G,
@@ -136,8 +143,10 @@ impl JitBackend {
         L: Placement + ?Sized,
         M: Machine<REGISTERS> + ?Sized,
     {
-        let offers: Vec<Capabilities> =
-            machines.iter().map(|machine| machine.capabilities()).collect();
+        let offers: Vec<Capabilities> = machines
+            .iter()
+            .map(|machine| machine.capabilities())
+            .collect();
         for body in bodies.bodies() {
             let Some(cell) = placed.get_mut(body.record as usize) else {
                 bail!(
@@ -145,7 +154,15 @@ impl JitBackend {
                     "a placement was given room for fewer records than this                      program carries"
                 )
             };
-            *cell = placement.machine_for(&walk::demands(bodies, body), &offers);
+            *cell = placement.machine_for(
+                &walk::demands(
+                    bodies,
+                    body,
+                    plugin,
+                    program.attributes(body.record),
+                ),
+                &offers,
+            );
         }
         let entry = bodies.entry();
         let mut scratch = Vec::new();
@@ -335,6 +352,8 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for JitBackend {
     {
         let mut metrics = Metrics::default();
         let bodies = shape_ir(program, &self.options.shape, &mut metrics)?;
-        self.spread(&bodies, reach, plugin, placement, machines, placed)
+        self.spread(
+            program, &bodies, reach, plugin, placement, machines, placed,
+        )
     }
 }

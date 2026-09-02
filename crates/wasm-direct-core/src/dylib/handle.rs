@@ -9,9 +9,8 @@ use core::{
 
 use pin_project::pin_project;
 
-use crate::{edma::result::Return, result::Result};
-
 use super::abi::{GuestFutureLayout, GuestPoll};
+use crate::{edma::result::Return, result::Result};
 
 #[cfg(any(
     feature = "dylib-wasm-wasmer",

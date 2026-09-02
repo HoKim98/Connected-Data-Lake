@@ -120,6 +120,12 @@ struct Deserializer<'de> {
 impl<'de> de::Deserializer<'de> for Deserializer<'de> {
     type Error = Error;
 
+    forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str
+        string option bytes byte_buf unit_struct newtype_struct tuple_struct
+        struct identifier tuple enum ignored_any
+    }
+
     #[inline]
     fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
@@ -152,12 +158,6 @@ impl<'de> de::Deserializer<'de> for Deserializer<'de> {
         self.inner.end()?;
         visitor.visit_unit()
     }
-
-    forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str
-        string option bytes byte_buf unit_struct newtype_struct tuple_struct
-        struct identifier tuple enum ignored_any
-    }
 }
 
 struct Part(String);
@@ -187,6 +187,27 @@ macro_rules! parsed_value {
 
 impl<'de> de::Deserializer<'de> for Part {
     type Error = Error;
+
+    parsed_value! {
+        deserialize_bool => bool,
+        deserialize_i8 => i8,
+        deserialize_i16 => i16,
+        deserialize_i32 => i32,
+        deserialize_i64 => i64,
+        deserialize_i128 => i128,
+        deserialize_u8 => u8,
+        deserialize_u16 => u16,
+        deserialize_u32 => u32,
+        deserialize_u64 => u64,
+        deserialize_u128 => u128,
+        deserialize_f32 => f32,
+        deserialize_f64 => f64,
+    }
+
+    forward_to_deserialize_any! {
+        char str string unit bytes byte_buf unit_struct tuple_struct struct
+        identifier tuple ignored_any seq map
+    }
 
     #[inline]
     fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -227,27 +248,6 @@ impl<'de> de::Deserializer<'de> for Part {
         V: Visitor<'de>,
     {
         visitor.visit_newtype_struct(self)
-    }
-
-    parsed_value! {
-        deserialize_bool => bool,
-        deserialize_i8 => i8,
-        deserialize_i16 => i16,
-        deserialize_i32 => i32,
-        deserialize_i64 => i64,
-        deserialize_i128 => i128,
-        deserialize_u8 => u8,
-        deserialize_u16 => u16,
-        deserialize_u32 => u32,
-        deserialize_u64 => u64,
-        deserialize_u128 => u128,
-        deserialize_f32 => f32,
-        deserialize_f64 => f64,
-    }
-
-    forward_to_deserialize_any! {
-        char str string unit bytes byte_buf unit_struct tuple_struct struct
-        identifier tuple ignored_any seq map
     }
 }
 

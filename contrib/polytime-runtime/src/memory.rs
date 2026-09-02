@@ -2,7 +2,16 @@ extern crate alloc;
 
 use core::slice;
 #[cfg(test)]
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::{
+    mem,
+    ops::Range,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+#[cfg(test)]
+use polyasm::{ByteOrder, Opcode};
+#[cfg(test)]
+use wasm_direct_core::atomic::AccessMode;
 
 pub use polyasm::{LINEAR_MEMORY_BASE, PAGE_SIZE};
 use wasm_direct_core::buf::Buf;
@@ -84,15 +93,16 @@ impl LinearMemory {
     /// `capacity` bytes at its head.
     ///
     /// The reservation covers the full 32-bit space rather than just the linear
-    /// extent because the private stack's guest address lives at the top of that
-    /// same space. Reserving only the extent would leave the rest available to an
-    /// unrelated mapping, and the compiled lane -- which resolves a guest address
-    /// by adding it to one base and lets the hardware refuse everything else --
-    /// would then reach a stranger's memory instead of trapping.
+    /// extent because the private stack's guest address lives at the top of
+    /// that same space. Reserving only the extent would leave the rest
+    /// available to an unrelated mapping, and the compiled lane -- which
+    /// resolves a guest address by adding it to one base and lets the
+    /// hardware refuse everything else -- would then reach a stranger's
+    /// memory instead of trapping.
     ///
-    /// The parameter is bytes rather than pages because [`memory_len`] has already
-    /// refused the page counts a guest may not declare; the only check left is the
-    /// one against the reservation's own size.
+    /// The parameter is bytes rather than pages because [`memory_len`] has
+    /// already refused the page counts a guest may not declare; the only
+    /// check left is the one against the reservation's own size.
     fn reserved(capacity: usize) -> Option<Self> {
         let bytes = ::polytime_portable::portable::memory::GUEST_ADDRESS_BYTES;
         if capacity > bytes {
@@ -115,8 +125,8 @@ impl LinearMemory {
     /// The reservation's base, typed for byte arithmetic.
     ///
     /// Read back out of the reservation on each use rather than cached beside
-    /// `capacity`, so that the reservation stays the single owner of the address
-    /// the two slice views and `Drop` all have to agree on.
+    /// `capacity`, so that the reservation stays the single owner of the
+    /// address the two slice views and `Drop` all have to agree on.
     #[inline]
     fn base(&self) -> *mut u8 {
         self.store.as_ptr().cast_mut().cast()
@@ -129,10 +139,10 @@ impl LinearMemory {
 unsafe impl FixedMemory for LinearMemory {
     /// Exposes only the admitted prefix, never the whole reservation.
     ///
-    /// The reservation is four gigabytes wide so that guest addresses resolve by
-    /// addition, but only `capacity` bytes were ever committed. Handing out the
-    /// reservation's length would hand out unmapped pages, so the guest's declared
-    /// page count is what bounds the slice.
+    /// The reservation is four gigabytes wide so that guest addresses resolve
+    /// by addition, but only `capacity` bytes were ever committed. Handing
+    /// out the reservation's length would hand out unmapped pages, so the
+    /// guest's declared page count is what bounds the slice.
     #[inline]
     fn as_slice(&self) -> &[u8] {
         // SAFETY: the window is committed and zeroed for its whole length.
@@ -141,8 +151,8 @@ unsafe impl FixedMemory for LinearMemory {
 
     /// The same admitted prefix under an exclusive borrow.
     ///
-    /// Bounded by `capacity` for the same reason as the shared view: the pages past
-    /// it are reserved address space, not memory.
+    /// Bounded by `capacity` for the same reason as the shared view: the pages
+    /// past it are reserved address space, not memory.
     #[inline]
     fn as_mut_slice(&mut self) -> &mut [u8] {
         // SAFETY: as the shared borrow, and this borrow is exclusive.
@@ -150,12 +160,12 @@ unsafe impl FixedMemory for LinearMemory {
     }
 
     /// Answers `true` unconditionally because there is no `LinearMemory` that
-    /// reached a caller without the reservation -- construction takes it or returns
-    /// `None`.
+    /// reached a caller without the reservation -- construction takes it or
+    /// returns `None`.
     ///
     /// The compiled lane reads this to decide it may resolve a guest address by
-    /// adding it to a single base, so the answer being a constant is the point: a
-    /// runtime test would have no false case to find.
+    /// adding it to a single base, so the answer being a constant is the point:
+    /// a runtime test would have no false case to find.
     #[inline]
     fn is_reserved(&self) -> bool {
         true
@@ -346,8 +356,8 @@ pub(crate) struct AccessLocation {
 impl AccessLocation {
     /// The only way to build one, since the fields are private.
     ///
-    /// `const` so that a caller with literal coordinates -- the tests, mostly --
-    /// pays nothing to name a location.
+    /// `const` so that a caller with literal coordinates -- the tests, mostly
+    /// -- pays nothing to name a location.
     #[inline]
     pub(crate) const fn new(function: u32, pc: u32) -> Self {
         Self { function, pc }
@@ -420,9 +430,9 @@ pub(crate) enum AtomicOperation {
 impl AtomicOperation {
     /// The opcode half of that split.
     ///
-    /// Total, with `None` for everything unmapped, so that an atomic opcode added
-    /// to the spec and forgotten here fails the test that reaches it instead of
-    /// being quietly executed as some other operation.
+    /// Total, with `None` for everything unmapped, so that an atomic opcode
+    /// added to the spec and forgotten here fails the test that reaches it
+    /// instead of being quietly executed as some other operation.
     pub(crate) const fn from_opcode(opcode: Opcode) -> Option<Self> {
         match opcode {
             Opcode::AtomicAddLittle | Opcode::AtomicAddBig => Some(Self::Add),
@@ -674,12 +684,12 @@ mod tests {
     }
 
     impl Skewed {
-        /// Allocates a buffer one alignment wider than a page and picks the offset
-        /// whose host address has the requested residue.
+        /// Allocates a buffer one alignment wider than a page and picks the
+        /// offset whose host address has the requested residue.
         ///
-        /// Over-allocating is the only portable way to get a chosen misalignment: the
-        /// allocator's own base is not controllable, so the skew is computed from it
-        /// after the fact.
+        /// Over-allocating is the only portable way to get a chosen
+        /// misalignment: the allocator's own base is not controllable,
+        /// so the skew is computed from it after the fact.
         fn new(residue: usize) -> Self {
             let mut bytes = Vec::new();
             bytes.resize(PAGE_SIZE + ATOMIC_ALIGNMENT, 0);
@@ -692,8 +702,8 @@ mod tests {
 
     // SAFETY: the buffer is allocated once and the view never moves or resizes.
     unsafe impl FixedMemory for Skewed {
-        /// A page-sized view starting at the skewed offset, which is what makes the
-        /// guest base sit at the chosen residue.
+        /// A page-sized view starting at the skewed offset, which is what makes
+        /// the guest base sit at the chosen residue.
         fn as_slice(&self) -> &[u8] {
             &self.bytes[self.skew..self.skew + PAGE_SIZE]
         }
@@ -744,9 +754,9 @@ mod tests {
         assert_eq!(&memory.as_slice()[7..11], &[0x11, 0x22, 0x33, 0x44]);
     }
 
-    /// The other half of that: the big-endian opcodes must produce big-endian bytes
-    /// on a little-endian host, since the order is a property of the opcode and not
-    /// of where it runs.
+    /// The other half of that: the big-endian opcodes must produce big-endian
+    /// bytes on a little-endian host, since the order is a property of the
+    /// opcode and not of where it runs.
     #[test]
     fn fixed_memory_is_big_endian_when_requested() {
         let mut memory = LinearMemory::new(1).unwrap();
@@ -766,9 +776,9 @@ mod tests {
         assert_eq!(&memory.as_slice()[7..11], &[0x44, 0x33, 0x22, 0x11]);
     }
 
-    /// Guards the bounds arithmetic against the address that wraps rather than the
-    /// address that is merely too large -- the case a naive `start + len <= size`
-    /// would admit.
+    /// Guards the bounds arithmetic against the address that wraps rather than
+    /// the address that is merely too large -- the case a naive `start +
+    /// len <= size` would admit.
     #[test]
     fn fixed_memory_rejects_overflow() {
         let memory = LinearMemory::new(1).unwrap();
@@ -786,8 +796,9 @@ mod tests {
         );
     }
 
-    /// Covers every arithmetic operation at both widths, because the widths take
-    /// different macro expansions and a bug in one is invisible from the other.
+    /// Covers every arithmetic operation at both widths, because the widths
+    /// take different macro expansions and a bug in one is invisible from
+    /// the other.
     #[test]
     fn updates_both_atomic_widths() {
         let mut memory = LinearMemory::new(1).unwrap();
@@ -845,8 +856,8 @@ mod tests {
     }
 
     /// Holds the atomic path to the same byte-order rules as the plain load and
-    /// store, which is easy to lose because the atomic intrinsics operate on host
-    /// integers and the conversion has to be done around them.
+    /// store, which is easy to lose because the atomic intrinsics operate on
+    /// host integers and the conversion has to be done around them.
     ///
     /// It also pins that an atomic load leaves the location exactly as it
     /// found it, which the read-modify-write machinery underneath makes easy
@@ -943,9 +954,10 @@ mod tests {
         }
     }
 
-    /// The test the [`Skewed`] memory exists for. The same guest program must get
-    /// the same verdict on every host, so the alignment check reads the guest
-    /// address and the host's own base must not be able to change the answer.
+    /// The test the [`Skewed`] memory exists for. The same guest program must
+    /// get the same verdict on every host, so the alignment check reads the
+    /// guest address and the host's own base must not be able to change the
+    /// answer.
     ///
     /// A base congruent to 4 is what makes the two cases disagree: it leaves
     /// guest address 4 host-aligned at width 8 and guest address 8
@@ -995,9 +1007,9 @@ mod tests {
         );
     }
 
-    /// Pins the failure return: a compare-exchange that did not swap still reports
-    /// what it saw, because a caller that only learned `false` would have to read
-    /// again and race.
+    /// Pins the failure return: a compare-exchange that did not swap still
+    /// reports what it saw, because a caller that only learned `false`
+    /// would have to read again and race.
     #[test]
     fn compare_exchange_returns_the_observed_value() {
         let mut memory = LinearMemory::new(1).unwrap();

@@ -1021,11 +1021,11 @@ mod tests {
         string::String,
     };
 
-    use crate::emit::verilog::{
-        AtomicImplementation, FPGA_TARGET_NAMES, FpgaBoard, VerilogEmitter,
-    };
     use crate::{
         capability::{AnalysisHints, Capability, FunctionAnalyzer},
+        emit::verilog::{
+            AtomicImplementation, FPGA_TARGET_NAMES, FpgaBoard, VerilogEmitter,
+        },
         graph::{
             BasicBlock, BinaryOperator, Function, Instruction, Operand,
             Signature, Terminator, ValueType,

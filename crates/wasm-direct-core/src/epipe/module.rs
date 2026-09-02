@@ -7,19 +7,8 @@ use core::{
     ptr,
     task::{Context, Poll},
 };
-use pin_project::pin_project;
 
-use crate::{
-    default::TryDefault,
-    dylib::abi::CURRENT_GUEST,
-    edma::{link::LinkGuard, result::IntoReturn},
-    error::bail,
-    primitive::{Primitive, ShortPrimitive},
-    result::Result,
-    ring::{GuestRing, RawGuestRing},
-    runtime::{WorkHandle, WorkId},
-    work_queue::{GuestWorkQueue, WorkQueue},
-};
+use pin_project::pin_project;
 
 use super::{
     abi::{EPipeEntry, EPipeSize},
@@ -33,6 +22,17 @@ use super::{
         RawLazyGraph,
     },
     runtime::{EPipeInterpreter, EPipeState},
+};
+use crate::{
+    default::TryDefault,
+    dylib::abi::CURRENT_GUEST,
+    edma::{link::LinkGuard, result::IntoReturn},
+    error::bail,
+    primitive::{Primitive, ShortPrimitive},
+    result::Result,
+    ring::{GuestRing, RawGuestRing},
+    runtime::{WorkHandle, WorkId},
+    work_queue::{GuestWorkQueue, WorkQueue},
 };
 
 type EPipe<'a> = super::runtime::EPipe<
@@ -552,15 +552,14 @@ mod tests {
 
     use alloc::boxed::Box;
 
+    use super::{
+        super::runtime::{EPipeInterpreter, tests::*},
+        *,
+    };
     use crate::{
         error::ErrorKind,
         primitive::U64Primitive,
         work_queue::{FIFOWorkQueue, LocalWorkQueue, LocalWorkTable},
-    };
-
-    use super::{
-        super::runtime::{EPipeInterpreter, tests::*},
-        *,
     };
 
     #[test]

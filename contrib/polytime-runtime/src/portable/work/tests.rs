@@ -31,19 +31,19 @@ use wasm_direct_core::{
     dylib::handle::GuestWorkHandleExt, edma::result::Return,
 };
 
-use crate::PortableGuestMemory;
+use super::*;
 #[cfg(feature = "compiler-graph")]
 use crate::{
     ActivationTelemetrySample, ExecutionIdentity, FallbackEngine,
     RegionTelemetrySample, publish_lane_measurements,
 };
-
-use super::*;
-
-use crate::consts::{
-    ALLOC_EVENT, DEALLOC_EVENT, DROP_EVENT, FINALIZE_CANCELLED_EVENT,
-    FINALIZE_READY_EVENT, HEAP_DEALLOC_EVENT, POLL_EVENT, START_EVENT,
-    TEST_WORK_DEMAND, WORK_ID,
+use crate::{
+    PortableGuestMemory,
+    consts::{
+        ALLOC_EVENT, DEALLOC_EVENT, DROP_EVENT, FINALIZE_CANCELLED_EVENT,
+        FINALIZE_READY_EVENT, HEAP_DEALLOC_EVENT, POLL_EVENT, START_EVENT,
+        TEST_WORK_DEMAND, WORK_ID,
+    },
 };
 
 #[cfg(feature = "compiler-graph")]

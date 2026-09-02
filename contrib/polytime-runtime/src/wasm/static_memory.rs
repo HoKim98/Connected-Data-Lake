@@ -10,9 +10,10 @@ use polytime_compiler::{
     graph,
 };
 
-use crate::error::{Error, ErrorKind, Result};
-
-use crate::wasm::{model, protection::WasmProtectionPlan};
+use crate::{
+    error::{Error, ErrorKind, Result},
+    wasm::{model, protection::WasmProtectionPlan},
+};
 
 pub(super) fn derive_static_memory(
     source: &graph::Module,

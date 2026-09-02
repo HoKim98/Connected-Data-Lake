@@ -64,8 +64,7 @@ impl Metrics {
             self.moves_removed,
             self.unreachable_removed,
         ];
-        for (slot, field) in out.as_chunks_mut::<4>().0.iter_mut().zip(fields)
-        {
+        for (slot, field) in out.as_chunks_mut::<4>().0.iter_mut().zip(fields) {
             *slot = field.to_le_bytes();
         }
     }

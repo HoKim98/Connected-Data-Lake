@@ -28,7 +28,6 @@ use self::sys::{
     CXCursor, CXFile, CXSourceLocation, CXString, CXType, CXUnsavedFile,
     Library,
 };
-
 pub use crate::consts::{
     DIAGNOSTIC_ERROR, EVALUATION_FLOAT, EVALUATION_INT, EVALUATION_STR_LIT,
     PARSE_OPTIONS, VISIT_CONTINUE, VISIT_RECURSE,
@@ -607,6 +606,16 @@ struct Collector {
     children: Vec<CXCursor>,
 }
 
+/// The visitor libclang calls once per child cursor.
+///
+/// `extern "C"` because libclang calls it across a C frame, which is also why
+/// nothing in the body may unwind -- a panic crossing that frame is undefined.
+/// Every operation here is a pointer test and a `Vec` push, and the push's only
+/// failure mode is an allocation abort rather than an unwind.
+///
+/// The null test is not defensive about libclang: it is what makes the
+/// `unsafe` dereference below sound without assuming anything the caller did
+/// not already promise.
 extern "C" fn collect(
     cursor: CXCursor,
     _parent: CXCursor,
@@ -658,6 +667,17 @@ impl Unit {
         unit.parse_into(name, source, arguments)
     }
 
+    /// Parses one in-memory unit into `self`, consuming and answering it.
+    ///
+    /// By value rather than `&mut self` because the half-built `Unit` already
+    /// owns the index that must be disposed: taking it means a parse that
+    /// fails drops the value and runs [`Unit`]'s destructor, rather than
+    /// leaving a caller holding something half-initialised to clean up by
+    /// hand.
+    ///
+    /// The source is passed as memory rather than written to a file, so
+    /// translating a unit needs no temporary path and no filesystem
+    /// permission.
     fn parse_into(
         mut self,
         name: &str,
@@ -688,14 +708,14 @@ impl Unit {
             length: source.len() as ::core::ffi::c_ulong,
         };
         let parsed = self.library.parse_translation_unit(
-                self.index,
-                filename.as_ptr(),
-                pointers.as_ptr(),
-                pointers.len() as i32,
-                &raw mut unsaved,
-                1,
-                PARSE_OPTIONS,
-            );
+            self.index,
+            filename.as_ptr(),
+            pointers.as_ptr(),
+            pointers.len() as i32,
+            &raw mut unsaved,
+            1,
+            PARSE_OPTIONS,
+        );
         if parsed.is_null() {
             bail!(InvalidData, "clang refused to parse {name}")
         }
@@ -704,22 +724,31 @@ impl Unit {
         Ok(self)
     }
 
+    /// Refuses the unit if clang reported any error.
+    ///
+    /// Errors are counted but only the first is kept: a caller acts on the fact
+    /// that the unit did not parse, and a second message rarely helps once the
+    /// first is known -- while carrying all of them would mean owning an
+    /// unbounded list of strings for a path that ends in a refusal.
+    ///
+    /// Warnings are deliberately not errors here. A unit that compiles with
+    /// warnings is one clang was able to give a syntax tree for, and this
+    /// frontend is not the place a project's warning policy is enforced.
     fn refuse_on_diagnostics(&self) -> Result<()> {
         let count = self.library.number_of_diagnostics(self.unit);
         let mut first = String::new();
         let mut errors = 0_u32;
         for index in 0..count {
-            let diagnostic =
-                self.library.diagnostic(self.unit, index);
+            let diagnostic = self.library.diagnostic(self.unit, index);
             if diagnostic.is_null() {
                 continue;
             }
-            let severity =
-                self.library.diagnostic_severity(diagnostic);
+            let severity = self.library.diagnostic_severity(diagnostic);
             if severity >= DIAGNOSTIC_ERROR {
                 errors += 1;
                 if first.is_empty() {
-                    let formatted = self.library.format_diagnostic(diagnostic, 0);
+                    let formatted =
+                        self.library.format_diagnostic(diagnostic, 0);
                     first = self.own(formatted);
                 }
             }
@@ -732,6 +761,14 @@ impl Unit {
         }
     }
 
+    /// Copies a clang-owned string into one this crate owns, then disposes it.
+    ///
+    /// Copying is not optional: a `CXString` is valid only until it is
+    /// disposed, and borrowing it would tie every name in the syntax tree
+    /// to a lifetime that ends inside this function. A null pointer answers
+    /// the empty string rather than refusing, because clang returns one for
+    /// a name that does not exist and that is a fact about the cursor
+    /// rather than a failure.
     fn own(&self, string: CXString) -> String {
         let pointer = self.library.string_c_str(string);
         let owned = if pointer.is_null() {
@@ -975,7 +1012,9 @@ impl Unit {
     #[inline]
     #[must_use]
     pub fn binary_operator(&self, cursor: Cursor) -> BinaryOperator {
-        BinaryOperator::from_tag(self.library.cursor_binary_operator(cursor.raw))
+        BinaryOperator::from_tag(
+            self.library.cursor_binary_operator(cursor.raw),
+        )
     }
 
     /// Answers the unary operator one cursor applies.
@@ -1038,8 +1077,7 @@ impl Unit {
         }
         let kind = self.library.evaluation_kind(evaluation);
         let answer = if kind == EVALUATION_STR_LIT {
-            let pointer =
-                self.library.evaluation_string(evaluation);
+            let pointer = self.library.evaluation_string(evaluation);
             if pointer.is_null() {
                 None
             } else {
@@ -1091,6 +1129,12 @@ impl Unit {
         (self.decode(start), self.decode(end))
     }
 
+    /// Turns one clang source location into this crate's own site.
+    ///
+    /// Uses the spelling location rather than the expansion location, so a
+    /// construct that came from a macro is reported where it was written rather
+    /// than where the macro was used -- which is where a reader has to go to
+    /// change it.
     fn decode(&self, location: CXSourceLocation) -> Site {
         let mut file: CXFile = ::core::ptr::null_mut();
         let mut line = 0_u32;
@@ -1113,6 +1157,13 @@ impl Unit {
 }
 
 impl Drop for Unit {
+    /// Disposes the translation unit and then the index, in that order.
+    ///
+    /// The order is required: a unit belongs to its index, so disposing the
+    /// index first would leave the unit pointing at freed state. Both are
+    /// null-tested because a `Unit` can be dropped part-built --
+    /// [`Unit::parse_into`] takes `self` by value precisely so that failure
+    /// path runs this destructor.
     fn drop(&mut self) {
         if !self.unit.is_null() {
             self.library.dispose_translation_unit(self.unit);
@@ -1206,8 +1257,7 @@ impl Unit {
     /// Answers the declaration one record or enum type names.
     #[must_use]
     pub fn declaration(&self, ty: Type) -> Option<Cursor> {
-        let raw =
-            self.library.type_declaration(self.canonical(ty).raw);
+        let raw = self.library.type_declaration(self.canonical(ty).raw);
         if self.library.cursor_is_null(raw) == 0 {
             Some(Cursor { raw })
         } else {

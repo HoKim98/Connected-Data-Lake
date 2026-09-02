@@ -14,17 +14,17 @@ use polytime_compiler::{
     graph::Function,
 };
 
-use crate::Result;
-
-use crate::verilog::{
-    model::EmittedDesign,
-    parser::parse_design,
-    syntax::{Design, Module},
-};
-
 use self::support::{
     atomic_module_ports, declaration, invalid, local_parameters, parameter,
     port_matches,
+};
+use crate::{
+    Result,
+    verilog::{
+        model::EmittedDesign,
+        parser::parse_design,
+        syntax::{Design, Module},
+    },
 };
 
 pub(super) fn parse(

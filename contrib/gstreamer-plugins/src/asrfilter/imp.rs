@@ -74,9 +74,10 @@ impl Default for Plugin {
 /// up the class data
 #[glib::object_subclass]
 impl ObjectSubclass for Plugin {
-    const NAME: &'static str = super::metadata::CLASS_NAME;
-    type Type = super::Plugin;
     type ParentType = ::gst_base::BaseTransform;
+    type Type = super::Plugin;
+
+    const NAME: &'static str = super::metadata::CLASS_NAME;
 }
 
 /// Implementation of glib::Object virtual methods

@@ -34,10 +34,11 @@ use ::polyasm_format::{
 use ::polytime_core::Result;
 use ::wasm_direct_core::{error::error, page::PAGE_SIZE};
 
-use crate::machine::Body;
-
-use crate::consts::{COUNTER, DESTINATION, EXTENT, LIMIT, OFFSET, SOURCE, VALUE};
 pub use crate::consts::SCENARIOS;
+use crate::{
+    consts::{COUNTER, DESTINATION, EXTENT, LIMIT, OFFSET, SOURCE, VALUE},
+    machine::Body,
+};
 
 /// One body shape a machine can be handed.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -72,9 +73,9 @@ impl Scenario {
         match self {
             Self::Noop | Self::YieldNowByHost => 0,
             Self::Copy { bytes, .. } => 2 * *bytes as u64,
-            Self::Malloc {
-                bytes, repeats, ..
-            } => *bytes as u64 * *repeats as u64,
+            Self::Malloc { bytes, repeats, .. } => {
+                *bytes as u64 * *repeats as u64
+            }
         }
     }
 
@@ -140,7 +141,9 @@ impl Assembler {
         let advance = u16::try_from(operands.len())
             .ok()
             .and_then(|len| len.checked_add(offset))
-            .ok_or_else(|| error!(InvalidInput, "an instruction is too wide"))?;
+            .ok_or_else(|| {
+                error!(InvalidInput, "an instruction is too wide")
+            })?;
         let pc = self.pc;
         self.records.push(wire(InstructionRecord::new(
             opcode, advance, offset, operands,

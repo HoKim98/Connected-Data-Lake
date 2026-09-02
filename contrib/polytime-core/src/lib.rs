@@ -11,6 +11,12 @@
 //! name [`machine::Machine`] at all, and meets the target through
 //! [`capability::Capabilities`] alone.
 //!
+//! The plugin boundary is two traits rather than one, because verifying and
+//! rewriting are different jobs. [`plugin::Guard`] is the read half and names
+//! no IR; `plugin::Plugin<Ir>: Guard` adds the rewrite. Every
+//! [`backend::Backend`] method takes a `Guard`, since no backend rewrites
+//! anything, and only the code that assembles plugins ever names the IR type.
+//!
 //! Two of those boundaries have a second name beside them.
 //! [`environment::Environment`] is the half of [`machine::Machine`] that is a
 //! running guest's state rather than instruction writing, and it exists so

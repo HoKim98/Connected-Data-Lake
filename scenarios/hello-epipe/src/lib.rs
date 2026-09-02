@@ -59,8 +59,8 @@ struct Nop {
 impl StaticElement for Nop {
     type Template = NopTemplate;
 
-    const NUM_SRCS: usize = 1;
     const NUM_SINKS: usize = 1;
+    const NUM_SRCS: usize = 1;
 
     #[inline]
     async fn init(

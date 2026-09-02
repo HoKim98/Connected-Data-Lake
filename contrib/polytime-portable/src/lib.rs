@@ -5,8 +5,8 @@ extern crate alloc;
 pub extern crate polyasm;
 pub extern crate wasm_direct_core;
 
-mod global;
 mod consts;
+mod global;
 
 pub mod backend;
 pub mod error;

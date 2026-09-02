@@ -15,7 +15,7 @@ use ::polyasm_format::executable::{Opcode, OperandLayout};
 use crate::{
     metrics::Metrics,
     options::ShapeOptions,
-    steps::{Bodies, Body, NO_STEP, Step},
+    steps::{Bodies, Body, Step},
 };
 
 /// One access to the linear memory the guest addresses.
@@ -77,10 +77,7 @@ fn written(step: &Step) -> Written {
     if step.calls() {
         return Written::Unknown;
     }
-    if matches!(
-        step.opcode,
-        Opcode::PushFrameSave | Opcode::PopFrameRestore
-    ) {
+    if matches!(step.opcode, Opcode::PushFrameSave | Opcode::PopFrameRestore) {
         return Written::Unknown;
     }
     if step.transfers() {
@@ -167,14 +164,12 @@ pub fn elide_frames(
 }
 
 /// Answers the step a jump at `target` really reaches.
-fn follow(bodies: &Bodies, target: u32, limit: usize) -> u32 {
+fn follow(bodies: &Bodies, target: Option<u32>, limit: usize) -> Option<u32> {
     let mut cursor = bodies.live_at(target);
     for _ in 0..limit {
-        if cursor == NO_STEP {
-            return NO_STEP;
-        }
-        let step = &bodies.steps()[cursor as usize];
-        if step.opcode != Opcode::Jump || step.target == NO_STEP {
+        let at = cursor?;
+        let step = &bodies.steps()[at as usize];
+        if step.opcode != Opcode::Jump || step.target.is_none() {
             return cursor;
         }
         let next = bodies.live_at(step.target);
@@ -202,28 +197,29 @@ fn thunked(bodies: &Bodies, body: &Body) -> Option<u32> {
         || returns.opcode != Opcode::Ret
         || !entered.calls()
         || !entered.reads_target()
-        || entered.target == NO_STEP
     {
         return None;
     }
-    Some(entered.target)
+    entered.target
 }
 
 /// Answers the body a call at `target` really enters.
-fn follow_call(bodies: &Bodies, target: u32, limit: usize) -> u32 {
+fn follow_call(
+    bodies: &Bodies,
+    target: Option<u32>,
+    limit: usize,
+) -> Option<u32> {
     let mut cursor = bodies.live_at(target);
     for _ in 0..limit {
-        if cursor == NO_STEP {
-            return NO_STEP;
-        }
-        let Some(body) = body_at(bodies, cursor) else {
+        let at = cursor?;
+        let Some(body) = body_at(bodies, at) else {
             return cursor;
         };
         let Some(entered) = thunked(bodies, body) else {
             return cursor;
         };
-        let next = bodies.live_at(entered);
-        if next == cursor || next == NO_STEP {
+        let next = bodies.live_at(Some(entered));
+        if next == cursor || next.is_none() {
             return cursor;
         }
         cursor = next;
@@ -260,7 +256,7 @@ pub fn thread_jumps(
         .any(|step| step.live && step.opcode == Opcode::XmovLr);
     for index in 0..bodies.steps().len() {
         let step = &bodies.steps()[index];
-        if !step.live || step.target == NO_STEP || !step.reads_target() {
+        if !step.live || step.target.is_none() || !step.reads_target() {
             continue;
         }
         let calls = step.calls();
@@ -269,7 +265,7 @@ pub fn thread_jumps(
         } else {
             follow(bodies, step.target, options.thread_limit)
         };
-        if threaded == NO_STEP || threaded == step.target {
+        if threaded.is_none() || threaded == step.target {
             continue;
         }
         bodies.steps_mut()[index].target = threaded;
@@ -286,18 +282,23 @@ pub fn thread_jumps(
             continue;
         }
         if step.opcode == Opcode::Jump {
-            let next = bodies.live_at(index as u32 + 1);
-            let same = bodies.bodies().iter().any(|body| {
-                let range = Bodies::range(body);
-                range.contains(&index) && range.contains(&(next as usize))
+            let next = bodies.live_at(Some(index as u32 + 1));
+            let same = next.is_some_and(|next| {
+                bodies.bodies().iter().any(|body| {
+                    let range = Bodies::range(body);
+                    range.contains(&index) && range.contains(&(next as usize))
+                })
             });
-            if same && next != NO_STEP && next == step.target {
+            if same && next.is_some() && next == step.target {
                 dropped.push((index, false));
             }
             continue;
         }
-        if step.calls() && !reads_link && step.target != NO_STEP {
-            let entered = body_at(bodies, step.target);
+        if let Some(target) = step.target
+            && step.calls()
+            && !reads_link
+        {
+            let entered = body_at(bodies, target);
             let returns = entered.is_some_and(|body| {
                 bodies.steps()[Bodies::range(body)]
                     .iter()
@@ -339,8 +340,10 @@ pub fn drop_unreachable(
     let mut pending = Vec::new();
     for body in bodies.bodies() {
         let range = Bodies::range(body);
-        let entry = bodies.live_at(body.first);
-        if entry == NO_STEP || !range.contains(&(entry as usize)) {
+        let Some(entry) = bodies.live_at(Some(body.first)) else {
+            continue;
+        };
+        if !range.contains(&(entry as usize)) {
             continue;
         }
         pending.push((entry, range.clone()));
@@ -350,26 +353,27 @@ pub fn drop_unreachable(
             }
             reached[index as usize] = true;
             let step = &bodies.steps()[index as usize];
-            let target = bodies.live_at(step.target);
-            if target != NO_STEP && range.contains(&(target as usize)) {
+            if let Some(target) = bodies.live_at(step.target)
+                && range.contains(&(target as usize))
+            {
                 pending.push((target, range.clone()));
             }
-            let arms: Vec<u32> = bodies
+            let arms: Vec<Option<u32>> = bodies
                 .table(step)
                 .iter()
-                .map(|arm| bodies.live_at(*arm))
+                .map(|arm| bodies.live_at(Some(*arm)))
                 .collect();
-            for arm in arms {
-                if arm != NO_STEP && range.contains(&(arm as usize)) {
+            for arm in arms.into_iter().flatten() {
+                if range.contains(&(arm as usize)) {
                     pending.push((arm, range.clone()));
                 }
             }
             let step = &bodies.steps()[index as usize];
-            if !step.closes() {
-                let next = bodies.live_at(index + 1);
-                if next != NO_STEP && range.contains(&(next as usize)) {
-                    pending.push((next, range.clone()));
-                }
+            if !step.closes()
+                && let Some(next) = bodies.live_at(Some(index + 1))
+                && range.contains(&(next as usize))
+            {
+                pending.push((next, range.clone()));
             }
         }
     }
@@ -430,9 +434,10 @@ pub fn rotate_loops(
             if !jump.live || jump.opcode != Opcode::Jump {
                 continue;
             }
-            let header = bodies.live_at(jump.target);
-            if header == NO_STEP
-                || header as usize >= bottom
+            let Some(header) = bodies.live_at(jump.target) else {
+                continue;
+            };
+            if header as usize >= bottom
                 || !range.contains(&(header as usize))
             {
                 continue;
@@ -441,12 +446,14 @@ pub fn rotate_loops(
             if !head.branches() {
                 continue;
             }
-            let exit = bodies.live_at(bottom as u32 + 1);
-            if exit == NO_STEP || bodies.live_at(head.target) != exit {
+            let exit = bodies.live_at(Some(bottom as u32 + 1));
+            if exit.is_none() || bodies.live_at(head.target) != exit {
                 continue;
             }
-            let first = bodies.live_at(header + 1);
-            if first == NO_STEP || first as usize > bottom {
+            let Some(first) = bodies.live_at(Some(header + 1)) else {
+                continue;
+            };
+            if first as usize > bottom {
                 continue;
             }
             let Some((opcode, regs)) = inverted(head.opcode, head.regs) else {
@@ -457,7 +464,7 @@ pub fn rotate_loops(
     }
     for (bottom, opcode, regs, first) in rotations {
         bodies.rewrite(bottom, opcode, regs);
-        bodies.steps_mut()[bottom].target = first;
+        bodies.steps_mut()[bottom].target = Some(first);
         metrics.loops_rotated += 1;
     }
 }
@@ -473,8 +480,9 @@ struct Cell {
     reg: u8,
     /// Whether that register is exactly what a load would answer.
     whole: bool,
-    /// The store that wrote the cell, when nothing has read it since.
-    store: u32,
+    /// The store that wrote the cell, when nothing has read it since, and
+    /// `None` once a load or an overlapping store has cleared it.
+    store: Option<u32>,
 }
 
 impl Cell {
@@ -537,7 +545,7 @@ pub fn forward_memory(
                         if cell.base != base
                             || cell.overlaps(offset, memory.width)
                         {
-                            cell.store = NO_STEP;
+                            cell.store = None;
                         }
                     }
                     if let Some(hit) = hit.filter(|_| options.forward_loads) {
@@ -560,7 +568,7 @@ pub fn forward_memory(
                                 width: memory.width,
                                 reg: step.regs[0],
                                 whole: true,
-                                store: NO_STEP,
+                                store: None,
                             },
                         );
                     }
@@ -568,7 +576,7 @@ pub fn forward_memory(
                 Some(memory) => {
                     let base = step.regs[1];
                     let offset = step.immediate;
-                    let mut overwritten = NO_STEP;
+                    let mut overwritten = None;
                     cells.retain(|cell| {
                         let same = cell.family == memory.family
                             && cell.base == base
@@ -581,7 +589,9 @@ pub fn forward_memory(
                             && cell.base == base
                             && !cell.overlaps(offset, memory.width)
                     });
-                    if overwritten != NO_STEP && options.drop_dead_stores {
+                    if let Some(overwritten) = overwritten
+                        && options.drop_dead_stores
+                    {
                         dropped.push(overwritten);
                     }
                     push_cell(
@@ -594,7 +604,7 @@ pub fn forward_memory(
                             width: memory.width,
                             reg: step.regs[0],
                             whole: memory.width == 8,
-                            store: index as u32,
+                            store: u32::try_from(index).ok(),
                         },
                     );
                 }
@@ -613,8 +623,7 @@ pub fn forward_memory(
         if whole && destination == reg {
             bodies.steps_mut()[index].live = false;
         } else {
-            let opcode =
-                if whole { Opcode::Xmov } else { Opcode::Zext32 };
+            let opcode = if whole { Opcode::Xmov } else { Opcode::Zext32 };
             let regs = [destination, reg, 0, 0, 0, 0];
             bodies.rewrite(index, opcode, regs);
         }
@@ -657,7 +666,8 @@ pub fn drop_identity_moves(
         if !step.live {
             continue;
         }
-        let identity = step.opcode == Opcode::Xmov && step.regs[0] == step.regs[1];
+        let identity =
+            step.opcode == Opcode::Xmov && step.regs[0] == step.regs[1];
         if identity || step.opcode == Opcode::Nop {
             step.live = false;
             metrics.moves_removed += 1;
@@ -671,11 +681,7 @@ pub fn drop_identity_moves(
     level = tracing::Level::INFO,
     skip(bodies, options, metrics),
 ))]
-pub fn run(
-    bodies: &mut Bodies,
-    options: &ShapeOptions,
-    metrics: &mut Metrics,
-) {
+pub fn run(bodies: &mut Bodies, options: &ShapeOptions, metrics: &mut Metrics) {
     metrics.records = bodies.bodies().len() as u32;
     metrics.steps_in = bodies.steps().len() as u32;
     for _ in 0..options.sweeps.max(1) {

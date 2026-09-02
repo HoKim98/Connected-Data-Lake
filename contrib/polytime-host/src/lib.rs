@@ -125,12 +125,12 @@ macro_rules! portable_host_override {
     };
 }
 
-#[cfg(feature = "host-linux")]
-mod global;
 mod consts;
 #[cfg(feature = "host-linux")]
 mod core_host;
 mod error;
+#[cfg(feature = "host-linux")]
+mod global;
 
 #[cfg(feature = "host-linux")]
 pub use self::core_host::{CoreAbi, CorePortableHost, UnavailableCoreAbi};

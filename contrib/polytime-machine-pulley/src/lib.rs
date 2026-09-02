@@ -48,8 +48,8 @@
 
 extern crate std;
 
-mod global;
 mod consts;
+mod global;
 
 pub mod emit;
 pub mod options;
@@ -57,6 +57,6 @@ pub mod options;
 pub use ::polytime_core::{Result, capability::Capabilities, machine::Machine};
 
 pub use self::{
-    emit::{Frame, Fixup, NO_STEP, Opened, PulleyMachine, Relocation},
+    emit::{Fixup, Frame, NO_STEP, Opened, PulleyMachine, Relocation},
     options::PulleyMachineOptions,
 };

@@ -53,7 +53,9 @@ fn a_bit_field_is_refused() {
 
 #[test]
 fn a_long_double_is_refused() {
-    assert!(refused_c("long double probe(long double a) { return a + a; }"));
+    assert!(refused_c(
+        "long double probe(long double a) { return a + a; }"
+    ));
 }
 
 #[test]
@@ -73,7 +75,9 @@ fn a_virtual_dispatch_is_refused() {
 
 #[test]
 fn a_throw_is_refused() {
-    assert!(refused_cxx("int probe(int a) { if (a) { throw 1; } return a; }"));
+    assert!(refused_cxx(
+        "int probe(int a) { if (a) { throw 1; } return a; }"
+    ));
 }
 
 #[test]
@@ -92,7 +96,9 @@ int probe(struct Wide *into, struct Wide *from) { *into = *from; return 0; }
     let mut options = Options::default();
     options.inline_copy_bytes = 64;
     assert!(
-        CFrontend::new(options).translate(source.as_bytes()).is_err(),
+        CFrontend::new(options)
+            .translate(source.as_bytes())
+            .is_err(),
         "a copy the frontend would have to write a loop for is refused"
     );
 }

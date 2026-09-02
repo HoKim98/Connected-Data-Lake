@@ -4,15 +4,13 @@ use cranelift_codegen::ir::{InstructionData, Opcode, SourceLoc};
 
 use crate::{
     CraneliftBridge,
-    emit::{EbpfEmitter, canonicalize_aot},
+    emit::{EbpfEmitter, canonical::CanonicalAotFunction, canonicalize_aot},
     graph::{
         AtomicOperator, BasicBlock, ByteOrder, CallableKind, Function,
         Immediate, Instruction, MemoryAddress, MemoryWidth, Signature,
         Terminator, UnaryOperator, ValueType,
     },
 };
-
-use crate::emit::canonical::CanonicalAotFunction;
 
 fn constant(value: i64) -> Function {
     let mut function = Function::new(

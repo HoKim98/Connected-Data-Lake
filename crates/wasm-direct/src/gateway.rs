@@ -1,5 +1,6 @@
-use clap::Parser;
 use std::{mem, pin::Pin};
+
+use clap::Parser;
 use wasm_direct_core::{
     RuntimeBuilder,
     dylib::{

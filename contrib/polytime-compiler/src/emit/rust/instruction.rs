@@ -10,16 +10,15 @@ use crate::{
         validate_module_call_types, validate_store_types,
         validate_syscall_types,
     },
+    emit::rust::value::{
+        rust_address, rust_binary, rust_compare, rust_immediate, rust_load,
+        rust_register_bits, rust_type,
+    },
     error::{Error, ErrorKind, Result},
     graph::{
         AtomicOperator, ByteOrder, Function, Instruction, MemoryWidth, Module,
         Terminator, UnaryOperator, ValueType,
     },
-};
-
-use crate::emit::rust::value::{
-    rust_address, rust_binary, rust_compare, rust_immediate, rust_load,
-    rust_register_bits, rust_type,
 };
 
 pub(super) fn emit_instruction(

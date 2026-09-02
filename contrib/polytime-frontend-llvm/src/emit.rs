@@ -256,11 +256,7 @@ impl Body {
 
     /// Emits a six-register instruction, which is a pair-wide operation.
     #[inline]
-    pub fn senary(
-        &mut self,
-        opcode: Opcode,
-        registers: [u8; 6],
-    ) -> Result<()> {
+    pub fn senary(&mut self, opcode: Opcode, registers: [u8; 6]) -> Result<()> {
         let mut operands = Vec::with_capacity(6);
         for register in registers {
             operands.push(self.register(register)?);
@@ -307,11 +303,7 @@ impl Body {
     ) -> Result<()> {
         let destination = self.register(destination)?;
         let source = self.register(source)?;
-        self.push(
-            opcode,
-            [destination, source, immediate as u8].into(),
-            None,
-        )
+        self.push(opcode, [destination, source, immediate as u8].into(), None)
     }
 
     /// Emits a shift that names its amount in the instruction itself.
@@ -393,7 +385,11 @@ impl Body {
     /// Emits an unconditional transfer to a label.
     #[inline]
     pub fn jump(&mut self, opcode: Opcode, label: usize) -> Result<()> {
-        self.push(opcode, 0_i32.to_le_bytes().into(), Some(Patch { at: 0, label }))
+        self.push(
+            opcode,
+            0_i32.to_le_bytes().into(),
+            Some(Patch { at: 0, label }),
+        )
     }
 
     /// Emits a transfer taken on one register, to a label.

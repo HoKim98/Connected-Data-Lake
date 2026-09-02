@@ -6,9 +6,8 @@ use crate::{
         BasicBlock, BlockId, Function, Register, Signature, Terminator,
         ValueType,
     },
+    partition::liveness::registers,
 };
-
-use crate::partition::liveness::registers;
 
 struct RegisterMap<'a> {
     source: &'a [ValueType],

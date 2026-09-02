@@ -1,10 +1,9 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
-use core::{fmt, marker::Unsize, ops, pin::PinCoerceUnsized};
-
 #[cfg(feature = "alloc")]
 use alloc::boxed::Box;
+use core::{fmt, marker::Unsize, ops, pin::PinCoerceUnsized};
 
 /// A container that is either heap allocated or `'static`. Use this when you
 /// are not sure whether the object will be created dynamically or defined

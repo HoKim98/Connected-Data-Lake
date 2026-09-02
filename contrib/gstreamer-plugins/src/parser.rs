@@ -92,7 +92,6 @@ impl_fields! {
 
 impl<'a> Field<'a> for &'a str {
     type Builder = glib::ParamSpecStringBuilder<'a>;
-
     type Default = &'a str;
 
     #[inline]
@@ -108,7 +107,6 @@ impl<'a> Field<'a> for &'a str {
 
 impl<'a> Field<'a> for String {
     type Builder = <&'a str as Field<'a>>::Builder;
-
     type Default = <&'a str as Field<'a>>::Default;
 
     #[inline]

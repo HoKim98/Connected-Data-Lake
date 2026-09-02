@@ -191,7 +191,9 @@ where
     type Error = S::Error;
 
     relay_stream!(next_sample, TelemetrySample);
+
     relay_stream!(next_activation_sample, ActivationTelemetrySample);
+
     relay_stream!(next_region_sample, RegionTelemetrySample);
 }
 
@@ -200,16 +202,6 @@ mod tests {
     use alloc::{format, string::String, vec, vec::Vec};
     use core::convert::Infallible;
 
-    use crate::telemetry::{
-        DeviceStream, ExternalMetrics, KernelProbeMetrics, MetricStream,
-        OpenTelemetryRelay, collect_devices, collect_metrics,
-        dra::{
-            Device as DraDevice, DeviceClass as DraDeviceClass, KubernetesDra,
-            ResourceClaim, ResourceSlice,
-        },
-        kernel::KprobeRingBuffer,
-        prometheus::PrometheusMetrics,
-    };
     use crate::{
         capability::{
             AnalysisHints, Capability, CapabilityReport, FunctionAnalyzer,
@@ -226,6 +218,16 @@ mod tests {
         },
         graph::{BasicBlock, Function, Signature, Terminator},
         target::Target,
+        telemetry::{
+            DeviceStream, ExternalMetrics, KernelProbeMetrics, MetricStream,
+            OpenTelemetryRelay, collect_devices, collect_metrics,
+            dra::{
+                Device as DraDevice, DeviceClass as DraDeviceClass,
+                KubernetesDra, ResourceClaim, ResourceSlice,
+            },
+            kernel::KprobeRingBuffer,
+            prometheus::PrometheusMetrics,
+        },
     };
 
     struct Metrics(Vec<TelemetrySample>);

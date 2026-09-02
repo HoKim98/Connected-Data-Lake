@@ -12,11 +12,10 @@ use crate::{
         Terminator, ValueType,
     },
     lower::{explicit_function, lower_module},
+    partition::{
+        GraphPartitioner, Region, apply_measured_region_counters, close_region,
+    },
     target::{NativeArchitecture, Target},
-};
-
-use crate::partition::{
-    GraphPartitioner, Region, apply_measured_region_counters, close_region,
 };
 
 fn cost(target: Target, ns_per_query: u64) -> TargetCost {

@@ -22,12 +22,11 @@ use ::cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
 
+pub use crate::consts::{RECORD_NAMESPACE, WORD};
 use crate::{
     options::Options,
     source::{Record, Statement, Unit},
 };
-
-pub use crate::consts::{RECORD_NAMESPACE, WORD};
 
 fn alias_region(
     name: &str,

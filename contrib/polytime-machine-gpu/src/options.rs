@@ -7,9 +7,8 @@
 //! so that the decision is visible and a caller owns it, rather than being
 //! compiled in and pretended to be a property of the program.
 
-use ::std::string::String;
-
 use ::clap::Parser;
+use ::std::string::String;
 
 /// The policy one PTX emission is asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Parser)]

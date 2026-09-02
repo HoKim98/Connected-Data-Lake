@@ -330,13 +330,12 @@ mod tests {
 
     use alloc::vec;
 
+    use super::*;
     use crate::{Function, Instruction};
 
-    use super::*;
-
-    /// Pins the two things a reader orients by -- which function is the entry and
-    /// which registers an instruction touches -- because a disassembly that gets
-    /// either wrong is worse than none.
+    /// Pins the two things a reader orients by -- which function is the entry
+    /// and which registers an instruction touches -- because a disassembly
+    /// that gets either wrong is worse than none.
     #[test]
     fn disassembly_names_registers_and_entry() {
         let mut module = Module::new(1);
@@ -356,9 +355,9 @@ mod tests {
         assert!(text.contains("Add r2 r0 r1 i64"));
     }
 
-    /// The debug information is only useful if the program counter it names is the
-    /// one the instruction actually has. This pins that correspondence, which no
-    /// amount of well-formed output would otherwise demonstrate.
+    /// The debug information is only useful if the program counter it names is
+    /// the one the instruction actually has. This pins that correspondence,
+    /// which no amount of well-formed output would otherwise demonstrate.
     #[test]
     fn disassembly_correlates_program_counters_with_source_locations() {
         let mut module = Module::new(1);

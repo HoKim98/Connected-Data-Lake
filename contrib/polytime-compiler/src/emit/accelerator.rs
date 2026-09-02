@@ -950,11 +950,9 @@ mod tests {
         string::String,
     };
 
-    use crate::emit::accelerator::{
-        CudaEmitter, DpaEmitter, P4Emitter, PtxEmitter,
-    };
     use crate::{
         capability::{AnalysisHints, Capability, FunctionAnalyzer},
+        emit::accelerator::{CudaEmitter, DpaEmitter, P4Emitter, PtxEmitter},
         graph::{
             BasicBlock, BinaryOperator, CompareOperator, Function, Immediate,
             Instruction, Operand, Signature, Terminator, ValueType,

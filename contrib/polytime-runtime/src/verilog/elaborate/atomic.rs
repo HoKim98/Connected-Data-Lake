@@ -7,20 +7,22 @@ use polytime_compiler::{
     graph::{AtomicOperator, MemoryWidth, ValueType},
 };
 
-use crate::Result;
-
-use crate::verilog::{
-    elaborate::support::{
-        EventKind, assignment_is, assignment_number, assignment_occurrences,
-        assignment_value, atomic_module_ports, block_assignments, declaration,
-        declaration_count, expected_if, identifier, if_branch, indexed_arms,
-        indexed_register, invalid, local_parameters, number_is, port_matches,
-        range_bounds, range_width, register, register_width,
-        statement_assignment_is, unique_always, unique_case,
+use crate::{
+    Result,
+    verilog::{
+        elaborate::support::{
+            EventKind, assignment_is, assignment_number,
+            assignment_occurrences, assignment_value, atomic_module_ports,
+            block_assignments, declaration, declaration_count, expected_if,
+            identifier, if_branch, indexed_arms, indexed_register, invalid,
+            local_parameters, number_is, port_matches, range_bounds,
+            range_width, register, register_width, statement_assignment_is,
+            unique_always, unique_case,
+        },
+        model::EmittedInstruction,
+        parser::parse_expression as parse_expected_expression,
+        syntax::{Assignment, Module, NetKind, Statement},
     },
-    model::EmittedInstruction,
-    parser::parse_expression as parse_expected_expression,
-    syntax::{Assignment, Module, NetKind, Statement},
 };
 
 pub(super) fn parse(

@@ -19,9 +19,8 @@ use ::polyasm_format::executable::{
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
 
-use crate::{build::record_of, options::Options};
-
 pub use crate::consts::{OPCODE_ADVANCE, OPERAND_OFFSET, REGISTER_LIMIT};
+use crate::{build::record_of, options::Options};
 
 /// Answers a wire-format refusal in the failure vocabulary every crate here
 /// shares, so nothing below defines a second one.

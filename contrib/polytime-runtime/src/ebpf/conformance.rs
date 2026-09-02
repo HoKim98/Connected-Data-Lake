@@ -25,14 +25,15 @@ use polytime_compiler::{
     },
 };
 
-use crate::{EbpfFixedMemoryExecutor, ErrorKind, GuestMemory, LinearMemory};
+use crate::{
+    EbpfFixedMemoryExecutor, ErrorKind, GuestMemory, LinearMemory,
+    consts::{
+        CORPUS_SOURCE, KERNEL_EMITTER_ATOMICS, KERNEL_EMITTER_OPCODES,
+        NEGATIVE_CORPUS_SOURCE,
+    },
+};
 #[cfg(target_os = "linux")]
 use crate::{HybridExecutor, UnsupportedHost, Value};
-
-use crate::consts::{
-    CORPUS_SOURCE, KERNEL_EMITTER_ATOMICS, KERNEL_EMITTER_OPCODES,
-    NEGATIVE_CORPUS_SOURCE,
-};
 
 const CORPUS: &str = corpus::CORPUS;
 const NEGATIVE_CORPUS: &str = negative_corpus::CORPUS;

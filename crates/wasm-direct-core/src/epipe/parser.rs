@@ -4,6 +4,7 @@ extern crate alloc;
 
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::{fmt, ops};
+
 use serde::{Deserialize, Serialize, de};
 
 // Re-exports
@@ -209,6 +210,22 @@ macro_rules! impl_atomic_integer_deserialize {
 impl de::Visitor<'_> for ValueVisitor {
     type Value = Value;
 
+    impl_atomic_integer_deserialize!(i8 => visit_i8);
+
+    impl_atomic_integer_deserialize!(i16 => visit_i16);
+
+    impl_atomic_integer_deserialize!(i32 => visit_i32);
+
+    impl_atomic_integer_deserialize!(i64 => visit_i64);
+
+    impl_atomic_integer_deserialize!(u8 => visit_u8);
+
+    impl_atomic_integer_deserialize!(u16 => visit_u16);
+
+    impl_atomic_integer_deserialize!(u32 => visit_u32);
+
+    impl_atomic_integer_deserialize!(u64 => visit_u64);
+
     #[inline]
     fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         formatter.write_str("a map object")
@@ -229,16 +246,6 @@ impl de::Visitor<'_> for ValueVisitor {
     {
         Ok(Value::Bool(v))
     }
-
-    impl_atomic_integer_deserialize!(i8 => visit_i8);
-    impl_atomic_integer_deserialize!(i16 => visit_i16);
-    impl_atomic_integer_deserialize!(i32 => visit_i32);
-    impl_atomic_integer_deserialize!(i64 => visit_i64);
-
-    impl_atomic_integer_deserialize!(u8 => visit_u8);
-    impl_atomic_integer_deserialize!(u16 => visit_u16);
-    impl_atomic_integer_deserialize!(u32 => visit_u32);
-    impl_atomic_integer_deserialize!(u64 => visit_u64);
 
     #[inline]
     fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>

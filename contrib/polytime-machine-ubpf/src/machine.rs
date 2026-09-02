@@ -18,9 +18,7 @@
 use ::polyasm_format::syscall::{self, Id};
 use ::polytime_core::{
     Result,
-    capability::{
-        Arch, Capabilities, Ground, Instructions, Ordering, Windows,
-    },
+    capability::{Arch, Capabilities, Ground, Instructions, Ordering, Windows},
     machine::Machine,
 };
 use ::polytime_machine_ebpf::{
@@ -70,12 +68,8 @@ pub struct UbpfMachine<
     returns: [Return; DEPTH],
 }
 
-impl<
-    'a,
-    const REGISTERS: usize,
-    const STEPS: usize,
-    const DEPTH: usize,
-> UbpfMachine<'a, REGISTERS, STEPS, DEPTH>
+impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
+    UbpfMachine<'a, REGISTERS, STEPS, DEPTH>
 {
     /// Reads a machine that runs in `linear` and spells what `options` asks.
     pub fn new(linear: &'a mut [u8], options: UbpfMachineOptions) -> Self {
@@ -259,18 +253,23 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     /// which revision of the instruction set the runtime implements, and the
     /// runtime is the one in this crate.
     ///
-    /// Two differences have no field here and that is the finding this pair
-    /// was built to produce: nothing in [`Capabilities`] says how many
-    /// instructions a program may hold, and nothing says whether every loop
-    /// must be provably bounded. Both are real, both separate these two
-    /// machines, and both live in
-    /// [`crate::options::UbpfMachineOptions`] instead.
+    /// The last two differences are stated here as well, and that is the
+    /// finding this pair was built to produce. How many instructions a program
+    /// may hold and whether every loop must be shown to end are what a
+    /// verifier exists for, they are the whole of what separates a body the
+    /// kernel will take from one it will not, and they are now
+    /// [`Capabilities::instruction_limit`] and
+    /// [`Capabilities::bounded_loops`]. With them stated, this machine and
+    /// `polytime-machine-ebpf` differ in nothing but what each answers here --
+    /// no reader of a placement branches on which of the two it holds.
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             arch: Arch::Bpf,
+            bounded_loops: self.options.bounded_loops,
             ground: Ground::Hosted,
             heap: true,
             held_registers: u32::from(FRAME_POINTER),
+            instruction_limit: self.options.instruction_limit,
             instructions: Instructions {
                 fused_branch: true,
                 fold_immediate: true,
@@ -338,7 +337,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                     "this runtime is one thread and serves no atomic step"
                 ),
                 Shape::Call => {
-                    if depth == DEPTH || depth as u32 >= self.options.call_depth_limit {
+                    if depth == DEPTH
+                        || depth as u32 >= self.options.call_depth_limit
+                    {
                         bail!(
                             StorageFull,
                             "a run called past the {depth} frames it holds"
@@ -391,8 +392,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                     } else {
                         immediate
                     };
-                    let value =
-                        operate(operation, wide, signed, left, right)?;
+                    let value = operate(operation, wide, signed, left, right)?;
                     self.write(destination, value)?;
                 }
                 Shape::Store { width } => {
@@ -416,9 +416,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                         immediate
                     };
                     if taken(operation, wide, left, right)? {
-                        let next = slot as i64
-                            + i64::from(insn.offset)
-                            + 1;
+                        let next = slot as i64 + i64::from(insn.offset) + 1;
                         slot = usize::try_from(next).map_err(|_| {
                             error!(InvalidData, "a transfer left the program")
                         })?;
@@ -515,7 +513,8 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         left: u8,
         immediate: i64,
     ) -> Result<()> {
-        self.bpf.emit_binary_constant(operation, into, left, immediate)
+        self.bpf
+            .emit_binary_constant(operation, into, left, immediate)
     }
 
     #[inline]
@@ -554,7 +553,8 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         immediate: i64,
         target: u32,
     ) -> Result<()> {
-        self.bpf.emit_branch(operation, left, right, immediate, target)
+        self.bpf
+            .emit_branch(operation, left, right, immediate, target)
     }
 
     #[inline]
@@ -593,12 +593,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     }
 
     #[inline]
-    fn emit_unary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        from: u8,
-    ) -> Result<()> {
+    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         self.bpf.emit_unary(operation, into, from)
     }
 
@@ -621,7 +616,8 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         source: u8,
         bytes: u64,
     ) -> Result<bool> {
-        self.bpf.emit_memory_constant(helper, destination, source, bytes)
+        self.bpf
+            .emit_memory_constant(helper, destination, source, bytes)
     }
 
     #[inline]

@@ -7,13 +7,11 @@ use polytime_compiler::emit::ebpf::{
 };
 
 use crate::{
+    ebpf::{ebpf_machine::model::Machine, isa::Instruction},
     error::{ErrorKind, Result},
     syscall::{SyscallBuffer, SyscallRequest},
     value::Value,
 };
-
-use crate::ebpf::ebpf_machine::model::Machine;
-use crate::ebpf::isa::Instruction;
 
 impl<'code, 'context> Machine<'code, 'context> {
     pub(super) fn helper(

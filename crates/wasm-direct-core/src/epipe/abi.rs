@@ -1,6 +1,5 @@
-use crate::{buf::Buf, primitive::BigPrimitive, work_queue::WorkQueueEntry};
-
 use super::buf::EPipeBuf;
+use crate::{buf::Buf, primitive::BigPrimitive, work_queue::WorkQueueEntry};
 
 /// An `ePipe` handler ID.
 pub type EPipeSize = u64;

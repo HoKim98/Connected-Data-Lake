@@ -2,18 +2,18 @@ extern crate alloc;
 
 use alloc::{rc::Rc, string::String, sync::Arc, vec::Vec};
 use core::{cell::UnsafeCell, ffi::c_void, fmt, mem, pin::Pin, ptr};
+
 use libloading::os::unix::Library;
 use pin_project::{pin_project, pinned_drop};
-
-use crate::{
-    error::{bail, error},
-    path::Path,
-    result::Result,
-};
 
 use super::{
     abi::{GuestFutureLayout, GuestPoll},
     handle::GuestWorkHandle,
+};
+use crate::{
+    error::{bail, error},
+    path::Path,
+    result::Result,
 };
 
 /// A global native work module.

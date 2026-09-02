@@ -22,8 +22,13 @@ use core::{
     ptr,
 };
 
-use polyasm_format::syscall::Id;
-use polyasm_format::work::{Role, Work};
+use ::polytime_portable::portable::link::{
+    GUEST_LAYOUT_ALIGN, GUEST_LAYOUT_BYTES,
+};
+use polyasm_format::{
+    syscall::Id,
+    work::{Role, Work},
+};
 #[cfg(feature = "compiler-graph")]
 use polytime_compiler::{
     BuiltinCost, CandidateAvailability, CandidateAvailabilityReason, Cost,
@@ -35,24 +40,6 @@ use polytime_compiler::{
 use wasm_direct_core::dylib::{
     abi::{GuestFutureLayout, GuestPoll},
     handle::GuestWorkHandle,
-};
-
-#[cfg(feature = "compiler-graph")]
-use crate::{
-    AdaptiveError, AdaptiveUpdate, AutoPlacement, BackendExecution,
-    ExecutionScope, ExecutionStats, HybridExecutor, LaneMeasurements,
-    MonotonicClock, RegionExecution, RegionPreparation, RegionRoute,
-    RuntimeOptimizer, Tier1RegionExecutor,
-};
-use crate::{
-    error::{Error, ErrorKind, Result},
-    memory::LinearMemory,
-    syscall::Host,
-};
-
-use crate::portable::{
-    PortableArtifact, PortableGuestMemory, PortableHost, PortableInstance,
-    PortableLane, UnsupportedPortableHost,
 };
 
 #[cfg(feature = "compiler-graph")]
@@ -70,12 +57,23 @@ pub use self::evidence::{
 pub use self::lifecycle::PolytimeWork;
 #[cfg(test)]
 use self::lifecycle::decode_layout;
-
-use ::polytime_portable::portable::link::{
-    GUEST_LAYOUT_ALIGN, GUEST_LAYOUT_BYTES,
+#[cfg(feature = "compiler-graph")]
+use crate::{
+    AdaptiveError, AdaptiveUpdate, AutoPlacement, BackendExecution,
+    ExecutionScope, ExecutionStats, HybridExecutor, LaneMeasurements,
+    MonotonicClock, RegionExecution, RegionPreparation, RegionRoute,
+    RuntimeOptimizer, Tier1RegionExecutor,
 };
-
-use crate::consts::NO_LOCATION;
+use crate::{
+    consts::NO_LOCATION,
+    error::{Error, ErrorKind, Result},
+    memory::LinearMemory,
+    portable::{
+        PortableArtifact, PortableGuestMemory, PortableHost, PortableInstance,
+        PortableLane, UnsupportedPortableHost,
+    },
+    syscall::Host,
+};
 
 /// A single provider shared by graph regions and PolyASM-machine fallbacks.
 pub trait WorkHost: Host + PortableHost {}

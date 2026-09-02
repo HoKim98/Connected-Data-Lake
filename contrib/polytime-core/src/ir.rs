@@ -90,12 +90,39 @@ pub struct Image {
     /// Every record's steps, end to end in ordinal order.
     steps: Vec<Step>,
 
+    /// The record each call step enters, parallel to [`Image::steps`].
+    ///
+    /// Held apart from the step for the reason [`Program::callee`] exists at
+    /// all: a target is an index within its own record, so a destination that
+    /// leaves the record has nowhere to sit in a [`Step`] and is dropped by
+    /// the decode that narrows it. This is where it is kept instead, so a
+    /// machine walking this image can still spell a call.
+    callees: Vec<Option<u32>>,
+
     /// The jump-table arms each step names, parallel to [`Image::steps`].
     ///
     /// Held apart from the step because a table is the one operand whose
     /// length belongs to the program rather than to the opcode, and folding
     /// it into [`Step`] would make every step as large as the widest table.
     tables: Vec<Vec<u32>>,
+}
+
+/// Rebases a resolved program-wide step index onto the record that holds it.
+///
+/// [`Step::target`] is an index *into the record*, not into the program, so a
+/// transfer decoded as an absolute index has to have the record's own start
+/// subtracted before it is stored. Handing the absolute index straight through
+/// names a step in some other record, and every plugin that follows a branch
+/// would follow it to the wrong place.
+///
+/// Anything that cannot be rebased answers `None`: no resolution at all, a
+/// target below the record's start, or one past its last step. Those are the
+/// same three refusals `polytime-portable` makes when it builds its own view,
+/// and the two must agree or a program read through this type would disagree
+/// with the same program read through the loader.
+fn local_target(resolved: Option<u32>, first: u32, count: u32) -> Option<u32> {
+    let local = resolved?.checked_sub(first)?;
+    (local < count).then_some(local)
 }
 
 impl Image {
@@ -160,10 +187,15 @@ impl Image {
                     registers,
                     immediate: decoded.immediate,
                     auxiliary: decoded.aux,
-                    target: decoded.target_index,
+                    target: local_target(
+                        decoded.target_index,
+                        function.first,
+                        function.count,
+                    ),
                     pc: decoded.pc,
                 });
                 image.tables.push(decoded.targets.clone());
+                image.callees.push(program.callee(ordinal, step));
             }
             image.records.push(Record {
                 ordinal,
@@ -241,6 +273,23 @@ impl Program for Image {
         }
         let index = usize::try_from(index).ok()?;
         self.steps.get(first + index).copied()
+    }
+
+    /// Answers the record one call step enters.
+    ///
+    /// Read off the table the decode filled when this image was built, so it
+    /// costs one index and agrees with every other answer here by
+    /// construction. A step that is not a call, and an index naming no step,
+    /// both answer `None`.
+    #[inline]
+    fn callee(&self, record: u32, index: u32) -> Option<u32> {
+        let first = self.first(record)?;
+        let count = self.record(record)?.steps;
+        if index >= count {
+            return None;
+        }
+        let index = usize::try_from(index).ok()?;
+        self.callees.get(first + index).copied().flatten()
     }
 
     /// Refuses to replace a step.

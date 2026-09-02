@@ -2,9 +2,10 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use crate::graph::BlockId;
-
-use crate::capability::{Capability, Rejection, RejectionReason};
+use crate::{
+    capability::{Capability, Rejection, RejectionReason},
+    graph::BlockId,
+};
 
 #[derive(Default)]
 pub(super) struct RejectionCollector {
@@ -44,8 +45,9 @@ impl RejectionCollector {
 
 #[cfg(test)]
 mod tests {
-    use crate::capability::rejection::RejectionCollector;
-    use crate::capability::{Capability, RejectionReason};
+    use crate::capability::{
+        Capability, RejectionReason, rejection::RejectionCollector,
+    };
 
     #[test]
     fn deduplicates_global_but_preserves_located_rejections() {

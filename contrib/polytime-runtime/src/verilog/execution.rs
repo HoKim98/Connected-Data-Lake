@@ -11,11 +11,10 @@ use crate::{
     error::{ErrorKind, Result},
     memory::GuestMemory,
     value::Value,
-};
-
-use crate::verilog::{
-    failure,
-    model::{EmittedDesign, EmittedInstruction, EmittedOperand},
+    verilog::{
+        failure,
+        model::{EmittedDesign, EmittedInstruction, EmittedOperand},
+    },
 };
 
 pub(super) fn execute<M>(

@@ -18,17 +18,16 @@ use polytime_compiler::{
 
 use crate::{
     error::Result,
+    hybrid::{
+        HybridExecutor, RegionContext, RegionExecutor, execution::snapshot,
+        execution_scope, invalid_module, plan_transaction::region_fallback,
+        validate_outputs,
+    },
     memory::GuestMemory,
     portable::PortableArtifact,
     syscall::Host,
     value::Value,
     wasm::{self, WasmArtifact},
-};
-
-use crate::hybrid::{
-    HybridExecutor, RegionContext, RegionExecutor, execution::snapshot,
-    execution_scope, invalid_module, plan_transaction::region_fallback,
-    validate_outputs,
 };
 
 /// A monotonic nanosecond source owned by the process running the guest.

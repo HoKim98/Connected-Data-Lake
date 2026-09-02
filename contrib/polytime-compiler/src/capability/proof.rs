@@ -4,13 +4,12 @@ use alloc::vec::Vec;
 use core::marker::PhantomData;
 
 use crate::{
+    capability::{
+        Capability, FunctionCfg, MachineClockHint, Rejection, ScopeReport,
+    },
     error::{Error, ErrorKind, Result},
     graph::Function,
     target::Target,
-};
-
-use crate::capability::{
-    Capability, FunctionCfg, MachineClockHint, Rejection, ScopeReport,
 };
 
 /// A complete set of conservative function proofs.
@@ -55,6 +54,13 @@ macro_rules! capability_proofs {
 }
 
 impl CapabilityReport {
+    capability_proofs!(
+        ebpf_proof: Ebpf => EBPF,
+        linux_safe_proof: LinuxSafe => LinuxSafe,
+        static_memory_proof: StaticMemory => StaticMemory,
+        static_memory_upper_proof: StaticMemoryUpper => StaticMemoryUpper,
+    );
+
     pub(super) fn new(
         capabilities: u32,
         cfg: FunctionCfg,
@@ -246,13 +252,6 @@ impl CapabilityReport {
             Target::LlvmBridge => self.proves(Capability::LlvmBridge),
         }
     }
-
-    capability_proofs!(
-        ebpf_proof: Ebpf => EBPF,
-        linux_safe_proof: LinuxSafe => LinuxSafe,
-        static_memory_proof: StaticMemory => StaticMemory,
-        static_memory_upper_proof: StaticMemoryUpper => StaticMemoryUpper,
-    );
 
     #[inline]
     pub(super) fn proof_error(&self, capability: Capability) -> Error {
@@ -581,11 +580,13 @@ where
 mod tests {
     use alloc::vec;
 
-    use crate::capability::proof::{
-        ArchitectureEligibility, Verified, VerifiedScope, arch, marker,
-    };
     use crate::{
-        capability::{AnalysisHints, Capability, FunctionAnalyzer, ScopeKind},
+        capability::{
+            AnalysisHints, Capability, FunctionAnalyzer, ScopeKind,
+            proof::{
+                ArchitectureEligibility, Verified, VerifiedScope, arch, marker,
+            },
+        },
         graph::{
             BasicBlock, CallableKind, Function, Immediate, Instruction,
             Signature, Terminator, ValueType,

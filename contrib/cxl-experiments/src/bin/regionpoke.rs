@@ -17,8 +17,7 @@
 //! region and waits for the producer's format instead of accepting the
 //! previous trial's completed stream.
 
-use std::io::Read;
-use std::os::fd::AsRawFd;
+use std::{io::Read, os::fd::AsRawFd};
 
 fn map_shared(path: &str, offset: u64, len: usize) -> (*mut u8, usize, usize) {
     let file = ::std::fs::OpenOptions::new()

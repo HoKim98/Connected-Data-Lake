@@ -3,9 +3,8 @@ use core::slice;
 use crate::{
     error::{Error, ErrorKind, Result},
     memory::GuestMemory,
+    wasm::model::MemoryGuard,
 };
-
-use crate::wasm::model::MemoryGuard;
 
 /// Wasm memory-protection policy used while compiling a PolyASM module.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -226,9 +225,8 @@ const fn error(function: u32) -> Error {
 mod tests {
     extern crate std;
 
-    use crate::LinearMemory;
-
     use super::*;
+    use crate::LinearMemory;
 
     #[test]
     fn guarded_access_rejects_an_invalid_range() {

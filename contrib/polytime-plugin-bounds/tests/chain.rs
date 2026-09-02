@@ -1,12 +1,13 @@
 //! What a runtime gets when it names the two checks as one pair.
 //!
-//! Every check is read through `Plugin::<()>::`. A check is generic over the
-//! IR because it never looks at one, so no call site here fixes `Ir`, and
-//! with more than one type implementing `Program` method resolution cannot
-//! fix it either. Naming the empty program says the answer does not depend on
-//! the program, which is exactly what each of these tests is asserting.
+//! Every check is read through `Guard::`, which names no IR at all. That is
+//! the point these tests stand on: not one of the answers below depends on
+//! the program, so not one of them should have had to name a program type to
+//! be asked. Before the read half was its own trait each of these calls
+//! spelled `Plugin::<()>::`, naming the empty program as the IR of a check
+//! that never looks at one.
 
-use ::polytime_core::plugin::{ChainPlugin, Plugin, Refusal};
+use ::polytime_core::plugin::{ChainPlugin, Guard, Refusal};
 use ::polytime_plugin_bounds::BoundsPlugin;
 use ::polytime_plugin_fuel::FuelPlugin;
 use ::wasm_direct_core::error::ErrorKind;
@@ -36,14 +37,14 @@ fn narrow() -> BoundsPlugin {
 fn a_pair_answers_each_question_from_the_check_that_owns_it() {
     let pair = ChainPlugin::new(charged(), narrow());
 
-    assert!(!Plugin::<()>::admits_unmetered(&pair, 0));
-    assert!(!Plugin::<()>::admits_depth(&pair, 4));
-    assert!(Plugin::<()>::admits_depth(&pair, 3));
+    assert!(!Guard::admits_unmetered(&pair, 0));
+    assert!(!Guard::admits_depth(&pair, 4));
+    assert!(Guard::admits_depth(&pair, 3));
 
-    assert!(Plugin::<()>::admits_access(&pair, 0, 8));
-    assert!(!Plugin::<()>::admits_access(&pair, 4096, 8));
-    assert!(!Plugin::<()>::admits_write(&pair, 0, 8));
-    assert!(Plugin::<()>::admits_write(&pair, 1024, 8));
+    assert!(Guard::admits_access(&pair, 0, 8));
+    assert!(!Guard::admits_access(&pair, 4096, 8));
+    assert!(!Guard::admits_write(&pair, 0, 8));
+    assert!(Guard::admits_write(&pair, 1024, 8));
 }
 
 /// Neither check claims what the other owns, so the order does not matter.
@@ -53,20 +54,20 @@ fn the_order_of_a_pair_does_not_change_what_it_admits() {
     let backward = ChainPlugin::new(narrow(), charged());
 
     assert_eq!(
-        Plugin::<()>::admits_unmetered(&forward, 0),
-        Plugin::<()>::admits_unmetered(&backward, 0)
+        Guard::admits_unmetered(&forward, 0),
+        Guard::admits_unmetered(&backward, 0)
     );
     assert_eq!(
-        Plugin::<()>::admits_depth(&forward, 4),
-        Plugin::<()>::admits_depth(&backward, 4)
+        Guard::admits_depth(&forward, 4),
+        Guard::admits_depth(&backward, 4)
     );
     assert_eq!(
-        Plugin::<()>::admits_access(&forward, 0, 8),
-        Plugin::<()>::admits_access(&backward, 0, 8)
+        Guard::admits_access(&forward, 0, 8),
+        Guard::admits_access(&backward, 0, 8)
     );
     assert_eq!(
-        Plugin::<()>::admits_write(&forward, 0, 8),
-        Plugin::<()>::admits_write(&backward, 0, 8)
+        Guard::admits_write(&forward, 0, 8),
+        Guard::admits_write(&backward, 0, 8)
     );
 }
 
@@ -74,11 +75,11 @@ fn the_order_of_a_pair_does_not_change_what_it_admits() {
 #[test]
 fn a_pair_is_named_by_the_check_consulted_first() {
     assert_eq!(
-        Plugin::<()>::name(&ChainPlugin::new(charged(), narrow())),
+        Guard::name(&ChainPlugin::new(charged(), narrow())),
         "fuel"
     );
     assert_eq!(
-        Plugin::<()>::name(&ChainPlugin::new(narrow(), charged())),
+        Guard::name(&ChainPlugin::new(narrow(), charged())),
         "bounds"
     );
 }
@@ -90,27 +91,27 @@ fn pairing_with_the_no_op_changes_nothing() {
     let paired = ChainPlugin::new((), narrow());
     for offset in [-1_i64, 0, 1023, 1024, 4088, 4096] {
         assert_eq!(
-            Plugin::<()>::admits_access(&paired, offset, 8),
-            Plugin::<()>::admits_access(&alone, offset, 8),
+            Guard::admits_access(&paired, offset, 8),
+            Guard::admits_access(&alone, offset, 8),
         );
         assert_eq!(
-            Plugin::<()>::admits_write(&paired, offset, 8),
-            Plugin::<()>::admits_write(&alone, offset, 8),
+            Guard::admits_write(&paired, offset, 8),
+            Guard::admits_write(&alone, offset, 8),
         );
     }
     let neither = ChainPlugin::new((), ());
-    assert!(Plugin::<()>::admits_unmetered(&neither, 0));
+    assert!(Guard::admits_unmetered(&neither, 0));
 }
 
 /// A pair of pairs is still one check, and every question still lands.
 #[test]
 fn a_pair_nests_into_another_pair() {
     let nested = ChainPlugin::new(charged(), ChainPlugin::new(narrow(), ()));
-    assert!(!Plugin::<()>::admits_unmetered(&nested, 0));
-    assert!(!Plugin::<()>::admits_depth(&nested, 9));
-    assert!(Plugin::<()>::admits_access(&nested, 0, 8));
-    assert!(!Plugin::<()>::admits_access(&nested, -1, 8));
-    assert_eq!(Plugin::<()>::name(&nested), "fuel");
+    assert!(!Guard::admits_unmetered(&nested, 0));
+    assert!(!Guard::admits_depth(&nested, 9));
+    assert!(Guard::admits_access(&nested, 0, 8));
+    assert!(!Guard::admits_access(&nested, -1, 8));
+    assert_eq!(Guard::name(&nested), "fuel");
 }
 
 /// A pair admits only what both admit, on every question the trait carries.
@@ -119,13 +120,13 @@ fn a_pair_admits_only_what_both_admit() {
     let pair = ChainPlugin::new(charged(), narrow());
     let cases = [(0_i64, 8_u32), (1024, 8), (4096, 8), (-1, 8), (0, 3)];
     for (offset, width) in cases {
-        let both = Plugin::<()>::admits_access(&charged(), offset, width)
-            && Plugin::<()>::admits_access(&narrow(), offset, width);
-        assert_eq!(Plugin::<()>::admits_access(&pair, offset, width), both);
+        let both = Guard::admits_access(&charged(), offset, width)
+            && Guard::admits_access(&narrow(), offset, width);
+        assert_eq!(Guard::admits_access(&pair, offset, width), both);
 
-        let writable = Plugin::<()>::admits_write(&charged(), offset, width)
-            && Plugin::<()>::admits_write(&narrow(), offset, width);
-        assert_eq!(Plugin::<()>::admits_write(&pair, offset, width), writable);
+        let writable = Guard::admits_write(&charged(), offset, width)
+            && Guard::admits_write(&narrow(), offset, width);
+        assert_eq!(Guard::admits_write(&pair, offset, width), writable);
     }
 }
 
@@ -139,7 +140,7 @@ fn a_pair_answers_the_refusal_of_either_half() {
         Refusal::Access,
         Refusal::Write,
     ] {
-        let answered = Plugin::<()>::refuse(&pair, 1, 2, refusal);
+        let answered = Guard::refuse(&pair, 1, 2, refusal);
         let error = answered.expect_err("a refusal must not admit");
         assert_eq!(error.kind(), &ErrorKind::InvalidInput);
     }
@@ -155,7 +156,7 @@ fn a_pair_answers_nothing_for_a_question_neither_half_owns() {
         Refusal::Division,
         Refusal::Settled,
     ] {
-        assert!(Plugin::<()>::refuse(&pair, 1, 2, refusal).is_ok());
+        assert!(Guard::refuse(&pair, 1, 2, refusal).is_ok());
     }
 }
 
@@ -163,6 +164,6 @@ fn a_pair_answers_nothing_for_a_question_neither_half_owns() {
 #[test]
 fn a_pair_settles_when_neither_half_added_anything_up() {
     let pair = ChainPlugin::new(charged(), narrow());
-    assert!(Plugin::<()>::settled(&pair, 0).is_ok());
-    assert!(Plugin::<()>::settled(&pair, u32::MAX).is_ok());
+    assert!(Guard::settled(&pair, 0).is_ok());
+    assert!(Guard::settled(&pair, u32::MAX).is_ok());
 }

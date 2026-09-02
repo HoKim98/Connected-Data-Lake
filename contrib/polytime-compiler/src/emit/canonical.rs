@@ -31,9 +31,8 @@ mod scalar;
 mod tests;
 mod value;
 
-use crate::{bridge::ValidatedClif, error::Result, graph::Function};
-
 use self::orchestration::reconstruct;
+use crate::{bridge::ValidatedClif, error::Result, graph::Function};
 
 /// Opaque portable-AOT input reconstructed from verified Cranelift IR.
 ///

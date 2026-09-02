@@ -12,13 +12,12 @@ use polytime_compiler::{
 };
 
 use crate::{
+    consts::MAGIC_VERSION,
     error::{Error, ErrorKind, Result},
     wasm::model::{
         Function, Instruction, Module, Scalar, Signature, ValueType,
     },
 };
-
-use crate::consts::MAGIC_VERSION;
 
 #[derive(Copy, Clone)]
 enum InternalOperation {
@@ -582,12 +581,9 @@ impl<'bytes> Cursor<'bytes> {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
-    use alloc::vec::Vec;
+    use alloc::{vec, vec::Vec};
 
-    use crate::ErrorKind;
-
-    use crate::wasm::decode::decode;
+    use crate::{ErrorKind, wasm::decode::decode};
 
     #[test]
     fn rejects_imports_before_execution() {

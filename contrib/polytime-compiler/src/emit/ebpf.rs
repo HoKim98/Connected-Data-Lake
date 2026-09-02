@@ -8,23 +8,21 @@ mod validation;
 
 use alloc::vec::Vec;
 
-use crate::{
-    capability::{AnalysisHints, Capability, FunctionAnalyzer},
-    error::{Error, ErrorKind, Result},
-    graph::Function,
-};
-
-use self::lowering::{lower_program, lower_user_program};
-use crate::emit::ebpf_elf as elf;
-
 pub use self::encoding::{
     EbpfInstruction, EbpfProgramKind, USER_EBPF_LOAD_BIG_HELPER,
     USER_EBPF_LOAD_HELPER, USER_EBPF_STORE_BIG_HELPER, USER_EBPF_STORE_HELPER,
 };
+use self::lowering::{lower_program, lower_user_program};
 pub(crate) use self::validation::{validate_program, validate_user_program};
 pub use crate::emit::ebpf_abi::{
     USER_EBPF_FIRST_PARAMETER_REGISTER, USER_EBPF_MAX_PARAMETERS,
     USER_EBPF_RESULT_REGISTER, UserEbpfAbi,
+};
+use crate::{
+    capability::{AnalysisHints, Capability, FunctionAnalyzer},
+    emit::ebpf_elf as elf,
+    error::{Error, ErrorKind, Result},
+    graph::Function,
 };
 
 /// Emits a verifier-oriented raw eBPF/XDP instruction stream.

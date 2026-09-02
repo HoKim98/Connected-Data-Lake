@@ -67,6 +67,18 @@ where
     StaticCallable::from_compiler(function)
 }
 
+/// Requires the PolyASM compiler to bind one exact static schedule to a
+/// concrete function item or closure.
+///
+/// The target compiler resolves `function` from rustc MIR, analyzes that
+/// body with `Arch`'s immutable registered board timing table, and rejects
+/// the compilation unless the derived cycle count is exactly `CYCLES`. A
+/// function pointer is intentionally rejected because it has lost the body
+/// identity required by this check. Generic [`super::arch::Fpga`] is not a
+/// static-clock architecture; select one concrete board architecture
+/// instead. Binding measures a body without running it, so a bound
+/// callable is lowered only where something actually calls it.
+pub use __polyasm_compiler_bind_static_clock as bind_static_clock;
 /// Requires the PolyASM compiler to prove one property for a concrete
 /// function item or closure.
 ///
@@ -79,7 +91,6 @@ where
 /// A function pointer is intentionally not accepted: the compiler must
 /// retain the identity of the callable body it proves.
 pub use __polyasm_compiler_require_always as require_always;
-
 /// Requires the PolyASM compiler to disprove one property for a concrete
 /// function item or closure.
 ///
@@ -89,7 +100,6 @@ pub use __polyasm_compiler_require_always as require_always;
 /// pointer is intentionally rejected because it no longer identifies the
 /// body being disproved.
 pub use __polyasm_compiler_require_not_always as require_not_always;
-
 /// Requires the PolyASM compiler to prove one property for exactly the
 /// evaluated argument expression.
 ///
@@ -114,16 +124,3 @@ pub use __polyasm_compiler_require_not_always as require_not_always;
 /// });
 /// ```
 pub use __polyasm_compiler_require_statement as require_statement;
-
-/// Requires the PolyASM compiler to bind one exact static schedule to a
-/// concrete function item or closure.
-///
-/// The target compiler resolves `function` from rustc MIR, analyzes that
-/// body with `Arch`'s immutable registered board timing table, and rejects
-/// the compilation unless the derived cycle count is exactly `CYCLES`. A
-/// function pointer is intentionally rejected because it has lost the body
-/// identity required by this check. Generic [`super::arch::Fpga`] is not a
-/// static-clock architecture; select one concrete board architecture
-/// instead. Binding measures a body without running it, so a bound
-/// callable is lowered only where something actually calls it.
-pub use __polyasm_compiler_bind_static_clock as bind_static_clock;

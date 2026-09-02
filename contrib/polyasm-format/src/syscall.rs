@@ -1,8 +1,15 @@
 //! Closed numeric eDMA/ePipe and wasm-direct syscall namespace.
 
-use crate::executable::AbiParam;
-
-use crate::consts::{EIGHT_EPIPE_SPAWN, EIGHT_I64, FOUR_I64, I32_RESULT, I64_RESULT, NONE, ONE_I32, RET, RET_ADDR, RET_EPIPE_COMMAND, RET_FD, RET_FD_BACKLOG, RET_PATH, RET_PATH_MODE_RECURSIVE, RET_PATH_OPTIONS, RET_PIPE_COPY, RET_PIPE_READ, RET_PIPE_SEQUENTIAL, RET_PIPE_WRITE, RET_RANDOM_FILL, RET_SLEEP, RET_SOCKET_READ, RET_SOCKET_WRITE, THREE_I64};
+use crate::{
+    consts::{
+        EIGHT_EPIPE_SPAWN, EIGHT_I64, FOUR_I64, I32_RESULT, I64_RESULT, NONE,
+        ONE_I32, RET, RET_ADDR, RET_EPIPE_COMMAND, RET_FD, RET_FD_BACKLOG,
+        RET_PATH, RET_PATH_MODE_RECURSIVE, RET_PATH_OPTIONS, RET_PIPE_COPY,
+        RET_PIPE_READ, RET_PIPE_SEQUENTIAL, RET_PIPE_WRITE, RET_RANDOM_FILL,
+        RET_SLEEP, RET_SOCKET_READ, RET_SOCKET_WRITE, THREE_I64,
+    },
+    executable::AbiParam,
+};
 
 /// A stable host operation embedded directly in PolyASM/native instructions.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -231,11 +238,13 @@ pub fn matches_compiler_private(
 fn private_param_matches(
     pair: (&crate::compiler_private::AbiParam, &AbiParam),
 ) -> bool {
-    use crate::compiler_private::{
-        AbiExtension as PrivateExtension, AbiPurpose as PrivatePurpose,
-        AbiType as PrivateType,
+    use crate::{
+        compiler_private::{
+            AbiExtension as PrivateExtension, AbiPurpose as PrivatePurpose,
+            AbiType as PrivateType,
+        },
+        executable::{Extension, Purpose, ScalarType},
     };
-    use crate::executable::{Extension, Purpose, ScalarType};
 
     let (private, public) = pair;
     let ty = match private.ty() {

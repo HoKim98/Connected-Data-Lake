@@ -6,6 +6,7 @@
 //! compiling through. So every assertion below names a register, a cell of
 //! memory, a landing, or a count of steps taken -- never a duration.
 
+use ::polyasm_format::ir::Program;
 use ::polytime_analysis::{
     recording::RecordingMachine,
     scenarios::{self, DST, SRC, TURNS},
@@ -14,11 +15,10 @@ use ::polytime_backend_pulley::{
     Backend, Host, Interpreter, PulleyBackend, PulleyOptions, SilentHost,
     Status,
 };
-use ::polyasm_format::ir::Program;
 use ::polytime_core::{
     backend::{Extent, Reach},
     capability::Capabilities,
-    plugin::Plugin,
+    plugin::{Guard, Plugin},
 };
 
 /// How wide a register file every run below holds.
@@ -57,7 +57,7 @@ struct Refuses {
     opcode: Option<u32>,
 }
 
-impl<P: Program + ?Sized> Plugin<P> for Refuses {
+impl Guard for Refuses {
     fn name(&self) -> &str {
         "refuses"
     }
@@ -70,6 +70,8 @@ impl<P: Program + ?Sized> Plugin<P> for Refuses {
         self.opcode != Some(opcode)
     }
 }
+
+impl<P: Program + ?Sized> Plugin<P> for Refuses {}
 
 fn program(name: &str) -> (Vec<u8>, u32) {
     let scenario =
@@ -88,9 +90,7 @@ fn run(
     let (bodies, _metrics) =
         backend.open(&bytes).expect("a program refused to open");
     let mut stepper = Stepper::new(&bodies, linear, backend.options());
-    let status = stepper
-        .enter(record, host)
-        .expect("a body refused to step");
+    let status = stepper.enter(record, host).expect("a body refused to step");
     (status, stepper.taken(), *stepper.registers())
 }
 
@@ -309,8 +309,12 @@ fn stops_a_run_that_reaches_the_step_limit_it_was_given() {
         step_limit: 64,
         ..PulleyOptions::unshaped()
     };
-    let (status, taken, _registers) =
-        run("copy-one-word-in-loop", options, &mut linear, &mut SilentHost);
+    let (status, taken, _registers) = run(
+        "copy-one-word-in-loop",
+        options,
+        &mut linear,
+        &mut SilentHost,
+    );
     assert_eq!(status, Status::Exhausted);
     assert_eq!(taken, 64);
 }
@@ -374,9 +378,7 @@ fn writes_through_the_frame_pointer_a_body_reads() {
 fn counts_what_a_byte_loop_found_in_the_memory_it_was_lent() {
     let mut linear = memory();
     let source = SRC as usize;
-    for (offset, cell) in
-        linear[source..source + 4096].iter_mut().enumerate()
-    {
+    for (offset, cell) in linear[source..source + 4096].iter_mut().enumerate() {
         *cell = u8::from(offset % 4 == 0);
     }
     let (bytes, record) = program("host-call-then-scan");
@@ -401,15 +403,13 @@ fn steps_every_scenario_to_a_finish() {
         step_limit: 20_000_000,
         ..PulleyOptions::default()
     };
-    for scenario in scenarios::all().expect("the scenarios refused to build")
-    {
+    for scenario in scenarios::all().expect("the scenarios refused to build") {
         let backend = PulleyBackend::new(options.clone());
         let (bodies, _metrics) = backend
             .open(&scenario.program)
             .expect("a program refused to open");
         let mut linear = memory();
-        let mut stepper =
-            Stepper::new(&bodies, &mut linear, backend.options());
+        let mut stepper = Stepper::new(&bodies, &mut linear, backend.options());
         let status = stepper
             .enter(scenario.record, &mut SilentHost)
             .unwrap_or_else(|error| {

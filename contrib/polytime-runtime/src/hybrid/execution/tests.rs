@@ -8,16 +8,17 @@ use polytime_compiler::{
     target::Target,
 };
 
+use super::super::*;
 use crate::{
     ErrorKind, GuestMemory, Limits, LinearMemory, PAGE_SIZE, SyscallRequest,
     UnsupportedHost, Value,
-};
-
-use super::super::*;
-use crate::hybrid::execution::{GraphInstruction, record_visit, scope_for};
-use crate::hybrid::test_support::{
-    EffectAwareFailingExecutor, ReceiveHost, RecordingExecutor, cost, costs,
-    executor, explicit_function,
+    hybrid::{
+        execution::{GraphInstruction, record_visit, scope_for},
+        test_support::{
+            EffectAwareFailingExecutor, ReceiveHost, RecordingExecutor, cost,
+            costs, executor, explicit_function,
+        },
+    },
 };
 
 #[test]

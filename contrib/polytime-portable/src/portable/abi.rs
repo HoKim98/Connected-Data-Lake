@@ -7,19 +7,18 @@
 //! classification, the canonicalization and the register ceilings live here
 //! and are shared rather than restated.
 
-use crate::{
-    error::{Error, ErrorKind, Result},
-    portable::decode::Function,
+pub use ::polyasm_format::executable::{
+    FLOAT_ARGUMENT_REGISTERS, FLOATING_REGISTERS, INTEGER_ARGUMENT_REGISTERS,
+    INTEGER_REGISTERS, LINK_REGISTER_SENTINEL, POINTER_BYTES,
+    REGISTER_SET_WIDTH, STACK_POINTER, VECTOR_ARGUMENT_REGISTERS,
 };
-
 use polyasm_format::executable::{
     AbiParam, Purpose as AbiPurpose, ScalarType as AbiType,
 };
 
-pub use ::polyasm_format::executable::{
-    FLOATING_REGISTERS, FLOAT_ARGUMENT_REGISTERS, INTEGER_ARGUMENT_REGISTERS,
-    INTEGER_REGISTERS, LINK_REGISTER_SENTINEL, POINTER_BYTES,
-    REGISTER_SET_WIDTH, STACK_POINTER, VECTOR_ARGUMENT_REGISTERS,
+use crate::{
+    error::{Error, ErrorKind, Result},
+    portable::decode::Function,
 };
 
 /// Where one entered call leaves its result.

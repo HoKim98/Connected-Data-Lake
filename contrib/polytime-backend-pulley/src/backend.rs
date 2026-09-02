@@ -27,7 +27,7 @@ use ::polytime_core::{
     backend::{Backend, Extent, Reach},
     capability::Capabilities,
     machine::Machine,
-    plugin::{Refusal, Plugin},
+    plugin::{Plugin, Refusal},
 };
 use ::wasm_direct_core::error::bail;
 
@@ -68,8 +68,11 @@ impl PulleyBackend {
     #[inline]
     pub fn open(&self, program: &[u8]) -> Result<(Bodies, Metrics)> {
         let mut metrics = Metrics::default();
-        let bodies =
-            ::polytime_analysis::shape(program, &self.options.shape, &mut metrics)?;
+        let bodies = ::polytime_analysis::shape(
+            program,
+            &self.options.shape,
+            &mut metrics,
+        )?;
         Ok((bodies, metrics))
     }
 
@@ -121,8 +124,7 @@ impl PulleyBackend {
             plugin.refuse(record, step.pc, Refusal::Opcode)?;
             bail!(PermissionDenied, "a check refused {:?}", step.opcode)
         }
-        if let Some(access) = ::polytime_analysis::passes::access(step.opcode)
-        {
+        if let Some(access) = ::polytime_analysis::passes::access(step.opcode) {
             let width = u32::from(access.width);
             if !plugin.admits_access(step.immediate, width) {
                 plugin.refuse(record, step.pc, Refusal::Access)?;

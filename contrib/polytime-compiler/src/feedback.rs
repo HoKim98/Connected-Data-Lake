@@ -703,12 +703,14 @@ mod tests {
     use alloc::{string::String, vec, vec::Vec};
     use core::convert::Infallible;
 
-    use crate::feedback::{
-        MAX_RUNTIME_PROFILES, MAX_RUNTIME_SAMPLES_PER_EPOCH,
-        MeasuredDemandSnapshot, MeasuredRegionCounter, ModuleId,
-        RuntimeFeedbackError, RuntimeHintFeedback, WorkloadGeometry,
+    use crate::{
+        DemandRoot, Workload,
+        feedback::{
+            MAX_RUNTIME_PROFILES, MAX_RUNTIME_SAMPLES_PER_EPOCH,
+            MeasuredDemandSnapshot, MeasuredRegionCounter, ModuleId,
+            RuntimeFeedbackError, RuntimeHintFeedback, WorkloadGeometry,
+        },
     };
-    use crate::{DemandRoot, Workload};
 
     #[test]
     fn measured_snapshot_preserves_exact_identity_epoch_and_zero_counters() {

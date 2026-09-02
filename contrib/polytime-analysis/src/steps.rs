@@ -15,8 +15,6 @@ use ::polytime_core::Result;
 use ::polytime_portable::portable::{decode, link};
 use ::wasm_direct_core::error::bail;
 
-pub use crate::consts::NO_STEP;
-
 /// One decoded instruction in the form the passes rewrite.
 #[derive(Clone, Debug)]
 pub struct Step {
@@ -28,8 +26,13 @@ pub struct Step {
     pub immediate: i64,
     /// The unsigned immediate the operand schema named.
     pub aux: u32,
-    /// Index of the step this transfer names, or [`NO_STEP`].
-    pub target: u32,
+    /// Index of the step this transfer names, absent where this step names
+    /// no transfer or where the decoder could not resolve one.
+    ///
+    /// An `Option` rather than a reserved index because a pass that rewrites
+    /// a target computes it, and one addition on a reserved index would hand
+    /// back a real step number the emitter would then jump to.
+    pub target: Option<u32>,
     /// Where this step's jump table begins in the table arena.
     pub table: u32,
     /// How many arms this step's jump table carries.
@@ -338,19 +341,20 @@ impl Bodies {
         step.regs = regs;
     }
 
-    /// Answers the first live step at or after `index`, or [`NO_STEP`].
-    pub fn live_at(&self, index: u32) -> u32 {
-        if index == NO_STEP {
-            return NO_STEP;
-        }
-        let mut cursor = index as usize;
+    /// Answers the first live step at or after `index`, or `None` where the
+    /// walk runs off the end or where `index` itself names no step.
+    ///
+    /// Takes and answers an `Option` so that a caller threading one target
+    /// into another never has to invent a spelling for the absent case.
+    pub fn live_at(&self, index: Option<u32>) -> Option<u32> {
+        let mut cursor = index? as usize;
         while let Some(step) = self.steps.get(cursor) {
             if step.live {
-                return cursor as u32;
+                return u32::try_from(cursor).ok();
             }
             cursor += 1;
         }
-        NO_STEP
+        None
     }
 
     /// Marks every step some transfer in the program lands on.
@@ -364,8 +368,8 @@ impl Bodies {
             if !step.live {
                 continue;
             }
-            if step.target != NO_STEP {
-                landings.push(step.target);
+            if let Some(target) = step.target {
+                landings.push(target);
             }
             for arm in self.table(step) {
                 landings.push(*arm);

@@ -1313,8 +1313,8 @@ pub struct Cxlfilesrc {
 impl StaticElement for Cxlfilesrc {
     type Template = CxlfilesrcTemplate;
 
-    const NUM_SRCS: usize = 0;
     const NUM_SINKS: usize = 1;
+    const NUM_SRCS: usize = 0;
 
     fn link_sinks<U>(
         template: &Self::Template,
@@ -1917,8 +1917,9 @@ pub struct Cxlsrc {
 
 impl StaticElement for Cxlsrc {
     type Template = CxlsrcTemplate;
-    const NUM_SRCS: usize = 0;
+
     const NUM_SINKS: usize = 1;
+    const NUM_SRCS: usize = 0;
 
     fn link_sinks<U>(
         template: &Self::Template,
@@ -2000,8 +2001,9 @@ pub struct Regionsrc {
 
 impl StaticElement for Regionsrc {
     type Template = RegionsrcTemplate;
-    const NUM_SRCS: usize = 0;
+
     const NUM_SINKS: usize = 1;
+    const NUM_SRCS: usize = 0;
 
     fn link_sinks<U>(
         template: &Self::Template,
@@ -2079,8 +2081,9 @@ impl StaticElement for Regionsrc {
 // ---------------------------------------------------------------------------
 #[cfg(test)]
 mod early_contain_tests {
-    use super::*;
     use std::alloc::{Layout, alloc, dealloc};
+
+    use super::*;
 
     const CHUNK: u64 = 4096;
     const REGION: usize = 4 * 1024 * 1024;
@@ -2632,6 +2635,7 @@ mod early_contain_tests {
     fn prepared_window_rejects_stale_before_ready_and_cleans_claim() {
         use core::ffi::c_void;
         use std::{cell::RefCell as StdRefCell, rc::Rc};
+
         use wasm_direct_core::error::ErrorKind;
 
         let base_addr = ::wasm_direct_core::block_on(async {
@@ -2772,6 +2776,7 @@ mod early_contain_tests {
     #[test]
     fn absent_producer_times_out_promptly_and_releases_mapping() {
         use core::ffi::c_void;
+
         use wasm_direct_core::error::ErrorKind;
 
         let base_addr = ::wasm_direct_core::block_on(async {

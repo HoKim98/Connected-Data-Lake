@@ -10,15 +10,12 @@ mod value;
 
 use alloc::string::String;
 
-use crate::{error::Result, graph::Module};
-
-use crate::emit::canonicalize_aot;
-
 use self::{
     names::RegisterNames,
     orchestration::emit_structural,
     validation::{CanonicalModule, validate_typed_debug},
 };
+use crate::{emit::canonicalize_aot, error::Result, graph::Module};
 
 /// Reverse Rust emission mode.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

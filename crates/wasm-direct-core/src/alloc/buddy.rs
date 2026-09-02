@@ -184,7 +184,7 @@ mod tests {
         Bytes::anonymous(size).unwrap().into_dyn()
     }
 
-    /* block_order */
+    // block_order
 
     #[test]
     fn block_order_power_of_two() {
@@ -215,7 +215,7 @@ mod tests {
         }
     }
 
-    /* alloc / dealloc */
+    // alloc / dealloc
 
     #[test]
     fn alloc_zero_returns_err() {

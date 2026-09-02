@@ -12,19 +12,20 @@ use cranelift_codegen::{
 
 use crate::{
     bridge::{AotSourceKind, decode_aot_source_loc},
+    emit::canonical::{
+        effect::decode_effect,
+        scalar::{
+            decode_binary, decode_compare, decode_const, decode_memory_size,
+            decode_move, decode_nop, decode_select, decode_unary,
+        },
+        value::{
+            block_id, decode_load, register_type, value_type_matches_clif,
+        },
+    },
     error::{Error, ErrorKind, Result},
     graph::{
         BasicBlock, Function, Instruction, Signature, Terminator, ValueType,
     },
-};
-
-use crate::emit::canonical::{
-    effect::decode_effect,
-    scalar::{
-        decode_binary, decode_compare, decode_const, decode_memory_size,
-        decode_move, decode_nop, decode_select, decode_unary,
-    },
-    value::{block_id, decode_load, register_type, value_type_matches_clif},
 };
 
 pub(super) fn reconstruct(

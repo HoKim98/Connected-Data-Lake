@@ -3,27 +3,21 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use polyasm_format::{
+    error::{Error as FormatError, ErrorKind as FormatErrorKind},
     executable::{
         self, AbiParam, AtomicOperation, Opcode, OperandLayout,
         PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
     },
+    ir::{Program as IrProgram, Record as IrRecord, Step as IrStep},
+    result::Result as FormatResult,
     syscall::{self, Id},
 };
 
 use crate::{
+    consts::BUCKET_SHIFT,
     error::{Error, ErrorKind, Result},
-    portable::link::RawFunction,
+    portable::{abi::REGISTER_SET_WIDTH, link::RawFunction},
 };
-
-use polyasm_format::{
-    error::{Error as FormatError, ErrorKind as FormatErrorKind},
-    ir::{Program as IrProgram, Record as IrRecord, Step as IrStep},
-    result::Result as FormatResult,
-};
-
-use crate::consts::BUCKET_SHIFT;
-use crate::portable::abi::REGISTER_SET_WIDTH;
-pub use crate::consts::NO_INDEX;
 
 #[derive(Clone, Debug)]
 pub struct Instruction {
@@ -42,16 +36,26 @@ pub struct Instruction {
     /// instruction is what lets one fetch be a single indexed load.
     pub function: u32,
     pub next: u32,
-    /// Program-wide index of the instruction at `next`, or [`NO_INDEX`].
-    pub next_index: u32,
+    /// Program-wide index of the instruction at `next`, absent where the
+    /// following program counter names no decoded instruction.
+    ///
+    /// An `Option` rather than a reserved index because the last instruction
+    /// of an image genuinely has no successor, and a fetch that read a
+    /// reserved index as a position would walk off the vector instead of
+    /// stopping.
+    pub next_index: Option<u32>,
     pub opcode: Opcode,
     pub pc: u32,
     pub regs: [u8; 6],
-    /// Program-wide index of the instruction at `immediate`, or [`NO_INDEX`].
+    /// Program-wide index of the instruction at `immediate`, absent where
+    /// this opcode names no target.
     ///
     /// Only a control transfer that reads `immediate` as a target consults
-    /// this; every other opcode leaves it absent.
-    pub target_index: u32,
+    /// this; every other opcode leaves it absent. `None` is that absence
+    /// rather than a reserved index, so an opcode that never had a target
+    /// cannot be mistaken for one whose target resolved to the reserved
+    /// value.
+    pub target_index: Option<u32>,
     /// Program-wide indices of the jump-table arms, resolved in place.
     pub targets: Vec<u32>,
 }
@@ -105,8 +109,9 @@ pub struct Program {
     /// For each `pc >> BUCKET_SHIFT`, the first instruction index whose
     /// program counter reaches that bucket.
     buckets: Vec<u32>,
-    /// For each record number, the index into `functions`, or [`NO_INDEX`].
-    by_record: Vec<u32>,
+    /// For each record number, the index into `functions`, absent where no
+    /// decoded function carries that record number.
+    by_record: Vec<Option<u32>>,
     functions: Vec<Function>,
     instructions: Vec<Instruction>,
 }
@@ -120,10 +125,7 @@ impl Program {
 
     #[inline]
     pub fn function_by_record(&self, record: u32) -> Option<&Function> {
-        let index = *self.by_record.get(record as usize)?;
-        if index == NO_INDEX {
-            return None;
-        }
+        let index = (*self.by_record.get(record as usize)?)?;
         self.functions.get(index as usize)
     }
 
@@ -322,8 +324,8 @@ pub fn decode(functions: &[RawFunction]) -> Result<Program> {
 ///
 /// Entry `r` names the position in `functions` of the first function decoded
 /// under record `r`, so a lookup is one indexed load rather than a scan over
-/// every decoded function. A record no function carries keeps [`NO_INDEX`].
-fn record_index(functions: &[Function]) -> Result<Vec<u32>> {
+/// every decoded function. A record no function carries stays `None`.
+fn record_index(functions: &[Function]) -> Result<Vec<Option<u32>>> {
     let len = functions
         .iter()
         .map(|function| function.record as usize + 1)
@@ -333,13 +335,13 @@ fn record_index(functions: &[Function]) -> Result<Vec<u32>> {
     table
         .try_reserve_exact(len)
         .map_err(|_| invalid(u32::MAX, u32::MAX))?;
-    table.resize(len, NO_INDEX);
+    table.resize(len, None);
     for (index, function) in functions.iter().enumerate() {
         let index = u32::try_from(index)
             .map_err(|_| invalid(function.record, function.start))?;
         let slot = &mut table[function.record as usize];
-        if *slot == NO_INDEX {
-            *slot = index;
+        if slot.is_none() {
+            *slot = Some(index);
         }
     }
     Ok(table)
@@ -417,11 +419,11 @@ fn decode_instruction(
         mask: 0,
         function: 0,
         next,
-        next_index: NO_INDEX,
+        next_index: None,
         opcode,
         pc,
         regs: [0; 6],
-        target_index: NO_INDEX,
+        target_index: None,
         targets: Vec::new(),
     };
     match opcode.operand_layout() {
@@ -757,8 +759,8 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
             }
             let next = index_of(instruction.next);
             let instruction = &mut program.instructions[slot];
-            instruction.next_index = next.unwrap_or(NO_INDEX);
-            instruction.target_index = resolved.unwrap_or(NO_INDEX);
+            instruction.next_index = next;
+            instruction.target_index = resolved;
             instruction.targets = arms;
         }
     }
@@ -982,7 +984,8 @@ impl IrProgram for Program {
         if index >= function.count {
             return None;
         }
-        let instruction = self.instructions.get((function.first + index) as usize)?;
+        let instruction =
+            self.instructions.get((function.first + index) as usize)?;
         let mut registers = [0_u8; ::polyasm_format::ir::STEP_REGISTERS];
         let held = registers.len().min(instruction.regs.len());
         registers[..held].copy_from_slice(&instruction.regs[..held]);
@@ -994,6 +997,33 @@ impl IrProgram for Program {
             target: local_target(function, instruction.target_index),
             pc: instruction.pc,
         })
+    }
+
+    /// Answers the record one call step enters.
+    ///
+    /// This program resolves every transfer to a program-wide instruction
+    /// index, so the callee is already here; [`IrProgram::step`] narrows a
+    /// target to its own record and drops it, and this is the accessor that
+    /// hands it back. The index is turned into an ordinal by finding the
+    /// function whose instructions contain it, and a call landing anywhere
+    /// but that function's first instruction answers `None` rather than an
+    /// ordinal, because entering a body part-way through is not a call.
+    fn callee(&self, record: u32, index: u32) -> Option<u32> {
+        let function = self.function_by_record(record)?;
+        if index >= function.count {
+            return None;
+        }
+        let instruction =
+            self.instructions.get((function.first + index) as usize)?;
+        if !::polyasm_format::transfer::calls_direct(instruction.opcode) {
+            return None;
+        }
+        let target = instruction.target_index?;
+        let entered = self
+            .functions
+            .iter()
+            .find(|held| held.first == target && held.count > 0)?;
+        Some(entered.record)
     }
 
     /// Refuses to write one step back over another.
@@ -1041,7 +1071,10 @@ impl IrProgram for Program {
     ///
     /// The caller owns the buffer and its length bounds the answer, so
     /// reading a table allocates nothing. An arm that leaves the record is
-    /// written as no target, for the same reason a transfer that does is.
+    /// written as [`::polyasm_format::ir::NO_STEP`]: the trait hands back a
+    /// `&mut [u32]`, so this one buffer cannot carry the absent case in its
+    /// type the way [`::polyasm_format::ir::Step::target`] does, and the
+    /// sentinel is confined to it.
     fn table(&self, record: u32, index: u32, arms: &mut [u32]) -> usize {
         let Some(function) = self.function_by_record(record) else {
             return 0;
@@ -1055,10 +1088,13 @@ impl IrProgram for Program {
             return 0;
         };
         let written = instruction.targets.len().min(arms.len());
-        for (slot, target) in
-            arms.iter_mut().zip(instruction.targets.iter()).take(written)
+        for (slot, target) in arms
+            .iter_mut()
+            .zip(instruction.targets.iter())
+            .take(written)
         {
-            *slot = local_target(function, *target);
+            *slot = local_target(function, Some(*target))
+                .unwrap_or(::polyasm_format::ir::NO_STEP);
         }
         written
     }
@@ -1077,20 +1113,12 @@ impl IrProgram for Program {
 
 /// Answers one program-wide transfer index as an index within its record.
 ///
-/// [`::polyasm_format::ir::NO_STEP`] where the transfer was never resolved or
-/// where it leaves the record, because the trait's target is an index into
-/// one record and a number that is not one would be read as if it were.
-fn local_target(function: &Function, resolved: u32) -> u32 {
-    if resolved == NO_INDEX {
-        return ::polyasm_format::ir::NO_STEP;
-    }
-    let Some(local) = resolved.checked_sub(function.first) else {
-        return ::polyasm_format::ir::NO_STEP;
-    };
-    if local >= function.count {
-        return ::polyasm_format::ir::NO_STEP;
-    }
-    local
+/// `None` where the transfer was never resolved or where it leaves the
+/// record, because the trait's target is an index into one record and a
+/// number that is not one would be read as if it were.
+fn local_target(function: &Function, resolved: Option<u32>) -> Option<u32> {
+    let local = resolved?.checked_sub(function.first)?;
+    (local < function.count).then_some(local)
 }
 
 #[cfg(test)]
@@ -1196,18 +1224,23 @@ mod tests {
         const fn operation(self) -> AtomicOperation {
             self.operation
         }
+
         const fn spelling(self) -> AtomicSpelling {
             self.spelling
         }
+
         const fn destination(self) -> u8 {
             self.destination
         }
+
         const fn base(self) -> u8 {
             self.base
         }
+
         const fn offset(self) -> i32 {
             self.offset
         }
+
         const fn source(self) -> u8 {
             self.source
         }

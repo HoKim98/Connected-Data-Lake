@@ -12,9 +12,10 @@ use polytime_compiler::{
     },
 };
 
-use crate::{ErrorKind, GuestMemory, LinearMemory, Value};
-
-use crate::verilog::{VerilogEmulator, elaborate, lexer::Lexer};
+use crate::{
+    ErrorKind, GuestMemory, LinearMemory, Value,
+    verilog::{VerilogEmulator, elaborate, lexer::Lexer},
+};
 
 #[test]
 fn executes_the_complete_combinational_subset_with_static_cycles() {

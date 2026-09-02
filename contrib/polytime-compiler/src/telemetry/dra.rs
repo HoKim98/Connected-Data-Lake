@@ -382,13 +382,13 @@ fn validate_unique<'a>(
 mod tests {
     use alloc::{string::String, vec};
 
-    use crate::telemetry::dra::{
-        Device, DeviceClass, DraError, KubernetesDra, ResourceClaim,
-        ResourceSlice,
-    };
     use crate::{
         environment::{DeviceClass as DeviceKind, DeviceInventory, DraClaim},
         target::Target,
+        telemetry::dra::{
+            Device, DeviceClass, DraError, KubernetesDra, ResourceClaim,
+            ResourceSlice,
+        },
     };
 
     fn class() -> DeviceClass {

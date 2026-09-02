@@ -12,6 +12,5 @@
 /// listed rather than computed so that a reader sees exactly which registers
 /// a local may land in, and it stops below the stack pointer because
 /// [`::polytime_portable::portable::abi`] gives that register another job.
-pub static CALLEE_SAVED: [u8; 14] = [
-    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
-];
+pub static CALLEE_SAVED: [u8; 14] =
+    [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29];

@@ -8,15 +8,14 @@ use crate::{
     memory::GuestMemory,
     syscall::{Host, UnsupportedHost},
     value::Value,
-};
-
-use crate::wasm::{
-    decode, execute, model,
-    protection::{
-        WasmExecutionProfile, WasmExecutionState, WasmMemoryProtection,
-        WasmProtectionPlan,
+    wasm::{
+        decode, execute, model,
+        protection::{
+            WasmExecutionProfile, WasmExecutionState, WasmMemoryProtection,
+            WasmProtectionPlan,
+        },
+        static_memory::{derive_static_memory, invalid_wasm, protection_plan},
     },
-    static_memory::{derive_static_memory, invalid_wasm, protection_plan},
 };
 
 /// A validated import-free Wasm fallback compiled from PolyASM.

@@ -1,17 +1,20 @@
 use polytime_compiler::emit::ebpf::USER_EBPF_RESULT_REGISTER;
 
-use crate::error::{ErrorKind, Result};
-
-use crate::ebpf::ebpf_machine::{
-    arithmetic::immediate,
-    model::{
-        CallFrame, MAX_CALL_DEPTH, Machine, NUM_REGISTERS, STACK_BASE,
-        STACK_BYTES, STACK_STORAGE_BYTES,
+use crate::{
+    ebpf::{
+        ebpf_machine::{
+            arithmetic::immediate,
+            model::{
+                CallFrame, MAX_CALL_DEPTH, Machine, NUM_REGISTERS, STACK_BASE,
+                STACK_BYTES, STACK_STORAGE_BYTES,
+            },
+        },
+        isa::{
+            self, BPF_CALL, BPF_CLASS, BPF_EXIT, BPF_JA, BPF_JMP, BPF_JMP32,
+            BPF_X, INSTRUCTION_BYTES, Instruction,
+        },
     },
-};
-use crate::ebpf::isa::{
-    self, BPF_CALL, BPF_CLASS, BPF_EXIT, BPF_JA, BPF_JMP, BPF_JMP32, BPF_X,
-    INSTRUCTION_BYTES, Instruction,
+    error::{ErrorKind, Result},
 };
 
 impl<'code, 'context> Machine<'code, 'context> {

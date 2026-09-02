@@ -10,6 +10,12 @@ use core::{
 use futures::Stream;
 use pin_project::pin_project;
 
+use super::{
+    abi::{EPipeEntry, EPipeSize},
+    buf::EPipeBufQueue,
+    element::{Element, ElementFeedResult, ElementList, ElementResult},
+    graph::{AsGraph, LazyGraph, RawLazyGraph},
+};
 use crate::{
     buf::Buf,
     edma::stream::WorkStream,
@@ -19,13 +25,6 @@ use crate::{
         FIFOWorkQueue, GuestWorkQueue, LocalWorkQueue, LocalWorkTable,
         WorkQueue, WorkTable,
     },
-};
-
-use super::{
-    abi::{EPipeEntry, EPipeSize},
-    buf::EPipeBufQueue,
-    element::{Element, ElementFeedResult, ElementList, ElementResult},
-    graph::{AsGraph, LazyGraph, RawLazyGraph},
 };
 
 /// An `ePipe` handle.

@@ -697,15 +697,15 @@ macro_rules! unsupported_root {
 }
 
 impl<'a> ser::Serializer for RootSerializer<'a> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
+    type SerializeMap = Impossible<(), Error>;
     type SerializeSeq = Impossible<(), Error>;
+    type SerializeStruct = StructSerializer<'a, 'static>;
+    type SerializeStructVariant = StructSerializer<'a, 'static>;
     type SerializeTuple = Impossible<(), Error>;
     type SerializeTupleStruct = ElementSequence<'a, 'static>;
     type SerializeTupleVariant = VariantSequence<'a, 'static>;
-    type SerializeMap = Impossible<(), Error>;
-    type SerializeStruct = StructSerializer<'a, 'static>;
-    type SerializeStructVariant = StructSerializer<'a, 'static>;
 
     unsupported_root! {
         serialize_bool(bool),
@@ -907,15 +907,15 @@ macro_rules! element_display {
 }
 
 impl<'a, 'k> ser::Serializer for ElementSerializer<'a, 'k> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
+    type SerializeMap = ElementMapSerializer<'a, 'k>;
     type SerializeSeq = ElementSequence<'a, 'k>;
+    type SerializeStruct = StructSerializer<'a, 'k>;
+    type SerializeStructVariant = Impossible<(), Error>;
     type SerializeTuple = ElementSequence<'a, 'k>;
     type SerializeTupleStruct = ElementSequence<'a, 'k>;
     type SerializeTupleVariant = Impossible<(), Error>;
-    type SerializeMap = ElementMapSerializer<'a, 'k>;
-    type SerializeStruct = StructSerializer<'a, 'k>;
-    type SerializeStructVariant = Impossible<(), Error>;
 
     element_display! {
         serialize_bool(bool),
@@ -1098,8 +1098,8 @@ struct ElementSequence<'a, 'k> {
 }
 
 impl SerializeSeq for ElementSequence<'_, '_> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
 
     #[inline]
     fn serialize_element<T>(&mut self, value: &T) -> Result<(), Self::Error>
@@ -1119,8 +1119,8 @@ impl SerializeSeq for ElementSequence<'_, '_> {
 }
 
 impl SerializeTuple for ElementSequence<'_, '_> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
 
     #[inline]
     fn serialize_element<T>(&mut self, value: &T) -> Result<(), Self::Error>
@@ -1137,8 +1137,8 @@ impl SerializeTuple for ElementSequence<'_, '_> {
 }
 
 impl SerializeTupleStruct for ElementSequence<'_, '_> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
 
     #[inline]
     fn serialize_field<T>(&mut self, value: &T) -> Result<(), Self::Error>
@@ -1160,8 +1160,8 @@ enum VariantSequence<'a, 'k> {
 }
 
 impl SerializeTupleVariant for VariantSequence<'_, '_> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
 
     #[inline]
     fn serialize_field<T>(&mut self, value: &T) -> Result<(), Self::Error>
@@ -1205,8 +1205,8 @@ impl ElementMapSerializer<'_, '_> {
 }
 
 impl SerializeMap for ElementMapSerializer<'_, '_> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
 
     #[inline]
     fn serialize_key<T>(&mut self, key: &T) -> Result<(), Self::Error>
@@ -1274,15 +1274,15 @@ macro_rules! name_display {
 }
 
 impl ser::Serializer for NameSerializer {
-    type Ok = String;
     type Error = Error;
+    type Ok = String;
+    type SerializeMap = Impossible<String, Error>;
     type SerializeSeq = Impossible<String, Error>;
+    type SerializeStruct = Impossible<String, Error>;
+    type SerializeStructVariant = Impossible<String, Error>;
     type SerializeTuple = Impossible<String, Error>;
     type SerializeTupleStruct = Impossible<String, Error>;
     type SerializeTupleVariant = Impossible<String, Error>;
-    type SerializeMap = Impossible<String, Error>;
-    type SerializeStruct = Impossible<String, Error>;
-    type SerializeStructVariant = Impossible<String, Error>;
 
     name_display! {
         serialize_bool(bool),
@@ -1513,8 +1513,8 @@ impl<'a, 'n> StructSerializer<'a, 'n> {
 }
 
 impl SerializeStruct for StructSerializer<'_, '_> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
 
     #[inline]
     fn serialize_field<T>(
@@ -1535,8 +1535,8 @@ impl SerializeStruct for StructSerializer<'_, '_> {
 }
 
 impl SerializeStructVariant for StructSerializer<'_, '_> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
 
     #[inline]
     fn serialize_field<T>(
@@ -1601,15 +1601,15 @@ macro_rules! simple_display {
 }
 
 impl<'a> ser::Serializer for SimpleSerializer<'a> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
+    type SerializeMap = Impossible<(), Error>;
     type SerializeSeq = SimpleSequence<'a>;
+    type SerializeStruct = Impossible<(), Error>;
+    type SerializeStructVariant = Impossible<(), Error>;
     type SerializeTuple = SimpleSequence<'a>;
     type SerializeTupleStruct = SimpleSequence<'a>;
     type SerializeTupleVariant = Impossible<(), Error>;
-    type SerializeMap = Impossible<(), Error>;
-    type SerializeStruct = Impossible<(), Error>;
-    type SerializeStructVariant = Impossible<(), Error>;
 
     simple_display! {
         serialize_bool(bool),
@@ -1798,15 +1798,15 @@ macro_rules! atomic_display {
 }
 
 impl ser::Serializer for AtomicSerializer<'_> {
-    type Ok = bool;
     type Error = Error;
+    type Ok = bool;
+    type SerializeMap = Impossible<bool, Error>;
     type SerializeSeq = Impossible<bool, Error>;
+    type SerializeStruct = Impossible<bool, Error>;
+    type SerializeStructVariant = Impossible<bool, Error>;
     type SerializeTuple = Impossible<bool, Error>;
     type SerializeTupleStruct = Impossible<bool, Error>;
     type SerializeTupleVariant = Impossible<bool, Error>;
-    type SerializeMap = Impossible<bool, Error>;
-    type SerializeStruct = Impossible<bool, Error>;
-    type SerializeStructVariant = Impossible<bool, Error>;
 
     atomic_display! {
         serialize_bool(bool),
@@ -2012,8 +2012,8 @@ impl<'a> SimpleSequence<'a> {
 }
 
 impl SerializeSeq for SimpleSequence<'_> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
 
     #[inline]
     fn serialize_element<T>(&mut self, value: &T) -> Result<(), Self::Error>
@@ -2030,8 +2030,8 @@ impl SerializeSeq for SimpleSequence<'_> {
 }
 
 impl SerializeTuple for SimpleSequence<'_> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
 
     #[inline]
     fn serialize_element<T>(&mut self, value: &T) -> Result<(), Self::Error>
@@ -2048,8 +2048,8 @@ impl SerializeTuple for SimpleSequence<'_> {
 }
 
 impl SerializeTupleStruct for SimpleSequence<'_> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
 
     #[inline]
     fn serialize_field<T>(&mut self, value: &T) -> Result<(), Self::Error>
@@ -2080,15 +2080,15 @@ macro_rules! content_display {
 }
 
 impl<'a> ser::Serializer for ContentSerializer<'a> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
+    type SerializeMap = Impossible<(), Error>;
     type SerializeSeq = ContentSequence<'a>;
+    type SerializeStruct = StructSerializer<'a, 'static>;
+    type SerializeStructVariant = StructSerializer<'a, 'static>;
     type SerializeTuple = ContentSequence<'a>;
     type SerializeTupleStruct = ContentSequence<'a>;
     type SerializeTupleVariant = VariantSequence<'a, 'static>;
-    type SerializeMap = Impossible<(), Error>;
-    type SerializeStruct = StructSerializer<'a, 'static>;
-    type SerializeStructVariant = StructSerializer<'a, 'static>;
 
     content_display! {
         serialize_bool(bool),
@@ -2307,8 +2307,8 @@ impl ContentSequence<'_> {
 }
 
 impl SerializeSeq for ContentSequence<'_> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
 
     #[inline]
     fn serialize_element<T>(&mut self, value: &T) -> Result<(), Self::Error>
@@ -2325,8 +2325,8 @@ impl SerializeSeq for ContentSequence<'_> {
 }
 
 impl SerializeTuple for ContentSequence<'_> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
 
     #[inline]
     fn serialize_element<T>(&mut self, value: &T) -> Result<(), Self::Error>
@@ -2343,8 +2343,8 @@ impl SerializeTuple for ContentSequence<'_> {
 }
 
 impl SerializeTupleStruct for ContentSequence<'_> {
-    type Ok = ();
     type Error = Error;
+    type Ok = ();
 
     #[inline]
     fn serialize_field<T>(&mut self, value: &T) -> Result<(), Self::Error>
@@ -2578,6 +2578,21 @@ macro_rules! deserialize_number {
 impl<'de> de::Deserializer<'de> for Value {
     type Error = Error;
 
+    deserialize_number! {
+        deserialize_i8(visit_i8, i8),
+        deserialize_i16(visit_i16, i16),
+        deserialize_i32(visit_i32, i32),
+        deserialize_i64(visit_i64, i64),
+        deserialize_i128(visit_i128, i128),
+        deserialize_u8(visit_u8, u8),
+        deserialize_u16(visit_u16, u16),
+        deserialize_u32(visit_u32, u32),
+        deserialize_u64(visit_u64, u64),
+        deserialize_u128(visit_u128, u128),
+        deserialize_f32(visit_f32, f32),
+        deserialize_f64(visit_f64, f64),
+    }
+
     fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
@@ -2619,21 +2634,6 @@ impl<'de> de::Deserializer<'de> for Value {
                 &"true, false, 1, or 0",
             )),
         }
-    }
-
-    deserialize_number! {
-        deserialize_i8(visit_i8, i8),
-        deserialize_i16(visit_i16, i16),
-        deserialize_i32(visit_i32, i32),
-        deserialize_i64(visit_i64, i64),
-        deserialize_i128(visit_i128, i128),
-        deserialize_u8(visit_u8, u8),
-        deserialize_u16(visit_u16, u16),
-        deserialize_u32(visit_u32, u32),
-        deserialize_u64(visit_u64, u64),
-        deserialize_u128(visit_u128, u128),
-        deserialize_f32(visit_f32, f32),
-        deserialize_f64(visit_f64, f64),
     }
 
     fn deserialize_char<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -3065,7 +3065,6 @@ mod tests {
         vec::Vec,
     };
 
-    use self::std::{hint::black_box, time::Instant};
     use cdl_model_s3::{
         api::{
             copy_object::CopyObjectResult,
@@ -3092,6 +3091,7 @@ mod tests {
         Deserialize, Serialize, de::DeserializeOwned, ser::SerializeMap as _,
     };
 
+    use self::std::{hint::black_box, time::Instant};
     use crate::codec::ErrorKind;
 
     fn assert_encode<T>(value: &T)

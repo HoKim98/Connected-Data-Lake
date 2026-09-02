@@ -12,9 +12,8 @@ use crate::{
         RegionTelemetryIdentity, RegionTelemetrySample, TelemetrySample,
     },
     target::Target,
+    telemetry::{MetricStream, wire},
 };
-
-use crate::telemetry::{MetricStream, wire};
 
 /// Stable PolyASM kernel telemetry record magic.
 pub const KPROBE_RECORD_MAGIC: [u8; 4] = *b"PLYM";
@@ -545,9 +544,6 @@ fn record_flags(
 mod tests {
     use alloc::{string::String, vec::Vec};
 
-    use crate::telemetry::kernel::{
-        KPROBE_RECORD_VERSION, KernelRecordErrorKind, KprobeRingBuffer,
-    };
     use crate::{
         ActivationIdentity, ExecutionLane, ModuleId, Workload,
         environment::{
@@ -555,7 +551,12 @@ mod tests {
             RegionTelemetryIdentity, RegionTelemetrySample, TelemetrySample,
         },
         target::Target,
-        telemetry::MetricStream,
+        telemetry::{
+            MetricStream,
+            kernel::{
+                KPROBE_RECORD_VERSION, KernelRecordErrorKind, KprobeRingBuffer,
+            },
+        },
     };
 
     fn sample(sequence: u64, kind: MetricKind) -> TelemetrySample {

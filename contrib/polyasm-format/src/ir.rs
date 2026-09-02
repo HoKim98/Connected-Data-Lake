@@ -17,20 +17,19 @@
 //!
 //! * A **plugin** walks records and steps and rewrites them, and may not
 //!   allocate. [`Program::step`] answers a `Copy` value and
-//!   [`Program::replace_step`] takes one back, so a rewrite is a read, an
-//!   edit of a value on the stack, and a write. Nothing is handed out by
-//!   reference and nothing is collected into a buffer.
-//! * A **backend** walks the whole program to lower it.
-//!   [`Program::records`], [`Program::record`] and [`Program::steps`]
-//!   are the walk, and [`Program::entry`] is where a run begins.
-//! * A **machine** answers the assembly for one instruction.
-//!   [`Program::step`] alone is enough: a [`Step`] carries its opcode, its
-//!   registers, both immediates and its transfer target, so nothing has to be
-//!   reconstructed around it to spell it.
+//!   [`Program::replace_step`] takes one back, so a rewrite is a read, an edit
+//!   of a value on the stack, and a write. Nothing is handed out by reference
+//!   and nothing is collected into a buffer.
+//! * A **backend** walks the whole program to lower it. [`Program::records`],
+//!   [`Program::record`] and [`Program::steps`] are the walk, and
+//!   [`Program::entry`] is where a run begins.
+//! * A **machine** answers the assembly for one instruction. [`Program::step`]
+//!   alone is enough: a [`Step`] carries its opcode, its registers, both
+//!   immediates and its transfer target, so nothing has to be reconstructed
+//!   around it to spell it.
 //! * A **frontend** builds one cheaply from its own representation. Every
-//!   method is an indexed accessor over whatever the implementor already
-//!   holds; none of them dictates a layout, an ordering in memory, or an
-//!   owner.
+//!   method is an indexed accessor over whatever the implementor already holds;
+//!   none of them dictates a layout, an ordering in memory, or an owner.
 //!
 //! # Why a value and not a `&mut Step`
 //!
@@ -59,13 +58,127 @@
 //! is an `Option` rather than a `Result` because having no bytes is an
 //! ordinary state and not a failure.
 
+pub use crate::consts::{NO_STEP, STEP_REGISTERS};
 use crate::{
     error::{Error, ErrorKind},
     executable::Opcode,
     result::Result,
 };
 
-pub use crate::consts::{NO_STEP, STEP_REGISTERS};
+/// What one record claims of itself, as a set of bits.
+///
+/// One bit per `Always<T>` condition a frontend may have proved on the source
+/// it read, carried into the image so the condition survives compilation. It
+/// is a `u32` newtype rather than an enum because a record satisfies several
+/// conditions at once and a set is what a reader has to be able to intersect.
+///
+/// **Nothing here is trusted.** The bits were written by whoever produced the
+/// image, and once the image is a file they are bytes anyone may forge, so
+/// this value is an *offload request* and never a proof. What decides whether
+/// a record really satisfies a condition is a walk over the record's own
+/// steps, and where the walk disagrees with the request the request loses.
+/// The empty set is what a frontend that proved nothing answers, which is why
+/// "not proved" and "cannot" have one spelling here: a reader that treats the
+/// empty set as a refusal is right in both cases.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Attributes(u32);
+
+impl Attributes {
+    /// Every loop in the record is claimed to have a bound a walk can find.
+    ///
+    /// The counterpart of a machine that will not take a body whose run it
+    /// cannot show ends -- kernel eBPF is that machine. It is a claim about
+    /// the shape of the control flow rather than about one step, which is why
+    /// no opcode implies it and why only something that has seen the whole
+    /// record can answer it.
+    pub const BOUNDED_LOOPS: Self = Self(1 << 0);
+
+    /// The record is claimed to be spellable in the eBPF instruction set.
+    pub const EBPF: Self = Self(1 << 1);
+
+    /// The record is claimed to be safe to run in Linux kernel space.
+    pub const LINUX_SAFE: Self = Self(1 << 2);
+
+    /// The record claims nothing.
+    ///
+    /// What a frontend that proved nothing answers, and what a reader gets
+    /// where an image carries no claims at all. Placing on it is placing on
+    /// no claim, so a machine that requires any condition declines.
+    pub const NONE: Self = Self(0);
+
+    /// The record's timing is claimed to be fixed at compile time.
+    pub const STATIC_CLOCK: Self = Self(1 << 3);
+
+    /// The record is claimed to address only memory fixed before it runs.
+    pub const STATIC_MEMORY: Self = Self(1 << 4);
+
+    /// The record is claimed to address only memory below a fixed bound.
+    pub const STATIC_MEMORY_UPPER: Self = Self(1 << 5);
+
+    /// Every branch in the record is claimed to be taken alike by every lane.
+    ///
+    /// What a wide machine reads before it puts a body on lanes that step
+    /// together, since a branch the lanes disagree on costs both sides.
+    pub const UNIFORM_BRANCH: Self = Self(1 << 6);
+
+    /// Reads a set out of the bits an image carried.
+    ///
+    /// Total rather than checked: a bit this build does not name is a claim
+    /// from a newer producer, and dropping it would turn an unknown claim into
+    /// a different one. It is kept and never read, which is safe precisely
+    /// because a claim is not a proof.
+    #[inline]
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    /// Answers the bits this set is, for an image to carry.
+    #[inline]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Whether every bit of `other` is in this set.
+    ///
+    /// The one question a reader asks. `Self::NONE` is contained in every
+    /// set, so a machine that requires nothing takes everything.
+    #[inline]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// The set holding only what both hold.
+    ///
+    /// This is how a claim and a verdict are reconciled: intersecting them
+    /// keeps exactly the conditions that were both asked for and proved, so
+    /// the request can only ever narrow what the proof already allows.
+    #[inline]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    /// Whether this set claims nothing at all.
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The set holding what either holds.
+    ///
+    /// Union rather than intersection is right for joining two verdicts,
+    /// because a condition one walk proved stays proved when a second walk
+    /// that does not look for it runs beside it.
+    #[inline]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// The set holding what this one holds and `other` does not.
+    #[inline]
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+}
 
 /// One decoded PolyASM instruction, in the form every stage reads and a
 /// plugin rewrites.
@@ -101,12 +214,17 @@ pub struct Step {
     /// count -- and folding them would make those schemas unspellable.
     pub auxiliary: u32,
 
-    /// The index of the step this transfer names, or [`NO_STEP`].
+    /// The index of the step this transfer names, absent where this step
+    /// names no transfer.
     ///
     /// An index into the record rather than a byte address, so a plugin that
     /// rewrites the steps around a branch does not have to re-derive what the
-    /// branch reaches.
-    pub target: u32,
+    /// branch reaches. An `Option` rather than a reserved index because this
+    /// value is never encoded -- the wire spells a transfer as a signed
+    /// displacement in the immediate -- so nothing on disk needs the absent
+    /// case to occupy four bytes, and a pass that adds one to a target must
+    /// not be able to turn "no transfer" into step zero.
+    pub target: Option<u32>,
 
     /// The program counter the guest's own image gave this step.
     ///
@@ -120,7 +238,7 @@ impl Step {
     /// Answers whether this step names a transfer at all.
     #[inline]
     pub const fn transfers(&self) -> bool {
-        self.target != NO_STEP
+        self.target.is_some()
     }
 }
 
@@ -170,6 +288,23 @@ pub trait Program {
     /// name no image gives.
     fn record_name(&self, ordinal: u32) -> &str;
 
+    /// Answers what one record claims of itself.
+    ///
+    /// The claims the frontend that produced this program wrote down, and
+    /// nothing more. They are an offload *request*: whoever holds the image
+    /// wrote them and whoever holds the file can change them, so a stage that
+    /// decides where a record runs may use this to narrow which machines are
+    /// worth considering and may never use it as evidence that the record
+    /// satisfies anything.
+    ///
+    /// The default answers [`Attributes::NONE`], which is the whole reason a
+    /// frontend that proves nothing still works: not proved and cannot are one
+    /// answer, and the record stays where it was.
+    #[inline]
+    fn attributes(&self, _record: u32) -> Attributes {
+        Attributes::NONE
+    }
+
     /// Answers how many steps one record carries.
     ///
     /// The same figure as [`Record::steps`], asked without the rest of the
@@ -181,6 +316,28 @@ pub trait Program {
     /// This is the whole of what a machine needs to spell one instruction,
     /// and half of what a plugin needs to rewrite one.
     fn step(&self, record: u32, index: u32) -> Option<Step>;
+
+    /// Answers the record one call step enters, by ordinal.
+    ///
+    /// A call is the one transfer whose destination is not in the record that
+    /// makes it, and [`Step::target`] cannot carry it: a target is an index
+    /// **within** the record, which is what lets [`Program::commit`] repair
+    /// every target it holds when steps move. Narrowing a program-wide
+    /// destination into that field would either name a step of some other
+    /// body -- which `commit` would then repair as though it were local -- or
+    /// be dropped. It is dropped, so the callee has to be asked for
+    /// separately.
+    ///
+    /// Not the immediate either. Several opcodes already give that field
+    /// different meanings, and a repair that rewrote one of them would
+    /// silently corrupt a callee sharing the same storage. A separate
+    /// accessor cannot be reached by any of that.
+    ///
+    /// `None` where the step is not a call. An implementor that carries calls
+    /// answers every one of them: a machine has no other way to learn what a
+    /// call enters, so an implementor that answered `None` for a real call
+    /// would produce code whose calls reach nothing.
+    fn callee(&self, record: u32, index: u32) -> Option<u32>;
 
     /// Writes one step back over the one at that index.
     ///
@@ -299,6 +456,11 @@ impl Program for () {
 
     #[inline]
     fn step(&self, _record: u32, _index: u32) -> Option<Step> {
+        None
+    }
+
+    #[inline]
+    fn callee(&self, _record: u32, _index: u32) -> Option<u32> {
         None
     }
 

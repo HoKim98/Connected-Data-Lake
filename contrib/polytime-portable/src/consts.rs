@@ -100,13 +100,6 @@ pub const GUEST_LAYOUT_ALIGN: usize = 4;
 /// than in either of them.
 pub const GUEST_LAYOUT_BYTES: usize = 6 * ::core::mem::size_of::<u32>();
 
-/// The absent slot in every resolved control-transfer index.
-///
-/// A transfer that names no decoded instruction keeps this value, and the
-/// fetch that consumes it fails exactly where the pre-resolution binary
-/// search returned `None`.
-pub const NO_INDEX: u32 = u32::MAX;
-
 ::polyasm_format::polyasm_supported_host! { all()
     #[cfg(target_arch = "x86_64")]
     /// The `openat` system call number on x86-64.
@@ -182,7 +175,6 @@ pub const PROTECT_ALIGNMENT: u32 = 4_096;
     /// The `read` system call number on aarch64 and riscv64.
     pub const READ: usize = 63;
 }
-
 
 ::polyasm_format::polyasm_supported_host! { all()
     #[cfg(target_arch = "x86_64")]

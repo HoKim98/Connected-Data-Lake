@@ -139,7 +139,7 @@ Object-safety 를 깨는 것은 정확히 셋이고, **연관 타입은 그중�
 
 ```rust
 pub trait Program {
-    fn entry(&self) -> u32;
+    fn entry(&self) -> Option<u32>;
     fn functions(&self) -> u32;
     fn function(&self, ordinal: u32) -> Option<Function>;
     fn name(&self, ordinal: u32) -> &str;
@@ -147,7 +147,7 @@ pub trait Program {
 
     fn instructions(&self, function: u32) -> u32;
     fn instruction(&self, function: u32, index: u32) -> Option<Instruction>;
-    fn table(&self, function: u32, index: u32, arms: &mut [u32]) -> usize;
+    fn table(&self, record: u32, index: u32, arms: &mut [Option<u32>]) -> usize;
     fn mask(&self, function: u32, index: u32) -> u128;
     fn constants(&self) -> &[u8];
     fn encoded(&self) -> Option<&[u8]>;
@@ -302,6 +302,16 @@ source ── Frontend ──▶ Program ── Plugin ──▶ Placement ─�
 
 **`stage` 와 `commit` 이 따로인 것**은 fuel 과 cost 가 존재하기 위해서다. 치환만 있으면 없던 명령어를 더할 수 없고 `Nop` 을 덮어써도 더해지지 않는다. 삽입을 지연시키므로 진행 중인 순회의 색인과 모든 분기 목표가 살아남고, 수선은 `commit` 에서 구현체가 한 번에 한다. 목표 철자법은 구현체만 알기 때문이다. 고정 아레나 구현체는 `stage` 에서 거부하므로 절반만 적용된 재작성은 발생하지 않는다.
 
+**`Program` 은 호출의 피호출자를 답한다.** `fn callee(&self, record: u32, index: u32) -> Option<u32>` 로 레코드 서수를 답한다. `target` 은 레코드 **안의** 색인이고 `commit` 이 그렇게 수선하므로 거기에 서수를 넣으면 손상된다. `immediate` 에 얹는 것도 틀렸다 -- 그 필드의 의미는 이미 opcode 마다 다르고, 별도 접근자는 `commit` 의 수선에 오염되지 않는다. 이것이 없으면 machine 은 호출이 어디로 가는지 알 수 없고, 컴파일되면서 호출이 아무 데도 가지 않는 코드를 낸다.
+
+**`Machine` 은 `Environment` 를 상속한다.** `trait Machine<P>: Environment` 이며 그 반대가 아니다. `Machine` 이 선택과 마무리만 하는 `&self` 인터페이스가 되면 그 서명 어디에서도 선형 메모리가 나올 수 없으므로 포괄 구현이 불가능하고, 방향이 뒤집힌다. `capabilities` 는 `Environment` 에만 선언되고 `Machine` 이 물려받는다 -- 양쪽에 두면 모든 호출부가 모호해진다. `registers` 는 `&mut [u64]` 를 답한다. 길이는 `Machine::REGISTERS` 가 말하는 단 하나의 진술이다.
+
+**버퍼 크기는 machine 이 미리 답한다.** `fn upper_bound(&self, program: &P, record: u32) -> usize` 가 그 레코드가 낼 수 있는 최대 emit 수를 답하고, 호출자가 그만큼 빌려준다. 이것이 없으면 "얼마나 큰가" 에 추측으로 답하게 되며, 그것이 `Extent` 가 채우던 자리다.
+
+**배치의 답은 열거형이다.** `Placed` 는 `Machine(index)` 와 `Interpreted` 를 갖는다. 색인 0 에 "아무것도 옮기지 않음" 이라는 특별한 뜻을 붙이는 것은 센티널이며, 해석 실행이 최종 fallback 이라는 사실은 변형으로 말해야 한다.
+
+**레코드와 스텝이 그 이름이다.** `polyasm-format` 이 자기 형식을 `Record` 와 `Step` 으로 부르므로 그것이 표준 명사다. 이 문서가 앞서 `Function` 과 `Instruction` 을 쓴 자리는 `Record` 와 `Step` 으로 읽는다.
+
 **`attributes` 는 요청이다.** `.poly` 의 각 클로저와 함수와 블록은 자기가 어느 `Always` 조건을 충족한다고 적을 수 있다. 그 값은 **신뢰가 0이다.** Dev 가 만든 것이고, 직렬화되고 나면 누구든 쓸 수 있는 바이트다. Ops 는 그것을 **오프로딩 요청**으로만 받아들이며, `.poly` 안의 모든 항목과 실행 로직에 대해 신뢰 0을 가정한다.
 
 그러므로 `Placement` 는 `attributes` 만으로 함수를 옮기지 않는다. 요청은 후보를 좁히는 데 쓰고, 그 함수가 정말로 그 조건을 충족하는지는 Ops 쪽이 IR 을 걸어 스스로 확인한다. 확인하는 자리는 plugin 이다. plugin 이 IR 을 읽고 판정하며, 판정이 요청과 어긋나면 요청이 진다. 증명은 소스에서 Dev 를 돕고, 바이트가 된 뒤에는 Ops 가 다시 세운다.
@@ -346,6 +356,12 @@ source ── Frontend ──▶ Program ── Plugin ──▶ Placement ─�
 - 의존은 `{ workspace = true }` 이고 `path` 의 자리는 워크스페이스 루트다. 각 crate 가 자기 `[features]` 에 `default = []` 를 적는다.
 - 줄 주석의 유일한 자리는 `// SAFETY:` 이며, `unsafe` 블록마다 왜 안전한지를 그 자리에 적는다.
 - **crate 경계를 넘는 작은 함수는 `#[inline]` 을 단다.** 제네릭 함수는 호출하는 crate 에서 단형화되므로 이미 후보이지만, 비제네릭 함수의 본문은 LTO 없이는 다른 crate 에 보이지 않는다. 이 파이프라인은 crate 를 가로지르는 trait 구현으로 조립되므로 `Program::instruction`, `Machine::select`, `Guard::admits_*` 같은 호출이 뜨거운 루프 안의 진짜 호출이 된다. 접근자, 위임, `()` 구현처럼 본문이 한 줄인 것에는 반드시 단다. 본문이 크고 한 자리에서만 불리는 함수는 그대로 둔다.
+
+- **없을 수 있는 값은 `Option<T>` 다.** 값 하나와 그것이 유효한지 말하는 불리언 하나를 나란히 두지 않는다. `paged: bool` 과 `page_bytes: u32` 처럼 두면 `paged: false, page_bytes: 4096` 이라는 표현 가능한 거짓말이 생기고, 읽는 쪽마다 둘을 함께 확인해야 하며, 한쪽만 갱신하는 변경이 조용히 통과한다. `page_bytes: Option<u32>` 는 그 상태를 아예 표현하지 못한다. 같은 규칙이 `counted: bool` 과 사이클 수, 그리고 값의 부재가 의미를 갖는 모든 자리에 적용된다. **부재는 타입이 말하고 동반 플래그가 말하지 않는다.**
+
+- **`0` 이나 `MAX` 에 특수한 의미를 붙이지 않는다.** `NO_STEP = u32::MAX`, `NO_INDEX`, `page_bytes = 0`, `LINK_REGISTER_SENTINEL` 처럼 어떤 값을 "없음"으로 읽는 관습은 동반 플래그와 같은 결함이다. 그 값이 진짜로 나올 수 있는 자리에서는 구분이 사라지고, 확인하지 않은 경로는 센티널을 데이터로 다루며, 산술 한 번이 조용히 유효한 값을 없음으로 바꾼다. 없음은 `Option<T>` 이고, 열린 집합은 열거형이다. 센티널은 그것을 요구하는 것이 **바이트코드 인코딩일 때만** 존재하며, 그때도 디코드 경계에서 `Option` 이 되어 그 너머로 새어 나가지 않는다.
+
+- **`impl` 안의 메소드 사이에는 빈 줄이 하나 있다.** 두 메소드가 붙어 있으면 어디서 하나가 끝나고 다음이 시작하는지가 문서 주석의 위치로만 결정되고, 그것이 정렬과 삽입이 속성을 엉뚱한 항목 위에 올려놓는 조건이다. `use` 와 `mod <ident>;` 는 목록이므로 묶여 있다.
 
 - **모든 항목이 `///` 문서 주석을 갖는다.** 메소드, 연관 타입, 연관 상수, 타입, 함수, `const`, `static` 전부. 무엇인지에 더해 **왜 그러한지**를 적는다. 상수는 왜 그 값인지, 메소드는 왜 그 서명인지, 연관 타입은 왜 구현체가 답하는지. 되돌리려는 사람이 무엇을 깨뜨리는지 알 수 있게 하는 것이 문서 주석의 목적이다.
 - **문서 주석은 안내다.** 코드는 바뀌고 주석은 따라 바뀌지 않으므로, **증거는 측정과 컴파일러와 테스트다.** 문서 주석은 무엇을 볼지 알려주고, 무엇이 참인지는 측정과 컴파일러와 테스트가 정한다.

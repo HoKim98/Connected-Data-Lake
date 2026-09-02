@@ -12,8 +12,8 @@
 
 extern crate alloc;
 
-mod global;
 mod consts;
 pub mod container;
+mod global;
 
 pub use self::container::{ExecutableContainer, decode};

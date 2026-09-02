@@ -3,8 +3,6 @@ use alloc::sync::Arc;
 use alloc::{
     boxed::Box, collections::BTreeMap, format, rc::Rc, string::String, vec::Vec,
 };
-use base64::{Engine, engine::general_purpose};
-use bytes::{Bytes, BytesMut};
 use core::{
     cell::UnsafeCell,
     fmt,
@@ -16,10 +14,12 @@ use core::{
     ptr,
     task::{Context, Poll},
 };
-use ring::digest::{self, SHA1_FOR_LEGACY_USE_ONLY};
 
+use base64::{Engine, engine::general_purpose};
+use bytes::{Bytes, BytesMut};
 use futures_async_stream::stream;
 use regex::Regex;
+use ring::digest::{self, SHA1_FOR_LEGACY_USE_ONLY};
 use wasm_direct_core::{
     buf::Buf,
     builtins,
@@ -397,7 +397,7 @@ impl<T: 'static> HttpHandle<T>
 where
     T: Primitive,
 {
-    /* Ordered by the status code */
+    // Ordered by the status code
 
     /// Starts building an HTTP response with `200` status code.
     #[inline]

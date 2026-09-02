@@ -4,11 +4,11 @@ use alloc::{vec, vec::Vec};
 
 use polyasm_format::work;
 
-use crate::block::{always_block_starts, terminates_block};
 use crate::{
     AlwaysScope, AlwaysScopeKind, Function, HintKind, INSTRUCTION_SIZE,
     Instruction, Module, Opcode, SectionKind, Syscall, UNUSED_REGISTER,
     ValueType,
+    block::{always_block_starts, terminates_block},
     error::{Error, ErrorKind},
     format::{
         ALWAYS_SCOPE_SIZE, DEBUG_PROJECTION_SIZE, DEBUG_RANGE_SIZE,
@@ -651,9 +651,7 @@ fn verify_instruction(
             let address = register_type(function, instruction.src0, error)?;
             require_integer(address, error)?;
         }
-        Opcode::VectorCompareEq8
-        | Opcode::VectorAnd
-        | Opcode::VectorOr => {}
+        Opcode::VectorCompareEq8 | Opcode::VectorAnd | Opcode::VectorOr => {}
         Opcode::VectorBitmask8 => {
             register(function, instruction.dst, ty, error)?;
             require_integer(ty, error)?;
@@ -797,12 +795,10 @@ fn canonical(
         | Opcode::VectorBitmask8 => {
             instruction.src1 == unused && instruction.immediate == 0
         }
-        Opcode::VectorLoad | Opcode::VectorStore => {
-            instruction.src1 == unused
+        Opcode::VectorLoad | Opcode::VectorStore => instruction.src1 == unused,
+        Opcode::VectorCompareEq8 | Opcode::VectorAnd | Opcode::VectorOr => {
+            instruction.immediate == 0
         }
-        Opcode::VectorCompareEq8
-        | Opcode::VectorAnd
-        | Opcode::VectorOr => instruction.immediate == 0,
         Opcode::Add
         | Opcode::And
         | Opcode::Div
@@ -1075,10 +1071,11 @@ mod tests {
         ValueType, verify,
     };
 
-    /// A call with no arguments must carry the unused sentinel and be accepted with
-    /// it. This is the pairing that keeps zero-argument calls single-encoded --
-    /// the check in [`arguments`] is easy to write as "anything goes when the list
-    /// is empty", which would break the canonical form.
+    /// A call with no arguments must carry the unused sentinel and be accepted
+    /// with it. This is the pairing that keeps zero-argument calls
+    /// single-encoded -- the check in [`arguments`] is easy to write as
+    /// "anything goes when the list is empty", which would break the
+    /// canonical form.
     #[test]
     fn accepts_the_canonical_zero_argument_call_sentinel() {
         let mut module = Module::new(1);
@@ -1107,8 +1104,9 @@ mod tests {
     }
 
     /// The reserved legacy section is refused. It once granted an execution
-    /// authority nothing verifies any more, so a module carrying it must not load;
-    /// this test is what stops the check from being dropped as unused.
+    /// authority nothing verifies any more, so a module carrying it must not
+    /// load; this test is what stops the check from being dropped as
+    /// unused.
     #[test]
     fn rejects_legacy_interchange_public_execution_authority() {
         let mut module = Module::new(1);
@@ -1127,9 +1125,9 @@ mod tests {
         assert!(verify(&module).is_err());
     }
 
-    /// Builds a module with no entry and one work lifecycle, which is the shape the
-    /// test below needs and which is easy to get subtly wrong by leaving an entry
-    /// at zero rather than absent.
+    /// Builds a module with no entry and one work lifecycle, which is the shape
+    /// the test below needs and which is easy to get subtly wrong by
+    /// leaving an entry at zero rather than absent.
     fn entryless_work_module() -> Module {
         let mut module = Module::new(1);
         module.push_function(Function::new(
@@ -1148,8 +1146,8 @@ mod tests {
 
     /// A module without an entry is a library, and the only thing that makes it
     /// runnable is a work lifecycle. Pinning that requirement is what stops an
-    /// entryless module with no lifecycle from loading and then having nothing to
-    /// call.
+    /// entryless module with no lifecycle from loading and then having nothing
+    /// to call.
     #[test]
     fn absent_entry_requires_one_verified_work_lifecycle() {
         let module = entryless_work_module();

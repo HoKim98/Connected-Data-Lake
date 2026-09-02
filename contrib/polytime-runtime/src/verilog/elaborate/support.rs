@@ -4,14 +4,16 @@ use alloc::vec::Vec;
 
 use polytime_compiler::graph::ValueType;
 
-use crate::{ErrorKind, Result};
-
-use crate::verilog::{
-    failure,
-    parser::parse_expression as parse_expected_expression,
-    syntax::{
-        Always, Assignment, CaseArm, Declaration, Direction, Event, Expression,
-        Item, Module, NetKind, Number, Port, Radix, Range, Statement,
+use crate::{
+    ErrorKind, Result,
+    verilog::{
+        failure,
+        parser::parse_expression as parse_expected_expression,
+        syntax::{
+            Always, Assignment, CaseArm, Declaration, Direction, Event,
+            Expression, Item, Module, NetKind, Number, Port, Radix, Range,
+            Statement,
+        },
     },
 };
 

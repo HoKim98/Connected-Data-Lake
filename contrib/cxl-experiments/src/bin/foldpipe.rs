@@ -21,8 +21,10 @@
 //! Prepared TCP: consumer `verify --listen-fd FD`, where the parent binds the
 //!               listener before the common measured process boundary.
 
-use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::{
+    io::{Read, Write},
+    os::fd::{AsRawFd, FromRawFd, RawFd},
+};
 
 /// Deepen the transfer buffers so the producer's fold and the consumer's fold
 /// pipeline instead of running in lock-step. A frame (chunk plus its length
@@ -284,6 +286,7 @@ impl Fold {
             Fold::Crc32c => 0xffff_ffff,
         }
     }
+
     fn fold(self, h: u64, bytes: &[u8]) -> u64 {
         match self {
             Fold::Fnv => fnv1a(h, bytes),

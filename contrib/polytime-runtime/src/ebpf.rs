@@ -23,6 +23,10 @@ use polytime_compiler::{
     target::Target,
 };
 
+use self::{
+    ebpf_machine::{Machine, validate_code},
+    region_abi::UserRegionAbi,
+};
 use crate::{
     error::{Error, ErrorKind, Result},
     hybrid::{
@@ -32,11 +36,6 @@ use crate::{
     memory::GuestMemory,
     syscall::Host,
     value::Value,
-};
-
-use self::{
-    ebpf_machine::{Machine, validate_code},
-    region_abi::UserRegionAbi,
 };
 
 /// Executes standard raw eBPF against one caller-owned fixed memory window.
@@ -691,9 +690,8 @@ mod tests {
         DirectHost, DirectTransfer, ErrorKind, ExecutionScope, GuestMemory,
         HybridExecutor, LinearMemory, LoopbackHost, RegionContext,
         SyscallBuffer, SyscallRequest, TransferDescriptor, UnsupportedHost,
+        ebpf::{EbpfUserSpaceExecutor, Machine, candidate_rejection},
     };
-
-    use crate::ebpf::{EbpfUserSpaceExecutor, Machine, candidate_rejection};
 
     const MESSAGE: &[u8; 8] = b"transfer";
 

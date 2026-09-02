@@ -1,3 +1,5 @@
+#[cfg(feature = "polyasm")]
+use std::{cell::RefCell, fs, mem::size_of, path::Path};
 use std::{
     fmt,
     mem::align_of,
@@ -5,9 +7,6 @@ use std::{
     str::FromStr,
     time::{Duration, Instant},
 };
-
-#[cfg(feature = "polyasm")]
-use std::{cell::RefCell, fs, mem::size_of, path::Path};
 
 use clap::Parser;
 #[cfg(feature = "polyasm")]

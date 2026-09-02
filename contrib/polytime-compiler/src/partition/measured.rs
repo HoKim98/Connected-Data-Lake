@@ -1,9 +1,8 @@
 use crate::{
     error::{Error, ErrorKind, Result},
     feedback::MeasuredRegionCounter,
+    partition::model::GraphPlan,
 };
-
-use crate::partition::model::GraphPlan;
 
 pub fn apply_measured_region_counters(
     graphs: &mut [GraphPlan],

@@ -11,9 +11,9 @@ use crate::{
     memory::{self, AtomicOperation, GuestMemory, MemoryLayout},
     syscall::{Host, SyscallBuffer, SyscallRequest},
     value::Value,
-    wasm::model::{Instruction, MemoryGuard, Module, Scalar, ValueType},
     wasm::{
         WasmExecutionProfile,
+        model::{Instruction, MemoryGuard, Module, Scalar, ValueType},
         protection::{self, WasmExecutionState},
     },
 };

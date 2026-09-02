@@ -37,7 +37,7 @@ use wasm_direct_core::{
 #[derive(Clone, Debug)]
 #[repr(C)]
 struct WasmDirectOptions {
-    __pad: *const (), /* avoid ->off1 of fio_option becomes 0 */
+    __pad: *const (), // avoid ->off1 of fio_option becomes 0
     nsid: u32,
 }
 
@@ -74,17 +74,16 @@ struct WasmDirect {
 }
 
 impl IoEngine for WasmDirect {
+    type Error = Error;
+    type Instance = WasmDirectInstance;
+    type Options = WasmDirectOptions;
+
     const FLAGS: fio_ioengine_flags::Type = fio_ioengine_flags::FIO_RAWIO
         | fio_ioengine_flags::FIO_DISKLESSIO
         | fio_ioengine_flags::FIO_NOEXTEND
         | fio_ioengine_flags::FIO_NODISKUTIL
         | fio_ioengine_flags::FIO_MEMALIGN;
-
     const NAME: &'static CStr = c"wasm-direct";
-
-    type Error = Error;
-    type Instance = WasmDirectInstance;
-    type Options = WasmDirectOptions;
 
     fn new(td: &mut thread_data) -> Result<Self> {
         const MAX_IODEPTH: u16 = (u16::MAX >> 1).next_power_of_two();

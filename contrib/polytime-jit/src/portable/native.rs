@@ -19,26 +19,14 @@ extern crate alloc;
 
 pub(crate) mod lower;
 
-use cranelift_codegen::{
-    Context as ClifContext,
-    control::ControlPlane,
-    isa::{self, OwnedTargetIsa},
-    settings::{self, Configurable},
-};
-
 use alloc::vec::Vec;
 
-use wasm_direct_core::buf::{Buf, BufMut};
-
 use ::polyasm_format::executable::ScalarType as AbiType;
-use ::polytime_core::plugin::Plugin;
-use ::polytime_portable::portable::memory::{
-    PORTABLE_STACK_BASE, PortableGuestMemory,
-};
-use ::polytime_portable::limits::Limits;
+use ::polytime_core::plugin::Guard;
 use ::polytime_portable::{
     error::{Error, ErrorKind, Result},
     fixed::FixedMemory,
+    limits::Limits,
     portable::{
         abi::{
             LINK_REGISTER_SENTINEL, ResultRegister, STACK_POINTER,
@@ -46,16 +34,24 @@ use ::polytime_portable::{
         },
         decode::Program,
         hostcall::PortableHost,
-        memory::Memory,
+        memory::{Memory, PORTABLE_STACK_BASE, PortableGuestMemory},
     },
     virtual_memory::{ExecutableMemory, VirtualMemory},
 };
-
-use self::lower::{Lowering, Shims};
+use cranelift_codegen::{
+    Context as ClifContext,
+    control::ControlPlane,
+    isa::{self, OwnedTargetIsa},
+    settings::{self, Configurable},
+};
+use wasm_direct_core::buf::{Buf, BufMut};
 
 pub use self::lower::LoweringOptions;
-
-use crate::consts::{CPUID_EXTENDED_FEATURES_LEAF, CPUID_EXTENDED_LEAF, HOST_ISA, XCR0_YMM_STATE, XCR0_ZMM_STATE};
+use self::lower::{Lowering, Shims};
+use crate::consts::{
+    CPUID_EXTENDED_FEATURES_LEAF, CPUID_EXTENDED_LEAF, HOST_ISA,
+    XCR0_YMM_STATE, XCR0_ZMM_STATE,
+};
 
 /// The register file and memory windows one compiled body reads through.
 ///
@@ -119,7 +115,7 @@ pub struct Registers<
     skip(program, isa, shims, options, plugin),
     err(Display),
 ))]
-pub(crate) fn compile_record<G: Plugin<()> + ?Sized>(
+pub(crate) fn compile_record<G: Guard + ?Sized>(
     program: &Program,
     record: u32,
     isa: &OwnedTargetIsa,
@@ -652,7 +648,7 @@ pub fn prepare_entries<
 where
     M: FixedMemory,
     H: PortableHost,
-    G: Plugin<()> + ?Sized,
+    G: Guard + ?Sized,
 {
     let mut wanted: Vec<u32> = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -710,7 +706,7 @@ fn compile_program<
 where
     M: FixedMemory,
     H: PortableHost,
-    G: Plugin<()> + ?Sized,
+    G: Guard + ?Sized,
 {
     let isa = host_isa()?;
     // An artifact whose non-writable bytes are one host-page-aligned extent
@@ -788,14 +784,9 @@ where
             continue;
         }
         visited[slot] = true;
-        let Ok((body, called, named)) = compile_record(
-            program,
-            next,
-            &isa,
-            shims.clone(),
-            options,
-            plugin,
-        ) else {
+        let Ok((body, called, named)) =
+            compile_record(program, next, &isa, shims.clone(), options, plugin)
+        else {
             continue;
         };
         for callee in &called {
@@ -1434,11 +1425,13 @@ where
         #[cfg(feature = "guard-stat")]
         fault_kind: 0,
         #[cfg(feature = "guard-fuel")]
-        fuel: limits.fuel,
+        fuel: limits.fuel.unwrap_or(crate::consts::NO_FUEL_CEILING),
         #[cfg(feature = "guard-call-depth")]
         call_depth: 0,
         #[cfg(feature = "guard-call-depth")]
-        call_limit: u64::from(limits.call_depth),
+        call_limit: limits
+            .call_depth
+            .map_or(crate::consts::NO_CALL_DEPTH_CEILING, u64::from),
         #[cfg(feature = "guard-scrub")]
         stack_floor: memory.stack_len() as u64,
     };

@@ -29,11 +29,12 @@ use ::alloc::{
 };
 use ::polyasm_format::{
     executable::Opcode,
-    ir::{NO_STEP, Program, STEP_REGISTERS, Step},
+    ir::{Program, STEP_REGISTERS, Step},
 };
 use ::polytime_portable::portable::abi::INTEGER_ARGUMENT_REGISTERS;
 use ::wasm_direct_core::{error::bail, result::Result};
 
+pub use crate::consts::THIS;
 use crate::{
     clang::{Cursor, CursorKind, Site, UnaryOperator},
     layout::{Scalar, Shape, shape_of},
@@ -42,8 +43,6 @@ use crate::{
         regs::{Bank, Frame, Registers},
     },
 };
-
-pub use crate::consts::THIS;
 
 /// Where one C object of a record lives.
 #[derive(Copy, Clone, Debug)]
@@ -134,7 +133,8 @@ impl<'a, 'u> Body<'a, 'u> {
     ) -> Result<()> {
         let registers = Registers::new(lowering.options)?;
         let frame = Frame::new(&registers, lowering.options);
-        let result = shape_of(lowering.unit, lowering.unit.result(function.cursor))?;
+        let result =
+            shape_of(lowering.unit, lowering.unit.result(function.cursor))?;
         let site = lowering.unit.site(function.cursor);
         let mut body = Self {
             lowering,
@@ -154,6 +154,12 @@ impl<'a, 'u> Body<'a, 'u> {
         body.run(function)
     }
 
+    /// Lowers one function definition end to end.
+    ///
+    /// The body is found by searching the cursor's parts *backwards* for the
+    /// compound statement: a definition's children are its return type, its
+    /// parameters and then its body, and a forward search would stop at a
+    /// parameter whose own type is a compound construct.
     fn run(&mut self, function: &Defined) -> Result<()> {
         let parts = self.lowering.unit.parts(function.cursor);
         let Some(block) = parts
@@ -277,6 +283,16 @@ impl<'a, 'u> Body<'a, 'u> {
         self.frame.occupied() || self.calls
     }
 
+    /// Emits the single exit every `return` in the body branches to.
+    ///
+    /// One landing rather than an epilogue per `return`, so the frame teardown
+    /// and the register restore are written once however many returns the
+    /// body has. That is also why the returns are collected during lowering
+    /// and retargeted here: their destination does not exist until the body
+    /// is finished.
+    ///
+    /// The frame is emitted only when one was actually taken, so a body whose
+    /// locals all stayed in registers pays no prologue and no epilogue.
     fn emit_epilogue(&mut self) -> Result<()> {
         let landing = self.here();
         for index in ::core::mem::take(&mut self.returns) {
@@ -291,7 +307,7 @@ impl<'a, 'u> Body<'a, 'u> {
                 [0; STEP_REGISTERS],
                 0,
                 frame,
-                NO_STEP,
+                None,
             )?;
         }
         if self.registers.saves() {
@@ -300,7 +316,7 @@ impl<'a, 'u> Body<'a, 'u> {
                 [0; STEP_REGISTERS],
                 0,
                 mask,
-                NO_STEP,
+                None,
             )?;
         }
         if framed {
@@ -333,7 +349,7 @@ impl<'a, 'u> Body<'a, 'u> {
                 registers: [0; STEP_REGISTERS],
                 immediate: 0,
                 auxiliary,
-                target: NO_STEP,
+                target: None,
                 pc: 0,
             };
             if self.lowering.ir.stage(ordinal, 0, step).is_err() {
@@ -343,6 +359,13 @@ impl<'a, 'u> Body<'a, 'u> {
         Ok(())
     }
 
+    /// Resolves every forward `goto` once the whole body has been walked.
+    ///
+    /// Deferred because a `goto` may name a label that appears later, so the
+    /// target is unknown when the branch is emitted. A label the body never
+    /// declares is refused here rather than left as a branch to nowhere,
+    /// and the site is carried alongside so the diagnostic names the `goto`
+    /// and not the end of the function.
     fn settle_gotos(&mut self) -> Result<()> {
         for (name, index, site) in ::core::mem::take(&mut self.gotos) {
             let Some(target) = self.labels.get(&name).copied() else {
@@ -373,19 +396,21 @@ impl<'a, 'u> Body<'a, 'u> {
             let Some(step) = self.lowering.ir.step(ordinal, index) else {
                 continue;
             };
-            if step.opcode == Opcode::Jump && step.target == index + 1 {
-                self.rewrite(
-                    index,
-                    Opcode::Nop,
-                    [0; STEP_REGISTERS],
-                    0,
-                    0,
-                )?;
+            if step.opcode == Opcode::Jump
+                && step.target == Some(index + 1)
+            {
+                self.rewrite(index, Opcode::Nop, [0; STEP_REGISTERS], 0, 0)?;
             }
         }
         Ok(())
     }
 
+    /// Moves the incoming arguments to wherever their locals live.
+    ///
+    /// An implicit `this` is homed first and consumes argument register zero,
+    /// which is what makes a method's declared parameters start at one.
+    /// Doing it here rather than in the caller keeps the register numbering
+    /// in one place.
     fn home_parameters(&mut self, function: &Defined) -> Result<()> {
         let parameters = self.lowering.unit.parameters(function.cursor);
         let mut register = 0_u8;
@@ -427,6 +452,16 @@ impl<'a, 'u> Body<'a, 'u> {
         Ok(())
     }
 
+    /// Moves one argument from the register it arrived in to its local's home.
+    ///
+    /// The move is emitted even when the two are the same register, because the
+    /// argument registers are reused as temporaries later in the body: leaving
+    /// a parameter in its arrival register would let the first expression
+    /// that needs a temporary overwrite it.
+    ///
+    /// The bank is chosen from the local's own scalar type, not from the
+    /// argument position, since the two banks number their argument
+    /// registers separately.
     fn settle_parameter(&mut self, home: Local, arriving: u8) -> Result<()> {
         match home {
             Local::Register { register, scalar } => {
@@ -436,7 +471,7 @@ impl<'a, 'u> Body<'a, 'u> {
                         Self::pack(&[register, arriving]),
                         0,
                         0,
-                        NO_STEP,
+                        None,
                     )?;
                 } else {
                     self.mov(register, arriving)?;
@@ -521,7 +556,7 @@ impl<'a, 'u> Body<'a, 'u> {
         registers: [u8; STEP_REGISTERS],
         immediate: i64,
         auxiliary: u32,
-        target: u32,
+        target: Option<u32>,
     ) -> Result<u32> {
         let step = Step {
             opcode,
@@ -541,9 +576,16 @@ impl<'a, 'u> Body<'a, 'u> {
     /// Answers `Err` where the record is full.
     #[inline]
     pub fn plain(&mut self, opcode: Opcode, registers: &[u8]) -> Result<u32> {
-        self.emit(opcode, Self::pack(registers), 0, 0, NO_STEP)
+        self.emit(opcode, Self::pack(registers), 0, 0, None)
     }
 
+    /// Overwrites one already-emitted step.
+    ///
+    /// This is how a forward branch gets its destination: the step is emitted
+    /// with a placeholder and rewritten once the target is known. It goes
+    /// through `replace_step`, which cannot change the step count, so every
+    /// index already handed out stays valid -- staging an insertion here
+    /// would invalidate the very indices being repaired.
     fn rewrite(
         &mut self,
         index: u32,
@@ -558,7 +600,7 @@ impl<'a, 'u> Body<'a, 'u> {
             registers,
             immediate,
             auxiliary,
-            target: NO_STEP,
+            target: None,
             pc: 0,
         };
         if self.lowering.ir.replace_step(ordinal, index, step).is_err() {
@@ -598,7 +640,7 @@ impl<'a, 'u> Body<'a, 'u> {
     /// Answers `Err` where the record is full.
     #[inline]
     pub fn jump(&mut self) -> Result<u32> {
-        self.emit(Opcode::Jump, [0; STEP_REGISTERS], 0, 0, NO_STEP)
+        self.emit(Opcode::Jump, [0; STEP_REGISTERS], 0, 0, None)
     }
 
     /// Emits a transfer taken when `register` is zero, to be pointed at
@@ -608,13 +650,7 @@ impl<'a, 'u> Body<'a, 'u> {
     ///
     /// Answers `Err` where the record is full.
     pub fn branch_if_zero(&mut self, register: u8) -> Result<u32> {
-        self.emit(
-            Opcode::BrIfNot,
-            Self::pack(&[register]),
-            0,
-            0,
-            NO_STEP,
-        )
+        self.emit(Opcode::BrIfNot, Self::pack(&[register]), 0, 0, None)
     }
 
     /// Emits a transfer taken when `register` is non-zero, to be pointed at
@@ -625,7 +661,7 @@ impl<'a, 'u> Body<'a, 'u> {
     /// Answers `Err` where the record is full.
     #[inline]
     pub fn branch_if_nonzero(&mut self, register: u8) -> Result<u32> {
-        self.emit(Opcode::BrIf, Self::pack(&[register]), 0, 0, NO_STEP)
+        self.emit(Opcode::BrIf, Self::pack(&[register]), 0, 0, None)
     }
 
     /// Materialises one integer constant into a register.
@@ -640,18 +676,18 @@ impl<'a, 'u> Body<'a, 'u> {
     pub fn constant(&mut self, register: u8, value: i64) -> Result<()> {
         let one = Self::pack(&[register]);
         match value {
-            0 => self.emit(Opcode::Xzero, one, 0, 0, NO_STEP)?,
-            1 => self.emit(Opcode::Xone, one, 0, 0, NO_STEP)?,
+            0 => self.emit(Opcode::Xzero, one, 0, 0, None)?,
+            1 => self.emit(Opcode::Xone, one, 0, 0, None)?,
             value if i64::from(value as i8) == value => {
-                self.emit(Opcode::Xconst8, one, value, 0, NO_STEP)?
+                self.emit(Opcode::Xconst8, one, value, 0, None)?
             }
             value if i64::from(value as i16) == value => {
-                self.emit(Opcode::Xconst16, one, value, 0, NO_STEP)?
+                self.emit(Opcode::Xconst16, one, value, 0, None)?
             }
             value if i64::from(value as i32) == value => {
-                self.emit(Opcode::Xconst32, one, value, 0, NO_STEP)?
+                self.emit(Opcode::Xconst32, one, value, 0, None)?
             }
-            value => self.emit(Opcode::Xconst64, one, value, 0, NO_STEP)?,
+            value => self.emit(Opcode::Xconst64, one, value, 0, None)?,
         };
         Ok(())
     }
@@ -667,7 +703,7 @@ impl<'a, 'u> Body<'a, 'u> {
         if into == from {
             return Ok(());
         }
-        self.emit(Opcode::Xmov, Self::pack(&[into, from]), 0, 0, NO_STEP)?;
+        self.emit(Opcode::Xmov, Self::pack(&[into, from]), 0, 0, None)?;
         Ok(())
     }
 
@@ -684,7 +720,7 @@ impl<'a, 'u> Body<'a, 'u> {
             Bank::Integer => Opcode::Xmov,
             Bank::Floating => Opcode::Fmov,
         };
-        self.emit(opcode, Self::pack(&[into, from]), 0, 0, NO_STEP)?;
+        self.emit(opcode, Self::pack(&[into, from]), 0, 0, None)?;
         Ok(())
     }
 
@@ -716,13 +752,7 @@ impl<'a, 'u> Body<'a, 'u> {
                  register",
             ),
         };
-        self.emit(
-            opcode,
-            Self::pack(&[register, register]),
-            0,
-            0,
-            NO_STEP,
-        )?;
+        self.emit(opcode, Self::pack(&[register, register]), 0, 0, None)?;
         Ok(())
     }
 
@@ -764,7 +794,7 @@ impl<'a, 'u> Body<'a, 'u> {
             Self::pack(&[into, base]),
             i64::from(offset),
             0,
-            NO_STEP,
+            None,
         )?;
         self.normalize(into, scalar)
     }
@@ -801,7 +831,7 @@ impl<'a, 'u> Body<'a, 'u> {
             Self::pack(&[from, base]),
             i64::from(offset),
             0,
-            NO_STEP,
+            None,
         )?;
         Ok(())
     }
@@ -811,12 +841,7 @@ impl<'a, 'u> Body<'a, 'u> {
     /// # Errors
     ///
     /// Answers `Err` where the record is full.
-    pub fn displace(
-        &mut self,
-        into: u8,
-        base: u8,
-        offset: u32,
-    ) -> Result<()> {
+    pub fn displace(&mut self, into: u8, base: u8, offset: u32) -> Result<()> {
         if offset == 0 {
             return self.mov(into, base);
         }
@@ -825,7 +850,7 @@ impl<'a, 'u> Body<'a, 'u> {
             Self::pack(&[into, base]),
             0,
             offset,
-            NO_STEP,
+            None,
         )?;
         Ok(())
     }
