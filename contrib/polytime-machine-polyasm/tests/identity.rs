@@ -12,8 +12,7 @@
 use ::polyasm_format::{executable::Opcode, ir::Program};
 use ::polytime_core::{ir::Image, machine::Machine};
 use ::polytime_machine_polyasm::{
-    PolyasmImageOptions, PolyasmMachine, PolyasmMachineOptions, identity,
-    image, passes_through,
+    PolyasmMachine, PolyasmMachineOptions, identity, image, passes_through,
 };
 use ::polytime_portable::portable::abi::REGISTER_SET_WIDTH;
 
@@ -31,8 +30,7 @@ fn written() -> Vec<u8> {
         .expect("a sum was written");
     machine.emit_return().expect("a return was written");
     machine.close().expect("a record closed");
-    image::encode(&machine, &PolyasmImageOptions::fixed())
-        .expect("a file was written")
+    image::encode(&machine).expect("a file was written")
 }
 
 /// A program that still has its container passes through byte for byte.

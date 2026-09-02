@@ -273,7 +273,7 @@ fn parted() -> (Vec<u8>, u32, u32) {
     guest.enter(plain);
     let program = guest.build().expect("a guest that will not be written");
     let bodies = Bodies::open(&program).expect("a program that will open");
-    let entry = bodies.entry();
+    let entry = bodies.entry().expect("a guest with an entry record");
     let other = bodies
         .bodies()
         .iter()

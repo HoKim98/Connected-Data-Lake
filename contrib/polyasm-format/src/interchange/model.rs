@@ -9,7 +9,8 @@ use crate::consts::{
 };
 pub use crate::consts::{
     ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, EXTENDED_OPCODE_ESCAPE,
-    INTERCHANGE_VERSION, NO_SYSCALL_ID, REGISTER_COUNT,
+    INTERCHANGE_VERSION, NO_ENTRY, NO_SYSCALL_ID, NO_TARGET_INDEX,
+    REGISTER_COUNT,
 };
 
 stable_enum! {
@@ -730,10 +731,22 @@ impl AtomicSpelling {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AtomicAccess {
     base: u8,
-    destination: u8,
+    /// The register the loaded value lands in, absent where the operation
+    /// names none.
+    ///
+    /// An `Option` and not a register number that is zero when unnamed: `x0`
+    /// is a register a real access may name, so "leaves the value in `x0`"
+    /// and "names no destination" were the same value, and the encoding
+    /// cannot tell them apart either -- it omits the byte entirely. The
+    /// absence is the type's, and [`crate::interchange::verify_atomic`] holds
+    /// it to what [`AtomicOperation::names_destination`] says.
+    destination: Option<u8>,
     offset: i32,
     operation: AtomicOperation,
-    source: u8,
+    /// The register the written or compared value comes from, absent where
+    /// the operation names none, for the reason
+    /// [`AtomicAccess::destination`] is an `Option`.
+    source: Option<u8>,
     spelling: AtomicSpelling,
 }
 
@@ -749,10 +762,10 @@ impl AtomicAccess {
         Self::new(
             AtomicOperation::Load,
             spelling,
-            destination,
+            Some(destination),
             base,
             offset,
-            0,
+            None,
         )
     }
 
@@ -761,10 +774,10 @@ impl AtomicAccess {
     pub const fn new(
         operation: AtomicOperation,
         spelling: AtomicSpelling,
-        destination: u8,
+        destination: Option<u8>,
         base: u8,
         offset: i32,
-        source: u8,
+        source: Option<u8>,
     ) -> Self {
         Self {
             base,
@@ -784,7 +797,14 @@ impl AtomicAccess {
         offset: i32,
         source: u8,
     ) -> Self {
-        Self::new(AtomicOperation::Store, spelling, 0, base, offset, source)
+        Self::new(
+            AtomicOperation::Store,
+            spelling,
+            None,
+            base,
+            offset,
+            Some(source),
+        )
     }
 
     /// Returns the address base register.
@@ -793,9 +813,13 @@ impl AtomicAccess {
         self.base
     }
 
-    /// Returns the destination register, zero when none is named.
+    /// Returns the destination register, absent when none is named.
+    ///
+    /// Which operations name one is [`AtomicOperation::names_destination`];
+    /// this answers what this access actually carries, and the two are held
+    /// to agree by [`crate::interchange::verify_atomic`].
     #[inline]
-    pub const fn destination(self) -> u8 {
+    pub const fn destination(self) -> Option<u8> {
         self.destination
     }
 
@@ -819,9 +843,12 @@ impl AtomicAccess {
         self.operation
     }
 
-    /// Returns the source register, zero when none is named.
+    /// Returns the source register, absent when none is named.
+    ///
+    /// Which operations name one is [`AtomicOperation::names_source`]; this
+    /// answers what this access actually carries.
     #[inline]
-    pub const fn source(self) -> u8 {
+    pub const fn source(self) -> Option<u8> {
         self.source
     }
 
@@ -853,8 +880,8 @@ impl AtomicInstruction {
             Self::Access(access) => {
                 ATOMIC_HEADER_SIZE
                     + ATOMIC_ADDRESS_SIZE
-                    + access.operation.names_destination() as usize
-                    + access.operation.names_source() as usize
+                    + access.destination.is_some() as usize
+                    + access.source.is_some() as usize
             }
             Self::Fence => ATOMIC_HEADER_SIZE,
         }

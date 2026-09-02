@@ -71,8 +71,9 @@ pub struct Image {
     /// The read-only data the linker placed.
     constants: Vec<u8>,
 
-    /// The record each ordinal is entered through.
-    entry: u32,
+    /// The record a run of this image begins at, absent where the container
+    /// header named no entry.
+    entry: Option<u32>,
 
     /// Where each record's steps begin in [`Image::steps`].
     ///
@@ -99,12 +100,18 @@ pub struct Image {
     /// machine walking this image can still spell a call.
     callees: Vec<Option<u32>>,
 
-    /// The jump-table arms each step names, parallel to [`Image::steps`].
+    /// The jump-table arms each step names, parallel to [`Image::steps`],
+    /// as indices *within the record that holds the step*.
     ///
     /// Held apart from the step because a table is the one operand whose
     /// length belongs to the program rather than to the opcode, and folding
     /// it into [`Step`] would make every step as large as the widest table.
-    tables: Vec<Vec<u32>>,
+    ///
+    /// Rebased by [`local_target`] on the way in, for the same reason
+    /// [`Step::target`] is: the decoder resolves an arm to a program-wide
+    /// index, and handing that straight through would name a step of some
+    /// other record. An arm that cannot be rebased is `None`.
+    tables: Vec<Vec<Option<u32>>>,
 }
 
 /// Rebases a resolved program-wide step index onto the record that holds it.
@@ -157,7 +164,10 @@ impl Image {
 
         let mut image = Self {
             constants,
-            entry: header.entry(),
+            entry: match header.entry() {
+                ::polyasm_format::container::NO_ENTRY => None,
+                entry => Some(entry),
+            },
             ..Self::default()
         };
         for held in &raw {
@@ -194,7 +204,19 @@ impl Image {
                     ),
                     pc: decoded.pc,
                 });
-                image.tables.push(decoded.targets.clone());
+                image.tables.push(
+                    decoded
+                        .targets
+                        .iter()
+                        .map(|arm| {
+                            local_target(
+                                Some(*arm),
+                                function.first,
+                                function.count,
+                            )
+                        })
+                        .collect(),
+                );
                 image.callees.push(program.callee(ordinal, step));
             }
             image.records.push(Record {
@@ -223,7 +245,7 @@ impl Image {
 impl Program for Image {
     /// Answers the record the image is entered through.
     #[inline]
-    fn entry(&self) -> u32 {
+    fn entry(&self) -> Option<u32> {
         self.entry
     }
 
@@ -328,7 +350,12 @@ impl Program for Image {
 
     /// Copies the jump-table arms one step names, answering how many there
     /// are.
-    fn table(&self, record: u32, index: u32, arms: &mut [u32]) -> usize {
+    fn table(
+        &self,
+        record: u32,
+        index: u32,
+        arms: &mut [Option<u32>],
+    ) -> usize {
         let Some(first) = self.first(record) else {
             return 0;
         };

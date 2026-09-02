@@ -11,7 +11,8 @@ pub use crate::consts::{
     ABI_VERSION, EXECUTABLE_VERSION, FIRST_ATOMIC_OPCODE,
     FLOAT_ARGUMENT_REGISTERS, FLOATING_REGISTERS, INTEGER_ARGUMENT_REGISTERS,
     INTEGER_REGISTERS, ISA_VERSION, LAST_ATOMIC_OPCODE, LINK_REGISTER_SENTINEL,
-    PACKED_REGISTER_BITS, PACKED_REGISTER_MASK, POINTER_BYTES,
+    NO_ENTRY, NO_SYSCALL_ID, NO_TARGET_INDEX, PACKED_REGISTER_BITS,
+    PACKED_REGISTER_MASK, POINTER_BYTES,
     REGISTER_SET_WIDTH, RELOCATION_VERSION, STACK_POINTER,
     VECTOR_ARGUMENT_REGISTERS,
 };
@@ -826,7 +827,7 @@ fn encode_function(
     writer.u32(code_len);
     writer.u32(function.code_size());
     writer.u32(relocation_count);
-    writer.u16(function.syscall_id().map_or(u16::MAX, u16::from));
+    writer.u16(function.syscall_id().map_or(NO_SYSCALL_ID, u16::from));
     debug_assert_eq!(writer.0.len() - start, FUNCTION_HEADER_BYTES);
     writer.bytes(function.name().as_bytes());
     for param in function.params().iter().chain(function.returns()) {
@@ -868,7 +869,7 @@ fn decode_function(
     let returns = decode_params(cursor, return_count)?;
     let code = cursor.take(code_len)?.to_vec();
     let relocations = decode_relocations(cursor, relocation_count)?;
-    let syscall_id = if syscall_id == u16::MAX {
+    let syscall_id = if syscall_id == NO_SYSCALL_ID {
         None
     } else {
         Some(
@@ -1134,7 +1135,7 @@ fn verify(image: &Image) -> Result<()> {
     {
         return Err(Error::module(ErrorKind::LimitExceeded));
     }
-    if image.entry != u32::MAX {
+    if image.entry != NO_ENTRY {
         let entry = usize::try_from(image.entry)
             .map_err(|_| Error::module(ErrorKind::InvalidEntry))?;
         if image
@@ -1303,7 +1304,7 @@ fn verify_relocations(
                         .is_some()
             }
             RelocationTarget::FunctionOffset => {
-                relocation.target_index == u32::MAX
+                relocation.target_index == NO_TARGET_INDEX
                     && relocation.target_offset <= virtual_size
             }
         };

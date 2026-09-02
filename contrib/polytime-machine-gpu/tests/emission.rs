@@ -10,6 +10,7 @@
 use polyasm_format::executable::Opcode;
 use polytime_core::capability::{Arch, Ground, Ordering};
 use polytime_machine_gpu::{GpuMachine, GpuMachineOptions, Machine};
+use wasm_direct_core::primitive::Primitive;
 
 /// How wide a register file the emitted body carries.
 const REGISTERS: usize = 16;
@@ -245,7 +246,10 @@ fn what_this_machine_offers_is_what_a_placement_reads() {
     assert_eq!(capabilities.windows.linear_bytes, 0);
     assert_eq!(capabilities.windows.stack_bytes, 4096);
     assert_eq!(capabilities.windows.max_access_bytes, 8);
-    assert_eq!(capabilities.held_registers, REGISTERS as u32);
+    assert_eq!(
+        capabilities.held_registers,
+        u32::try_from_usize(REGISTERS).unwrap()
+    );
     assert!(capabilities.checked().is_ok());
 }
 

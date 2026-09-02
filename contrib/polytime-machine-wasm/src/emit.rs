@@ -56,7 +56,6 @@ use ::polytime_core::{
 use ::polytime_portable::portable::decode::MemoryHelper;
 use ::wasm_direct_core::error::bail;
 
-pub use crate::consts::NO_STEP;
 use crate::{
     consts::{
         BLOCK_TYPE_EMPTY, FUNCTION_FOREIGN, FUNCTION_HOST, FUNCTION_TRAP,
@@ -228,11 +227,17 @@ pub struct Fixup {
 }
 
 impl Fixup {
-    /// The note that names nothing.
+    /// The note a slot holds before anything is written into it.
+    ///
+    /// Zero in every field, like [`Opened::EMPTY`]: the arena is fixed and
+    /// `fixup_count` says how much of it is live, so a slot past the count is
+    /// never read and needs no value that means "absent". A reserved ordinal
+    /// here would be one, and anything that ever walked the array rather than
+    /// the count would read it as a step this record transfers to.
     pub const EMPTY: Self = Self {
         segment_at: 0,
         depth_at: 0,
-        step: NO_STEP,
+        step: 0,
         within: 0,
     };
 }
@@ -247,9 +252,15 @@ pub struct Opened {
     /// How many bytes of instruction it took, including the `end` that closes
     /// its expression.
     pub bytes: u32,
-    /// How many segments its transfers were rebuilt over, or zero where it
-    /// transfers at all.
-    pub segments: u32,
+    /// How many segments its transfers were rebuilt over, absent where the
+    /// record never transfers.
+    ///
+    /// An `Option` rather than a count with zero reserved: a record that
+    /// lands nowhere is written as a straight run with no dispatch at all,
+    /// which is a different fact from a dispatch that came out empty, and a
+    /// reader that subtracted one from a count would turn the first into the
+    /// second.
+    pub segments: Option<u32>,
 }
 
 impl Opened {
@@ -258,7 +269,7 @@ impl Opened {
         record: 0,
         first: 0,
         bytes: 0,
-        segments: 0,
+        segments: None,
     };
 }
 
@@ -904,7 +915,7 @@ impl<
             record,
             first: self.body as u32,
             bytes,
-            segments: if self.landed { count } else { 0 },
+            segments: self.landed.then_some(count),
         };
         self.opened_count += 1;
         self.open = None;

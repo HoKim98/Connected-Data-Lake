@@ -50,7 +50,7 @@ use ::polytime_core::{
     },
     machine::Machine,
 };
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
 use crate::{
     consts::REGISTER_BYTES, emit, options::GpuMachineOptions, sink::Sink,
@@ -144,7 +144,12 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         if self.open.is_some() {
             bail!(InvalidInput, "a record is still open for emission")
         }
-        let records = self.opened_count as u32;
+        let Some(records) = u32::try_from_usize(self.opened_count) else {
+            bail!(
+                InvalidInput,
+                "more records were emitted than an entry can name"
+            )
+        };
         let Self {
             emitted,
             object,
@@ -206,7 +211,14 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
             arch: Arch::Nvptx64,
             ground: Ground::Bare,
             heap: false,
-            held_registers: REGISTERS as u32,
+            held_registers: const {
+                match u32::try_from_usize(REGISTERS) {
+                    Some(registers) => registers,
+                    None => panic!(
+                        "the guest register file is wider than a capability states"
+                    ),
+                }
+            },
             instructions: Instructions {
                 bulk_memory: false,
                 floating: true,
@@ -304,7 +316,19 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
             ..
         } = self;
         let mut sink = Sink::new(&mut object[*emitted..]);
-        emit::open(&mut sink, options, record, REGISTERS as u32)?;
+        emit::open(
+            &mut sink,
+            options,
+            record,
+            const {
+                match u32::try_from_usize(REGISTERS) {
+                    Some(registers) => registers,
+                    None => panic!(
+                        "the guest register file is wider than a directive states"
+                    ),
+                }
+            },
+        )?;
         *emitted += sink.written();
         self.open = Some(record);
         Ok(())
@@ -321,9 +345,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
         emit::close(&mut sink)?;
         *emitted += sink.written();
         let bytes = self.emitted - self.opened_at;
+        let (Some(bytes_emitted), Some(first)) = (
+            u32::try_from_usize(bytes),
+            u32::try_from_usize(self.opened_at),
+        ) else {
+            bail!(
+                InvalidInput,
+                "a record was emitted past what its table can name"
+            )
+        };
         self.opened[self.opened_count] = Emitted {
-            bytes: bytes as u32,
-            first: self.opened_at as u32,
+            bytes: bytes_emitted,
+            first,
             record,
         };
         self.opened_count += 1;

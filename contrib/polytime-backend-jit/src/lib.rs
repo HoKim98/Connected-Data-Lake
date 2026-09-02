@@ -67,9 +67,11 @@ impl JitBackend {
 
     /// Answers whether one record is opened at `reach`.
     #[inline]
-    fn wants(&self, reach: Reach, record: u32, entry: u32) -> bool {
+    fn wants(&self, reach: Reach, record: u32, entry: Option<u32>) -> bool {
         match reach {
-            Reach::Loaded => self.options.open_entry_at_load && record == entry,
+            Reach::Loaded => {
+                self.options.open_entry_at_load && entry == Some(record)
+            }
             Reach::Entered(wanted) => wanted == record,
         }
     }

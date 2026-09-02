@@ -228,8 +228,10 @@ where
 /// Adapts the core eDMA/ePipe [`Host`] ABI to numeric PolyASM host calls.
 ///
 /// The adapter also forwards [`Host`] itself, so wrapping any eDMA/ePipe
-/// provider yields one value that satisfies [`crate::WorkHost`] and can back a
-/// graph-unit work lifecycle and its linked PolyASM fallback at the same time.
+/// provider yields one value that satisfies both [`Host`] and
+/// [`PortableHost`] -- which is what `polytime-runtime`'s `WorkHost` is a
+/// blanket alias for -- and can back a graph-unit work lifecycle and its
+/// linked PolyASM fallback at the same time.
 #[derive(Clone, Debug, Default)]
 pub struct HostAdapter<H> {
     host: H,
@@ -554,8 +556,10 @@ fn failure(kind: ErrorKind, function: u32, pc: u32) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use ::polyasm::PAGE_SIZE;
+
     use super::*;
-    use crate::{PAGE_SIZE, portable::memory::Memory};
+    use crate::portable::memory::Memory;
 
     #[derive(Default)]
     struct RecordingHost {
@@ -583,9 +587,12 @@ mod tests {
 
     #[test]
     fn adapted_hosts_are_complete_work_providers() {
+        // `polytime-runtime` names this pair `WorkHost` and gives it a
+        // blanket impl; the bound is spelled out here because the dependency
+        // runs the other way and this crate cannot name that alias.
         fn work_host<H>(host: H) -> H
         where
-            H: crate::WorkHost,
+            H: Host + PortableHost,
         {
             host
         }

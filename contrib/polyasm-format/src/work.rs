@@ -427,10 +427,28 @@ mod tests {
         assert_eq!(table.heap_alloc(), 7);
         assert_eq!(table.heap_dealloc(), 8);
         assert_eq!(table.get(WORK_ID).unwrap().function(Role::Poll), 11);
-        assert_eq!(verify_functions(&table, 14), Ok(()));
     }
 
+    /// Accepts a table whose every index is inside the module.
+    ///
+    /// Split from the round trip and gated because [`verify_functions`] is
+    /// itself gated: an ungated test naming a gated item leaves this whole
+    /// module uncompilable under default features, which is what it did.
     #[test]
+    #[cfg(feature = "guard-verify")]
+    fn every_numeric_function_index_is_inside_the_module() {
+        assert_eq!(verify_functions(&table(), 14), Ok(()));
+    }
+
+    /// Refuses a lifecycle table whose records are not closed and unique.
+    ///
+    /// Gated because the refusal is: [`encode`] and [`decode`] call [`verify`]
+    /// only under `guard-verify`, so a build without the guard deliberately
+    /// does not check this and a test asserting the refusal would fail for
+    /// stating what that build does not promise. Every "fails closed" test in
+    /// this module carries the gate for the same reason.
+    #[test]
+    #[cfg(feature = "guard-verify")]
     fn module_lifecycle_is_unique_and_closes_function_indexes() {
         let lifecycle = encode(&table()).unwrap();
         let unknown = Section::new(0x8000, 1, Vec::new());
@@ -477,6 +495,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "guard-verify")]
     fn duplicate_identity_fails_closed() {
         let mut duplicate = table();
         duplicate.push(work(WORK_ID));
@@ -487,6 +506,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "guard-verify")]
     fn unsorted_identity_fails_closed() {
         let mut unsorted = Table::new(0, 1);
         unsorted.push(work(2));
@@ -498,6 +518,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "guard-verify")]
     fn missing_terminal_nul_fails_closed() {
         let mut bad_manifest = Table::new(0, 1);
         bad_manifest.push(Work::new(1, 2, 3, 4, 5, 6, vec![1]));
@@ -508,6 +529,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "guard-verify")]
     fn out_of_range_function_fails_closed() {
         assert_eq!(
             verify_functions(&table(), 13).unwrap_err().kind(),
@@ -516,6 +538,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "guard-verify")]
     fn invalid_heap_authority_fails_closed() {
         let mut sentinel = Table::new(NO_FUNCTION, 1);
         sentinel.push(work(1));
@@ -523,7 +546,16 @@ mod tests {
             encode(&sentinel).unwrap_err().kind(),
             ErrorKind::InvalidEntry
         );
+    }
 
+    /// Refuses a heap authority the module has no function for.
+    ///
+    /// Gated for the reason
+    /// [`every_numeric_function_index_is_inside_the_module`] is; the encoder
+    /// half of this refusal is checked above and stays ungated.
+    #[test]
+    #[cfg(feature = "guard-verify")]
+    fn out_of_range_heap_authority_fails_closed() {
         let table = Table {
             heap_alloc: 14,
             heap_dealloc: 8,

@@ -4,7 +4,9 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-pub use crate::consts::{CONTAINER_HEADER_SIZE, SECTION_HEADER_SIZE};
+pub use crate::consts::{
+    CONTAINER_HEADER_SIZE, NO_ENTRY, SECTION_HEADER_SIZE,
+};
 use crate::{
     FORMAT_VERSION, HAS_SECTIONS, POLY_MAGIC, Section,
     error::{Error, ErrorKind},

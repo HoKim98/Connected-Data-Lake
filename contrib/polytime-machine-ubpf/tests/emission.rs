@@ -9,8 +9,11 @@
 //! the policy, and the places it does not are named as tests of their own.
 //! No assertion reads a clock.
 
-use polyasm_format::executable::Opcode;
-use polytime_core::capability::Ground;
+use polyasm_format::{executable::Opcode, ir::Attributes};
+use polytime_core::{
+    capability::{Capabilities, Ground},
+    placement::{Demands, FirstFit, Placed, Placement},
+};
 use polytime_machine_ebpf::{
     BpfMachine, BpfMachineOptions, Insn, MAX_STACK_BYTES,
 };
@@ -310,4 +313,195 @@ fn an_indirect_call_is_refused_here_for_the_reason_it_is_refused_there() {
         !user.emit_memory_constant(0, 1, 2, 8).expect("it answers"),
         "there is no bulk step to expand, in either process"
     );
+}
+
+#[test]
+fn the_two_verifier_limits_are_the_last_place_the_pair_differs() {
+    let kernel =
+        BpfMachine::<REGISTERS, STEPS>::new(BpfMachineOptions::default())
+            .capabilities();
+    let mut linear = vec![0_u8; LINEAR];
+    let user = UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
+        &mut linear,
+        UbpfMachineOptions::default(),
+    )
+    .capabilities();
+
+    assert_eq!(
+        kernel.instruction_limit,
+        Some(::polytime_machine_ebpf::consts::INSTRUCTION_LIMIT),
+        "the verifier's complexity budget is what the kernel machine states",
+    );
+    assert!(
+        kernel.bounded_loops,
+        "a loop the verifier cannot finish walking is why it refuses a body",
+    );
+    assert_eq!(
+        user.instruction_limit, None,
+        "no verifier means no ceiling, which is not the same claim as a \
+         ceiling nothing reaches",
+    );
+    assert!(
+        !user.bounded_loops,
+        "a userspace run admits an unbounded loop and stops it while it runs",
+    );
+    assert!(kernel.checked().is_ok());
+    assert!(user.checked().is_ok());
+}
+
+#[test]
+fn holding_a_userspace_run_to_the_kernels_numbers_changes_only_the_numbers() {
+    let kernel =
+        BpfMachine::<REGISTERS, STEPS>::new(BpfMachineOptions::default())
+            .capabilities();
+    let mut linear = vec![0_u8; LINEAR];
+    let held = UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
+        &mut linear,
+        UbpfMachineOptions::as_the_kernel_would(),
+    )
+    .capabilities();
+
+    assert_eq!(held.instruction_limit, kernel.instruction_limit);
+    assert_eq!(held.bounded_loops, kernel.bounded_loops);
+    assert_eq!(
+        held.windows.call_depth_limit,
+        kernel.windows.call_depth_limit
+    );
+    assert_eq!(held.windows.stack_bytes, kernel.windows.stack_bytes);
+    assert_eq!(
+        held.instructions.integer_divide,
+        kernel.instructions.integer_divide,
+    );
+    assert_eq!(
+        Capabilities {
+            ground: kernel.ground,
+            heap: kernel.heap,
+            windows: kernel.windows,
+            ..held
+        },
+        kernel,
+        "what is left over is the ground and the window a run is lent, which \
+         is where the two machines genuinely are not the same thing",
+    );
+}
+
+/// The offers a placement weighs when both of these machines are present.
+fn offered(linear: &mut [u8]) -> [Capabilities; 2] {
+    let kernel =
+        BpfMachine::<REGISTERS, STEPS>::new(BpfMachineOptions::default())
+            .capabilities();
+    let user = UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
+        linear,
+        UbpfMachineOptions::default(),
+    )
+    .capabilities();
+    [kernel, user]
+}
+
+#[test]
+fn a_body_nothing_bounded_is_kept_out_of_the_kernel_before_it_is_walked() {
+    let mut linear = vec![0_u8; LINEAR];
+    let offers = offered(&mut linear);
+    let unproved = Demands {
+        steps: 16,
+        ..Demands::NONE
+    };
+
+    assert!(
+        !unproved.met_by(&offers[0]),
+        "a body whose loops nothing showed end is what a verifier refuses",
+    );
+    assert!(unproved.met_by(&offers[1]));
+    assert_eq!(FirstFit.machine_for(&unproved, &offers), Placed::Machine(1));
+}
+
+#[test]
+fn a_body_a_walk_bounded_is_admitted_where_the_claim_alone_is_not() {
+    let mut linear = vec![0_u8; LINEAR];
+    let offers = offered(&mut linear);
+
+    let claimed = Demands {
+        steps: 16,
+        requested: Attributes::BOUNDED_LOOPS,
+        ..Demands::NONE
+    };
+    assert!(
+        !claimed.met_by(&offers[0]),
+        "an image saying so is bytes anyone may write, so it moves nothing",
+    );
+    assert_eq!(FirstFit.machine_for(&claimed, &offers), Placed::Machine(1));
+
+    let proved = Demands {
+        steps: 16,
+        proven: Attributes::BOUNDED_LOOPS,
+        ..Demands::NONE
+    };
+    assert!(
+        proved.met_by(&offers[0]),
+        "a walk over the record's own steps is what the kernel is placed on",
+    );
+    assert_eq!(FirstFit.machine_for(&proved, &offers), Placed::Machine(0));
+}
+
+#[test]
+fn a_body_past_the_verifiers_budget_is_kept_out_and_taken_here() {
+    let mut linear = vec![0_u8; LINEAR];
+    let offers = offered(&mut linear);
+    let long = Demands {
+        steps: ::polytime_machine_ebpf::consts::INSTRUCTION_LIMIT + 1,
+        proven: Attributes::BOUNDED_LOOPS,
+        ..Demands::NONE
+    };
+
+    assert!(
+        !long.met_by(&offers[0]),
+        "past the budget the loader refuses it, so the placement must too",
+    );
+    assert!(
+        long.met_by(&offers[1]),
+        "no verifier here means no ceiling for a body to be past",
+    );
+    assert_eq!(FirstFit.machine_for(&long, &offers), Placed::Machine(1));
+}
+
+#[test]
+fn a_body_at_the_budget_exactly_is_still_the_kernels() {
+    let mut linear = vec![0_u8; LINEAR];
+    let offers = offered(&mut linear);
+    let exact = Demands {
+        steps: ::polytime_machine_ebpf::consts::INSTRUCTION_LIMIT,
+        proven: Attributes::BOUNDED_LOOPS,
+        ..Demands::NONE
+    };
+
+    assert!(exact.met_by(&offers[0]));
+    assert_eq!(FirstFit.machine_for(&exact, &offers), Placed::Machine(0));
+}
+
+#[test]
+fn a_record_that_reaches_the_host_is_kept_off_bare_ground() {
+    let mut linear = vec![0_u8; LINEAR];
+    let offers = offered(&mut linear);
+    let reaching = Demands {
+        host_call: true,
+        proven: Attributes::BOUNDED_LOOPS,
+        ..Demands::NONE
+    };
+
+    assert_eq!(offers[0].ground, Ground::Virtual);
+    assert_eq!(offers[1].ground, Ground::Hosted);
+    assert!(
+        reaching.met_by(&offers[1]),
+        "a userspace run stands on something a host call can reach",
+    );
+
+    let bare = [Capabilities {
+        ground: Ground::Bare,
+        ..offers[0]
+    }];
+    assert!(
+        !reaching.met_by(&bare[0]),
+        "a body on bare ground has no host to hand the call to",
+    );
+    assert_eq!(FirstFit.machine_for(&reaching, &bare), Placed::Interpreted);
 }

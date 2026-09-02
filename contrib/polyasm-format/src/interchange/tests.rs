@@ -22,7 +22,7 @@ fn access(
     match operation {
         AtomicOperation::Load => AtomicAccess::load(spelling, 3, 5, -7),
         AtomicOperation::Store => AtomicAccess::store(spelling, 5, -7, 9),
-        _ => AtomicAccess::new(operation, spelling, 3, 5, -7, 9),
+        _ => AtomicAccess::new(operation, spelling, Some(3), 5, -7, Some(9)),
     }
 }
 
@@ -310,10 +310,10 @@ fn an_atomic_load_names_its_value_first_and_a_store_names_it_last() {
     let add = AtomicInstruction::Access(AtomicAccess::new(
         AtomicOperation::Add,
         AtomicSpelling::I64Big,
-        2,
+        Some(2),
         7,
         -4,
-        9,
+        Some(9),
     ));
 
     assert_eq!(
@@ -335,26 +335,26 @@ fn an_atomic_operand_is_rejected_outside_the_register_file() {
     let exchange = AtomicInstruction::Access(AtomicAccess::new(
         AtomicOperation::Exchange,
         AtomicSpelling::I8,
-        REGISTER_COUNT,
+        Some(REGISTER_COUNT),
         0,
         0,
-        0,
+        Some(0),
     ));
     let load = AtomicInstruction::Access(AtomicAccess::new(
         AtomicOperation::Load,
         AtomicSpelling::I8,
-        1,
+        Some(1),
         2,
         0,
-        3,
+        Some(3),
     ));
     let store = AtomicInstruction::Access(AtomicAccess::new(
         AtomicOperation::Store,
         AtomicSpelling::I8,
-        1,
+        Some(1),
         2,
         0,
-        3,
+        Some(3),
     ));
 
     for instruction in [exchange, load, store] {
@@ -374,10 +374,10 @@ fn atomic_decoding_rejects_truncation_trailing_bytes_and_a_free_opcode() {
     let instruction = AtomicInstruction::Access(AtomicAccess::new(
         AtomicOperation::CompareAndSwap,
         AtomicSpelling::I64Little,
-        1,
+        Some(1),
         2,
         0,
-        3,
+        Some(3),
     ));
     let encoded = encode_atomic(instruction).unwrap();
     for len in 0..encoded.len() {

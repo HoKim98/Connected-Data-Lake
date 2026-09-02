@@ -16,6 +16,7 @@ use ::polytime_plugin_cost::{
         DEFAULT_UNMETERED, DEFAULT_VECTOR_PRICE,
     },
 };
+use ::wasm_direct_core::primitive::Primitive;
 
 fn tag(opcode: Opcode) -> u32 {
     u32::from(opcode.tag())
@@ -114,7 +115,8 @@ fn entering_a_record_charges_the_entry_price_and_clears_the_ledger() {
 #[test]
 fn a_record_the_spec_cannot_name_is_refused_rather_than_priced() {
     let plugin = CostPlugin::default();
-    let record = MAX_EXECUTABLE_FUNCTIONS as u32;
+    let record = u32::try_from_usize(MAX_EXECUTABLE_FUNCTIONS)
+        .expect("the spec's record ceiling has to be nameable as an ordinal");
 
     assert!(!plugin.admits_record(record));
     assert_eq!(plugin.spent(), 0);

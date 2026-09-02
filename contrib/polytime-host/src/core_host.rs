@@ -7,7 +7,9 @@ use polytime_runtime::{
         syscall::{self, Id},
     },
 };
-use wasm_direct_core::{error::bail, result::Result as CoreResult};
+use wasm_direct_core::{
+    error::bail, primitive::U64Primitive, result::Result as CoreResult,
+};
 
 use crate::consts::CORE_IDS;
 
@@ -213,7 +215,7 @@ where
             }
             if args.len() != 8
                 || (args[0] | args[1] | args[3] | args[5] | args[6] | args[7])
-                    > u32::MAX as u64
+                    > u32::MAX.to_u64()
             {
                 return Err(failure(
                     ::polytime_runtime::ErrorKind::InvalidArgument,
@@ -230,7 +232,7 @@ where
                     pc,
                 ));
             }
-            let descriptor = syscall::by_id(id as u8).ok_or_else(|| {
+            let descriptor = syscall::by_id(id.to_byte()).ok_or_else(|| {
                 failure(
                     ::polytime_runtime::ErrorKind::UnsupportedSyscall,
                     function,
@@ -261,7 +263,7 @@ where
             return Ok(value);
         }
         let Some(descriptor) = descriptor else {
-            return if value <= u32::MAX as u64 {
+            return if value <= u32::MAX.to_u64() {
                 Ok(value)
             } else {
                 Err(failure(
@@ -327,12 +329,13 @@ where
 ))]
 fn validate_inventory() -> CoreResult<()> {
     for (index, id) in CORE_IDS.iter().copied().enumerate() {
-        if syscall::by_id(id as u8).is_none() || CORE_IDS[..index].contains(&id)
+        if syscall::by_id(id.to_byte()).is_none()
+            || CORE_IDS[..index].contains(&id)
         {
             bail!(
                 InvalidData,
                 "invalid PolyASM numeric core inventory entry: {}",
-                id as u8
+                id.to_byte()
             )
         }
     }
@@ -349,7 +352,7 @@ fn validate_inventory() -> CoreResult<()> {
             bail!(
                 InvalidData,
                 "unclassified PolyASM numeric host call: {}",
-                descriptor.id() as u8
+                descriptor.id().to_byte()
             )
         }
     }
@@ -363,7 +366,7 @@ fn value_matches(param: AbiParam, value: u64) -> bool {
     }
     match (param.ty(), param.extension()) {
         (ScalarType::I8, Extension::Unsigned) => value <= 1,
-        (ScalarType::I32, Extension::None) => value <= u32::MAX as u64,
+        (ScalarType::I32, Extension::None) => value <= u32::MAX.to_u64(),
         (ScalarType::I64, Extension::None) => true,
         _ => false,
     }

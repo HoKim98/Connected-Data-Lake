@@ -42,7 +42,7 @@ use ::alloc::{string::String, vec::Vec};
 use ::polyasm_format::{
     error::{Error, ErrorKind},
     executable::{Opcode, OperandLayout},
-    ir::{NO_STEP, Program, Record, STEP_REGISTERS, Step},
+    ir::{Program, Record, STEP_REGISTERS, Step},
     result::Result,
 };
 
@@ -78,6 +78,21 @@ pub struct Body {
     pub calls: bool,
 }
 
+/// Where one step's jump table sits in [`CIr::arms`].
+///
+/// A start and a count rather than a start whose leading arena slot carries
+/// the count: the arms are `Option<u32>` now, and a count sharing that arena
+/// would have to be read back out of an `Option` that is never absent, which
+/// is a second unrepresentable state invented to store a number.
+#[derive(Copy, Clone, Debug)]
+struct Table {
+    /// The position of this table's first arm in [`CIr::arms`].
+    at: u32,
+
+    /// How many arms this table carries.
+    count: u32,
+}
+
 /// One insertion waiting for [`Program::commit`].
 #[derive(Copy, Clone, Debug)]
 struct Staged {
@@ -92,7 +107,9 @@ struct Staged {
 /// why.
 #[derive(Clone, Debug, Default)]
 pub struct CIr {
-    entry: u32,
+    /// The record a run of this program begins at, absent until the lowering
+    /// finds one.
+    entry: Option<u32>,
     bodies: Vec<Body>,
     opcodes: Vec<u16>,
     registers: Vec<u8>,
@@ -103,10 +120,16 @@ pub struct CIr {
     targets: Vec<Option<u32>>,
     lines: Vec<u32>,
     columns: Vec<u32>,
-    /// Where each step's jump table starts in [`CIr::arms`], absent for a
-    /// step that carries no table.
-    arms_at: Vec<Option<u32>>,
-    arms: Vec<u32>,
+    /// Where each step's jump table sits in [`CIr::arms`], absent for a step
+    /// that carries no table.
+    arms_at: Vec<Option<Table>>,
+    /// Every jump table's arms, laid end to end and found through
+    /// [`CIr::arms_at`].
+    ///
+    /// An arm is an `Option` because a switch slot no case claimed and no
+    /// default covers reaches nothing, which has to be told apart from an
+    /// arm reaching step zero.
+    arms: Vec<Option<u32>>,
     constants: Vec<u8>,
     staged: Vec<Staged>,
 }
@@ -117,7 +140,7 @@ impl CIr {
     #[must_use]
     pub fn new(entry: u32) -> Self {
         Self {
-            entry,
+            entry: Some(entry),
             ..Self::default()
         }
     }
@@ -174,7 +197,11 @@ impl CIr {
     /// # Errors
     ///
     /// Answers `Err` where the index names no step of the open record.
-    pub fn attach_table(&mut self, index: u32, arms: &[u32]) -> Result<()> {
+    pub fn attach_table(
+        &mut self,
+        index: u32,
+        arms: &[Option<u32>],
+    ) -> Result<()> {
         let Some(body) = self.bodies.last() else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
@@ -182,10 +209,12 @@ impl CIr {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
         let at = self.arms.len() as u32;
-        self.arms.push(arms.len() as u32);
         self.arms.extend_from_slice(arms);
         let position = (body.first + index) as usize;
-        self.arms_at[position] = Some(at);
+        self.arms_at[position] = Some(Table {
+            at,
+            count: arms.len() as u32,
+        });
         Ok(())
     }
 
@@ -229,14 +258,13 @@ impl CIr {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
         let position = (body.first + index) as usize;
-        let Some(at) = self.arms_at[position] else {
+        let Some(table) = self.arms_at[position] else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
-        let count = self.arms[at as usize];
-        if arm >= count {
+        if arm >= table.count {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
-        self.arms[(at + 1 + arm) as usize] = target;
+        self.arms[(table.at + arm) as usize] = Some(target);
         Ok(())
     }
 
@@ -266,7 +294,7 @@ impl CIr {
     /// Says which record a run of this program begins at.
     #[inline]
     pub fn set_entry(&mut self, entry: u32) {
-        self.entry = entry;
+        self.entry = Some(entry);
     }
 
     /// Appends bytes to the program's read-only data and answers where they
@@ -392,9 +420,10 @@ impl CIr {
 }
 
 impl Program for CIr {
-    /// The record a run of this program begins at, as the lowering recorded it.
+    /// The record a run of this program begins at, as the lowering recorded
+    /// it, or `None` where it recorded none.
     #[inline]
-    fn entry(&self) -> u32 {
+    fn entry(&self) -> Option<u32> {
         self.entry
     }
 
@@ -485,12 +514,16 @@ impl Program for CIr {
     /// that is not a jump table has no arms, and answering whatever
     /// `arms_at` held for it would hand back a neighbour's table.
     ///
-    /// The arms are stored with their count in the leading slot, so a table is
-    /// one contiguous run and a step needs a single index into it. The
-    /// answer is the true count while only `arms.len()` are written, which
-    /// is how a caller sizes a buffer it did not guess right the first
-    /// time.
-    fn table(&self, record: u32, index: u32, arms: &mut [u32]) -> usize {
+    /// The arms of one table are one contiguous run of [`CIr::arms`] and the
+    /// step keeps a [`Table`] naming it. The answer is the true count while
+    /// only `arms.len()` are written, which is how a caller sizes a buffer it
+    /// did not guess right the first time.
+    fn table(
+        &self,
+        record: u32,
+        index: u32,
+        arms: &mut [Option<u32>],
+    ) -> usize {
         let Some(position) = self.position(record, index) else {
             return 0;
         };
@@ -501,12 +534,12 @@ impl Program for CIr {
         ) {
             return 0;
         }
-        let Some(at) = self.arms_at[position] else {
+        let Some(table) = self.arms_at[position] else {
             return 0;
         };
-        let count = self.arms[at as usize] as usize;
+        let count = table.count as usize;
         let written = count.min(arms.len());
-        let start = at as usize + 1;
+        let start = table.at as usize;
         arms[..written].copy_from_slice(&self.arms[start..start + written]);
         written
     }
@@ -603,7 +636,7 @@ impl Program for CIr {
             rebuilt.bodies.push(carried);
             moved.push(places);
         }
-        rebuilt.repair(&moved);
+        rebuilt.repair(&moved)?;
         *self = rebuilt;
         Ok(())
     }
@@ -667,7 +700,7 @@ impl CIr {
             rebuilt.bodies.push(carried);
             moved.push(places);
         }
-        rebuilt.repair(&moved);
+        rebuilt.repair(&moved)?;
         *self = rebuilt;
         Ok(())
     }
@@ -693,7 +726,7 @@ impl CIr {
         body: &mut Body,
         step: Step,
         site: Site,
-        arms: Option<u32>,
+        arms: Option<Table>,
     ) {
         body.steps += 1;
         self.opcodes.push(step.opcode.tag());
@@ -715,7 +748,17 @@ impl CIr {
     ///
     /// This is why insertion is the implementation's job rather than a plugin's
     /// -- only the implementation knows how it spells a target.
-    fn repair(&mut self, moved: &[Vec<u32>]) {
+    ///
+    /// # Errors
+    ///
+    /// Answers `Err` where a transfer named a step `moved` has no new
+    /// position for. That is a broken rewrite and not a transfer to nowhere:
+    /// the map is built from the same walk that rebuilt the arrays, so every
+    /// step it covers has an entry, and a target outside it means the two
+    /// disagree about what the program is. This used to write the absent
+    /// spelling into the target instead, which turned a rebuild bug into a
+    /// branch that silently fell through.
+    fn repair(&mut self, moved: &[Vec<u32>]) -> Result<()> {
         for (ordinal, places) in moved.iter().enumerate() {
             let Some(body) = self.bodies.get(ordinal) else {
                 continue;
@@ -724,20 +767,28 @@ impl CIr {
             let steps = body.steps as usize;
             for position in first..first + steps {
                 if let Some(target) = self.targets[position] {
-                    self.targets[position] =
-                        places.get(target as usize).copied();
+                    let Some(moved) = places.get(target as usize).copied()
+                    else {
+                        return Err(Error::module(ErrorKind::InvalidSection));
+                    };
+                    self.targets[position] = Some(moved);
                 }
-                let Some(at) = self.arms_at[position] else {
+                let Some(table) = self.arms_at[position] else {
                     continue;
                 };
-                let count = self.arms[at as usize] as usize;
-                for arm in 0..count {
-                    let slot = at as usize + 1 + arm;
-                    let target = self.arms[slot];
-                    self.arms[slot] =
-                        places.get(target as usize).copied().unwrap_or(NO_STEP);
+                for arm in 0..table.count {
+                    let slot = (table.at + arm) as usize;
+                    let Some(target) = self.arms[slot] else {
+                        continue;
+                    };
+                    let Some(moved) = places.get(target as usize).copied()
+                    else {
+                        return Err(Error::module(ErrorKind::InvalidSection));
+                    };
+                    self.arms[slot] = Some(moved);
                 }
             }
         }
+        Ok(())
     }
 }

@@ -40,9 +40,9 @@ macro_rules! little_endian_cursor {
 
             #[inline]
             fn error(&self, kind: ErrorKind) -> Error {
-                Error::at_offset(
-                    kind,
-                    self.position().min(u32::MAX as usize) as u32,
+                u32::try_from(self.position()).map_or_else(
+                    |_| Error::module(kind),
+                    |offset| Error::at_offset(kind, offset),
                 )
             }
 

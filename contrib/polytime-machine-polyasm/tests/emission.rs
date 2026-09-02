@@ -16,7 +16,7 @@ use ::polyasm_format::{
 };
 use ::polytime_core::machine::Machine;
 use ::polytime_machine_polyasm::{
-    PolyasmImageOptions, PolyasmMachine, PolyasmMachineOptions, image,
+    PolyasmMachine, PolyasmMachineOptions, image,
 };
 use ::polytime_portable::portable::{
     abi::REGISTER_SET_WIDTH,
@@ -34,11 +34,6 @@ type Fixture = PolyasmMachine<REGISTER_SET_WIDTH, 4096, 256>;
 /// held the value.
 fn machine() -> Box<Fixture> {
     Box::new(Fixture::new(PolyasmMachineOptions::plain()))
-}
-
-/// Answers the container policy every fixture writes under.
-fn policy() -> PolyasmImageOptions {
-    PolyasmImageOptions::fixed()
 }
 
 /// Loads one container the way the runtime loads one, and answers what it
@@ -118,7 +113,7 @@ fn a_file_this_crate_wrote_is_one_a_backend_can_read() {
     machine.emit_return().expect("a return was written");
     machine.close().expect("a record closed");
 
-    let bytes = image::encode(&machine, &policy()).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file was written");
     let (header, decoded) = decoded(&bytes);
 
     assert_eq!(header.entry(), decoded.entry());
@@ -152,7 +147,7 @@ fn a_record_without_transfers_is_one_run() {
     machine.emit_return().expect("a return was written");
     machine.close().expect("a record closed");
 
-    let bytes = image::encode(&machine, &policy()).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file was written");
     let (linked, program) = loaded(&bytes);
 
     assert_eq!(linked.entry, Some(0));
@@ -188,7 +183,7 @@ fn a_record_that_branches_backward_lands_where_it_was_marked() {
     machine.emit_return().expect("a return was written");
     machine.close().expect("a record closed");
 
-    let bytes = image::encode(&machine, &policy()).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file was written");
     let (_, program) = loaded(&bytes);
 
     assert_eq!(
@@ -221,7 +216,7 @@ fn a_record_that_branches_forward_reaches_a_later_landing() {
     machine.emit_return().expect("a return was written");
     machine.close().expect("a record closed");
 
-    let bytes = image::encode(&machine, &policy()).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file was written");
     let (_, program) = loaded(&bytes);
 
     let function = program
@@ -251,7 +246,7 @@ fn a_load_and_a_store_do_not_share_an_operand_order() {
     machine.emit_return().expect("a return was written");
     machine.close().expect("a record closed");
 
-    let bytes = image::encode(&machine, &policy()).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file was written");
     let (_, program) = loaded(&bytes);
 
     let steps = body(&program, 0);
@@ -276,7 +271,7 @@ fn a_call_between_two_records_is_linked_rather_than_guessed() {
     machine.emit_return().expect("a return was written");
     machine.close().expect("a record closed");
 
-    let bytes = image::encode(&machine, &policy()).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file was written");
     let (linked, program) = loaded(&bytes);
 
     assert_eq!(linked.functions.len(), 2);
@@ -300,7 +295,7 @@ fn a_call_naming_a_record_nothing_opened_still_links() {
     machine.emit_return().expect("a return was written");
     machine.close().expect("a record closed");
 
-    let bytes = image::encode(&machine, &policy()).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file was written");
     let (linked, program) = loaded(&bytes);
 
     assert_eq!(linked.functions.len(), 2);
@@ -323,7 +318,7 @@ fn a_host_call_is_imported_by_the_image_that_reaches_it() {
     machine.emit_return().expect("a return was written");
     machine.close().expect("a record closed");
 
-    let bytes = image::encode(&machine, &policy()).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file was written");
     let (linked, program) = loaded(&bytes);
 
     assert_eq!(linked.imports, [Id::RuntimeCurrentId]);
@@ -352,7 +347,7 @@ fn a_frame_is_opened_and_closed_as_the_pair_it_is_spelled_in() {
     machine.emit_return().expect("a return was written");
     machine.close().expect("a record closed");
 
-    let bytes = image::encode(&machine, &policy()).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file was written");
     let (_, program) = loaded(&bytes);
 
     assert_eq!(
@@ -386,16 +381,15 @@ fn a_register_the_packed_halfword_cannot_hold_is_refused() {
 /// An entry naming a record nothing wrote is refused before anything encodes.
 #[test]
 fn an_entry_naming_a_record_nothing_wrote_is_refused() {
-    let mut machine = machine();
+    let mut machine = Box::new(Fixture::new(PolyasmMachineOptions {
+        entry: 4,
+        ..PolyasmMachineOptions::plain()
+    }));
     machine.open(0).expect("a record opened");
     machine.emit_return().expect("a return was written");
     machine.close().expect("a record closed");
 
-    let options = PolyasmImageOptions {
-        entry: 4,
-        ..policy()
-    };
-    assert!(image::encode(&machine, &options).is_err());
+    assert!(image::encode(&machine).is_err());
 }
 
 /// A container written into a slice is the same file as the one answered.
@@ -406,15 +400,12 @@ fn a_container_written_into_a_slice_is_the_file_that_was_answered() {
     machine.emit_return().expect("a return was written");
     machine.close().expect("a record closed");
 
-    let bytes = image::encode(&machine, &policy()).expect("a file was written");
+    let bytes = image::encode(&machine).expect("a file was written");
     let mut lent = vec![0_u8; bytes.len()];
-    let written = image::container(&machine, &policy(), &mut lent)
+    let written = image::container(&machine, &mut lent)
         .expect("a file was written into the slice");
 
     assert_eq!(written, bytes.len());
     assert_eq!(lent, bytes);
-    assert!(
-        image::container(&machine, &policy(), &mut lent[..bytes.len() - 1])
-            .is_err()
-    );
+    assert!(image::container(&machine, &mut lent[..bytes.len() - 1]).is_err());
 }

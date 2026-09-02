@@ -58,7 +58,7 @@
 //! is an `Option` rather than a `Result` because having no bytes is an
 //! ordinary state and not a failure.
 
-pub use crate::consts::{NO_STEP, STEP_REGISTERS};
+pub use crate::consts::STEP_REGISTERS;
 use crate::{
     error::{Error, ErrorKind},
     executable::Opcode,
@@ -92,29 +92,22 @@ impl Attributes {
     /// no opcode implies it and why only something that has seen the whole
     /// record can answer it.
     pub const BOUNDED_LOOPS: Self = Self(1 << 0);
-
     /// The record is claimed to be spellable in the eBPF instruction set.
     pub const EBPF: Self = Self(1 << 1);
-
     /// The record is claimed to be safe to run in Linux kernel space.
     pub const LINUX_SAFE: Self = Self(1 << 2);
-
     /// The record claims nothing.
     ///
     /// What a frontend that proved nothing answers, and what a reader gets
     /// where an image carries no claims at all. Placing on it is placing on
     /// no claim, so a machine that requires any condition declines.
     pub const NONE: Self = Self(0);
-
     /// The record's timing is claimed to be fixed at compile time.
     pub const STATIC_CLOCK: Self = Self(1 << 3);
-
     /// The record is claimed to address only memory fixed before it runs.
     pub const STATIC_MEMORY: Self = Self(1 << 4);
-
     /// The record is claimed to address only memory below a fixed bound.
     pub const STATIC_MEMORY_UPPER: Self = Self(1 << 5);
-
     /// Every branch in the record is claimed to be taken alike by every lane.
     ///
     /// What a wide machine reads before it puts a body on lanes that step
@@ -272,8 +265,15 @@ pub struct Record {
 /// a whole program, so an implementation a frontend chose collapses to a
 /// single object at every boundary below it.
 pub trait Program {
-    /// Answers the record a run of this program begins at.
-    fn entry(&self) -> u32;
+    /// Answers the record a run of this program begins at, or `None` where
+    /// this program names no entry.
+    ///
+    /// An `Option` because a program without an entry is an ordinary state --
+    /// a library of records nothing runs, an image still being built -- and
+    /// not a failure. It used to be a reserved ordinal, which meant every
+    /// caller that forgot the comparison would go on to look up record four
+    /// thousand million.
+    fn entry(&self) -> Option<u32>;
 
     /// Answers how many records this program carries.
     fn records(&self) -> u32;
@@ -364,7 +364,14 @@ pub trait Program {
     /// its length is the program's to decide. The caller owns the buffer and
     /// its length is the bound on the answer, so reading a table allocates
     /// nothing. A step with no table answers zero.
-    fn table(&self, record: u32, index: u32, arms: &mut [u32]) -> usize;
+    ///
+    /// An arm is an `Option` for the same reason [`Step::target`] is: an arm
+    /// that reaches nothing -- a switch slot no case claimed and no default
+    /// covers, or one whose destination left the record -- has to be told
+    /// apart from an arm that reaches step zero, and a reserved index in a
+    /// plain `u32` buffer cannot do that.
+    fn table(&self, record: u32, index: u32, arms: &mut [Option<u32>])
+    -> usize;
 
     /// Answers the linked read-only data this program addresses.
     ///
@@ -430,8 +437,8 @@ pub trait Program {
 /// machine an interpreter does not have.
 impl Program for () {
     #[inline]
-    fn entry(&self) -> u32 {
-        NO_STEP
+    fn entry(&self) -> Option<u32> {
+        None
     }
 
     #[inline]
@@ -485,7 +492,12 @@ impl Program for () {
     }
 
     #[inline]
-    fn table(&self, _record: u32, _index: u32, _arms: &mut [u32]) -> usize {
+    fn table(
+        &self,
+        _record: u32,
+        _index: u32,
+        _arms: &mut [Option<u32>],
+    ) -> usize {
         0
     }
 

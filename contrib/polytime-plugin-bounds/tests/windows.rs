@@ -13,7 +13,7 @@ use ::polytime_plugin_bounds::BoundsPlugin;
 use ::polytime_portable::portable::memory::{
     PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES,
 };
-use ::wasm_direct_core::error::ErrorKind;
+use ::wasm_direct_core::{error::ErrorKind, primitive::BigPrimitive};
 
 /// A geometry small enough that both edges are reachable in a test.
 fn narrow() -> BoundsPlugin {
@@ -37,7 +37,7 @@ fn the_default_geometry_is_the_declared_one() {
 fn the_default_geometry_is_the_projects_own() {
     let bounds = BoundsPlugin::default();
     assert_eq!(bounds.stack_base, PORTABLE_STACK_BASE);
-    assert_eq!(bounds.stack_bytes, PORTABLE_STACK_BYTES as u64);
+    assert_eq!(bounds.stack_bytes, u64::from_usize(PORTABLE_STACK_BYTES));
     assert!(bounds.tested);
 }
 

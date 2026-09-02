@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
     error::bail,
-    primitive::{Primitive, U64Primitive},
+    primitive::{Primitive, ShortPrimitive, U64Primitive},
     result::Result,
 };
 use wasm_direct_http::{HttpMethod, Url};
@@ -330,7 +330,7 @@ impl Connection {
     /// Reads at least one more byte into the carry-over buffer.
     #[inline]
     fn fill(&mut self, count: u64, deadline: &Deadline) -> Result<()> {
-        let mut buf = [0; READ_SIZE as usize];
+        let mut buf = [0; READ_SIZE.to_usize()];
         let count = count.min(READ_SIZE).to_usize_or_max();
         self.stream.set_read_timeout(Some(deadline.remaining()?))?;
         match self.stream.read(&mut buf[..count])? {

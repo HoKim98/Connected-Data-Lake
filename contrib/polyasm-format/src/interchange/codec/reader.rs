@@ -85,16 +85,16 @@ fn decode_access(cursor: &mut Cursor<'_>, opcode: u16) -> Result<AtomicAccess> {
     let spelling = AtomicSpelling::from_opcode(opcode)
         .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
     let destination = if operation.names_destination() {
-        cursor.byte()?
+        Some(cursor.byte()?)
     } else {
-        0
+        None
     };
     let base = cursor.byte()?;
     let offset = cursor.i32()?;
     let source = if operation.names_source() {
-        cursor.byte()?
+        Some(cursor.byte()?)
     } else {
-        0
+        None
     };
     Ok(AtomicAccess::new(
         operation,

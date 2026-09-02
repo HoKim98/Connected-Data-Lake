@@ -112,7 +112,14 @@ impl InterpretBackend {
         let mut metrics = Metrics::default();
         let bodies = shape_ir(program, &self.options.shape, &mut metrics)?;
         let record = match reach {
-            Reach::Loaded => bodies.entry(),
+            Reach::Loaded => match bodies.entry() {
+                Some(entry) => entry,
+                None => bail!(
+                    InvalidData,
+                    "a run was asked to begin at an entry this image does \
+                     not name"
+                ),
+            },
             Reach::Entered(record) => record,
         };
         run::<REGISTERS, E>(&bodies, record, environment, &self.options)
@@ -176,7 +183,14 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for InterpretBackend {
         let mut metrics = Metrics::default();
         let bodies = shape(program, &self.options.shape, &mut metrics)?;
         let record = match reach {
-            Reach::Loaded => bodies.entry(),
+            Reach::Loaded => match bodies.entry() {
+                Some(entry) => entry,
+                None => bail!(
+                    InvalidData,
+                    "a run was asked to begin at an entry this image does \
+                     not name"
+                ),
+            },
             Reach::Entered(record) => record,
         };
         let ran = run::<REGISTERS, M>(&bodies, record, machine, &self.options)?;

@@ -39,8 +39,15 @@
 //!
 //! Names ascend. The format refuses an image whose function names do not, so
 //! the records take the low indices under a fixed-width upper-case name and
-//! the imports follow in name order, which is why
-//! [`crate::machine::record_name`] pads.
+//! the imports follow in name order, which is why [`record_name`] pads.
+//!
+//! # Two ways in
+//!
+//! [`encode`] is the whole road from a machine a backend directed. A frontend
+//! that lowered through [`crate::body`] has records with real names, a real
+//! ABI and read-only data beside them, so it builds its own [`Image`] and
+//! borrows only the envelope, through [`envelope`]. Both end in the same
+//! bytes written by the same encoders.
 
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
@@ -56,10 +63,37 @@ use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
 
 use crate::{
-    consts::{OPERAND_OFFSET, RECORD_NAME_BYTES},
-    machine::{PolyasmMachine, record_name},
-    options::PolyasmImageOptions,
+    consts::{
+        OPERAND_OFFSET, RECORD_NAME_BYTES, RECORD_NAME_DIGITS,
+        RECORD_NAME_PREFIX,
+    },
+    emit::PolyasmMachine,
+    options::PolyasmMachineOptions,
 };
+
+/// Writes one record's linker name and answers it.
+///
+/// Fixed width and zero padded, because the format refuses an image whose
+/// function names do not ascend strictly and only a fixed width makes
+/// decimal order and lexicographic order the same order. The caller lends the
+/// buffer so that naming a record allocates nothing, which is what lets the
+/// name be read at the two places that must agree on it -- the function that
+/// defines a record and the relocation that calls one.
+pub fn record_name(
+    ordinal: u32,
+    into: &mut [u8; RECORD_NAME_BYTES],
+) -> Result<&str> {
+    into[0] = RECORD_NAME_PREFIX;
+    let mut value = ordinal;
+    for index in (0..RECORD_NAME_DIGITS).rev() {
+        into[1 + index] = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+    match ::core::str::from_utf8(into) {
+        Err(_) => bail!(InvalidData, "a record name is not one the wire holds"),
+        Ok(name) => Ok(name),
+    }
+}
 
 /// Writes every opened record as one `.poly` container into a lent slice.
 ///
@@ -71,7 +105,7 @@ use crate::{
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "polyasm_container",
     level = tracing::Level::INFO,
-    skip(machine, options, into),
+    skip(machine, into),
     err(Display),
 ))]
 pub fn container<
@@ -80,10 +114,9 @@ pub fn container<
     const STEPS: usize,
 >(
     machine: &PolyasmMachine<REGISTERS, CODE, STEPS>,
-    options: &PolyasmImageOptions,
     into: &mut [u8],
 ) -> Result<usize> {
-    let bytes = encode(machine, options)?;
+    let bytes = encode(machine)?;
     let Some(slot) = into.get_mut(..bytes.len()) else {
         bail!(
             OutOfMemory,
@@ -103,10 +136,24 @@ pub fn container<
 /// out again would be the cost of a signature rather than of the work.
 pub fn encode<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     machine: &PolyasmMachine<REGISTERS, CODE, STEPS>,
-    options: &PolyasmImageOptions,
 ) -> Result<Vec<u8>> {
-    let built = image(machine, options)?;
-    let section = match executable::encode(&built) {
+    envelope(&image(machine)?, machine.options().memory_pages)
+}
+
+/// Wraps one built executable image in the container a `.poly` file is.
+///
+/// Taken by reference to an [`Image`] rather than driven from a machine,
+/// because a frontend that lowered through [`crate::body`] has records with
+/// real names, a real ABI and read-only data beside them, and only it can say
+/// what those are. What it should not have to say a second time is the
+/// envelope, so this is the half it borrows.
+///
+/// The entry and the function count are read off the image and never taken as
+/// arguments. The linker refuses a header that disagrees with the section it
+/// wraps, and the way to be unable to write a disagreement is to have nowhere
+/// to write one.
+pub fn envelope(built: &Image, memory_pages: u32) -> Result<Vec<u8>> {
+    let section = match executable::encode(built) {
         Err(error) => {
             bail!(InvalidData, "the emitted image does not verify: {error}")
         }
@@ -118,7 +165,7 @@ pub fn encode<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
             "an image carries more records than a container"
         )
     };
-    let header = Header::new(options.memory_pages, built.entry(), functions, 0);
+    let header = Header::new(memory_pages, built.entry(), functions, 0);
     match encode_container(header, &[], ::core::slice::from_ref(&section)) {
         Err(error) => {
             bail!(InvalidData, "the container does not encode: {error}")
@@ -135,8 +182,8 @@ pub fn encode<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
 /// container may carry, and only the caller knows the rest.
 pub fn image<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     machine: &PolyasmMachine<REGISTERS, CODE, STEPS>,
-    options: &PolyasmImageOptions,
 ) -> Result<Image> {
+    let options = machine.options();
     let declared = declared(machine)?;
     if options.entry >= declared {
         bail!(
@@ -191,7 +238,7 @@ fn declared<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
 /// Answers one ordinal's function, written or stubbed.
 fn record<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     machine: &PolyasmMachine<REGISTERS, CODE, STEPS>,
-    options: &PolyasmImageOptions,
+    options: &PolyasmMachineOptions,
     ordinal: u32,
 ) -> Result<Function> {
     let mut spelling = [0_u8; RECORD_NAME_BYTES];

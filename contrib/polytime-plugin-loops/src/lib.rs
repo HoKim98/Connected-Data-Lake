@@ -64,8 +64,8 @@ use ::alloc::vec::Vec;
 use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ::core::cell::RefCell;
 use ::polyasm_format::ir::{Attributes, Program};
-use ::polytime_core::{Result, capability::Capabilities};
 pub use ::polytime_core::plugin::{Guard, Plugin, Refusal};
+use ::polytime_core::{Result, capability::Capabilities};
 use ::std::string::String;
 
 /// The check that reads a record's transfers and answers whether it loops.
@@ -146,6 +146,21 @@ impl Default for LoopsPlugin {
 }
 
 impl LoopsPlugin {
+    /// Reads a check that states what `proved` says, reading tables that wide.
+    ///
+    /// The ledger starts empty, because a check that has read no program has
+    /// proved nothing. It is a constructor rather than a public field so that
+    /// the ledger cannot be handed in: a verdict belongs to the walk that
+    /// reached it, and one written from outside would be a claim again.
+    #[inline]
+    pub const fn new(proved: bool, max_table_arms: usize) -> Self {
+        Self {
+            proved,
+            max_table_arms,
+            proved_records: RefCell::new(Vec::new()),
+        }
+    }
+
     /// Reads the policy out of the environment the build was started under.
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "loops_from_env",
@@ -184,8 +199,8 @@ impl LoopsPlugin {
         skip(self, ir),
     ))]
     pub fn bounded<Ir: Program + ?Sized>(&self, ir: &Ir, record: u32) -> bool {
-        let mut arms = Vec::new();
-        arms.resize(self.max_table_arms, 0_u32);
+        let mut arms: Vec<Option<u32>> = Vec::new();
+        arms.resize(self.max_table_arms, None);
         for index in 0..ir.steps(record) {
             let Some(step) = ir.step(record, index) else {
                 return false;
@@ -201,7 +216,7 @@ impl LoopsPlugin {
                 return false;
             }
             for arm in &arms[..written] {
-                if Self::closes_a_loop(*arm, index) {
+                if arm.is_some_and(|arm| Self::closes_a_loop(arm, index)) {
                     return false;
                 }
             }

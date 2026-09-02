@@ -13,8 +13,9 @@ pub use self::{
         ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, AbiExtension, AbiParam,
         AbiPurpose, AbiType, AtomicAccess, AtomicInstruction, AtomicOperation,
         AtomicSpelling, ByteOrder, CallConv, Data, EXTENDED_OPCODE_ESCAPE,
-        Function, INTERCHANGE_VERSION, Image, Linkage, NO_SYSCALL_ID,
-        REGISTER_COUNT, Relocation, RelocationKind, RelocationTarget,
+        Function, INTERCHANGE_VERSION, Image, Linkage, NO_ENTRY,
+        NO_SYSCALL_ID, NO_TARGET_INDEX, REGISTER_COUNT, Relocation,
+        RelocationKind, RelocationTarget,
     },
     validation::{verify, verify_atomic},
 };

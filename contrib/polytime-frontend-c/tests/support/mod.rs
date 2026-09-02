@@ -117,35 +117,47 @@ impl<'a, P: Program + ?Sized> Machine<'a, P> {
                 }
                 Opcode::BrIf => {
                     if self.x[a] != 0 {
-                        next = step.target.expect("a taken transfer names a step");
+                        next = step
+                            .target
+                            .expect("a taken transfer names a step");
                     }
                 }
                 Opcode::BrIfNot => {
                     if self.x[a] == 0 {
-                        next = step.target.expect("a taken transfer names a step");
+                        next = step
+                            .target
+                            .expect("a taken transfer names a step");
                     }
                 }
                 Opcode::BrIfXeq64 => {
                     if self.x[a] == self.x[b] {
-                        next = step.target.expect("a taken transfer names a step");
+                        next = step
+                            .target
+                            .expect("a taken transfer names a step");
                     }
                 }
                 Opcode::BrIfXeq64I32 => {
                     if self.x[a] as i64 == i64::from(step.auxiliary as i32) {
-                        next = step.target.expect("a taken transfer names a step");
+                        next = step
+                            .target
+                            .expect("a taken transfer names a step");
                     }
                 }
                 Opcode::BrIfXugteq64U32 => {
                     if self.x[a] >= u64::from(step.auxiliary) {
-                        next = step.target.expect("a taken transfer names a step");
+                        next = step
+                            .target
+                            .expect("a taken transfer names a step");
                     }
                 }
                 Opcode::BrTable32 => {
-                    let mut arms = vec![0_u32; step.auxiliary as usize];
+                    let mut arms = vec![None; step.auxiliary as usize];
                     let written = self.program.table(record, index, &mut arms);
                     let slot = self.x[a] as usize;
-                    if slot < written {
-                        next = arms[slot];
+                    if slot < written
+                        && let Some(arm) = arms[slot]
+                    {
+                        next = arm;
                     }
                 }
                 Opcode::Xmov => self.x[a] = self.x[b],

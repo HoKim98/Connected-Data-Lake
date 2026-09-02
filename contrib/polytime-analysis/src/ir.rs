@@ -61,15 +61,16 @@ impl Bodies {
     ))]
     pub fn from_ir(program: &(impl Program + ?Sized)) -> Result<Self> {
         let mut opened = Self::empty(program.entry(), program.constants());
-        let mut arms = [0_u32; TABLE_ARMS];
+        let mut arms = [None; TABLE_ARMS];
         let mut calls: Vec<(u32, u32)> = Vec::new();
         for ordinal in 0..program.records() {
             let Some(record) = program.record(ordinal) else {
                 continue;
             };
             let first = opened.step_count();
+            let steps = program.steps(ordinal);
             let name = opened.push_name(program.record_name(ordinal));
-            for index in 0..program.steps(ordinal) {
+            for index in 0..steps {
                 let Some(step) = program.step(ordinal, index) else {
                     bail!(
                         InvalidData,
@@ -83,6 +84,9 @@ impl Bodies {
                         "a jump table carries more arms than one read holds"
                     )
                 }
+                for arm in &mut arms[..written] {
+                    *arm = program_target(*arm, first, steps);
+                }
                 let table = opened.push_table(&arms[..written]);
                 if let Some(callee) = program.callee(ordinal, index) {
                     calls.push((opened.step_count(), callee));
@@ -92,7 +96,7 @@ impl Bodies {
                     regs: widened(step.registers),
                     immediate: step.immediate,
                     aux: step.auxiliary,
-                    target: step.target.map(|target| first + target),
+                    target: program_target(step.target, first, steps),
                     table,
                     table_len: written as u32,
                     live: true,
@@ -136,7 +140,7 @@ impl Bodies {
 
 impl Program for Bodies {
     #[inline]
-    fn entry(&self) -> u32 {
+    fn entry(&self) -> Option<u32> {
         Bodies::entry(self)
     }
 
@@ -177,17 +181,15 @@ impl Program for Bodies {
             registers: narrowed(step.regs),
             immediate: step.immediate,
             auxiliary: step.aux,
-            target: step.target,
+            target: if ::polyasm_format::transfer::calls_direct(step.opcode) {
+                None
+            } else {
+                local_target(step.target, body.first, body.count)
+            },
             pc: step.pc,
         })
     }
 
-    /// Writes one step back over the one at that index.
-    ///
-    /// What a pass owns is not written back: liveness, landings and the jump
-    /// table stay as this crate left them, because a plugin that could clear a
-    /// step's liveness by writing a step over it would be undoing a pass
-    /// through a door meant for rewriting one instruction.
     /// Answers the record one call step enters.
     ///
     /// A transfer here is a program-wide step index, so a call already names
@@ -212,6 +214,20 @@ impl Program for Bodies {
             .map(|held| held.record)
     }
 
+    /// Writes one step back over the one at that index.
+    ///
+    /// What a pass owns is not written back: liveness, landings and the jump
+    /// table stay as this crate left them, because a plugin that could clear a
+    /// step's liveness by writing a step over it would be undoing a pass
+    /// through a door meant for rewriting one instruction.
+    ///
+    /// The target is rebased, because the one handed in is an index into the
+    /// record and the one held is an index into the flat array. A direct call
+    /// keeps the destination it already had, since the trait drops a callee
+    /// rather than carrying it in [`IrStep::target`]; and a replacement that
+    /// turns some other step into a direct call is refused, because there is
+    /// no field on the step for the record it would enter and a call whose
+    /// destination was inherited from a branch reaches the wrong body.
     fn replace_step(
         &mut self,
         record: u32,
@@ -224,15 +240,22 @@ impl Program for Bodies {
         if index >= body.count {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
-        let at = (body.first + index) as usize;
+        let (first, count) = (body.first, body.count);
+        let at = (first + index) as usize;
         let Some(held) = self.steps_mut().get_mut(at) else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
+        let calls = ::polyasm_format::transfer::calls_direct(step.opcode);
+        if calls && !::polyasm_format::transfer::calls_direct(held.opcode) {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
         held.opcode = step.opcode;
         held.regs = widened(step.registers);
         held.immediate = step.immediate;
         held.aux = step.auxiliary;
-        held.target = step.target;
+        if !calls {
+            held.target = program_target(step.target, first, count);
+        }
         held.pc = step.pc;
         Ok(())
     }
@@ -260,7 +283,12 @@ impl Program for Bodies {
         Ok(())
     }
 
-    fn table(&self, record: u32, index: u32, arms: &mut [u32]) -> usize {
+    fn table(
+        &self,
+        record: u32,
+        index: u32,
+        arms: &mut [Option<u32>],
+    ) -> usize {
         let Some(body) = self.body_of(record) else {
             return 0;
         };
@@ -272,7 +300,9 @@ impl Program for Bodies {
         };
         let read = Bodies::table(self, step);
         let written = read.len().min(arms.len());
-        arms[..written].copy_from_slice(&read[..written]);
+        for (slot, arm) in arms[..written].iter_mut().zip(&read[..written]) {
+            *slot = local_target(*arm, body.first, body.count);
+        }
         written
     }
 
@@ -280,6 +310,35 @@ impl Program for Bodies {
     fn constants(&self) -> &[u8] {
         self.data()
     }
+}
+
+/// Rebases a program-wide step index onto the record that holds it.
+///
+/// This crate holds every target as an index into one flat array of steps,
+/// and [`IrStep::target`] is an index *into the record*, so a target leaving
+/// this type has the record's own start subtracted. Handing the flat index
+/// straight through names a step of some other record, and every pass that
+/// follows a branch through the trait follows it somewhere else entirely.
+///
+/// Anything that cannot be rebased answers `None`: no target at all, one
+/// below the record's start, or one at or past its last step. Those are the
+/// same three refusals `polytime-core` makes when it builds its own view of a
+/// program, and the two have to agree or one program read two ways would
+/// disagree with itself.
+fn local_target(target: Option<u32>, first: u32, count: u32) -> Option<u32> {
+    let local = target?.checked_sub(first)?;
+    (local < count).then_some(local)
+}
+
+/// Rebases a record-local step index into the flat array this crate holds.
+///
+/// The inverse of [`local_target`], for the direction where the trait is read
+/// rather than answered. A local index at or past the record's own step count
+/// names no step of that record, so it answers `None` rather than the step of
+/// whichever record happens to follow it.
+fn program_target(local: Option<u32>, first: u32, count: u32) -> Option<u32> {
+    let local = local?;
+    (local < count).then_some(first + local)
 }
 
 /// Answers a register array the trait's width in this crate's width.

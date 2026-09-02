@@ -16,6 +16,7 @@ use wasm_direct_core::{
     dylib::handle::{GuestWorkHandleExt, TypedGuestWork},
     error::bail,
     main,
+    primitive::BigPrimitive,
     result::Result,
 };
 
@@ -112,7 +113,7 @@ async fn execute(bytes: &[u8], work: Work) -> Result<()> {
     let workload = Workload {
         queries: 1,
         input_bytes_per_query: 0,
-        output_bytes_per_query: size_of::<u32>() as u64,
+        output_bytes_per_query: u64::from_usize(size_of::<u32>()),
     };
     let demand = WorkDemand::service_budget(
         "hello-world-service-budget",

@@ -211,17 +211,37 @@ pub const MAX_SECTION_BYTES: usize = 1_073_741_824;
 /// Maximum work lifecycles in one module.
 pub const MAX_WORKS: usize = u16::MAX as usize;
 
-/// The step index that names no step.
+/// The entry ordinal a header carries where an image names no entry.
 ///
-/// `u32::MAX`, one past every index a record can hold, so "this transfer
-/// reaches nothing" has a spelling that is not also a step a record could
-/// carry. A record long enough to reach it could not be encoded: a record's
-/// step count is carried in narrower fields than this.
-pub const NO_STEP: u32 = u32::MAX;
+/// The container header and the executable section both spell the entry as a
+/// fixed four-byte record ordinal, so the absent case has to have a value in
+/// those four bytes; `u32::MAX` is it, because the function count is bounded
+/// far below it. This constant is the **encoding's** and nothing else: every
+/// decoded form turns it into `None` at its boundary --
+/// [`crate::ir::Program::entry`] answers an `Option` -- so no walk downstream
+/// ever compares against it.
+pub const NO_ENTRY: u32 = u32::MAX;
 
-/// Sentinel stored by locally defined functions in the syscall-ID field.
-#[cfg(any(feature = "compiler-private", test))]
+/// The syscall ID a function record carries where it names no syscall.
+///
+/// A function record spells its syscall ID in a fixed `u16`, so a locally
+/// defined function -- which names none -- still occupies those two bytes;
+/// `u16::MAX` is the value, because the syscall namespace is a single byte.
+/// It is the **encoding's** and nothing else: `Function::syscall_id` answers
+/// an `Option<u8>`, and both codecs convert here rather than passing the
+/// sentinel on.
 pub const NO_SYSCALL_ID: u16 = u16::MAX;
+
+/// The relocation target index a self-relative relocation carries.
+///
+/// A relocation spells its target index in a fixed `u32`, and the two targets
+/// that are relative to the function holding them --
+/// `RelocationTarget::FunctionOffset` and its interchange spelling
+/// `SelfFunctionOffset` -- name no index at all. `u32::MAX` is what those
+/// four bytes carry, and verification requires exactly it, so a relocation
+/// that left a stale index behind is refused rather than resolved against
+/// whatever the index happened to name.
+pub const NO_TARGET_INDEX: u32 = u32::MAX;
 
 /// The bits one register occupies in a packed-register operand.
 ///
@@ -534,6 +554,64 @@ pub(crate) const OPERATIONS: [AtomicOperation; 14] = [
 ///
 /// `PXE2`, spelling the PolyASM eXecutable at its second revision, so a reader
 /// rejects a section whose framing it cannot walk before it trusts any length
+/// Every `wasm-direct::` import [`crate::syscall::DESCRIPTORS`] declares, in
+/// the order the table declares them.
+///
+/// Written out rather than counted. This is the guest's whole production
+/// import surface, so what the test guards is that nobody widens it by
+/// accident, and a count cannot guard that: a hand-written number beside the
+/// table it describes is satisfied by raising the number, which is exactly
+/// what happened when `time::sleep-raw` was added and the assertion read
+/// `31 != 30`. A name has to be typed here by the same person who typed it
+/// into the table, so widening the surface is stated twice on purpose and
+/// cannot happen once by accident.
+///
+/// Order is the table's, not alphabetical, so a diff of this list reads
+/// against a diff of the table.
+#[cfg(test)]
+pub(crate) const PRODUCTION_WASM_DIRECT_IMPORTS: &[&str] = &[
+    "wasm-direct::runtime::abort",
+    "wasm-direct::runtime::wake",
+    "wasm-direct::runtime::current::wake",
+    "wasm-direct::runtime::current::id",
+    "wasm-direct::interface::pipe::pread-raw",
+    "wasm-direct::interface::pipe::pwrite-raw",
+    "wasm-direct::interface::pipe::copy-piped",
+    "wasm-direct::interface::pipe::close",
+    "wasm-direct::interface::pipe::get-max-pipe-size",
+    "wasm-direct::interface::pipe::get-pipe-size",
+    "wasm-direct::interface::pipe::read-raw",
+    "wasm-direct::interface::pipe::write-raw",
+    "wasm-direct::interface::socket::recv-raw",
+    "wasm-direct::interface::socket::send-raw",
+    "wasm-direct::interface::socket-stream::accept-multishot-raw",
+    "wasm-direct::interface::socket::bind-tcp-raw",
+    "wasm-direct::interface::socket::connect-tcp-raw",
+    "wasm-direct::interface::socket::listen",
+    "wasm-direct::interface::filesystem::open-file-raw",
+    "wasm-direct::interface::filesystem::open-file-with-statx-raw",
+    "wasm-direct::interface::filesystem::statx-raw",
+    "wasm-direct::interface::filesystem::mkdir-raw",
+    "wasm-direct::interface::filesystem::unlink-raw",
+    "wasm-direct::interface::filesystem::fsync",
+    "wasm-direct::interface::filesystem::rmdir-raw",
+    "wasm-direct::interface::filesystem-stream::listdir-raw",
+    "wasm-direct::interface::clock::wall-clock-now-raw",
+    "wasm-direct::interface::time::sleep-raw",
+    "wasm-direct::interface::clock::fill-random-raw",
+    "wasm-direct::interface::e-pipe::run-host-raw",
+    "wasm-direct::interface::e-pipe::spawn-raw",
+];
+
+/// The prefix every name in the guest's production import surface carries.
+///
+/// Split out because the inventory test filters
+/// [`crate::syscall::DESCRIPTORS`] by it and the same spelling decides what
+/// [`PRODUCTION_WASM_DIRECT_IMPORTS`] has to list; two literals could drift
+/// apart and leave a whole family of imports unguarded.
+#[cfg(test)]
+pub(crate) const PRODUCTION_WASM_DIRECT_PREFIX: &str = "wasm-direct::";
+
 /// inside. Named for the bytes it spells rather than as `MAGIC` because
 /// `POLY_MAGIC` is also a magic in this crate, and a bare `MAGIC` in either
 /// module could not say which thing it opened.
@@ -713,10 +791,10 @@ const _: () = assert!(
     AtomicAccess::new(
         AtomicOperation::UnsignedMax,
         AtomicSpelling::I64Big,
+        Some(0),
         0,
         0,
-        0,
-        0,
+        Some(0),
     )
     .opcode()
         == ATOMIC_FENCE_OPCODE - 1

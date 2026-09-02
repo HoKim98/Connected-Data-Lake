@@ -3,6 +3,9 @@ use core::ffi::c_void;
 use polyasm_format::syscall::Id;
 use polytime_host::{CoreAbi, UnavailableCoreAbi};
 use polytime_runtime::{PortableGuestMemory, Result};
+use wasm_direct_core::primitive::{
+    Primitive, ShortPrimitive, UnsignedPrimitive,
+};
 
 /// Declares the link-stage table of numeric calls `wasm-direct-core` exports.
 ///
@@ -35,7 +38,10 @@ macro_rules! linked_calls {
 
                     // SAFETY: the arity and the scalar domain of every
                     // argument were validated against the closed numeric
-                    // descriptor before this dispatch, and each offset is
+                    // descriptor before this dispatch, so a slot declared
+                    // thirty-two bits wide holds a value the guest already
+                    // zero-extended and its upper half is clear, which is
+                    // what makes the narrowing below exact. Each offset is
                     // resolved inside the fixed guest memory.
                     Some(unsafe {
                         call($(linked_calls!(@arg $kind, window, args)),*)
@@ -59,8 +65,12 @@ macro_rules! linked_calls {
     (@arg p, $window:expr, $args:expr) => {
         $window.pointer($args.next()?)?
     };
-    (@arg i, $window:expr, $args:expr) => { $args.next()? as i32 };
-    (@arg u, $window:expr, $args:expr) => { $args.next()? as u32 };
+    (@arg i, $window:expr, $args:expr) => {
+        u32::from_usize_unchecked($args.next()?.to_usize()).to_signed()
+    };
+    (@arg u, $window:expr, $args:expr) => {
+        u32::from_usize_unchecked($args.next()?.to_usize())
+    };
     (@arg w, $window:expr, $args:expr) => { $args.next()? };
     (@arg b, $window:expr, $args:expr) => { $args.next()? != 0 };
 }
@@ -135,8 +145,10 @@ impl Window {
 /// Reads one work identity from the validated numeric argument list.
 #[inline]
 fn target(args: &[u64], index: usize) -> Result<i32> {
-    match args.get(index) {
-        Some(&value) => Ok(value as i32),
+    match args.get(index).and_then(|&value| {
+        u32::try_from_usize(value.to_usize()).map(UnsignedPrimitive::to_signed)
+    }) {
+        Some(value) => Ok(value),
         None => Err(::polytime_runtime::Error::new(
             ::polytime_runtime::ErrorKind::InvalidArgument,
             u32::MAX,

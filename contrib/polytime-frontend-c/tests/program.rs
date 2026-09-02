@@ -8,7 +8,7 @@
 
 mod support;
 
-use ::polyasm_format::{executable::Opcode, ir::NO_STEP};
+use ::polyasm_format::executable::Opcode;
 use ::polytime_frontend_c::{
     CFrontend, CIr, Frontend, Options, Program, Shape, Step,
 };
@@ -82,7 +82,14 @@ fn every_program_counter_maps_back_to_the_line_that_wrote_it() {
         "a five-line body should reach more than two lines: {lines:?}"
     );
     assert_eq!(ir.holder(record.pc), Some(0));
-    assert!(ir.site(NO_STEP).is_none());
+    let directed: u32 = (0..ir.records())
+        .filter_map(|ordinal| ir.record(ordinal))
+        .map(|held| held.steps)
+        .sum();
+    assert!(
+        ir.site(directed).is_none(),
+        "one counter past the last step this program directed names no line"
+    );
 }
 
 #[test]
@@ -180,13 +187,15 @@ int probe(int value) {
         }
     }
     let (index, arms) = found.expect("a dense switch builds a table");
-    let mut buffer = vec![0_u32; arms as usize];
+    let mut buffer = vec![None; arms as usize];
     assert_eq!(ir.table(0, index, &mut buffer), arms as usize);
     assert!(
-        buffer.iter().all(|target| *target < ir.steps(0)),
+        buffer
+            .iter()
+            .all(|target| target.is_some_and(|at| at < ir.steps(0))),
         "every arm names a step of this record: {buffer:?}"
     );
-    let mut narrow = [0_u32; 1];
+    let mut narrow = [None; 1];
     assert_eq!(
         ir.table(0, index, &mut narrow),
         1,
@@ -242,7 +251,7 @@ int probe(int value) {
 fn a_unit_that_does_nothing_is_still_a_program() {
     let ir = lower("int probe(void) { return 0; }");
     assert_eq!(ir.constants(), &[] as &[u8]);
-    assert_eq!(ir.entry(), 0);
+    assert_eq!(ir.entry(), Some(0));
     let nothing = ();
     assert_eq!(nothing.records(), 0);
     assert!(nothing.record(0).is_none());
@@ -256,8 +265,9 @@ int helper(int a) { return a; }
 int main(void) { return helper(1); }
 ",
     );
+    let entry = ir.entry().expect("a unit with a main names an entry");
     assert_eq!(
-        ir.record_name(ir.entry()),
+        ir.record_name(entry),
         "main",
         "the entry is found by name after the whole unit is read"
     );

@@ -103,6 +103,7 @@ fn only(program: &[u8]) -> u32 {
     Bodies::open(program)
         .expect("a program that will not open")
         .entry()
+        .expect("a program with an entry record")
 }
 
 /// Arithmetic is performed where it stands, and the answer is in the file.

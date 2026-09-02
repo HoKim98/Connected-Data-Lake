@@ -1240,8 +1240,12 @@ mod tests {
             ErrorKind::MemoryOutOfBounds
         );
         memory.linear.active = 1;
+        // The relocation is caught by the identity check and not by the
+        // access: an access reads a range the layout already captured, so it
+        // cannot notice that the provider moved underneath it. The machine
+        // asks once per instruction instead, which is what this asserts.
         assert_eq!(
-            memory.read(0, 1, 4, 7).unwrap_err().kind(),
+            memory.check_linear_identity(4, 7).unwrap_err().kind(),
             ErrorKind::MemoryUnavailable
         );
     }

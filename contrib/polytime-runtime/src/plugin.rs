@@ -9,6 +9,12 @@
 //! answer is the trait's inline default. A lowering that consults it carries
 //! no branch for the check and no plugin crate is linked, which is what
 //! keeps a measurement a measurement of the lane rather than of its price.
+//!
+//! That is also why a build assembled this way offloads nothing. Nothing walks
+//! the IR, so `polytime_core::plugin::Guard::proven` answers the empty set for
+//! every record, and every machine that demands a proved condition declines
+//! every one of them -- a benchmark reaches an accelerator only if something
+//! verified the body, and nothing here did.
 
 pub use ::polytime_core::plugin::{ChainPlugin, Plugin};
 

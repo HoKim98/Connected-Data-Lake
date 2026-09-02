@@ -39,6 +39,21 @@ use crate::{
 
 const WEBSOCKET_MASK_SIZE: usize = 4;
 
+/// The seven-bit length RFC 6455 reserves to mean "a sixteen-bit length
+/// follows".
+///
+/// The header's length field is seven bits, so the two values it cannot spend
+/// on a real length are the two escapes. This is the lower one, and writing it
+/// says the extended field is two bytes rather than eight.
+const WEBSOCKET_LENGTH_IS_SIXTEEN_BIT: u8 = 0x7E;
+
+/// The seven-bit length RFC 6455 reserves to mean "a sixty-four-bit length
+/// follows".
+///
+/// The upper of the two escapes, one above [`WEBSOCKET_LENGTH_IS_SIXTEEN_BIT`],
+/// and the only spelling for a payload no shorter field can name.
+const WEBSOCKET_LENGTH_IS_SIXTY_FOUR_BIT: u8 = 0x7F;
+
 #[inline]
 fn mask_256(data: &mut [u8], mask: &[u8; WEBSOCKET_MASK_SIZE]) {
     mask_256_fallback(data, mask)
@@ -652,24 +667,32 @@ impl WebSocketFrame {
         let offset = match len.to_u64() {
             0..0x7E => {
                 let offset = offset + size_of::<u64>();
-                buf[offset + 1] = len as u8; // 7 bits in length
+                // SAFETY: this arm holds only while `len` is below
+                // `0x7E`, which is what makes it a seven-bit length that
+                // fits the header byte exactly.
+                buf[offset + 1] = unsafe { u8::from_usize_unchecked(len) };
                 offset
             }
             0x7E..0x10000 => {
                 let offset = offset + size_of::<u64>() - size_of::<u16>();
                 let offset_len =
                     offset + size_of::<WebSocketFrameHeader>() + mask_size;
-                buf[offset + 1] = 0x7E; // 16 bits in length
+                buf[offset + 1] = WEBSOCKET_LENGTH_IS_SIXTEEN_BIT;
+
+                // SAFETY: this arm holds only while `len` is below
+                // `0x10000`, which is what makes it a sixteen-bit length that
+                // fits the extended field exactly.
+                let len = unsafe { u16::from_usize_unchecked(len) };
                 buf[offset_len..][..size_of::<u16>()]
-                    .copy_from_slice(&(len as u16).to_be_bytes());
+                    .copy_from_slice(&len.to_be_bytes());
                 offset
             }
             0x10000.. => {
                 let offset_len =
                     offset + size_of::<WebSocketFrameHeader>() + mask_size;
-                buf[offset + 1] = 0x7F; // 64 bits in length
+                buf[offset + 1] = WEBSOCKET_LENGTH_IS_SIXTY_FOUR_BIT;
                 buf[offset_len..][..size_of::<u64>()]
-                    .copy_from_slice(&(len as u64).to_be_bytes());
+                    .copy_from_slice(&len.to_u64().to_be_bytes());
                 offset
             }
         };

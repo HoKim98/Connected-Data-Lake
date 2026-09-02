@@ -7,6 +7,8 @@
 
 use alloc::string::String;
 
+use ::wasm_direct_core::primitive::U64Primitive;
+
 use crate::class::CostClass;
 pub use crate::consts::{
     DEFAULT_ACCESS_BYTE_PRICE, DEFAULT_ATOMIC_PRICE, DEFAULT_BUDGET,
@@ -191,7 +193,7 @@ impl CostOptions {
     /// Answers what an access of `width` bytes is charged.
     #[inline]
     pub const fn access_price(&self, width: u32) -> u64 {
-        self.access_byte_price.saturating_mul(width as u64)
+        self.access_byte_price.saturating_mul(width.to_u64())
     }
 
     /// Answers what a store of `width` bytes is charged.
@@ -203,6 +205,6 @@ impl CostOptions {
     /// Answers what a call entered at `depth` is charged.
     #[inline]
     pub const fn frame_price(&self, depth: u32) -> u64 {
-        self.depth_price.saturating_mul(depth as u64)
+        self.depth_price.saturating_mul(depth.to_u64())
     }
 }

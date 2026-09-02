@@ -75,7 +75,7 @@ pub use ::polytime_core::{Result, capability::Capabilities, machine::Machine};
 
 pub use self::{
     consts::{
-        ADDRESS_BITS, LINEAR_BYTES, NO_STEP, PADDED_LEB_BYTES, PAGE_BYTES,
+        ADDRESS_BITS, LINEAR_BYTES, PADDED_LEB_BYTES, PAGE_BYTES,
         STACK_BASE, STACK_BYTES, WIDE_ADDRESS_BITS,
     },
     emit::{Fixup, Opened, WasmMachine},

@@ -214,8 +214,8 @@ impl BenchmarkStat {
         debug_assert!(iterations > 0);
         debug_assert!(iterations_batch > 0);
 
-        let iterations_float = iterations as f64;
-        let iterations_batch_float = iterations_batch as f64;
+        let iterations_float = f64::from(iterations);
+        let iterations_batch_float = f64::from(iterations_batch);
         let total_iterations = iterations_float * iterations_batch_float;
 
         let overhead_call_unit = overhead_call_sec;
@@ -274,7 +274,7 @@ impl Benchmarker {
     #[cold]
     pub fn with_iterations(iterations: u32) -> Self {
         debug_assert!(iterations > 0, "Cannot iterate with zero");
-        let iterations_float = iterations as f64;
+        let iterations_float = f64::from(iterations);
 
         // Warm-up `elapsed`
         let mut instant = Instant::now();

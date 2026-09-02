@@ -66,13 +66,13 @@ pub fn encode_atomic(instruction: AtomicInstruction) -> Result<Vec<u8>> {
     writer.byte(EXTENDED_OPCODE_ESCAPE);
     writer.u16(instruction.opcode());
     if let AtomicInstruction::Access(access) = instruction {
-        if access.operation().names_destination() {
-            writer.byte(access.destination());
+        if let Some(destination) = access.destination() {
+            writer.byte(destination);
         }
         writer.byte(access.base());
         writer.i32(access.offset());
-        if access.operation().names_source() {
-            writer.byte(access.source());
+        if let Some(source) = access.source() {
+            writer.byte(source);
         }
     }
     debug_assert_eq!(writer.0.len(), instruction.encoded_len());

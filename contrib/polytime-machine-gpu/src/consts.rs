@@ -93,6 +93,12 @@ pub(crate) const BODY: u32 = 1;
 /// heap.
 pub(crate) const DIGITS: usize = 20;
 
+/// The base every number the sink spells is spelled in.
+///
+/// Ten, because PTX writes its immediates and its register numbers in
+/// decimal, so the sink has one radix and never takes it as an argument.
+pub(crate) const DECIMAL_RADIX: u64 = 10;
+
 /// The register a shift amount is narrowed into.
 ///
 /// PTX takes a shift amount as a `.u32` however wide the value shifted is, so

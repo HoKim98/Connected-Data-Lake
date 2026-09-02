@@ -561,7 +561,7 @@ impl<const REGISTERS: usize, const DEPTH: usize>
                 let index = self.read(step.regs[0])? as usize;
                 let arms = self.bodies.table(step);
                 match arms.get(index) {
-                    Some(arm) => self.land(Some(*arm)),
+                    Some(arm) => self.land(*arm),
                     None => self.onward(at),
                 }
             }

@@ -19,6 +19,7 @@
 //! check at all names [`::polytime_core::plugin::()`]: this crate
 //! writes no no-op of its own.
 
+#![feature(const_trait_impl)]
 #![no_std]
 
 extern crate alloc;

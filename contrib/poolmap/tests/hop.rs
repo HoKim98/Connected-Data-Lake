@@ -18,6 +18,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use wasm_direct_core::{
     buf::{Buf, BufHeap, BufMut, PagedBytesMut},
     page::PAGE_SIZE,
+    primitive::ShortPrimitive,
 };
 
 type Neighborhood = u64;
@@ -466,7 +467,7 @@ where
                 }
 
                 // Select the nearest one to circulate the hop
-                let j = candidates.trailing_zeros() as usize; // [0, i)
+                let j = candidates.trailing_zeros().to_usize();
                 let next = base.wrapping_add(j) & mask; // [base, base+i)
 
                 // Advance the empty space
@@ -534,7 +535,7 @@ where
         Q: ?Sized + Hash,
     {
         let hash = self.hasher.hash_one(key);
-        (hash as usize) & self.mask()
+        hash.to_usize() & self.mask()
     }
 }
 

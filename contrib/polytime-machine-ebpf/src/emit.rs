@@ -40,7 +40,7 @@ use crate::consts::{
     SOURCE_REGISTER, STX,
 };
 pub use crate::consts::{
-    CALL_DEPTH_LIMIT, INSTRUCTION_BYTES, MAX_STACK_BYTES, NO_STEP,
+    CALL_DEPTH_LIMIT, INSTRUCTION_BYTES, MAX_STACK_BYTES,
 };
 
 /// One eBPF instruction word.
@@ -129,11 +129,15 @@ pub struct Fixup {
 }
 
 impl Fixup {
-    /// The note that names nothing.
-    pub const EMPTY: Self = Self {
-        at: 0,
-        step: NO_STEP,
-    };
+    /// The note a slot holds before anything is written into it.
+    ///
+    /// Zero in both fields, like [`Relocation::EMPTY`] and [`Opened::EMPTY`]:
+    /// the arena is fixed and `fixup_count` says how much of it is live, so a
+    /// slot past the count is never read and needs no value that means
+    /// "absent". A reserved ordinal here would be one, and it would be read
+    /// as a step by anything that ever walked the array rather than the
+    /// count.
+    pub const EMPTY: Self = Self { at: 0, step: 0 };
 }
 
 /// One call whose record this machine cannot place.
@@ -190,7 +194,14 @@ impl Opened {
 pub struct BpfMachine<const REGISTERS: usize, const STEPS: usize> {
     options: crate::options::BpfMachineOptions,
     code: [Insn; STEPS],
-    labels: [u32; STEPS],
+    /// Where each directed step of the open record landed in the arena.
+    ///
+    /// `None` until [`BpfMachine::emit_label`] marks the step, because slot
+    /// zero is a landing a real step takes -- the first step of every record
+    /// takes it -- so a reserved ordinal here would be a landing this machine
+    /// could confuse with an unmarked step, and one addition on a target
+    /// would turn a real landing into an unmarked one.
+    labels: [Option<u32>; STEPS],
     fixups: [Fixup; STEPS],
     relocations: [Relocation; STEPS],
     opened: [Opened; STEPS],
@@ -223,7 +234,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
         Self {
             options,
             code: [Insn::EMPTY; STEPS],
-            labels: [NO_STEP; STEPS],
+            labels: [None; STEPS],
             fixups: [Fixup::EMPTY; STEPS],
             relocations: [Relocation::EMPTY; STEPS],
             opened: [Opened::EMPTY; STEPS],
@@ -777,7 +788,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
         self.steps = 0;
         self.frame_bytes = 0;
         self.frame_peak = 0;
-        self.labels = [NO_STEP; STEPS];
+        self.labels = [None; STEPS];
         Ok(())
     }
 
@@ -794,11 +805,8 @@ impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
         };
         for index in 0..self.fixup_count {
             let fixup = self.fixups[index];
-            let Some(landing) = self
-                .labels
-                .get(fixup.step as usize)
-                .copied()
-                .filter(|landing| *landing != NO_STEP)
+            let Some(landing) =
+                self.labels.get(fixup.step as usize).copied().flatten()
             else {
                 bail!(
                     InvalidData,
@@ -1115,7 +1123,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
         let Some(slot) = self.labels.get_mut(step as usize) else {
             bail!(OutOfMemory, "this machine holds no further landing")
         };
-        *slot = self.written as u32;
+        *slot = Some(self.written as u32);
         Ok(())
     }
 

@@ -62,7 +62,7 @@ pub use ::polytime_core::{Result, capability::Capabilities, machine::Machine};
 pub use self::{
     emit::{
         BpfMachine, CALL_DEPTH_LIMIT, Fixup, INSTRUCTION_BYTES, Insn,
-        MAX_STACK_BYTES, NO_STEP, Opened, Relocation,
+        MAX_STACK_BYTES, Opened, Relocation,
     },
     options::BpfMachineOptions,
 };

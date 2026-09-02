@@ -6,7 +6,8 @@ use core::ops::Range;
 use polyasm_format::{
     Header, Section, SectionKind,
     executable::{
-        self, AbiParam, Image, Relocation, RelocationKind, RelocationTarget,
+        self, AbiParam, Image, NO_ENTRY, Relocation, RelocationKind,
+        RelocationTarget,
     },
     syscall::{self, Id},
     work::{self, Table},
@@ -215,7 +216,7 @@ fn link_image(
         read_only.push(protected);
     }
 
-    let entry = if image.entry() == u32::MAX && allow_absent_entry {
+    let entry = if image.entry() == NO_ENTRY && allow_absent_entry {
         None
     } else {
         Some(
@@ -595,7 +596,7 @@ mod tests {
 
     use polyasm_format::executable::{
         CallingConvention, Data, Function, InstructionRecord,
-        InstructionStream, Linkage, Opcode, ScalarType,
+        InstructionStream, Linkage, NO_TARGET_INDEX, Opcode, ScalarType,
     };
 
     use super::*;
@@ -629,7 +630,7 @@ mod tests {
                 RelocationTarget::FunctionOffset,
                 name.to_string(),
                 addend,
-                u32::MAX,
+                NO_TARGET_INDEX,
                 0,
             )],
         ));
@@ -689,7 +690,7 @@ mod tests {
             RelocationTarget::FunctionOffset,
             "local".to_string(),
             0,
-            u32::MAX,
+            NO_TARGET_INDEX,
             8,
         );
 
@@ -702,6 +703,8 @@ mod tests {
             0,
             RelocationSite::Code,
             &mut Vec::new(),
+            &mut Vec::new(),
+            0,
         )
         .unwrap();
 

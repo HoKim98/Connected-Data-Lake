@@ -7,7 +7,7 @@ use wasm_direct_core::{
     buf::{BufMut, DMABuf},
     main,
     page::PAGE_SIZE,
-    primitive::{ShortPrimitive, U64Primitive},
+    primitive::{BigPrimitive, ShortPrimitive, U64Primitive},
     result::Result,
     sys::{
         bus::pci::{PciBusAddr, PciDevice},
@@ -172,7 +172,7 @@ async fn main() -> Result<()> {
                         cqe.value.handle_error().unwrap();
                     })
                     .await;
-                total_ops += running_ops as u64;
+                total_ops += u64::from_usize(running_ops);
             }
         }
 

@@ -150,14 +150,6 @@ pub const MODE_MEM: u8 = 0x60;
 /// one, which is the order a little-endian reader of that byte sees them in.
 pub const NIBBLE: u8 = 4;
 
-/// The step ordinal that names no landing.
-///
-/// A transfer is written before the step it names has been directed, so the
-/// note left behind holds a "not yet known" ordinal in the same `u32` a real
-/// ordinal occupies. `u32::MAX` is that value: no record reaches 2^32 directed
-/// steps, so no real landing can be mistaken for the sentinel.
-pub const NO_STEP: u32 = u32::MAX;
-
 /// The arithmetic operation `add`.
 pub const OP_ADD: u8 = 0x00;
 

@@ -4,8 +4,8 @@ use crate::{
     error::{Error, ErrorKind},
     interchange::model::{
         AbiExtension, AbiParam, AbiPurpose, AbiType, AtomicInstruction, Data,
-        Function, Image, Linkage, REGISTER_COUNT, Relocation, RelocationKind,
-        RelocationTarget,
+        Function, Image, Linkage, NO_ENTRY, NO_TARGET_INDEX, REGISTER_COUNT,
+        Relocation, RelocationKind, RelocationTarget,
     },
     limits::{
         MAX_EXECUTABLE_DATA, MAX_EXECUTABLE_FUNCTIONS,
@@ -28,7 +28,7 @@ pub fn verify(image: &Image) -> Result<()> {
     {
         return Err(Error::module(ErrorKind::LimitExceeded));
     }
-    if image.entry() != u32::MAX {
+    if image.entry() != NO_ENTRY {
         let entry = usize::try_from(image.entry())
             .map_err(|_| Error::module(ErrorKind::InvalidEntry))?;
         if image
@@ -105,21 +105,28 @@ pub fn verify(image: &Image) -> Result<()> {
 /// The encoding carries no bound and no alignment, exactly as the ordinary
 /// `o32` load and store carry none, so both stay with the executor. An operand
 /// the operation does not name is absent from the encoding and must therefore
-/// be zero, which keeps one instruction to one encoding.
+/// be absent here, which keeps one instruction to one encoding.
+///
+/// The agreement is checked in both directions. It used to be checked in one:
+/// an operand the operation did not name had to be zero, which passed a store
+/// carrying a stale destination of `x0` and could not notice a
+/// compare-and-swap that named no destination at all, because `x0` and "none"
+/// were the same byte. They are different values now, so both halves of the
+/// rule can be stated.
 pub fn verify_atomic(instruction: AtomicInstruction) -> Result<()> {
     let access = match instruction {
         AtomicInstruction::Access(access) => access,
         AtomicInstruction::Fence => return Ok(()),
     };
-    let unnamed_destination =
-        !access.operation().names_destination() && access.destination() != 0;
-    let unnamed_source =
-        !access.operation().names_source() && access.source() != 0;
+    let destination_disagrees = access.destination().is_some()
+        != access.operation().names_destination();
+    let source_disagrees =
+        access.source().is_some() != access.operation().names_source();
     if access.base() >= REGISTER_COUNT
-        || access.destination() >= REGISTER_COUNT
-        || access.source() >= REGISTER_COUNT
-        || unnamed_destination
-        || unnamed_source
+        || access.destination().is_some_and(|at| at >= REGISTER_COUNT)
+        || access.source().is_some_and(|at| at >= REGISTER_COUNT)
+        || destination_disagrees
+        || source_disagrees
     {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
@@ -248,7 +255,7 @@ fn verify_relocations(
             }
             RelocationTarget::Syscall => true,
             RelocationTarget::SelfFunctionOffset => {
-                relocation.target_index() == u32::MAX
+                relocation.target_index() == NO_TARGET_INDEX
                     && usize::try_from(relocation.target_offset())
                         .is_ok_and(|offset| offset <= bytes.len())
             }

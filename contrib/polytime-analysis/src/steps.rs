@@ -151,8 +151,14 @@ pub struct Bodies {
     data: Vec<u8>,
     names: Vec<u8>,
     steps: Vec<Step>,
-    tables: Vec<u32>,
-    entry: u32,
+    /// Every step's jump-table arms, laid end to end.
+    ///
+    /// An arm is an `Option` because a switch slot no case claimed and no
+    /// default covers reaches nothing, and that has to be told apart from an
+    /// arm reaching step zero.
+    tables: Vec<Option<u32>>,
+    /// The record a run begins at, absent where the image named no entry.
+    entry: Option<u32>,
 }
 
 impl Bodies {
@@ -174,7 +180,10 @@ impl Bodies {
         let decoded = decode::decode(&linked.functions)?;
         let mut opened = Self {
             data: linked.data.clone(),
-            entry: view.header().entry(),
+            entry: match view.header().entry() {
+                container::NO_ENTRY => None,
+                entry => Some(entry),
+            },
             ..Default::default()
         };
         for raw in &linked.functions {
@@ -196,7 +205,9 @@ impl Bodies {
                     )
                 }
                 let table = opened.tables.len() as u32;
-                opened.tables.extend_from_slice(&instruction.targets);
+                opened
+                    .tables
+                    .extend(instruction.targets.iter().copied().map(Some));
                 opened.steps.push(Step {
                     opcode: instruction.opcode,
                     regs: instruction.regs,
@@ -231,7 +242,7 @@ impl Bodies {
     ///
     /// What [`crate::ir`] fills, one record at a time, when a program arrives
     /// as an [`::polyasm_format::ir::PolyasmIr`] rather than as bytes.
-    pub(crate) fn empty(entry: u32, data: &[u8]) -> Self {
+    pub(crate) fn empty(entry: Option<u32>, data: &[u8]) -> Self {
         Self {
             data: data.to_vec(),
             entry,
@@ -265,7 +276,7 @@ impl Bodies {
     }
 
     /// Adds one step's jump table and answers where it went.
-    pub(crate) fn push_table(&mut self, arms: &[u32]) -> u32 {
+    pub(crate) fn push_table(&mut self, arms: &[Option<u32>]) -> u32 {
         let at = self.tables.len() as u32;
         self.tables.extend_from_slice(arms);
         at
@@ -277,9 +288,10 @@ impl Bodies {
         &self.data
     }
 
-    /// Answers the record the container named its entry.
+    /// Answers the record the container named its entry, or `None` where it
+    /// named none.
     #[inline]
-    pub const fn entry(&self) -> u32 {
+    pub const fn entry(&self) -> Option<u32> {
         self.entry
     }
 
@@ -309,7 +321,7 @@ impl Bodies {
 
     /// Answers one step's jump table, as step indices.
     #[inline]
-    pub fn table(&self, step: &Step) -> &[u32] {
+    pub fn table(&self, step: &Step) -> &[Option<u32>] {
         let start = step.table as usize;
         &self.tables[start..start + step.table_len as usize]
     }
@@ -371,7 +383,7 @@ impl Bodies {
             if let Some(target) = step.target {
                 landings.push(target);
             }
-            for arm in self.table(step) {
+            for arm in self.table(step).iter().flatten() {
                 landings.push(*arm);
             }
         }

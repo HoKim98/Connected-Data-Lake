@@ -74,10 +74,7 @@ fn the_order_of_a_pair_does_not_change_what_it_admits() {
 /// The pair's name is the first check's, whichever one did the refusing.
 #[test]
 fn a_pair_is_named_by_the_check_consulted_first() {
-    assert_eq!(
-        Guard::name(&ChainPlugin::new(charged(), narrow())),
-        "fuel"
-    );
+    assert_eq!(Guard::name(&ChainPlugin::new(charged(), narrow())), "fuel");
     assert_eq!(
         Guard::name(&ChainPlugin::new(narrow(), charged())),
         "bounds"

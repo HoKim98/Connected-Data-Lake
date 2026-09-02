@@ -97,8 +97,8 @@
 //!   that asked it.
 //! * [`Guard::proven`] is asked where a record is placed rather than where it
 //!   is lowered, and answers only what this stage has itself established by
-//!   reading the record. It is the counterweight to
-//!   [`Program::attributes`], which is what the image *claimed*.
+//!   reading the record. It is the counterweight to [`Program::attributes`],
+//!   which is what the image *claimed*.
 
 use ::alloc::boxed::Box;
 use ::polyasm_format::ir::{Attributes, Program};

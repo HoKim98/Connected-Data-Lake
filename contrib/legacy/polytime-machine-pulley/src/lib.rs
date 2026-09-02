@@ -1,3 +1,18 @@
+//! Retired: this is `polytime-machine-polyasm` under the wrong name.
+//!
+//! The opening sentence below is the finding. This crate is named for
+//! Pulley, which is Wasmtime's interpreter bytecode, and it emits PolyASM --
+//! `Opcode::XmovFp` for a frame pointer, PolyASM's packed register halfword,
+//! operand schemas read off `Opcode::operand_layout`. It is the emitting half
+//! of the machine `DESIGN.md` names `polytime-machine-polyasm`, which did not
+//! exist when this was written.
+//!
+//! `emit.rs` and its tests now live in `contrib/polytime-machine-polyasm`,
+//! beside the container half they always needed and never had. Its policy
+//! flags were renamed off `--polytime-pulley-*` in the move. Nothing depends
+//! on this crate and it is no longer a workspace member; it is kept only so
+//! the history of the name is readable.
+//!
 //! The machine PolyASM bytecode is.
 //!
 //! A [`Machine`] is where a directive stops being a decision and becomes an

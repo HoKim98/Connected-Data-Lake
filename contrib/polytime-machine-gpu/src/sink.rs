@@ -5,9 +5,9 @@
 //! slice. Nothing here allocates, not even to spell a number.
 
 use ::polytime_core::Result;
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
-use crate::consts::DIGITS;
+use crate::consts::{DECIMAL_RADIX, DIGITS};
 
 /// One appending writer over a buffer the caller owns.
 pub struct Sink<'a> {
@@ -41,8 +41,16 @@ impl<'a> Sink<'a> {
         let mut rest = value;
         loop {
             position -= 1;
-            digits[position] = b'0' + (rest % 10) as u8;
-            rest /= 10;
+            // SAFETY: a remainder modulo `DECIMAL_RADIX` is below the
+            // radix, and the radix is ten, so the digit is one of `0..10`
+            // and every one of them is a `u8`.
+            let digit = unsafe {
+                u8::from_usize_unchecked(
+                    (rest % DECIMAL_RADIX).to_usize_unchecked(),
+                )
+            };
+            digits[position] = b'0' + digit;
+            rest /= DECIMAL_RADIX;
             if rest == 0 {
                 break;
             }

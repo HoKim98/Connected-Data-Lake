@@ -80,7 +80,7 @@ fn a_record_without_landings_is_written_straight() {
     machine.emit_return().expect("a return was written");
     let bytes = machine.close().expect("a record closed");
     assert!(bytes > 0);
-    assert_eq!(machine.opened()[0].segments, 0);
+    assert_eq!(machine.opened()[0].segments, None);
     validated(&machine, "straight");
 }
 
@@ -99,7 +99,7 @@ fn a_record_that_branches_backward_is_written_as_a_dispatch() {
         .expect("a branch was written");
     machine.emit_return().expect("a return was written");
     machine.close().expect("a record closed");
-    assert_eq!(machine.opened()[0].segments, 2);
+    assert_eq!(machine.opened()[0].segments, Some(2));
     validated(&machine, "dispatch");
 }
 

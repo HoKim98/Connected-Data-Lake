@@ -54,6 +54,55 @@ pub enum Id {
 }
 
 impl Id {
+    /// Encodes this identity back to its registered numeric syscall ID.
+    ///
+    /// The inverse of [`Self::from_byte`], written as its own table rather
+    /// than read off the `repr` so the two directions are checked against each
+    /// other by `ids_and_names_are_unique_and_bidirectional` instead of by the
+    /// reader. A number that reaches the wire is the encoding, so it is named
+    /// once in each direction and nowhere else.
+    #[inline]
+    pub const fn to_byte(self) -> u8 {
+        match self {
+            Self::EdmaRead => 0,
+            Self::EdmaWrite => 1,
+            Self::EpipeReceive => 2,
+            Self::EpipeSend => 3,
+            Self::RuntimeAbort => 16,
+            Self::RuntimeWake => 17,
+            Self::RuntimeCurrentWake => 18,
+            Self::RuntimeCurrentId => 19,
+            Self::PipePreadRaw => 32,
+            Self::PipePwriteRaw => 33,
+            Self::PipeCopyPiped => 34,
+            Self::PipeClose => 35,
+            Self::PipeGetMaxPipeSize => 36,
+            Self::PipeGetPipeSize => 37,
+            Self::PipeReadRaw => 38,
+            Self::PipeWriteRaw => 39,
+            Self::SocketRecvRaw => 48,
+            Self::SocketSendRaw => 49,
+            Self::SocketAcceptMultishotRaw => 50,
+            Self::SocketBindTcpRaw => 51,
+            Self::SocketConnectTcpRaw => 52,
+            Self::SocketListen => 53,
+            Self::FilesystemOpenFileRaw => 64,
+            Self::FilesystemOpenFileWithStatxRaw => 65,
+            Self::FilesystemStatxRaw => 66,
+            Self::FilesystemMkdirRaw => 67,
+            Self::FilesystemUnlinkRaw => 68,
+            Self::FilesystemFsync => 69,
+            Self::FilesystemRmdirRaw => 70,
+            Self::FilesystemStreamListdirRaw => 80,
+            Self::ClockWallClockNowRaw => 96,
+            Self::TimeSleepRaw => 98,
+            Self::ClockFillRandomRaw => 97,
+            Self::EpipeRunHostRaw => 112,
+            Self::EpipeHostSubmit => 113,
+            Self::EpipeSpawnRaw => 114,
+        }
+    }
+
     /// Decodes a registered numeric syscall ID.
     #[inline]
     pub const fn from_byte(value: u8) -> Option<Self> {
@@ -285,12 +334,19 @@ pub fn compiler_by_name(name: &str) -> Option<&'static Descriptor> {
 
 #[cfg(test)]
 mod tests {
+    extern crate alloc;
+
+    use alloc::vec::Vec;
+
     use super::*;
+    use crate::consts::{
+        PRODUCTION_WASM_DIRECT_IMPORTS, PRODUCTION_WASM_DIRECT_PREFIX,
+    };
 
     #[test]
     fn ids_and_names_are_unique_and_bidirectional() {
         for (index, descriptor) in DESCRIPTORS.iter().enumerate() {
-            assert_eq!(by_id(descriptor.id as u8), Some(descriptor));
+            assert_eq!(by_id(descriptor.id.to_byte()), Some(descriptor));
             assert_eq!(compiler_by_name(descriptor.name), Some(descriptor));
             assert!(
                 DESCRIPTORS[..index]
@@ -312,7 +368,7 @@ mod tests {
     fn compiler_private_abi_is_only_a_one_way_match() {
         use crate::compiler_private::{AbiParam as PrivateParam, AbiType};
 
-        let descriptor = by_id(Id::RuntimeWake as u8).unwrap();
+        let descriptor = by_id(Id::RuntimeWake.to_byte()).unwrap();
         assert!(matches_compiler_private(
             descriptor,
             &[PrivateParam::normal(AbiType::I32)],
@@ -353,70 +409,72 @@ mod tests {
                 &[private_i32, private_i32, private_i32][..],
             ),
         ] {
-            assert!(matches_executable(id as u8, public, I32_RESULT));
+            assert!(matches_executable(id.to_byte(), public, I32_RESULT));
             assert!(matches_compiler_private(
-                by_id(id as u8).unwrap(),
+                by_id(id.to_byte()).unwrap(),
                 private,
                 &[private_i32],
             ));
         }
         assert!(!matches_executable(
-            Id::SocketBindTcpRaw as u8,
+            Id::SocketBindTcpRaw.to_byte(),
             RET_FD,
             I32_RESULT,
         ));
         assert!(!matches_compiler_private(
-            by_id(Id::SocketConnectTcpRaw as u8).unwrap(),
+            by_id(Id::SocketConnectTcpRaw.to_byte()).unwrap(),
             &[private_i32, private_i32],
             &[private_i32],
         ));
     }
 
+    /// Refuses an import the table gained and the inventory did not.
+    ///
+    /// The inventory is derived from [`DESCRIPTORS`] and checked against
+    /// [`PRODUCTION_WASM_DIRECT_IMPORTS`], which a person has to edit by
+    /// hand. That is the point: this test exists to catch a widening of the
+    /// guest's production import surface that nobody meant, so the thing it
+    /// compares against must be something no one can satisfy without saying
+    /// what they added. It used to compare a count, which anyone could
+    /// satisfy by raising the number.
+    ///
+    /// Both directions are checked and each names the offending import, so a
+    /// failure says which descriptor moved rather than that two numbers
+    /// differ.
     #[test]
     fn production_wasm_direct_import_inventory_is_exhaustive() {
-        let names = [
-            "wasm-direct::interface::clock::fill-random-raw",
-            "wasm-direct::interface::clock::wall-clock-now-raw",
-            "wasm-direct::interface::e-pipe::run-host-raw",
-            "wasm-direct::interface::e-pipe::spawn-raw",
-            "wasm-direct::interface::filesystem-stream::listdir-raw",
-            "wasm-direct::interface::filesystem::fsync",
-            "wasm-direct::interface::filesystem::mkdir-raw",
-            "wasm-direct::interface::filesystem::open-file-raw",
-            "wasm-direct::interface::filesystem::open-file-with-statx-raw",
-            "wasm-direct::interface::filesystem::rmdir-raw",
-            "wasm-direct::interface::filesystem::statx-raw",
-            "wasm-direct::interface::filesystem::unlink-raw",
-            "wasm-direct::interface::pipe::close",
-            "wasm-direct::interface::pipe::copy-piped",
-            "wasm-direct::interface::pipe::get-max-pipe-size",
-            "wasm-direct::interface::pipe::get-pipe-size",
-            "wasm-direct::interface::pipe::pread-raw",
-            "wasm-direct::interface::pipe::pwrite-raw",
-            "wasm-direct::interface::pipe::read-raw",
-            "wasm-direct::interface::pipe::write-raw",
-            "wasm-direct::interface::socket::recv-raw",
-            "wasm-direct::interface::socket::send-raw",
-            "wasm-direct::interface::socket-stream::accept-multishot-raw",
-            "wasm-direct::interface::socket::bind-tcp-raw",
-            "wasm-direct::interface::socket::connect-tcp-raw",
-            "wasm-direct::interface::socket::listen",
-            "wasm-direct::runtime::abort",
-            "wasm-direct::runtime::current::id",
-            "wasm-direct::runtime::current::wake",
-            "wasm-direct::runtime::wake",
-        ];
-
-        assert_eq!(names.len(), 30);
-        assert!(names.iter().all(|name| compiler_by_name(name).is_some()));
+        let declared: Vec<&str> = DESCRIPTORS
+            .iter()
+            .map(|descriptor| descriptor.name())
+            .filter(|name| name.starts_with(PRODUCTION_WASM_DIRECT_PREFIX))
+            .collect();
+        let added: Vec<&str> = declared
+            .iter()
+            .copied()
+            .filter(|name| !PRODUCTION_WASM_DIRECT_IMPORTS.contains(name))
+            .collect();
+        assert!(
+            added.is_empty(),
+            "{added:?} widens the guest's import surface and is not in the \
+             inventory; add it there deliberately or take it out of the table"
+        );
+        let dropped: Vec<&str> = PRODUCTION_WASM_DIRECT_IMPORTS
+            .iter()
+            .copied()
+            .filter(|name| !declared.contains(name))
+            .collect();
+        assert!(
+            dropped.is_empty(),
+            "{dropped:?} is in the inventory and no longer in the table"
+        );
         assert_eq!(
-            DESCRIPTORS
+            declared, PRODUCTION_WASM_DIRECT_IMPORTS,
+            "the inventory is written in the table's own order"
+        );
+        assert!(
+            PRODUCTION_WASM_DIRECT_IMPORTS
                 .iter()
-                .filter(|descriptor| {
-                    descriptor.name().starts_with("wasm-direct::")
-                })
-                .count(),
-            names.len()
+                .all(|name| compiler_by_name(name).is_some())
         );
     }
 }

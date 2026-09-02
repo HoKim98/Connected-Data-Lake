@@ -21,7 +21,7 @@
 //! them has to be spelled.
 
 use ::alloc::vec::Vec;
-use ::polyasm_format::{executable::Opcode, ir::NO_STEP};
+use ::polyasm_format::executable::Opcode;
 use ::wasm_direct_core::{error::bail, result::Result};
 
 use crate::{
@@ -583,7 +583,7 @@ impl Body<'_, '_> {
             None,
         )?;
         let default_step = arms.default;
-        let landing: Vec<u32> = (0..span)
+        let landing: Vec<Option<u32>> = (0..span)
             .map(|slot| {
                 let value = low + i64::from(slot);
                 arms.cases
@@ -591,7 +591,6 @@ impl Body<'_, '_> {
                     .find(|(carried, _)| *carried == value)
                     .map(|(_, target)| *target)
                     .or(default_step)
-                    .unwrap_or(NO_STEP)
             })
             .collect();
         let table = self.emit(
@@ -606,15 +605,15 @@ impl Body<'_, '_> {
             bail!(Other, "a jump table could not be attached to its step")
         }
         for (slot, target) in landing.iter().enumerate() {
-            if *target == NO_STEP {
+            let Some(target) = *target else {
                 continue;
-            }
+            };
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "the span was checked against the table limit"
             )]
             let arm = slot as u32;
-            if self.lowering.ir.patch_arm(table, arm, *target).is_err() {
+            if self.lowering.ir.patch_arm(table, arm, target).is_err() {
                 bail!(Other, "a jump-table arm could not be pointed")
             }
         }

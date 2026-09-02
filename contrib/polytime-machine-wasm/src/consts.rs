@@ -26,14 +26,6 @@ pub const ADDRESS_BITS: u32 = 32;
 /// so that the option states where it came from.
 pub const LINEAR_BYTES: u64 = 16 * PAGE_BYTES as u64;
 
-/// The step ordinal that names no landing.
-///
-/// A transfer is written before the step it names has been directed, so the
-/// note left behind holds a "not yet known" ordinal in the same `u32` a real
-/// ordinal occupies. `u32::MAX` is that value: no record reaches 2^32 directed
-/// steps, so no real landing can be mistaken for the sentinel.
-pub const NO_STEP: u32 = u32::MAX;
-
 /// The bytes one patchable unsigned LEB128 field occupies.
 ///
 /// Five, which is what a thirty-two-bit value takes at seven bits a byte. A

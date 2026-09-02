@@ -21,6 +21,7 @@ workspace = true
 
 [dependencies]
 libc = { workspace = true, features = ["std"] }
+wasm-direct-core = { workspace = true, features = ["std"] }
 
 # Clap
 clap = { workspace = true, features = [

@@ -2,7 +2,7 @@ extern crate alloc;
 
 use alloc::{vec, vec::Vec};
 
-use polyasm_format::work;
+use polyasm_format::{container::NO_ENTRY, work};
 
 use crate::{
     AlwaysScope, AlwaysScopeKind, Function, HintKind, INSTRUCTION_SIZE,
@@ -45,7 +45,7 @@ pub fn verify(module: &Module) -> Result<()> {
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
     let has_work =
         work::decode_for_module(module.sections(), function_count)?.is_some();
-    let valid_entry = if module.entry() == u32::MAX {
+    let valid_entry = if module.entry() == NO_ENTRY {
         has_work
     } else {
         (module.entry() as usize) < module.functions().len()

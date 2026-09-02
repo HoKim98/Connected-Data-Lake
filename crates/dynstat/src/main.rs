@@ -15,6 +15,7 @@ use sysinfo::{
     MINIMUM_CPU_UPDATE_INTERVAL, Pid, ProcessRefreshKind, ProcessStatus,
     ProcessesToUpdate, System,
 };
+use wasm_direct_core::primitive::UnsignedPrimitive;
 
 #[derive(Debug, Parser, Serialize)]
 #[group(skip)]
@@ -352,7 +353,7 @@ fn main() {
 
     // Define a signal action
     extern "C" fn handle_signal(signal: i32) {
-        let pid = CHILD_PID.load(Ordering::SeqCst) as i32;
+        let pid = CHILD_PID.load(Ordering::SeqCst).to_signed();
         if pid != 0
             && let Ok(signal) = signal.try_into()
         {

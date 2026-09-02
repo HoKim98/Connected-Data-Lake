@@ -913,13 +913,12 @@ impl IrProgram for Program {
     ///
     /// A decoded program carries no single entry -- a work artifact is
     /// entered at whichever record its lifecycle table names -- so this
-    /// answers [`::polyasm_format::ir::NO_STEP`], which is the ordinal no
-    /// record has. A backend that walks every record never reads it, and one
-    /// that wants a single entry is told there is none rather than being
+    /// answers `None`. A backend that walks every record never reads it, and
+    /// one that wants a single entry is told there is none rather than being
     /// given the first body by accident.
     #[inline]
-    fn entry(&self) -> u32 {
-        ::polyasm_format::ir::NO_STEP
+    fn entry(&self) -> Option<u32> {
+        None
     }
 
     /// Answers one past the highest record number this program defines.
@@ -1071,11 +1070,16 @@ impl IrProgram for Program {
     ///
     /// The caller owns the buffer and its length bounds the answer, so
     /// reading a table allocates nothing. An arm that leaves the record is
-    /// written as [`::polyasm_format::ir::NO_STEP`]: the trait hands back a
-    /// `&mut [u32]`, so this one buffer cannot carry the absent case in its
-    /// type the way [`::polyasm_format::ir::Step::target`] does, and the
-    /// sentinel is confined to it.
-    fn table(&self, record: u32, index: u32, arms: &mut [u32]) -> usize {
+    /// written as `None`, for the same reason a transfer that does leaves
+    /// [`::polyasm_format::ir::Step::target`] absent: the trait's target is
+    /// an index into one record, and a number that is not one would be read
+    /// as if it were.
+    fn table(
+        &self,
+        record: u32,
+        index: u32,
+        arms: &mut [Option<u32>],
+    ) -> usize {
         let Some(function) = self.function_by_record(record) else {
             return 0;
         };
@@ -1093,8 +1097,7 @@ impl IrProgram for Program {
             .zip(instruction.targets.iter())
             .take(written)
         {
-            *slot = local_target(function, Some(*target))
-                .unwrap_or(::polyasm_format::ir::NO_STEP);
+            *slot = local_target(function, Some(*target));
         }
         written
     }
@@ -1143,6 +1146,8 @@ mod tests {
             code_size: stream
                 .as_ref()
                 .map_or(code.len() as u32, InstructionStream::code_size),
+            memory_helper: None,
+            name: ::alloc::string::String::new(),
             params: Vec::new(),
             record: 7,
             returns: Vec::new(),

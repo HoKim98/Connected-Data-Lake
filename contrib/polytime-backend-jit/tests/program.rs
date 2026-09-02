@@ -17,6 +17,13 @@ use ::polytime_analysis::{
 use ::polytime_backend_jit::{Backend, Counting, JitBackend, Reach};
 use ::polytime_core::capability::Capabilities;
 
+/// How many jump-table arms one read of a step holds.
+///
+/// Wide enough for every table these fixtures build, so a comparison that
+/// came up equal did so because the arms matched and not because both reads
+/// were truncated at the same place.
+const ARMS: usize = 32;
+
 /// The guest register file every fixture directs against.
 const REGISTERS: usize = 8;
 
@@ -110,6 +117,24 @@ fn what_the_trait_answers_survives_being_read_back() {
                 Program::step(&again, ordinal, index),
                 Program::step(&bodies, ordinal, index),
                 "step {index} of record {ordinal} did not survive"
+            );
+            assert_eq!(
+                Program::callee(&again, ordinal, index),
+                Program::callee(&bodies, ordinal, index),
+                "the callee of step {index} of record {ordinal} did not \
+                 survive"
+            );
+            let mut opened = [None; ARMS];
+            let mut read = [None; ARMS];
+            assert_eq!(
+                Program::table(&again, ordinal, index, &mut read),
+                Program::table(&bodies, ordinal, index, &mut opened),
+                "the table of step {index} of record {ordinal} changed length"
+            );
+            assert_eq!(
+                read, opened,
+                "the table arms of step {index} of record {ordinal} did not \
+                 survive"
             );
         }
     }

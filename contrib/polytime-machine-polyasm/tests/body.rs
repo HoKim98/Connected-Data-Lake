@@ -1,0 +1,221 @@
+//! What a frontend builds through this crate, checked by loading it.
+//!
+//! [`Body`] is the encoder a frontend drives while it is still lowering: it
+//! hands out labels before it knows where they land, and it names relocations
+//! against symbols it has not placed. So the fixtures here bind labels late,
+//! call records that do not exist yet, and reach host operations -- and then
+//! end the way every fixture in this crate ends, by loading the container and
+//! asserting on what the loader saw.
+//!
+//! Nothing here is about a source language. That is the point of the module
+//! being here rather than in a frontend: a frontend stops at PolyASM
+//! operations and registers, and everything these fixtures exercise is after
+//! that line.
+
+use ::polyasm_format::{
+    decode_container, decode_sections,
+    executable::{
+        AbiParam, CallingConvention, Function, Image, Linkage, Opcode,
+        ScalarType,
+    },
+    syscall::Id,
+};
+use ::polytime_machine_polyasm::{
+    Body, Emitted, OPERAND_OFFSET, RECORD_ALIGNMENT, image,
+};
+use ::polytime_portable::portable::{
+    decode::{Instruction, Program, decode},
+    link::{LinkedImage, link},
+};
+
+/// Opens a body at the pitch every producer in this tree writes at.
+fn body() -> Body {
+    Body::new(OPERAND_OFFSET)
+}
+
+/// Wraps finished bodies as one image and answers the file it spells.
+///
+/// The names are the caller's here, which is the whole difference between
+/// this road and the one a directed machine takes: a frontend knows what its
+/// records are called and does not need one synthesised.
+fn file(records: Vec<(&str, Emitted)>) -> Vec<u8> {
+    let mut built = Image::new(0);
+    for (name, emitted) in records {
+        built.push_function(Function::defined(
+            name,
+            Linkage::Export,
+            CallingConvention::Fast,
+            Vec::new(),
+            vec![AbiParam::normal(ScalarType::I64)],
+            RECORD_ALIGNMENT,
+            emitted.stream,
+            emitted.relocations,
+        ));
+    }
+    image::envelope(&built, 1).expect("a file was written")
+}
+
+/// Loads one container the way the runtime loads one.
+fn loaded(bytes: &[u8]) -> (LinkedImage, Program) {
+    let view = decode_container(bytes).expect("the bytes are a container");
+    let header = view.header();
+    let sections =
+        decode_sections(view.payload()).expect("the payload has sections");
+    let linked = link(&sections, header).expect("the image links");
+    let program = decode(&linked.functions).expect("the image decodes");
+    (linked, program)
+}
+
+/// Answers every instruction one record decoded to.
+fn steps<'a>(program: &'a Program, record: u32) -> Vec<&'a Instruction> {
+    let function = program
+        .function_by_record(record)
+        .expect("the image defines that record");
+    (0..function.count)
+        .map(|step| {
+            program
+                .at(function.first + step)
+                .expect("the record names a step it has")
+        })
+        .collect()
+}
+
+/// A label a branch named before it was bound lands where it was bound.
+#[test]
+fn a_forward_label_is_bound_once_every_instruction_is_placed() {
+    let mut body = body();
+    let past = body.label();
+    body.constant64(0, 1).expect("a constant was written");
+    body.branch(Opcode::BrIfNot, 0, past)
+        .expect("a branch was written");
+    body.constant64(1, 2).expect("a constant was written");
+    body.bind(past).expect("a label was bound");
+    body.nullary(Opcode::Ret).expect("a return was written");
+    let emitted = body.finish().expect("the body closed");
+
+    let bytes = file(vec![("entry", emitted)]);
+    let (_, program) = loaded(&bytes);
+
+    let function = program
+        .function_by_record(0)
+        .expect("the image defines that record");
+    let body = steps(&program, 0);
+    assert_eq!(body[1].opcode, Opcode::BrIfNot);
+    assert_eq!(body[1].target_index, Some(function.first + 3));
+}
+
+/// A backward transfer is measured from the instruction it leaves.
+#[test]
+fn a_backward_transfer_is_measured_from_the_instruction_it_leaves() {
+    let mut body = body();
+    let again = body.label();
+    body.constant64(0, 10).expect("a constant was written");
+    body.bind(again).expect("a label was bound");
+    body.binary_byte(Opcode::Xsub64U8, 0, 0, 1)
+        .expect("a decrement was written");
+    body.branch(Opcode::BrIf, 0, again)
+        .expect("a branch was written");
+    body.nullary(Opcode::Ret).expect("a return was written");
+    let emitted = body.finish().expect("the body closed");
+
+    let bytes = file(vec![("entry", emitted)]);
+    let (_, program) = loaded(&bytes);
+
+    let function = program
+        .function_by_record(0)
+        .expect("the image defines that record");
+    let body = steps(&program, 0);
+    assert_eq!(body[2].target_index, Some(function.first + 1));
+}
+
+/// A call names a record through a relocation rather than a distance.
+#[test]
+fn a_call_names_a_record_through_a_relocation_rather_than_a_distance() {
+    let mut caller = body();
+    caller.call_record(1, "callee").expect("a call was written");
+    caller.nullary(Opcode::Ret).expect("a return was written");
+    let caller = caller.finish().expect("the body closed");
+
+    let mut callee = body();
+    callee.constant64(0, 42).expect("a constant was written");
+    callee.nullary(Opcode::Ret).expect("a return was written");
+    let callee = callee.finish().expect("the body closed");
+
+    assert_eq!(caller.relocations.len(), 1);
+    let bytes = file(vec![("aentry", caller), ("callee", callee)]);
+    let (linked, program) = loaded(&bytes);
+
+    assert_eq!(linked.functions.len(), 2);
+    let target = program
+        .function_by_record(1)
+        .expect("the image defines the callee");
+    assert_eq!(steps(&program, 0)[0].target_index, Some(target.first));
+}
+
+/// A host call carries the relocation the loader reads it through.
+#[test]
+fn a_host_call_carries_the_relocation_the_loader_reads_it_through() {
+    let ordinal = Id::RuntimeCurrentId as u8;
+    let mut entry = body();
+    entry
+        .call_host(ordinal, "wasm-direct::runtime::current::id")
+        .expect("a host call was written");
+    entry.nullary(Opcode::Ret).expect("a return was written");
+    let entry = entry.finish().expect("the body closed");
+
+    assert_eq!(entry.relocations.len(), 1);
+    let mut built = Image::new(0);
+    built.push_function(Function::defined(
+        "Aentry",
+        Linkage::Export,
+        CallingConvention::Fast,
+        Vec::new(),
+        Vec::new(),
+        RECORD_ALIGNMENT,
+        entry.stream,
+        entry.relocations,
+    ));
+    let descriptor = ::polyasm_format::syscall::by_id(ordinal)
+        .expect("the id is registered");
+    built.push_function(Function::syscall(
+        descriptor.name(),
+        CallingConvention::Fast,
+        descriptor.params().to_vec(),
+        descriptor.returns().to_vec(),
+        ordinal,
+    ));
+    let bytes = image::envelope(&built, 1).expect("a file was written");
+    let (linked, program) = loaded(&bytes);
+
+    assert_eq!(linked.imports, [Id::RuntimeCurrentId]);
+    assert_eq!(steps(&program, 0)[0].opcode, Opcode::CallIndirectHost);
+}
+
+/// An operand shape the instruction set has no room for is refused where the
+/// instruction was selected.
+///
+/// This is the check that has caught two operand-layout bugs. It refuses at
+/// the push rather than at the encoder so that the refusal names the opcode
+/// while the selection that chose it is still on the stack.
+#[test]
+fn an_operand_shape_the_instruction_set_cannot_frame_is_refused_at_the_push() {
+    let mut body = body();
+    assert!(body.binary(Opcode::Ret, 0, 1).is_err());
+    assert!(body.nullary(Opcode::Xadd64).is_err());
+}
+
+/// A register outside the file is refused before it becomes an operand byte.
+#[test]
+fn a_register_outside_the_file_is_refused() {
+    let mut body = body();
+    assert!(body.binary(Opcode::Xmov, 200, 0).is_err());
+}
+
+/// A branch naming a label nothing bound is refused when the body closes.
+#[test]
+fn a_branch_naming_a_label_nothing_bound_is_refused_when_the_body_closes() {
+    let mut body = body();
+    let never = body.label();
+    body.jump(Opcode::Jump, never).expect("a jump was written");
+    assert!(body.finish().is_err());
+}

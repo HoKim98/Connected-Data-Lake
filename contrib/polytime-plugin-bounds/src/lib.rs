@@ -47,7 +47,9 @@ use ::polytime_portable::portable::memory::{
     PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES,
 };
 use ::std::string::String;
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{error::bail, primitive::BigPrimitive};
+
+pub use crate::consts::DEFAULT_MAX_ACCESS_BYTES;
 
 /// The windows a guest address is admitted into without a test.
 ///
@@ -99,7 +101,7 @@ pub struct BoundsPlugin {
     #[arg(
         long = "bounds-stack-bytes",
         env = "POLYTIME_BOUNDS_STACK_BYTES",
-        default_value_t = PORTABLE_STACK_BYTES as u64,
+        default_value_t = u64::from_usize(PORTABLE_STACK_BYTES),
     )]
     pub stack_bytes: u64,
 
@@ -111,7 +113,7 @@ pub struct BoundsPlugin {
     #[arg(
         long = "bounds-max-access-bytes",
         env = "POLYTIME_BOUNDS_MAX_ACCESS_BYTES",
-        default_value_t = 64
+        default_value_t = DEFAULT_MAX_ACCESS_BYTES
     )]
     pub max_access_bytes: u32,
 
@@ -135,8 +137,8 @@ impl Default for BoundsPlugin {
             tested: true,
             linear_bytes: DEFAULT_HEAP_BYTES,
             stack_base: PORTABLE_STACK_BASE,
-            stack_bytes: PORTABLE_STACK_BYTES as u64,
-            max_access_bytes: 64,
+            stack_bytes: u64::from_usize(PORTABLE_STACK_BYTES),
+            max_access_bytes: DEFAULT_MAX_ACCESS_BYTES,
             read_only_bytes: 0,
         }
     }

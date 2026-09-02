@@ -55,7 +55,7 @@ impl Shape {
         let mut shape = Self::default();
         let steps = program.steps(record);
         shape.steps = steps;
-        let mut arms = [0_u32; 1];
+        let mut arms = [None; 1];
         for index in 0..steps {
             let Some(step) = program.step(record, index) else {
                 continue;

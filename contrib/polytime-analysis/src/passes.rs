@@ -361,7 +361,7 @@ pub fn drop_unreachable(
             let arms: Vec<Option<u32>> = bodies
                 .table(step)
                 .iter()
-                .map(|arm| bodies.live_at(Some(*arm)))
+                .map(|arm| bodies.live_at(*arm))
                 .collect();
             for arm in arms.into_iter().flatten() {
                 if range.contains(&(arm as usize)) {
