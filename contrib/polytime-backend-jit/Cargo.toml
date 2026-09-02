@@ -29,9 +29,16 @@ std = [
     "wasm-direct-core/std",
 ]
 
+# Never on in a measured build. A subscriber that is linked is a subscriber
+# whose spans are entered, and the entering is what the measurement would be
+# reading. So the dependency is optional and every site behind
+# `cfg(feature = "tracing")`, which makes an ungated call a build error rather
+# than a cost that shows up as a slower number.
+tracing = ["dep:tracing"]
+
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
-tracing = { workspace = true, features = ["attributes"] }
+tracing = { workspace = true, optional = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true }

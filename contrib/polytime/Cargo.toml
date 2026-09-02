@@ -50,6 +50,7 @@ std = [
 ]
 
 tracing = [
+    "dep:tracing",
     "polytime-backend-aot?/tracing",
     "polyasm-format/tracing",
     "polytime-core/tracing",
@@ -70,7 +71,7 @@ polytime-backend-aot = { workspace = true, optional = true }
 polytime-backend-interpret = { workspace = true, optional = true }
 polytime-core = { workspace = true }
 polytime-machine-host = { workspace = true, optional = true }
-tracing = { workspace = true, features = ["attributes"] }
+tracing = { workspace = true, optional = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]

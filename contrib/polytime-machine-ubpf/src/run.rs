@@ -17,7 +17,8 @@ use ::polytime_core::Result;
 use ::polytime_machine_ebpf::{
     Insn,
     consts::{
-        ALU32, ALU64, CALL_PSEUDO, JMP, JMP32, LD, LDX, MODE_ATOMIC, MODE_IMM,
+        ALU32, ALU64, ATOMIC_CMPXCHG, ATOMIC_FETCH, ATOMIC_XCHG, CALL_PSEUDO,
+        JMP, JMP32, LD, LDX, MODE_ATOMIC, MODE_IMM,
         MODE_MEM, OP_ADD, OP_AND, OP_ARSH, OP_CALL, OP_DIV, OP_END, OP_EXIT,
         OP_JA, OP_JEQ, OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSGE,
         OP_JSGT, OP_JSLE, OP_JSLT, OP_LSH, OP_MOD, OP_MOV, OP_MUL, OP_NEG,
@@ -42,8 +43,22 @@ use crate::consts::{
 /// times over.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Shape {
-    /// A read-modify-write of memory, by the operation its immediate names.
-    Atomic,
+    /// A read-modify-write of `width` bytes of memory.
+    ///
+    /// The width was not carried here at all once, and neither was anything
+    /// else about the word: the runtime met this variant and refused, so an
+    /// atomic was the one family the emitter beside it wrote that nothing
+    /// ever executed. What that cost is written on [`Shape::Atomic::width`].
+    Atomic {
+        /// How many bytes the read-modify-write touches.
+        ///
+        /// Four or eight, and read off the word's own size field like every
+        /// other access. It is spelled out because the emitter wrote
+        /// `BPF_DW` into the size field of every atomic it emitted whatever
+        /// width the guest named, and nothing here could disagree with it
+        /// while nothing here ran one.
+        width: u32,
+    },
 
     /// A call of another record in the same program.
     Call,
@@ -124,7 +139,9 @@ pub fn shape(insn: Insn) -> Result<Shape> {
         LDX if insn.opcode & MODE == MODE_MEM => Shape::Load {
             width: width(insn.opcode & SIZE)?,
         },
-        STX if insn.opcode & MODE == MODE_ATOMIC => Shape::Atomic,
+        STX if insn.opcode & MODE == MODE_ATOMIC => Shape::Atomic {
+            width: width(insn.opcode & SIZE)?,
+        },
         STX if insn.opcode & MODE == MODE_MEM => Shape::Store {
             width: width(insn.opcode & SIZE)?,
         },
@@ -246,6 +263,57 @@ pub fn swapped(value: u64, bits: u32, big: bool) -> Result<u64> {
     Ok(answer)
 }
 
+/// What one atomic word's immediate asks of memory.
+///
+/// The operation an atomic performs is not in its opcode byte; eBPF puts it
+/// in the immediate, beside a bit saying whether the old value is answered.
+/// Two of the six carry that bit inside their own number, so they are named
+/// here rather than composed.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Atomic {
+    /// A store of the source where the cell still holds what `r0` holds.
+    ///
+    /// The old value is always answered, and always into `r0`, which is why
+    /// this names no register of its own.
+    CompareAndSwap,
+
+    /// An unconditional swap of the cell and the source register.
+    Exchange,
+
+    /// A read, an arithmetic step and a write back.
+    Operate {
+        /// Whether the old value is written back into the source register.
+        fetch: bool,
+
+        /// The arithmetic operation, in the high nibble it was carried in.
+        operation: u8,
+    },
+}
+
+/// Answers what one atomic word's immediate names, or refuses it.
+///
+/// eBPF spells six and no more. A number naming none of them is a word this
+/// runtime was handed and cannot run, which for a program this tree emitted
+/// means the emitter and the runtime have drifted, so it is refused rather
+/// than performed as whichever operation the nibble happens to collide with.
+pub fn atomic(immediate: i32) -> Result<Atomic> {
+    if immediate == ATOMIC_XCHG {
+        return Ok(Atomic::Exchange);
+    }
+    if immediate == ATOMIC_CMPXCHG {
+        return Ok(Atomic::CompareAndSwap);
+    }
+    let fetch = immediate & ATOMIC_FETCH == ATOMIC_FETCH;
+    let named = immediate & !ATOMIC_FETCH;
+    let Ok(operation) = u8::try_from(named) else {
+        bail!(InvalidData, "no eBPF atomic is spelled {immediate:#04x}")
+    };
+    if !matches!(operation, OP_ADD | OP_AND | OP_OR | OP_XOR) {
+        bail!(InvalidData, "no eBPF atomic is spelled {immediate:#04x}")
+    }
+    Ok(Atomic::Operate { fetch, operation })
+}
+
 /// Answers how many bytes one access size names.
 pub fn width(size: u8) -> Result<u32> {
     let answer = match size {
@@ -258,6 +326,17 @@ pub fn width(size: u8) -> Result<u32> {
         }
     };
     Ok(answer)
+}
+
+/// Answers one value at the width a step reads it at.
+///
+/// The same narrowing [`operate`] applies to its operands, said where a
+/// caller that compares two values rather than combining them can reach it: a
+/// thirty-two-bit compare-and-swap compares the low half and leaves the
+/// register's upper half out of the question entirely.
+#[inline]
+pub const fn narrowed(value: u64, wide: bool) -> u64 {
+    narrow(value, if wide { DOUBLE_WORD_BITS } else { WORD_BITS })
 }
 
 /// Answers one value with every bit above `bits` dropped.

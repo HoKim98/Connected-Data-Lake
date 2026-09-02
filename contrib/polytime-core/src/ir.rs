@@ -152,7 +152,7 @@ impl Image {
         else {
             bail!(InvalidData, "not a container")
         };
-        let linked = match link(&sections, header) {
+        let linked = match link(&sections, header, None) {
             Err(error) => {
                 bail!(InvalidData, "the image does not link: {error}")
             }

@@ -541,9 +541,16 @@ fn synchronize_instruction_cache(
     Ok(())
 }
 
+/// Releases one whole mapping.
+///
+/// A release that the kernel refused is said rather than dropped. This runs
+/// from `Drop`, where there is nobody to answer, and a mapping that stayed
+/// behind is a leak of the guest's own address space; the answer used to go
+/// nowhere, so a run could leak every reservation it made and look the same
+/// as one that leaked none.
 unsafe fn unmap(ptr: NonNull<MaybeUninit<u8>>, len: usize) {
     // SAFETY: the caller proves unique ownership of the complete mapping.
-    let _ = unsafe {
+    let refused = unsafe {
         syscall6(
             syscall_number(Syscall::Munmap),
             ptr.as_ptr().addr(),
@@ -554,6 +561,9 @@ unsafe fn unmap(ptr: NonNull<MaybeUninit<u8>>, len: usize) {
             0,
         )
     };
+    if refused != 0 {
+        ::tracing::error!(refused, len, "a guest mapping did not release");
+    }
 }
 
 unsafe fn syscall6(

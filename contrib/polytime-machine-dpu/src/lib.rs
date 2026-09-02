@@ -56,6 +56,7 @@ pub mod machine;
 pub mod options;
 pub mod select;
 pub mod sink;
+pub mod vector;
 
 pub use ::polytime_core::{
     Result,

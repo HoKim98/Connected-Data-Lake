@@ -1193,12 +1193,12 @@ fn binary(opcode: Opcode) -> Option<Rule> {
         Opcode::XBxor64 | Opcode::Xbxor64S8 | Opcode::Xbxor64S32 => {
             Rule::wide(OP_I64_XOR)
         }
-        Opcode::Xshl32 => Rule::narrow(OP_I32_SHL),
-        Opcode::Xshl64 => Rule::wide(OP_I64_SHL),
-        Opcode::Xshr32S => Rule::narrow(OP_I32_SHR_S),
-        Opcode::Xshr64S => Rule::wide(OP_I64_SHR_S),
-        Opcode::Xshr32U => Rule::narrow(OP_I32_SHR_U),
-        Opcode::Xshr64U => Rule::wide(OP_I64_SHR_U),
+        Opcode::Xshl32 | Opcode::Xshl32U6 => Rule::narrow(OP_I32_SHL),
+        Opcode::Xshl64 | Opcode::Xshl64U6 => Rule::wide(OP_I64_SHL),
+        Opcode::Xshr32S | Opcode::Xshr32SU6 => Rule::narrow(OP_I32_SHR_S),
+        Opcode::Xshr64S | Opcode::Xshr64SU6 => Rule::wide(OP_I64_SHR_S),
+        Opcode::Xshr32U | Opcode::Xshr32UU6 => Rule::narrow(OP_I32_SHR_U),
+        Opcode::Xshr64U | Opcode::Xshr64UU6 => Rule::wide(OP_I64_SHR_U),
         Opcode::Xrotl32 => Rule::narrow(OP_I32_ROTL),
         Opcode::Xrotl64 => Rule::wide(OP_I64_ROTL),
         Opcode::Xrotr32 => Rule::narrow(OP_I32_ROTR),

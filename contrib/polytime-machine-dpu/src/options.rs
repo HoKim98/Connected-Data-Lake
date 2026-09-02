@@ -50,6 +50,27 @@ pub struct DpuMachineOptions {
         action = ::clap::ArgAction::Set
     )]
     pub registered_window: bool,
+
+    /// How many of the part's thirty-two vector registers the packed bank
+    /// takes, and nothing where this machine is to hold no packed bank.
+    ///
+    /// `v0` through `v31` are the whole of the file, and the floating bank is
+    /// the `s` and `d` views of exactly those registers. PolyASM declares the
+    /// floating and the packed banks as two a guest indexes from its own
+    /// zero, so a machine writing both has to divide one file between them
+    /// and nothing derives where the division falls. It is a caller's
+    /// decision, which is why it is here.
+    ///
+    /// Absent, the whole file is the floating bank and every packed step is
+    /// refused, which is what this machine did before it could be asked.
+    /// A width of zero is refused rather than read as the absence: the two
+    /// are different answers and only one of them is spelled by leaving this
+    /// unset.
+    #[arg(
+        long = "machine-dpu-vector-registers",
+        env = "POLYTIME_MACHINE_DPU_VECTOR_REGISTERS"
+    )]
+    pub vector_registers: Option<u8>,
 }
 
 impl Default for DpuMachineOptions {

@@ -41,7 +41,7 @@ cranelift-codegen = { workspace = true, features = ["core", "x86"] }
 cranelift-frontend = { workspace = true, features = ["core"] }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
-tracing = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]

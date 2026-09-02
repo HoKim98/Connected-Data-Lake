@@ -495,6 +495,53 @@ pub enum Context {
     Preemptive,
 }
 
+/// How many registers each guest bank beside the integer file holds.
+///
+/// PolyASM declares three banks and a guest indexes each of them from its own
+/// zero, so a machine that holds one bank and not another cannot say so with
+/// [`Capabilities::held_registers`] alone: that number counts the integer file
+/// and a step naming a floating or a packed register is asking about a file it
+/// says nothing about. `None` is "this machine holds none of that bank", and
+/// a step naming it is refused rather than written onto the file beside it.
+///
+/// [`Self::vector_over_floating`] is the field a part with one physical file
+/// and two banks cannot do without, and its absence is what kept NEON out of
+/// the data-path machine: `v0` through `v31` are the whole of that part's
+/// file, the floating bank is the `s` and `d` views of those registers and
+/// the packed bank is the whole-register view of the same ones, so a guest
+/// holding a float in bank-local three and a vector in bank-local three names
+/// one register twice unless the file is divided and the division is stated.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(::serde::Serialize, ::serde::Deserialize),
+    serde(rename_all = "kebab-case")
+)]
+pub struct Banks {
+    /// How many registers the floating bank holds, and `None` where this
+    /// machine holds none of it.
+    pub floating: Option<u32>,
+
+    /// How many registers the packed bank holds, and `None` where this
+    /// machine holds none of it.
+    pub vector: Option<u32>,
+
+    /// The number the packed bank's first register takes inside the one
+    /// physical file the floating bank is also a view of.
+    ///
+    /// `None` where the two banks are separate storage, so each begins at its
+    /// own zero and a number in one says nothing about the other. The host
+    /// machine answers `None` and it has one physical file too: it keeps both
+    /// banks in *memory*, at two offsets its own file map fixes, so the
+    /// registers it caches them in are spent one step at a time and never
+    /// owned by a bank.
+    ///
+    /// `Some` says the machine adds this to every packed register it writes,
+    /// so [`Self::floating`] registers stand below it and [`Self::vector`]
+    /// registers above, and the two banks together must fit the file.
+    pub vector_over_floating: Option<u32>,
+}
+
 /// Everything a backend may ask a machine before it emits.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
@@ -550,6 +597,9 @@ pub struct Capabilities {
     /// How many registers a body may hold at once before it spills. Zero
     /// where the machine does not say.
     pub held_registers: u32,
+    /// How wide the two banks beside the integer file are, and how they
+    /// divide the storage where they share it.
+    pub banks: Banks,
     /// What each step costs in cycles, and `None` where this machine does not
     /// count them.
     ///
@@ -639,6 +689,11 @@ impl Capabilities {
         },
         inline_copy_bytes: 0,
         held_registers: 10,
+        banks: Banks {
+            floating: None,
+            vector: None,
+            vector_over_floating: None,
+        },
         timing: None,
         design: None,
         windows: Windows::EMPTY,
@@ -672,6 +727,11 @@ impl Capabilities {
         },
         inline_copy_bytes: 64,
         held_registers: 29,
+        banks: Banks {
+            floating: Some(32),
+            vector: None,
+            vector_over_floating: None,
+        },
         timing: None,
         design: None,
         windows: Windows::EMPTY,
@@ -707,6 +767,11 @@ impl Capabilities {
         },
         inline_copy_bytes: 16,
         held_registers: 32,
+        banks: Banks {
+            floating: Some(32),
+            vector: None,
+            vector_over_floating: None,
+        },
         timing: None,
         design: None,
         windows: Windows::EMPTY,
@@ -740,6 +805,11 @@ impl Capabilities {
         },
         inline_copy_bytes: 64,
         held_registers: 15,
+        banks: Banks {
+            floating: Some(16),
+            vector: Some(16),
+            vector_over_floating: None,
+        },
         timing: Some(Timing {
             scalar: 1,
             multiply: 3,
@@ -816,6 +886,11 @@ impl Capabilities {
         },
         inline_copy_bytes: 64,
         held_registers: 32,
+        banks: Banks {
+            floating: Some(32),
+            vector: Some(32),
+            vector_over_floating: None,
+        },
         timing: None,
         design: None,
         windows: Windows::EMPTY,
@@ -848,6 +923,11 @@ impl Capabilities {
         },
         inline_copy_bytes: 0,
         held_registers: 0,
+        banks: Banks {
+            floating: None,
+            vector: None,
+            vector_over_floating: None,
+        },
         timing: Some(Timing {
             scalar: 1,
             multiply: 3,
@@ -903,6 +983,11 @@ impl Capabilities {
         },
         inline_copy_bytes: 0,
         held_registers: 0,
+        banks: Banks {
+            floating: None,
+            vector: None,
+            vector_over_floating: None,
+        },
         timing: None,
         design: None,
         windows: Windows::EMPTY,
@@ -1076,6 +1161,11 @@ impl Default for Capabilities {
             },
             inline_copy_bytes: 0,
             held_registers: 0,
+            banks: Banks {
+                floating: None,
+                vector: None,
+                vector_over_floating: None,
+            },
             timing: None,
             design: None,
             windows: Windows::EMPTY,

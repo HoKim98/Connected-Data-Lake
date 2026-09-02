@@ -7,12 +7,6 @@ use crate::{
     ByteOrder, Module, Opcode, SectionKind, UNUSED_REGISTER, ValueType,
 };
 
-/// Produces a deterministic, AI-readable PolyASM disassembly.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
-    name = "disassemble_module",
-    level = tracing::Level::INFO,
-    skip(module),
-))]
 /// How a byte order is spelled in a disassembly, including its absence.
 ///
 /// [`Opcode::byte_order`] answers an `Option`, and an opcode that names no
@@ -47,57 +41,96 @@ impl ::core::fmt::Display for Named {
     }
 }
 
+/// A disassembly under construction, whose writes answer no error.
+///
+/// [`core::fmt::Write`] for [`String`] answers a `Result` whose error arm a
+/// growable buffer leaves empty, so a discarded value at every call site
+/// carries no fact about the dump. The one failure that reaches a sink is a
+/// [`core::fmt::Display`] implementation refusing to format, and that refusal
+/// belongs in the text where the reader of the dump sees it, because the
+/// bytes it would have produced are missing from the line either way.
+struct Dump(String);
+
+impl Dump {
+    /// Appends formatted text, spelling a formatting refusal in place.
+    fn part(&mut self, args: ::core::fmt::Arguments<'_>) {
+        match self.0.write_fmt(args) {
+            Ok(()) => (),
+            Err(::core::fmt::Error) => self.0.push_str("unformattable"),
+        }
+    }
+
+    /// Appends formatted text and closes the line.
+    fn line(&mut self, args: ::core::fmt::Arguments<'_>) {
+        self.part(args);
+        self.0.push('\n');
+    }
+
+    /// Appends text that carries no formatting arguments.
+    fn text(&mut self, value: &str) {
+        self.0.push_str(value);
+    }
+
+    /// Answers the accumulated disassembly.
+    fn into_string(self) -> String {
+        self.0
+    }
+}
+
+/// Produces a deterministic, AI-readable PolyASM disassembly.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "disassemble_module",
+    level = tracing::Level::INFO,
+    skip(module),
+))]
 pub fn disassemble(module: &Module) -> String {
-    let mut output = String::new();
-    let _ = writeln!(
-        output,
+    let mut output = Dump(String::new());
+    output.line(format_args!(
         "poly.module memory={} entry={} functions={} sources={}",
         module.memory_bytes(),
         Named(module.entry()),
         module.functions().len(),
         module.sources().len(),
-    );
+    ));
 
     for section in module.sections() {
         if section.standardized_kind() != SectionKind::PolytimeExecutable {
             continue;
         }
         if let Ok(image) = crate::executable::decode(section) {
-            let _ = writeln!(
-                output,
+            output.line(format_args!(
                 "poly.executable entry={} functions={} data={}",
                 Named(image.entry()),
                 image.functions().len(),
                 image.data().len(),
-            );
+            ));
             executable_image(&mut output, &image);
         } else {
-            output.push_str("poly.executable invalid\n");
+            output.text("poly.executable invalid\n");
         }
     }
 
     for (index, source) in module.sources().iter().enumerate() {
-        let _ = writeln!(
-            output,
+        output.line(format_args!(
             "source {index} {:?} path={:?} bytes={}",
             source.language(),
             source.path(),
             source.contents().len(),
-        );
+        ));
     }
     for (index, function) in module.functions().iter().enumerate() {
-        let _ = write!(output, "fn {index} {}(", function.name());
+        output.part(format_args!("fn {index} {}(", function.name()));
         for (param, ty) in function.params().iter().enumerate() {
             if param > 0 {
-                output.push_str(", ");
+                output.text(", ");
             }
-            let _ = write!(output, "r{param}:{}", type_name(*ty));
+            output.part(format_args!("r{param}:{}", type_name(*ty)));
         }
         match function.result() {
             Some(result) => {
-                let _ = writeln!(output, ") -> {} {{", type_name(result));
+                output.line(format_args!(") -> {} {{", type_name(result)));
             }
-            None => output.push_str(
+            None => output.text(
                 ") {
 ",
             ),
@@ -105,22 +138,20 @@ pub fn disassemble(module: &Module) -> String {
 
         for (register, ty) in function.registers().iter().enumerate() {
             if register >= function.params().len() {
-                let _ = writeln!(
-                    output,
+                output.line(format_args!(
                     "  .register r{register}:{}",
                     type_name(*ty),
-                );
+                ));
             }
         }
         if let Some(source) = function.source() {
-            let _ = writeln!(output, "  .source {source}");
+            output.line(format_args!("  .source {source}"));
         }
         for hint in function.hints() {
-            let _ = writeln!(
-                output,
+            output.line(format_args!(
                 "  .hint {:?} {}..{} value={}",
                 hint.kind, hint.start, hint.end, hint.value,
-            );
+            ));
         }
         let mut locations = function.locations().iter().peekable();
         for (pc, instruction) in function.code().iter().enumerate() {
@@ -133,13 +164,12 @@ pub fn disassemble(module: &Module) -> String {
             while let Some(location) =
                 locations.next_if(|location| counter == Some(location.pc))
             {
-                let _ = writeln!(
-                    output,
+                output.line(format_args!(
                     "  .loc source={} line={} column={}",
                     location.source, location.line, location.column,
-                );
+                ));
             }
-            let _ = write!(output, "  {pc:04}: {:?}", instruction.opcode);
+            output.part(format_args!("  {pc:04}: {:?}", instruction.opcode));
             match instruction.opcode {
                 Opcode::Nop | Opcode::Trap => {}
                 Opcode::VectorSplat8
@@ -154,32 +184,32 @@ pub fn disassemble(module: &Module) -> String {
                     register(&mut output, instruction.src1);
                 }
                 Opcode::PortableFallback => {
-                    let _ =
-                        write!(output, " function={}", instruction.immediate);
+                    output.part(format_args!(
+                        " function={}",
+                        instruction.immediate
+                    ));
                 }
                 Opcode::Const => {
                     register(&mut output, instruction.dst);
-                    let _ = write!(
-                        output,
+                    output.part(format_args!(
                         " {} 0x{:016x}",
                         type_name(instruction.ty),
                         instruction.immediate.cast_unsigned(),
-                    );
+                    ));
                 }
                 Opcode::Move | Opcode::Neg | Opcode::Not => {
                     register(&mut output, instruction.dst);
                     register(&mut output, instruction.src0);
-                    let _ = write!(output, " {}", type_name(instruction.ty));
+                    output.part(format_args!(" {}", type_name(instruction.ty)));
                 }
                 Opcode::ReinterpretLittle | Opcode::ReinterpretBig => {
                     register(&mut output, instruction.dst);
                     register(&mut output, instruction.src0);
-                    let _ = write!(
-                        output,
+                    output.part(format_args!(
                         " {} order={}",
                         type_name(instruction.ty),
                         Ordered(instruction.opcode.byte_order()),
-                    );
+                    ));
                 }
                 Opcode::Add
                 | Opcode::And
@@ -210,9 +240,10 @@ pub fn disassemble(module: &Module) -> String {
                     register(&mut output, instruction.dst);
                     register(&mut output, instruction.src0);
                     register(&mut output, instruction.src1);
-                    let _ = write!(output, " {}", type_name(instruction.ty));
+                    output.part(format_args!(" {}", type_name(instruction.ty)));
                     if instruction.immediate != 0 {
-                        let _ = write!(output, " +{}", instruction.immediate);
+                        output
+                            .part(format_args!(" +{}", instruction.immediate));
                     }
                 }
                 Opcode::Select => {
@@ -224,7 +255,7 @@ pub fn disassemble(module: &Module) -> String {
                         u16::try_from(instruction.immediate)
                             .unwrap_or(UNUSED_REGISTER),
                     );
-                    let _ = write!(output, " {}", type_name(instruction.ty));
+                    output.part(format_args!(" {}", type_name(instruction.ty)));
                 }
                 Opcode::AtomicLoadLittle
                 | Opcode::AtomicLoadBig
@@ -232,12 +263,11 @@ pub fn disassemble(module: &Module) -> String {
                 | Opcode::LoadBig => {
                     register(&mut output, instruction.dst);
                     register(&mut output, instruction.src0);
-                    let _ = write!(
-                        output,
+                    output.part(format_args!(
                         " {:+} {}",
                         instruction.immediate,
                         type_name(instruction.ty),
-                    );
+                    ));
                 }
                 Opcode::AtomicStoreLittle
                 | Opcode::AtomicStoreBig
@@ -245,37 +275,35 @@ pub fn disassemble(module: &Module) -> String {
                 | Opcode::StoreBig => {
                     register(&mut output, instruction.src0);
                     register(&mut output, instruction.src1);
-                    let _ = write!(
-                        output,
+                    output.part(format_args!(
                         " {:+} {}",
                         instruction.immediate,
                         type_name(instruction.ty),
-                    );
+                    ));
                 }
                 Opcode::Branch => {
-                    let _ = write!(output, " ->{}", instruction.immediate);
+                    output.part(format_args!(" ->{}", instruction.immediate));
                 }
                 Opcode::BranchIf => {
                     register(&mut output, instruction.src0);
-                    let _ = write!(output, " ->{}", instruction.immediate);
+                    output.part(format_args!(" ->{}", instruction.immediate));
                 }
                 Opcode::Call | Opcode::Syscall => {
                     register(&mut output, instruction.dst);
-                    let _ = write!(
-                        output,
+                    output.part(format_args!(
                         " args=r{}..+{} id={}",
                         instruction.src0,
                         instruction.src1,
                         instruction.immediate,
-                    );
+                    ));
                 }
                 Opcode::Return => register(&mut output, instruction.src0),
             }
-            output.push('\n');
+            output.text("\n");
         }
-        output.push_str("}\n");
+        output.text("}\n");
     }
-    output
+    output.into_string()
 }
 
 /// Writes the executable image's own instruction stream.
@@ -284,33 +312,32 @@ pub fn disassemble(module: &Module) -> String {
 /// the module disassembly above says nothing about what such a guest actually
 /// executes. The image body is that program, and a reader who cannot see it
 /// cannot tell an offloaded region from an interpreted one.
-fn executable_image(output: &mut String, image: &crate::executable::Image) {
+fn executable_image(output: &mut Dump, image: &crate::executable::Image) {
     for (index, function) in image.functions().iter().enumerate() {
-        let _ = write!(
-            output,
+        output.part(format_args!(
             "image {index} {} linkage={:?} conv={:?} params={} returns={}",
             function.name(),
             function.linkage(),
             function.call_conv(),
             function.params().len(),
             function.returns().len(),
-        );
+        ));
         match function.syscall_id() {
             Some(syscall) => {
-                let _ = writeln!(output, " syscall={syscall}");
+                output.line(format_args!(" syscall={syscall}"));
                 continue;
             }
             None => {
-                let _ = writeln!(output, " bytes={}", function.code_size());
+                output.line(format_args!(" bytes={}", function.code_size()));
             }
         }
         let mut pc = 0_u32;
         for instruction in function.instructions() {
-            let _ = write!(output, "  {pc:04}: {:?}", instruction.opcode());
+            output.part(format_args!("  {pc:04}: {:?}", instruction.opcode()));
             for operand in instruction.operands() {
-                let _ = write!(output, " {operand:02x}");
+                output.part(format_args!(" {operand:02x}"));
             }
-            output.push('\n');
+            output.text("\n");
             pc += u32::from(instruction.advance());
         }
     }
@@ -321,11 +348,11 @@ fn executable_image(output: &mut String, image: &crate::executable::Image) {
 /// Printing `r65535` instead would read as a real register that happens to be
 /// out of range, and a reader comparing two disassemblies would not see that
 /// the slot is empty by design.
-fn register(output: &mut String, register: u16) {
+fn register(output: &mut Dump, register: u16) {
     if register == UNUSED_REGISTER {
-        output.push_str(" _");
+        output.text(" _");
     } else {
-        let _ = write!(output, " r{register}");
+        output.part(format_args!(" r{register}"));
     }
 }
 
@@ -363,16 +390,19 @@ mod tests {
     #[test]
     fn disassembly_names_registers_and_entry() {
         let mut module = Module::new(1);
-        let _ = module.push_function(Function::new(
-            "add",
-            vec![ValueType::I64, ValueType::I64],
-            Some(ValueType::I64),
-            vec![ValueType::I64, ValueType::I64, ValueType::I64],
-            vec![
-                Instruction::binary(Opcode::Add, ValueType::I64, 2, 0, 1),
-                Instruction::return_(ValueType::I64, 2),
-            ],
-        ));
+        let index = module
+            .push_function(Function::new(
+                "add",
+                vec![ValueType::I64, ValueType::I64],
+                Some(ValueType::I64),
+                vec![ValueType::I64, ValueType::I64, ValueType::I64],
+                vec![
+                    Instruction::binary(Opcode::Add, ValueType::I64, 2, 0, 1),
+                    Instruction::return_(ValueType::I64, 2),
+                ],
+            ))
+            .expect("a fresh module has room for one function");
+        assert_eq!(index, 0);
 
         let text = disassemble(&module);
         assert!(text.contains("entry=0"));
@@ -404,9 +434,35 @@ mod tests {
         );
         function.set_source(Some(source));
         function.push_location(crate::DebugLocation::new(0, source, 1, 22));
-        let _ = module.push_function(function);
+        let index = module
+            .push_function(function)
+            .expect("a fresh module has room for one function");
+        assert_eq!(index, 0);
 
         let text = disassemble(&module);
         assert!(text.contains(".loc source=0 line=1 column=22\n  0000: Const"));
+    }
+
+    /// A [`core::fmt::Display`] implementation that refuses leaves the line
+    /// short, and the dump says so where the bytes stop. Dropping the `Result`
+    /// instead would let a truncated disassembly read as a whole one, which is
+    /// the failure a reader of a dump has no other way to see.
+    #[test]
+    fn dump_spells_a_formatting_refusal() {
+        struct Refuses;
+
+        impl ::core::fmt::Display for Refuses {
+            fn fmt(
+                &self,
+                _: &mut ::core::fmt::Formatter<'_>,
+            ) -> ::core::fmt::Result {
+                Err(::core::fmt::Error)
+            }
+        }
+
+        let refuses = Refuses;
+        let mut dump = Dump(String::new());
+        dump.line(format_args!("value={refuses}"));
+        assert_eq!(dump.into_string(), "value=unformattable\n");
     }
 }

@@ -205,15 +205,22 @@ pub fn write_stderr(bytes: &[u8]) -> Result<()> {
 }
 
 /// Terminates every thread in the current Linux process.
+///
+/// A successful `exit_group` never returns, so every answer this reads is a
+/// refusal. It used to be dropped and followed by `unreachable_unchecked`,
+/// which is undefined behaviour for exactly the case the drop said could not
+/// happen: a kernel that refuses to end the process left this function
+/// running into whatever followed it. The refusal is read, said, and asked
+/// again instead.
 pub fn exit(status: i32) -> ! {
-    // SAFETY: `exit_group` reads no pointer argument and accepts every low
-    // eight-bit process status. A successful call never returns.
-    unsafe {
-        let _ = syscall::call(
-            syscall::EXIT_GROUP,
-            [status.to_unsigned().to_usize_or_max(), 0, 0, 0, 0, 0],
-        );
-        ::core::hint::unreachable_unchecked()
+    let argument = status.to_unsigned().to_usize_or_max();
+    loop {
+        // SAFETY: `exit_group` reads no pointer argument and accepts every
+        // low eight-bit process status.
+        let refused = unsafe {
+            syscall::call(syscall::EXIT_GROUP, [argument, 0, 0, 0, 0, 0])
+        };
+        ::tracing::error!(refused, "the kernel refused to end this process");
     }
 }
 

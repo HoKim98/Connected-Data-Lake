@@ -171,10 +171,14 @@ impl<F, G, B, L> Runtime<F, G, B, L> {
     /// in either end.
     #[inline]
     #[::tracing::instrument(name = "runtime_image", level = "debug", skip_all)]
-    pub fn image(&self, bytes: &[u8]) -> PortableResult<RuntimeImage> {
+    pub fn image(
+        &self,
+        bytes: &[u8],
+        heap_end: Option<u64>,
+    ) -> PortableResult<RuntimeImage> {
         let container::ExecutableContainer { header, sections } =
             container::decode(bytes)?;
-        let linked = link::link(&sections, header)?;
+        let linked = link::link(&sections, header, heap_end)?;
         let program = decode::decode(&linked.functions)?;
         for id in program.host_calls() {
             if !linked.imports.contains(&id) {
@@ -566,7 +570,10 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
     /// the type.
     pub fn decode(bytes: &[u8]) -> PortableResult<Self> {
         let runtime = Runtime::<(), (), (), ()>::default();
-        let image = runtime.image(bytes)?;
+        let image = runtime.image(
+            bytes,
+            Some(::polytime_machine_host::consts::PORTABLE_STACK_BASE),
+        )?;
         if image.lifecycle().is_none() {
             return Err(refusal(ErrorKind::InvalidModule));
         }

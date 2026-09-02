@@ -32,7 +32,7 @@ pub mod object;
 pub mod options;
 
 use ::polyasm_format::{
-    Header, SectionKind, decode_container, decode_sections,
+    Header, SectionKind,
     executable::{
         Image, Linkage, RelocationTarget, decode as decode_executable,
     },
@@ -479,14 +479,20 @@ pub fn decode_image(program: &[u8]) -> Result<Image> {
 ///
 /// A record compiled on its own has to be handed over under the same header
 /// it arrived under, so the two are read together.
+///
+/// The envelope is read through the loader's own reader. Taking the payload
+/// and looking for a section table in it opens only a container whose payload
+/// begins with that table, and a source-language artifact writes its domain
+/// records ahead of it, so every guest a real compilation produced was
+/// refused here while the loader opened the same bytes. Two readers of one
+/// format disagreed and the one nothing measured was the one that was wrong.
 pub fn decode_program(program: &[u8]) -> Result<(Header, Image)> {
-    let view = match decode_container(program) {
-        Err(error) => bail!(InvalidData, "not a container: {error}"),
-        Ok(view) => view,
-    };
-    let sections = match decode_sections(view.payload()) {
-        Err(error) => bail!(InvalidData, "no section table: {error}"),
-        Ok(sections) => sections,
+    let Ok(::polytime_core::portable::container::ExecutableContainer {
+        header,
+        sections,
+    }) = ::polytime_core::portable::container::decode(program)
+    else {
+        bail!(InvalidData, "not a container")
     };
     for section in &sections {
         if section.standardized_kind() != SectionKind::PolytimeExecutable {
@@ -496,7 +502,7 @@ pub fn decode_program(program: &[u8]) -> Result<(Header, Image)> {
             Err(error) => {
                 bail!(InvalidData, "the executable does not decode: {error}")
             }
-            Ok(image) => Ok((view.header(), image)),
+            Ok(image) => Ok((header, image)),
         };
     }
     bail!(InvalidData, "the container carries no PolyASM executable")

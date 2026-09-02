@@ -543,9 +543,15 @@ where
                 ::core::ptr::without_provenance_mut::<u8>(layout.address());
             // SAFETY: the layout heads a live reservation and the window is
             // the extent it captured.
-            let _ = unsafe {
+            let committed = unsafe {
                 crate::virtual_memory::commit_at(base, layout.bytes())
             };
+            if committed.is_err() {
+                ::tracing::error!(
+                    bytes = layout.bytes(),
+                    "a reserved guest window did not commit",
+                );
+            }
         }
         let bytes = linear.as_mut_slice();
         if clear {

@@ -400,12 +400,20 @@ pub fn spells(opcode: Opcode) -> bool {
 /// about text nobody wrote by hand. The general file's own reservations
 /// ([`crate::emit::admits`]) do not apply: nothing in this convention spends
 /// a floating register on the window, the scratch pair or the frame pointer.
-pub fn admits(register: u8) -> Result<()> {
-    if register >= FLOAT_REGISTERS {
+///
+/// `held` is what the file is left with after
+/// [`crate::vector::division`] has taken the packed bank off the top of it,
+/// and is the whole [`FLOAT_REGISTERS`] where a caller asked for no packed
+/// bank. It is a parameter and not a constant because the two banks are views
+/// of one file: a machine asked for sixteen packed registers has sixteen
+/// floating ones, and a refusal that still named thirty-two would let a guest
+/// assemble `d20` onto a register the packed bank owns.
+pub fn admits(register: u8, held: u8) -> Result<()> {
+    if register >= held {
         bail!(
             InvalidInput,
-            "d{register} is past the {FLOAT_REGISTERS} registers this \
-             convention's floating file holds"
+            "d{register} is past the {held} registers this convention's \
+             floating file was left with, out of {FLOAT_REGISTERS}"
         )
     }
     Ok(())

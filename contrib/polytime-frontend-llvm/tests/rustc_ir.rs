@@ -252,7 +252,7 @@ fn write_report(report: String) {
             }
             Ok(sections) => sections,
         };
-        match link(&sections, view.header()) {
+        match link(&sections, view.header(), None) {
             Err(error) => {
                 let _ = writeln!(answer, "{entry}\tunlinkable\t{error:?}");
             }

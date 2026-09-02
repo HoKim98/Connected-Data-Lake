@@ -78,6 +78,34 @@ use crate::{
 ///
 /// No method allocates. A machine can be hardware and hardware has no heap, so
 /// every answer is written into a caller's slice and its length returned.
+/// One cell of a record's own frame that a host register may stand for.
+///
+/// A frame cell is the one piece of a guest's linear memory whose every
+/// reader and writer a walk can name: the frame is opened by the record that
+/// owns it, and an address formed from the stack pointer and a constant is
+/// the only way into it. Where nothing derived from that pointer leaves the
+/// record, no access outside the ones named here can reach the cell, and a
+/// host register standing for it is read and written where memory would have
+/// been.
+///
+/// The addresses are carried as the registers that form them rather than as a
+/// number, because the machine has no way to compute a guest address while it
+/// emits: it sees a base register and a displacement, and what it needs is to
+/// recognise the pair. `bases` is a bit set over the integer file with bit `n`
+/// naming guest register `n`, and every one of them holds the same address by
+/// the time it is read.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Promoted {
+    /// The guest registers that address the cell.
+    pub bases: u32,
+    /// The displacement every access to the cell carries.
+    pub displacement: i64,
+    /// How far above the record's own stack pointer the cell begins.
+    pub offset: i64,
+    /// How many bytes of the cell the record reads and writes.
+    pub bytes: u8,
+}
+
 pub trait Emitter: Environment {
     /// How many registers this machine's file has.
     ///
@@ -111,8 +139,7 @@ pub trait Emitter: Environment {
     /// against this pair says so at the step that asked, rather than writing
     /// nothing and answering that it wrote nothing.
     #[inline]
-    fn select(&self, step: Step, into: &mut [Self::Emit]) -> Result<usize> {
-        let _ = (step, into);
+    fn select(&self, _step: Step, _into: &mut [Self::Emit]) -> Result<usize> {
         bail!(
             Unsupported,
             "this machine selects no instruction for a step yet"
@@ -130,8 +157,7 @@ pub trait Emitter: Environment {
     ///
     /// The default refuses, for the same reason [`Self::select`] does.
     #[inline]
-    fn finish(&self, emits: &[Self::Emit], into: &mut [u8]) -> Result<usize> {
-        let _ = (emits, into);
+    fn finish(&self, _emits: &[Self::Emit], _into: &mut [u8]) -> Result<usize> {
         bail!(
             Unsupported,
             "this machine writes no bytes for a selection yet"
@@ -194,13 +220,12 @@ pub trait Emitter: Environment {
     #[inline]
     fn emit_select(
         &mut self,
-        operation: u32,
-        into: u8,
-        condition: u8,
-        when_true: u8,
-        when_false: u8,
+        _operation: u32,
+        _into: u8,
+        _condition: u8,
+        _when_true: u8,
+        _when_false: u8,
     ) -> Result<()> {
-        let _ = (operation, into, condition, when_true, when_false);
         bail!(Unsupported, "this machine spells no conditional select")
     }
 
@@ -235,13 +260,12 @@ pub trait Emitter: Environment {
     #[inline]
     fn emit_multiply_add(
         &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-        addend: u8,
+        _operation: u32,
+        _into: u8,
+        _left: u8,
+        _right: u8,
+        _addend: u8,
     ) -> Result<()> {
-        let _ = (operation, into, left, right, addend);
         bail!(Unsupported, "this machine spells no fused multiply-add")
     }
     /// Multiplies two registers into a product twice as wide as either.
@@ -259,13 +283,12 @@ pub trait Emitter: Environment {
     #[inline]
     fn emit_multiply_wide(
         &mut self,
-        operation: u32,
-        low: u8,
-        high: u8,
-        left: u8,
-        right: u8,
+        _operation: u32,
+        _low: u8,
+        _high: u8,
+        _left: u8,
+        _right: u8,
     ) -> Result<()> {
-        let _ = (operation, low, high, left, right);
         bail!(Unsupported, "this machine spells no widening multiply")
     }
 
@@ -356,9 +379,23 @@ pub trait Emitter: Environment {
     /// A walk that answers nothing leaves the set at every bit, which is what
     /// a machine reads before the first call.
     #[inline]
-    fn live(&mut self, registers: u32) {
-        let _ = registers;
-    }
+    fn live(&mut self, _registers: u32) {}
+
+    /// Names the one cell of this record's own frame a host register may
+    /// stand for, for as long as the record lasts.
+    ///
+    /// Directed once, immediately after [`Self::open`] and before any step of
+    /// the record is directed, because what it says holds of the whole body
+    /// and not of the point it is said at.
+    ///
+    /// The default accepts it and does nothing, for the reason [`Self::live`]
+    /// has one: a machine that reads and writes the cell wherever the record
+    /// names it is correct whatever this says, so this is a permission and
+    /// never an instruction. A walk that answers [`None`] gives that
+    /// permission to nothing, which is what a machine reads before the first
+    /// call.
+    #[inline]
+    fn promote(&mut self, _cell: Option<Promoted>) {}
 
     /// Directs the frame pointer into a register.
     ///
@@ -412,10 +449,9 @@ pub trait Emitter: Environment {
     #[inline]
     fn emit_call_foreign(
         &mut self,
-        record: u32,
-        machine: Placed,
+        _record: u32,
+        _machine: Placed,
     ) -> Result<()> {
-        let _ = (record, machine);
         ::wasm_direct_core::error::bail!(
             Unsupported,
             "this machine reaches no record placed on another machine"
@@ -508,12 +544,11 @@ pub trait Emitter: Environment {
     fn emit_shuffle(
         &mut self,
         operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-        mask: u128,
+        _into: u8,
+        _left: u8,
+        _right: u8,
+        _mask: u128,
     ) -> Result<()> {
-        let _ = (into, left, right, mask);
         bail!(
             Unsupported,
             "this machine spells no byte shuffle for {operation}"
@@ -536,14 +571,13 @@ pub trait Emitter: Environment {
     fn emit_add_wide(
         &mut self,
         operation: u32,
-        low: u8,
-        high: u8,
-        left_low: u8,
-        left_high: u8,
-        right_low: u8,
-        right_high: u8,
+        _low: u8,
+        _high: u8,
+        _left_low: u8,
+        _left_high: u8,
+        _right_low: u8,
+        _right_high: u8,
     ) -> Result<()> {
-        let _ = (low, high, left_low, left_high, right_low, right_high);
         bail!(
             Unsupported,
             "this machine spells no doubled-width sum for {operation}"
@@ -1311,6 +1345,12 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         (**self).live(registers)
     }
 
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn promote(&mut self, cell: Option<Promoted>) {
+        (**self).promote(cell)
+    }
+
     /// Forwards to the value borrowed. The trait requires this method, so the
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
@@ -1710,6 +1750,12 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     #[inline]
     fn live(&mut self, registers: u32) {
         (**self).live(registers)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn promote(&mut self, cell: Option<Promoted>) {
+        (**self).promote(cell)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the

@@ -190,8 +190,25 @@ fn constant_of(selected: &Selected, opcode: Opcode) -> u128 {
 /// answer. `Xadd64U32` and `Xband64S32` are one schema, one field width and
 /// two readings, and the registry declares which reading each row takes, so
 /// this widens by the declaration and refuses nothing.
+///
+/// The `PackedU6` shift is the one schema whose constant is in neither
+/// immediate. It packs its amount into the third register slot, which
+/// [`::polyasm_format::bank::Banks`] declares to be no register at all, and
+/// reading that slot as a register is what makes a shift by three read
+/// whatever register three happens to hold. It is taken here as the amount
+/// it is.
 fn folded(selected: &Selected, opcode: Opcode) -> Result<i64> {
     let answer = match opcode.operand_layout() {
+        OperandLayout::PackedU6 => {
+            let Some(amount) = selected.registers.get(2) else {
+                bail!(
+                    InvalidData,
+                    "{opcode:?} packs its shift amount in the third slot and \
+                     this selection carries fewer"
+                )
+            };
+            i64::from(*amount)
+        }
         OperandLayout::TwoRegistersI8 => selected.immediate,
         OperandLayout::TwoRegistersU8 => i64::from(selected.auxiliary),
         OperandLayout::TwoRegistersU32 => match opcode.immediate() {
@@ -377,7 +394,8 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
                 selected.immediate,
                 *third,
             ),
-            OperandLayout::TwoRegistersI8
+            OperandLayout::PackedU6
+            | OperandLayout::TwoRegistersI8
             | OperandLayout::TwoRegistersU8
             | OperandLayout::TwoRegistersU32 => assembler.emit_binary_constant(
                 operation,

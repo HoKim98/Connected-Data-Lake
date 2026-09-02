@@ -276,7 +276,7 @@ fn an_emitted_image_links_and_decodes_the_way_a_loader_reads_it() {
     let image = emitted(COPY_ONE_WORD, "copy_one_word");
     let view = decode_container(&image).expect("the container decodes");
     let sections = decode_sections(view.payload()).expect("the table decodes");
-    let linked = link(&sections, view.header()).expect("the image links");
+    let linked = link(&sections, view.header(), None).expect("the image links");
     let program = decode(&linked.functions).expect("the image decodes");
 
     assert_eq!(
@@ -296,7 +296,7 @@ fn an_emitted_call_resolves_to_the_record_it_names() {
     let image = emitted(ALLOCATE_ONE_WORD, "allocate_one_word");
     let view = decode_container(&image).expect("the container decodes");
     let sections = decode_sections(view.payload()).expect("the table decodes");
-    let linked = link(&sections, view.header()).expect("the image links");
+    let linked = link(&sections, view.header(), None).expect("the image links");
     let program = decode(&linked.functions).expect("the image decodes");
     let caller = program
         .function_by_record(0)
@@ -587,7 +587,7 @@ fn an_exported_work_becomes_a_lifecycle_the_runtime_can_drive() {
     assert_eq!(named(table.heap_alloc()), "wasm-direct::alloc::alloc");
     assert_eq!(named(table.heap_dealloc()), "wasm-direct::alloc::dealloc");
 
-    let linked = link(&sections, view.header()).expect("the image links");
+    let linked = link(&sections, view.header(), None).expect("the image links");
     assert!(
         linked.lifecycle.is_some(),
         "a linked image keeps the lifecycle the loader drives it through"

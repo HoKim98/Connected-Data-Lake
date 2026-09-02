@@ -70,7 +70,11 @@ pub struct LinkedImage {
     skip(sections, header),
     err(Display),
 ))]
-pub fn link(sections: &[Section], header: Header) -> Result<LinkedImage> {
+pub fn link(
+    sections: &[Section],
+    header: Header,
+    heap_end: Option<u64>,
+) -> Result<LinkedImage> {
     let mut executable_section = None;
     for section in sections {
         if section.standardized_kind() == SectionKind::PolytimeExecutable {
@@ -94,7 +98,7 @@ pub fn link(sections: &[Section], header: Header) -> Result<LinkedImage> {
     if let Some(table) = &lifecycle {
         verify_work_abi(image, table)?;
     }
-    let mut linked = link_image(image, lifecycle.is_some())?;
+    let mut linked = link_image(image, lifecycle.is_some(), heap_end)?;
     linked.lifecycle = lifecycle;
     Ok(linked)
 }
@@ -122,7 +126,11 @@ fn set_once<'a>(
 /// non-writable object and the padding between and around them. The padding
 /// belongs to no object, so naming it non-writable refuses nothing the guest
 /// can reach, and it is pushed onto the read-only ranges whole.
-fn link_image(image: &Image, allow_absent_entry: bool) -> Result<LinkedImage> {
+fn link_image(
+    image: &Image,
+    allow_absent_entry: bool,
+    heap_end: Option<u64>,
+) -> Result<LinkedImage> {
     let pointer_width = image
         .pointer_width()
         .ok_or_else(|| module(ErrorKind::InvalidModule))?;
@@ -145,7 +153,7 @@ fn link_image(image: &Image, allow_absent_entry: bool) -> Result<LinkedImage> {
     let plain = place(image, false)?;
     let grouped = place(image, true)?;
     let Placement {
-        data_starts,
+        mut data_starts,
         data_len,
         protected,
     } = if grouped.protected.is_some() && grouped.data_len <= plain.data_len {
@@ -153,7 +161,8 @@ fn link_image(image: &Image, allow_absent_entry: bool) -> Result<LinkedImage> {
     } else {
         plain
     };
-    let boundaries = place_heap_boundaries(image)?;
+    let boundaries =
+        place_heap_boundaries(image, &mut data_starts, data_len, heap_end)?;
 
     let mut addressed = Vec::new();
     let mut pointers = Vec::new();
@@ -693,33 +702,52 @@ fn fingerprint(bytes: &[u8], alignment: Option<u32>) -> u64 {
 /// past the end of the memory it holds, which nothing here would otherwise
 /// catch.
 ///
-/// The end is refused here, because at this moment nobody knows it.
+/// The end is the host's answer and arrives as `heap_end`.
 ///
 /// A `.poly` is read at zero trust, so a size stated inside one would be the
 /// image fixing how much memory every thread that runs it reserves. The extent
-/// is the host's: it is the length `mmap` answered on the thread that mapped,
-/// on that run, and that value exists only once the mapping stands. Linking
-/// happens before and sometimes without any mapping at all, so an address
-/// written here would be a guess dressed as a placement, and an allocator
-/// handed it would hand out bytes no reservation covers.
-///
-/// So an image that names either boundary is refused rather than placed. The
-/// two are reaching the guest as values the host hands over, the way the base
-/// of linear memory already does, and until that path stands there is no
-/// answer to give. A refusal names the missing half; a placement would hide
-/// it.
+/// belongs to whoever lends the memory: the caller that mapped, on that run.
+/// It is an `Option` because not every caller has mapped anything, and an
+/// image that names a boundary while nobody holds a reservation is refused
+/// rather than placed at an address no mapping covers.
 ///
 /// The answer names which records this takes, so the placement loop can pass
-/// over them.
-fn place_heap_boundaries(image: &Image) -> Result<Vec<usize>> {
-    match image
+/// over them: their start is an address in the guest's heap and the byte
+/// buffer it fills reaches only to the end of the initialized data.
+fn place_heap_boundaries(
+    image: &Image,
+    data_starts: &mut [u32],
+    data_len: u32,
+    heap_end: Option<u64>,
+) -> Result<Vec<usize>> {
+    let mut taken = Vec::new();
+    if !image
         .data()
         .iter()
-        .position(|object| is_heap_boundary(object.name()))
+        .any(|object| is_heap_boundary(object.name()))
     {
-        Some(record) => Err(invalid(record)),
-        None => Ok(Vec::new()),
+        return Ok(taken);
     }
+    let heap_base = data_len.max(1);
+    let heap_end = heap_end
+        .and_then(|end| u32::try_from(end).ok())
+        .filter(|end| *end >= heap_base)
+        .ok_or_else(|| module(ErrorKind::InvalidModule))?;
+    for (record, object) in image.data().iter().enumerate() {
+        let address = match object.name() {
+            HEAP_BASE_SYMBOL => heap_base,
+            HEAP_END_SYMBOL => heap_end,
+            _ => continue,
+        };
+        if !object.bytes().is_empty() {
+            return Err(invalid(record));
+        }
+        let slot =
+            data_starts.get_mut(record).ok_or_else(|| invalid(record))?;
+        *slot = address;
+        taken.push(record);
+    }
+    Ok(taken)
 }
 
 /// Whether one data record names a boundary of the heap the linker fixes.

@@ -100,6 +100,7 @@ pub mod ring;
 pub mod seed;
 #[cfg(feature = "serde")]
 pub mod serde;
+pub mod stack;
 pub mod sync;
 pub mod time;
 pub mod work_queue;

@@ -28,7 +28,7 @@ clap = ["dep:clap", "std"]
 # `std` gates nothing of this crate's own: it carries no dependency to
 # forward a feature to, and every module reads `core` and `alloc` only.
 std = []
-tracing = ["dep:tracing"]
+tracing = ["dep:tracing", "tracing?/attributes"]
 tracing-debug = ["tracing"]
 
 [dependencies]

@@ -45,6 +45,7 @@ pub(super) fn load(
     let _ = engine;
     let module = map_result(RawWorkModule::decode(bytes))?;
 
+    #[cfg(feature = "tracing")]
     ::tracing::debug!(
         "Decoded a Polytime module: {} bytes, works={:?}, imports={:?}",
         bytes.len(),
@@ -78,10 +79,12 @@ impl PolytimeWorkModule {
     /// Creates a new [`PolytimeWorkTemplate`] with its own host provider.
     #[inline]
     pub fn get(&self, id: u32) -> Result<PolytimeWorkTemplate> {
+        #[cfg(feature = "tracing")]
         ::tracing::debug!("Solving a Polytime placement: id={id:#010x}");
 
         let template = self.template(id)?;
 
+        #[cfg(feature = "tracing")]
         ::tracing::debug!("Resolved a Polytime work: {id:#010x}");
         Ok(PolytimeWorkTemplate { template })
     }
@@ -119,6 +122,7 @@ impl PolytimeWorkTemplate {
         match self.template.instantiate() {
             Ok(work) => Ok(PolytimeWork(work)),
             Err(error) => {
+                #[cfg(feature = "tracing")]
                 ::tracing::error!("Polytime refused a placement: {error}");
                 map_result(Err(error))
             }
@@ -153,6 +157,7 @@ impl PolytimeWork {
     /// Reports the exact failure behind a trapped poll, then forwards it.
     #[inline]
     fn report(&self, poll: GuestPoll) -> GuestPoll {
+        #[cfg(feature = "tracing")]
         if poll == GuestPoll::Trap
             && let Some(error) = self.0.trap()
         {

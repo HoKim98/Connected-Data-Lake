@@ -390,29 +390,6 @@ pub const FILE: u8 = 7;
 /// a body that keeps none pays nothing.
 pub const FRAME: u8 = 5;
 
-/// Byte size of the whole PolyASM guest address space.
-///
-/// Every address a guest can name lies below this: the private stack ends at
-/// [`PORTABLE_STACK_TOP`], the linear extent ends where the stack begins, and
-/// the second spelling of a linear cell only sets one high bit that the
-/// compiled lane masks off. Reserving the whole of it and admitting only what
-/// the guest owns is what lets an address be resolved by addition alone.
-pub const GUEST_ADDRESS_BYTES: usize = 1 << 32;
-
-/// Byte size of one PolyASM guest page.
-///
-/// Sixty-four kibibytes. It is the unit this crate's own linear extent is
-/// counted in: [`PORTABLE_MAX_MEMORY_PAGES`] is a page count and
-/// [`crate::fixed::MemoryLayout`] captures an allocation by one. The wire
-/// format carries a byte count that needs no second unit to agree with, so
-/// the page lives here as the host's own allocation unit and is named here
-/// rather than read out of a crate that declares none.
-///
-/// It is not [`::wasm_direct_core::page::PAGE_SIZE`], which is the host's
-/// four-kibibyte virtual page. Substituting one for the other would size
-/// every guest memory sixteen times too small.
-pub const GUEST_PAGE_BYTES: usize = 65_536;
-
 /// The guest register PolyASM's stack pointer lives in, as a register name.
 ///
 /// `polyasm-format` states the number as a `usize` and a directive names a
@@ -552,46 +529,6 @@ pub const POINTER_BYTES: i32 =
         Some(bytes) => bytes,
         None => i32::MAX,
     };
-
-/// Largest linear-memory page count that leaves the private stack disjoint.
-///
-/// The linear extent begins at zero and the stack begins at
-/// [`PORTABLE_STACK_BASE`], so the linear extent may hold exactly as many
-/// pages as fit below that base: 0xff7f_0000 divided by the guest page size.
-/// That is 65,407 rather than the full 65,536 a thirty-two-bit space would
-/// hold, and the difference is precisely the eight mebibytes the stack takes.
-/// The identity is asserted at compile time just below, so the three values
-/// cannot be changed out of step.
-pub const PORTABLE_MAX_MEMORY_PAGES: u32 = 65_407;
-
-/// Virtual base used only for the private PolyASM execution stack.
-///
-/// The stack is placed at the top of the guest's thirty-two-bit space rather
-/// than inside the linear extent, so guest code cannot reach it with an
-/// ordinary linear address and a runaway stack cannot corrupt guest data. The
-/// base is [`PORTABLE_STACK_BYTES`] below [`PORTABLE_STACK_TOP`], and it is a
-/// multiple of the widest atomic width, which is what lets an address alone
-/// decide an atomic's alignment.
-pub const PORTABLE_STACK_BASE: u64 = 0xff7f_0000;
-
-/// Fixed byte length of the private PolyASM execution stack.
-///
-/// Eight mebibytes, matching the default thread stack a Linux host gives, so
-/// a guest that recurses about as deep as native code would gets about as
-/// far. It is fixed rather than grown because the stack sits at a fixed
-/// virtual base ([`PORTABLE_STACK_BASE`]) directly above the linear extent:
-/// growing it would move the boundary that [`PORTABLE_MAX_MEMORY_PAGES`] is
-/// derived from.
-pub const PORTABLE_STACK_BYTES: usize = 8 * 1024 * 1024;
-
-/// Exclusive stack end, with one virtual page left above it as a guard.
-///
-/// 0xffff_0000 rather than 0x1_0000_0000: the last sixty-four kibibytes of
-/// the thirty-two-bit space are deliberately left out, so a stack that runs
-/// past its top lands in unmapped space and faults instead of wrapping to
-/// address zero. Keeping it below `u32::MAX` is asserted at compile time
-/// further down this file.
-pub const PORTABLE_STACK_TOP: u64 = 0xffff_0000;
 
 /// The width a guest register name is spelled in.
 ///
@@ -901,34 +838,3 @@ pub(crate) const STEP_REGISTERS: usize = 3;
 /// exactly this value, so a guest reading the register back sees one of two
 /// values rather than one of `2^64`.
 pub(crate) const TRUE: u64 = 1;
-
-/// Holds the linear extent, the guest page and the stack base to one
-/// arithmetic: the extent is exactly the whole run of pages below the stack.
-///
-/// The prose above states this identity, and prose alone would let one of the
-/// three be changed while the other two stayed as they are. A linear extent
-/// one page too long would overlap the private stack, which is the one thing
-/// guest code must not be able to reach.
-const _: () = assert!(match (
-    PORTABLE_MAX_MEMORY_PAGES.try_to_usize(),
-    PORTABLE_STACK_BASE.try_to_usize(),
-) {
-    (Some(pages), Some(base)) => match pages.checked_mul(GUEST_PAGE_BYTES) {
-        Some(bytes) => bytes == base,
-        None => false,
-    },
-    _ => false,
-});
-
-/// Holds the stack to the top of the guest space, one guard page below the
-/// end, so that a runaway stack faults instead of wrapping into page zero.
-const _: () = assert!(match (
-    PORTABLE_STACK_TOP.try_to_usize(),
-    PORTABLE_STACK_BASE.try_to_usize()
-) {
-    (Some(top), Some(base)) => match base.checked_add(PORTABLE_STACK_BYTES) {
-        Some(end) => end == top,
-        None => false,
-    },
-    _ => false,
-});

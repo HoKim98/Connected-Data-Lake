@@ -36,7 +36,7 @@ use ::wasm_direct_core::{
 use crate::{
     consts::{HOST_CALL_WIDTH, MACHINE_REGISTERS, STATUS},
     options::UbpfMachineOptions,
-    run::{Shape, operate, shape, swapped, taken},
+    run::{Atomic, Shape, atomic, narrowed, operate, shape, swapped, taken},
 };
 
 /// One suspended caller.
@@ -203,6 +203,65 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                     error!(InvalidData, "a store reached past the window")
                 })?;
             *slot = *byte;
+        }
+        Ok(())
+    }
+
+    /// Performs one read-modify-write of memory.
+    ///
+    /// # One thread is a reason to run it, not a reason to refuse it
+    ///
+    /// This refused every atomic, saying the runtime is one thread and serves
+    /// no atomic step. That is backwards. Indivisibility is a claim about what
+    /// another thread can observe in the middle, and a run with no other
+    /// thread has no middle anything can observe: the read, the step and the
+    /// write back *are* the atomic here, and performing them is exactly
+    /// right. Refusing them meant the two machines were not the same machine
+    /// after all, because the kernel runs a program holding an atomic and this
+    /// would not.
+    ///
+    /// It also meant no atomic the shared emitter wrote was ever executed by
+    /// anything, and that is what let the emitter put `BPF_DW` in the size
+    /// field of a four-byte atomic and stay green: the disassembler named the
+    /// word, the verifier admitted it, and nothing anywhere read the cell
+    /// afterwards to find eight bytes changed where four were asked for.
+    ///
+    /// # Which register the old value lands in
+    ///
+    /// The source register, for a fetching operation and for an exchange,
+    /// which is the eBPF rule and why the emitter refuses a fetching atomic
+    /// whose destination is not its operand. A compare-and-swap answers into
+    /// `r0` instead, because `r0` is where it read the expected value from.
+    fn atomically(
+        &mut self,
+        atomic: Atomic,
+        base: u8,
+        source: u8,
+        offset: i16,
+        width: u32,
+    ) -> Result<()> {
+        let wide = width == u64::BITS / u8::BITS;
+        let held = self.peek(base, offset, width)?;
+        let operand = self.read(source)?;
+        match atomic {
+            Atomic::CompareAndSwap => {
+                let expected = self.read(STATUS)?;
+                if narrowed(held, wide) == narrowed(expected, wide) {
+                    self.poke(base, offset, width, operand)?;
+                }
+                self.write(STATUS, held)?;
+            }
+            Atomic::Exchange => {
+                self.poke(base, offset, width, operand)?;
+                self.write(source, held)?;
+            }
+            Atomic::Operate { fetch, operation } => {
+                let answer = operate(operation, wide, false, held, operand)?;
+                self.poke(base, offset, width, answer)?;
+                if fetch {
+                    self.write(source, held)?;
+                }
+            }
         }
         Ok(())
     }
@@ -404,10 +463,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
             let source = insn.source();
             let immediate = i64::from(insn.immediate).to_unsigned();
             match shape(insn)? {
-                Shape::Atomic => bail!(
-                    Unsupported,
-                    "this runtime is one thread and serves no atomic step"
-                ),
+                Shape::Atomic { width } => {
+                    self.atomically(
+                        atomic(insn.immediate)?,
+                        destination,
+                        source,
+                        insn.offset,
+                        width,
+                    )?;
+                }
                 Shape::Call => {
                     if depth == DEPTH {
                         bail!(

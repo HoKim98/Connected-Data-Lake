@@ -729,10 +729,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                  registers last held"
             )
         }
-        let Some(within) = self.open else {
-            bail!(InvalidInput, "a call arrived with no record open")
-        };
-        self.write(|sink, options| emit::call(sink, options, record, within))
+        self.write(|sink, options| emit::call(sink, options, record))
     }
 
     /// Refuses an indirect call.

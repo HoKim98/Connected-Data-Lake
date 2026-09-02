@@ -130,6 +130,16 @@ const NOT_A_NUMBER: u64 = 0x7ff8_0000_0000_0000;
 /// The bits of negative zero, which equals zero and does not share its sign.
 const MINUS_ZERO: u64 = 0x8000_0000_0000_0000;
 
+/// The bits of a value past everything any integer destination holds.
+///
+/// Two to the eightieth, which is finite and above both a `u64` and an `i64`,
+/// so a saturating conversion answers the top of whatever it is asked for and
+/// a lowering that let the significand wrap answers something else.
+const HUGE: u64 = 0x44f0_0000_0000_0000;
+
+/// The same magnitude below zero.
+const MINUS_HUGE: u64 = 0xc4f0_0000_0000_0000;
+
 /// A call whose arguments arrive in the slots the call itself writes.
 const CALL_ARGUMENT_ORDER: &str =
     include_str!("fixtures/call-argument-order.ll");
@@ -314,6 +324,10 @@ impl Environment for Lent {
 /// that read one. The loader's own path answers what belongs there: the
 /// container is decoded, linked, and the linked image's data is what a
 /// `.poly` places at address zero upward.
+///
+/// No heap end is named, and the absence is the honest answer: this harness
+/// lends a fixed buffer and no heap at all, so a fixture that reached for a
+/// boundary would be reaching for something nothing here placed.
 fn linked_data<P: Program>(program: &P) -> Vec<u8> {
     let bytes = Program::encoded(program)
         .expect("the program carries its own encoding")
@@ -321,7 +335,7 @@ fn linked_data<P: Program>(program: &P) -> Vec<u8> {
     let view = decode_container(&bytes).expect("the container decodes");
     let sections =
         decode_sections(view.payload()).expect("the section table decodes");
-    link(&sections, view.header())
+    link(&sections, view.header(), None)
         .expect("the image links")
         .data
 }
@@ -1095,6 +1109,102 @@ const SUBJECTS: &[Subject] = &[
             &[NOT_A_NUMBER, ONE],
             &[NOT_A_NUMBER, NOT_A_NUMBER],
             &[MINUS_ZERO, 0],
+        ],
+    },
+    Subject {
+        source: FLOATING,
+        entry: "sign_carried",
+        widths: &[Width::Double, Width::Double],
+        answer: Width::Double,
+        cases: &[
+            &[ONE, ONE],
+            &[ONE, MINUS_THREE],
+            &[MINUS_THREE, ONE],
+            &[MINUS_THREE, MINUS_THREE],
+            &[ONE, MINUS_ZERO],
+            &[MINUS_ZERO, ONE],
+            &[NOT_A_NUMBER, MINUS_THREE],
+            &[INFINITE, MINUS_THREE],
+        ],
+    },
+    Subject {
+        source: FLOATING,
+        entry: "magnitude_only",
+        widths: &[Width::Double],
+        answer: Width::Double,
+        cases: &[
+            &[0],
+            &[MINUS_ZERO],
+            &[ONE],
+            &[MINUS_THREE],
+            &[INFINITE],
+        ],
+    },
+    Subject {
+        source: FLOATING,
+        entry: "narrowed_signed",
+        widths: &[Width::Double],
+        answer: Width::Wide,
+        cases: &[&[0], &[ONE], &[MINUS_THREE], &[TWO_AND_A_HALF], &[MINUS_ZERO]],
+    },
+    Subject {
+        source: FLOATING,
+        entry: "narrowed_unsigned",
+        widths: &[Width::Double],
+        answer: Width::Wide,
+        cases: &[&[0], &[ONE], &[TWO_AND_A_HALF], &[MINUS_ZERO]],
+    },
+    Subject {
+        source: FLOATING,
+        entry: "widened_signed",
+        widths: &[Width::Double],
+        answer: Width::Wide,
+        cases: &[&[0], &[ONE], &[MINUS_THREE], &[TWO_AND_A_HALF], &[MINUS_ZERO]],
+    },
+    Subject {
+        source: FLOATING,
+        entry: "clamped_signed",
+        widths: &[Width::Double],
+        answer: Width::Wide,
+        cases: &[
+            &[0],
+            &[ONE],
+            &[MINUS_THREE],
+            &[TWO_AND_A_HALF],
+            &[INFINITE],
+            &[NOT_A_NUMBER],
+            &[HUGE],
+            &[MINUS_HUGE],
+        ],
+    },
+    Subject {
+        source: FLOATING,
+        entry: "clamped_unsigned",
+        widths: &[Width::Double],
+        answer: Width::Wide,
+        cases: &[
+            &[0],
+            &[ONE],
+            &[MINUS_THREE],
+            &[TWO_AND_A_HALF],
+            &[INFINITE],
+            &[NOT_A_NUMBER],
+            &[HUGE],
+        ],
+    },
+    Subject {
+        source: FLOATING,
+        entry: "clamped_wide",
+        widths: &[Width::Double],
+        answer: Width::Wide,
+        cases: &[
+            &[0],
+            &[ONE],
+            &[MINUS_THREE],
+            &[INFINITE],
+            &[NOT_A_NUMBER],
+            &[HUGE],
+            &[MINUS_HUGE],
         ],
     },
     Subject {

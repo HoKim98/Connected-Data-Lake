@@ -26,7 +26,7 @@
 use ::polyasm_format::{
     access::{AddressFamily, Direction, Value, access},
     bank::Bank,
-    executable::{AtomicOperation, Opcode, OperandLayout},
+    executable::{AtomicOperation, ByteOrder, Opcode, OperandLayout},
     ir::STEP_REGISTERS,
     transfer::{branches, calls},
 };
@@ -539,8 +539,25 @@ const fn folds_signed(opcode: Opcode) -> bool {
 /// record this machine lowers and the same record encoded back into `.poly`
 /// read the same field: a byte-wide signed operand is the step's
 /// `immediate`, and every unsigned schema is its `auxiliary`.
+///
+/// The `PackedU6` shift is the one schema whose constant is in neither
+/// immediate. It packs its amount into the third register slot, which
+/// [`::polyasm_format::bank::Banks`] declares to be no register at all, and
+/// reading that slot as a register is what makes a shift by three read
+/// whatever register three happens to hold. It is taken here as the amount
+/// it is.
 fn folded(selected: &Selected, opcode: Opcode) -> Result<i64> {
     let answer = match opcode.operand_layout() {
+        OperandLayout::PackedU6 => {
+            let Some(amount) = selected.registers.get(2) else {
+                bail!(
+                    InvalidData,
+                    "{opcode:?} packs its shift amount in the third slot and \
+                     this selection carries fewer"
+                )
+            };
+            i64::from(*amount)
+        }
         OperandLayout::TwoRegistersI8 => selected.immediate,
         OperandLayout::TwoRegistersU8 => i64::from(selected.auxiliary),
         OperandLayout::TwoRegistersU32 => {
@@ -1686,6 +1703,24 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// plus exchange and compare-and-swap; the rest (subtract, nand, the minima
     /// and the maxima) have no instruction and are refused rather than
     /// expanded, because expanding one without a lock would not be atomic.
+    ///
+    /// # The width is the opcode's and never this word's default
+    ///
+    /// `BPF_ATOMIC` carries its size in the same field an ordinary store
+    /// carries one, and eBPF fills only two of the four: a word and a double
+    /// word. This read the width from neither. It wrote `BPF_DW` into every
+    /// atomic it emitted, so `AtomicAddI32Little` added into eight bytes where
+    /// the guest named four, and `AtomicAddI8` into eight where the guest
+    /// named one.
+    ///
+    /// Nothing could see it. The word decodes, `llvm-mc` names it
+    /// `lock *(u64*)(r1 + 0) += r2`, and the kernel verifier admits it,
+    /// because a sixty-four-bit atomic against a frame slot is a perfectly
+    /// good program. It is simply not the program the guest asked for, and
+    /// the four bytes above the ones it meant to touch belong to whatever the
+    /// guest put there. The width comes off [`::polyasm_format::access::Access`]
+    /// now, which is the registry's own declaration, and the two widths eBPF
+    /// has not got are refused where they used to be silently widened.
     pub fn atomic(
         &mut self,
         operation: u32,
@@ -1708,6 +1743,28 @@ impl<'a, S: Sink> Assembler<'a, S> {
                  already ordered"
             )
         }
+        let Some(shape) = access(opcode) else {
+            bail!(
+                InvalidData,
+                "{opcode:?} carries the atomic schema and the registry says \
+                 it touches no memory"
+            )
+        };
+        let size = match (shape.width, shape.order) {
+            (4, Some(ByteOrder::Little)) => SIZE_W,
+            (8, Some(ByteOrder::Little)) => SIZE_DW,
+            (_, Some(ByteOrder::Big)) => bail!(
+                Unsupported,
+                "{opcode:?} is a big-endian atomic, and eBPF reads and writes \
+                 an atomic in the running machine's own order; spelling it as \
+                 the little-endian word would answer the bytes reversed"
+            ),
+            (width, _) => bail!(
+                Unsupported,
+                "eBPF spells an atomic of four or eight bytes and {opcode:?} \
+                 names {width}"
+            ),
+        };
         let Some(atomic) = AtomicOperation::from_opcode(opcode) else {
             bail!(Unsupported, "{opcode:?} names no atomic operation")
         };
@@ -1749,7 +1806,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
             )
         };
         self.put(Insn::new(
-            STX | MODE_ATOMIC | SIZE_DW,
+            STX | MODE_ATOMIC | size,
             base,
             operand,
             displacement,
@@ -1928,7 +1985,8 @@ impl<'a, S: Sink> Assembler<'a, S> {
                 | OperandLayout::ThreeRegisters => {
                     self.binary(operation, *first, *second, *third)
                 }
-                OperandLayout::TwoRegistersI8
+                OperandLayout::PackedU6
+                | OperandLayout::TwoRegistersI8
                 | OperandLayout::TwoRegistersU8
                 | OperandLayout::TwoRegistersU32 => self.binary_constant(
                     operation,

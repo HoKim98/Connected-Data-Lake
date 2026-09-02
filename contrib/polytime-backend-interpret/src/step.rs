@@ -776,6 +776,26 @@ where
         write_slot(environment, step, 0, source)?;
         return Ok(true);
     }
+    if let Some(narrowing) = float_to_integer(opcode) {
+        let source = read_slot(environment, step, 1)?;
+        let held = truncated(match narrowing.source {
+            Precision::Narrow => f64::from(f32::from_bits(low(source))),
+            Precision::Wide => f64::from_bits(source),
+        });
+        let (low_end, high_end) = narrowing.range();
+        let Some(whole) = (match narrowing.saturating {
+            Saturation::Clamps => Some(saturated(held, low_end, high_end)),
+            Saturation::Refuses => exact(held, low_end, high_end),
+        }) else {
+            bail!(
+                InvalidInput,
+                "{opcode:?} is handed a value its destination cannot hold, \
+                 and this spelling refuses rather than saturates"
+            )
+        };
+        write_slot(environment, step, 0, placed_whole(narrowing, whole)?)?;
+        return Ok(true);
+    }
     if let Some(kind) = unary_float(opcode) {
         let source = read_slot(environment, step, 1)?;
         let answer = performed_unary_float(kind, source);
@@ -807,6 +827,296 @@ where
         return Ok(true);
     }
     Ok(false)
+}
+
+/// Whether a value the destination cannot hold is clamped or refused.
+///
+/// PolyASM spells both, and the pair is WebAssembly's: `X32FromF64S` is
+/// `i32.trunc_f64_s`, which traps, and `X32FromF64SSat` is
+/// `i32.trunc_sat_f64_s`, which answers the nearest end. The two are read off
+/// the opcode and never guessed, because a guest that relies on the trap and
+/// one that relies on the clamp are both correct programs.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Saturation {
+    /// The nearest end of the destination, and zero for a value that is not a
+    /// number.
+    Clamps,
+    /// A refusal, which is what the trapping spelling answers.
+    Refuses,
+}
+
+/// Whether the destination of one narrowing reads as signed.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Signedness {
+    Signed,
+    Unsigned,
+}
+
+/// One conversion out of the floating file into the integer one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Narrowing {
+    /// How wide the float being read is.
+    source: Precision,
+    /// How wide the integer being written is.
+    destination: Precision,
+    /// How that integer reads.
+    signedness: Signedness,
+    /// What happens to a value it cannot hold.
+    saturating: Saturation,
+}
+
+impl Narrowing {
+    /// Answers the lowest and highest whole number the destination holds.
+    ///
+    /// The four bounds are the destination types' own, and they are named
+    /// here rather than written out because that is what they are: the range
+    /// of an `i32` is what `i32` says it is, and a second spelling of it here
+    /// would be a second answer to the same question.
+    fn range(self) -> (i128, i128) {
+        match (self.destination, self.signedness) {
+            (Precision::Narrow, Signedness::Signed) => {
+                (i128::from(i32::MIN), i128::from(i32::MAX))
+            }
+            (Precision::Narrow, Signedness::Unsigned) => {
+                (i128::from(u32::MIN), i128::from(u32::MAX))
+            }
+            (Precision::Wide, Signedness::Signed) => {
+                (i128::from(i64::MIN), i128::from(i64::MAX))
+            }
+            (Precision::Wide, Signedness::Unsigned) => {
+                (i128::from(u64::MIN), i128::from(u64::MAX))
+            }
+        }
+    }
+}
+
+/// What one float truncates to, toward zero, before any range is applied.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Truncated {
+    /// The value is not a number, which every destination answers zero for
+    /// where it saturates and refuses where it does not.
+    NotANumber,
+    /// The value is below everything any destination holds.
+    BelowEvery,
+    /// The value is above everything any destination holds.
+    AboveEvery,
+    /// The value truncates to this, which a destination may still not hold.
+    Whole(i128),
+}
+
+/// Answers which conversion out of the floating file one opcode names.
+fn float_to_integer(opcode: Opcode) -> Option<Narrowing> {
+    let held = |source, destination, signedness, saturating| Narrowing {
+        source,
+        destination,
+        signedness,
+        saturating,
+    };
+    Some(match opcode {
+        Opcode::X32FromF32S => held(
+            Precision::Narrow,
+            Precision::Narrow,
+            Signedness::Signed,
+            Saturation::Refuses,
+        ),
+        Opcode::X32FromF32U => held(
+            Precision::Narrow,
+            Precision::Narrow,
+            Signedness::Unsigned,
+            Saturation::Refuses,
+        ),
+        Opcode::X32FromF64S => held(
+            Precision::Wide,
+            Precision::Narrow,
+            Signedness::Signed,
+            Saturation::Refuses,
+        ),
+        Opcode::X32FromF64U => held(
+            Precision::Wide,
+            Precision::Narrow,
+            Signedness::Unsigned,
+            Saturation::Refuses,
+        ),
+        Opcode::X64FromF32S => held(
+            Precision::Narrow,
+            Precision::Wide,
+            Signedness::Signed,
+            Saturation::Refuses,
+        ),
+        Opcode::X64FromF32U => held(
+            Precision::Narrow,
+            Precision::Wide,
+            Signedness::Unsigned,
+            Saturation::Refuses,
+        ),
+        Opcode::X64FromF64S => held(
+            Precision::Wide,
+            Precision::Wide,
+            Signedness::Signed,
+            Saturation::Refuses,
+        ),
+        Opcode::X64FromF64U => held(
+            Precision::Wide,
+            Precision::Wide,
+            Signedness::Unsigned,
+            Saturation::Refuses,
+        ),
+        Opcode::X32FromF32SSat => held(
+            Precision::Narrow,
+            Precision::Narrow,
+            Signedness::Signed,
+            Saturation::Clamps,
+        ),
+        Opcode::X32FromF32USat => held(
+            Precision::Narrow,
+            Precision::Narrow,
+            Signedness::Unsigned,
+            Saturation::Clamps,
+        ),
+        Opcode::X32FromF64SSat => held(
+            Precision::Wide,
+            Precision::Narrow,
+            Signedness::Signed,
+            Saturation::Clamps,
+        ),
+        Opcode::X32FromF64USat => held(
+            Precision::Wide,
+            Precision::Narrow,
+            Signedness::Unsigned,
+            Saturation::Clamps,
+        ),
+        Opcode::X64FromF32SSat => held(
+            Precision::Narrow,
+            Precision::Wide,
+            Signedness::Signed,
+            Saturation::Clamps,
+        ),
+        Opcode::X64FromF32USat => held(
+            Precision::Narrow,
+            Precision::Wide,
+            Signedness::Unsigned,
+            Saturation::Clamps,
+        ),
+        Opcode::X64FromF64SSat => held(
+            Precision::Wide,
+            Precision::Wide,
+            Signedness::Signed,
+            Saturation::Clamps,
+        ),
+        Opcode::X64FromF64USat => held(
+            Precision::Wide,
+            Precision::Wide,
+            Signedness::Unsigned,
+            Saturation::Clamps,
+        ),
+        _ => return None,
+    })
+}
+
+/// Answers what one sixty-four bit float truncates to, toward zero.
+///
+/// A narrow float reaches here widened, which loses nothing: every `f32` is
+/// an `f64`. So one routine answers both, and the destination's range is
+/// applied after rather than woven through the decomposition.
+///
+/// The fields are read rather than converted, because `core` carries no
+/// rounding for a float and this crate is `no_std`. Reading them is exact:
+/// the significand is the mantissa with the implicit bit restored, and
+/// truncation toward zero is that significand shifted by however far the
+/// exponent sits from the mantissa's width.
+fn truncated(held: f64) -> Truncated {
+    let bits = held.to_bits();
+    let exponent_field = (bits >> 52) & 0x7ff;
+    let mantissa = bits & 0x000f_ffff_ffff_ffff;
+    let negative = (bits & crate::consts::WIDE_FLOAT_SIGN) != 0;
+    if exponent_field == 0x7ff {
+        if mantissa != 0 {
+            return Truncated::NotANumber;
+        }
+        return if negative {
+            Truncated::BelowEvery
+        } else {
+            Truncated::AboveEvery
+        };
+    }
+    let Ok(exponent) = i32::try_from(exponent_field) else {
+        return Truncated::NotANumber;
+    };
+    let unbiased = exponent - 1023;
+    if unbiased < 0 {
+        return Truncated::Whole(0);
+    }
+    let significand = i128::from(mantissa | (1_u64 << 52));
+    let whole = if unbiased <= 52 {
+        let Ok(down) = u32::try_from(52 - unbiased) else {
+            return Truncated::Whole(0);
+        };
+        significand >> down
+    } else {
+        let Ok(up) = u32::try_from(unbiased - 52) else {
+            return Truncated::NotANumber;
+        };
+        if up > 74 {
+            return if negative {
+                Truncated::BelowEvery
+            } else {
+                Truncated::AboveEvery
+            };
+        }
+        significand << up
+    };
+    Truncated::Whole(if negative { -whole } else { whole })
+}
+
+/// Answers the nearest whole number the destination holds.
+///
+/// A value that is not a number answers zero, which is what
+/// `i32.trunc_sat_f32_s` answers and not a choice made here.
+fn saturated(held: Truncated, low_end: i128, high_end: i128) -> i128 {
+    match held {
+        Truncated::NotANumber => i128::from(u8::MIN),
+        Truncated::BelowEvery => low_end,
+        Truncated::AboveEvery => high_end,
+        Truncated::Whole(whole) => whole.clamp(low_end, high_end),
+    }
+}
+
+/// Answers the whole number where the destination holds it, and nothing
+/// where it does not.
+fn exact(held: Truncated, low_end: i128, high_end: i128) -> Option<i128> {
+    match held {
+        Truncated::NotANumber
+        | Truncated::BelowEvery
+        | Truncated::AboveEvery => None,
+        Truncated::Whole(whole) => {
+            (whole >= low_end && whole <= high_end).then_some(whole)
+        }
+    }
+}
+
+/// Answers one whole number as the register that carries it.
+///
+/// A narrow destination answers its low half alone, the way every other
+/// thirty-two bit step here answers one.
+fn placed_whole(narrowing: Narrowing, whole: i128) -> Result<u64> {
+    let held = match (narrowing.destination, narrowing.signedness) {
+        (Precision::Narrow, Signedness::Signed) => i32::try_from(whole)
+            .ok()
+            .map(|held| wide(held.cast_unsigned())),
+        (Precision::Narrow, Signedness::Unsigned) => {
+            u32::try_from(whole).ok().map(wide)
+        }
+        (Precision::Wide, Signedness::Signed) => {
+            i64::try_from(whole).ok().map(i64::cast_unsigned)
+        }
+        (Precision::Wide, Signedness::Unsigned) => u64::try_from(whole).ok(),
+    };
+    held.ok_or_else(|| {
+        error!(
+            InvalidInput,
+            "a conversion answered a number its destination does not hold"
+        )
+    })
 }
 
 /// Which width one floating step works at.

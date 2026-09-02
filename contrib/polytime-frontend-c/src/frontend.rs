@@ -138,7 +138,7 @@ macro_rules! frontend {
             /// the choice is made when the frontend is named.
             #[cfg_attr(feature = "tracing", ::tracing::instrument(
                                                 name = "c_translate",
-                                                level = ::tracing::Level::INFO,
+                                                level = tracing::Level::INFO,
                                                 skip(self, source),
                                                 err(Display),
                                             ))]

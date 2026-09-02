@@ -492,7 +492,7 @@ impl LlvmFrontend {
             if is_heap_boundary(name.as_str()) {
                 image.push_data(Data::new(
                     name.as_str(),
-                    Linkage::Import,
+                    Linkage::Local,
                     None,
                     false,
                     false,
@@ -915,6 +915,11 @@ pub fn is_reserved(name: &str) -> bool {
 /// A guest that cannot reach them is a guest whose allocator answers that it
 /// has no heap, which is what makes `malloc` a trap in every image this lane
 /// emits.
+///
+/// The record carries local linkage and no bytes. Import linkage is what a
+/// name reached outside the image takes, and the wire format refuses it on a
+/// data record for the reason it should: a boundary is not brought in from
+/// anywhere, it is placed, and the linker recognizes it by this name.
 pub fn is_heap_boundary(name: &str) -> bool {
     name == ::polyasm_format::options::HEAP_BASE_SYMBOL
         || name == ::polyasm_format::options::HEAP_END_SYMBOL
@@ -1152,17 +1157,22 @@ fn constant_bytes(
 /// element goes through this same function, which is what lets a table of
 /// addresses carry its relocations rather than be refused for not being text.
 ///
-/// Whether an array is text is asked before it is read as text, and the
-/// asking is not redundant. `as_const_string` answers an `Option`, but the
-/// `None` it can answer is a null pointer and nothing else: it calls
-/// `LLVMGetAsString` on whatever it is handed, and that entry point is
-/// declared only for a constant LLVM already knows to be a string. Against a
-/// released LLVM the check inside it is compiled out, so an array of anything
-/// wider than a byte answers a length and a pointer that belong to neither,
-/// and the copy that follows reads memory the array never owned. That is a
-/// segmentation fault in the middle of writing a data object, with no refusal
-/// and nothing said, which is how this arrived. `is_const_string` is the
-/// predicate LLVM states for it.
+/// What kind of constant an array is gets asked before it is read as text,
+/// and the asking cannot be done with either of the two obvious questions.
+/// `as_const_string` answers an `Option`, but the `None` it can answer is a
+/// null pointer and nothing else, and `is_const_string` answers a bare
+/// boolean; both reach entry points that unwrap their argument to a
+/// `ConstantDataSequential` without asking whether it is one. Against a
+/// released LLVM that cast is unchecked, so an array constant of any other
+/// kind is reinterpreted: the predicate answers a number that is not a
+/// boolean and the accessor answers a pointer and a length that belong to
+/// neither. The copy that follows then reads memory the array never owned,
+/// which is a segmentation fault in the middle of writing a data object, with
+/// no refusal and nothing said.
+///
+/// `LLVMIsAConstantDataArray` is the one question that is safe to ask from
+/// outside: it answers null for anything else rather than reading the value
+/// as something it is not.
 ///
 /// A named pointer is the symbol itself. An unnamed one is a constant
 /// expression LLVM folded (a field's address, or one past a table), and what it
@@ -1222,11 +1232,23 @@ fn write_constant(
             }
         }
         BasicValueEnum::ArrayValue(array) => {
-            if let Some(text) = array
-                .is_const_string()
-                .then(|| array.as_const_string())
-                .flatten()
-            {
+            let held = {
+                use ::inkwell::values::AsValueRef;
+
+                // SAFETY: this entry point answers null rather than
+                // misreading a value of another kind, which is the one
+                // question that can be asked before the two below become
+                // safe to call.
+                let sequential = unsafe {
+                    ::llvm_sys::core::LLVMIsAConstantDataArray(
+                        array.as_value_ref(),
+                    )
+                };
+                (!sequential.is_null() && array.is_const_string())
+                    .then(|| array.as_const_string())
+                    .flatten()
+            };
+            if let Some(text) = held {
                 out.extend_from_slice(text);
                 out.resize(start + size, 0);
             } else {

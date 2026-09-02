@@ -240,7 +240,7 @@ impl Bodies {
         else {
             bail!(InvalidData, "not a polyasm container")
         };
-        let linked = link::link(&sections, header)?;
+        let linked = link::link(&sections, header, None)?;
         let decoded = decode::decode(&linked.functions)?;
         let mut opened = Self {
             data: linked.data.clone(),

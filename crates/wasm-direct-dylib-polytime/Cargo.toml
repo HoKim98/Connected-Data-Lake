@@ -42,6 +42,7 @@ runtime-interpreter = ["polytime/runtime-interpreter"]
 runtime-jit = ["polytime/runtime-jit"]
 
 tracing = [
+    "dep:tracing",
     "polytime-core/tracing",
     "polytime/tracing",
     "std",
@@ -68,4 +69,4 @@ polytime-machine-host = { workspace = true }
 polytime = { workspace = true, features = ["runtime-portable"] }
 serde = { workspace = true }
 serde-json = { workspace = true, features = ["alloc"] }
-tracing = { workspace = true, features = ["std"] }
+tracing = { workspace = true, features = ["attributes", "std"], optional = true }

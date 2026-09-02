@@ -144,7 +144,7 @@ fn linked_data<P: Program>(program: &P) -> Vec<u8> {
     let view = decode_container(&bytes).expect("the container decodes");
     let sections =
         decode_sections(view.payload()).expect("the section table decodes");
-    link(&sections, view.header())
+    link(&sections, view.header(), None)
         .expect("the image links")
         .data
 }

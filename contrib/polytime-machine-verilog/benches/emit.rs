@@ -1,10 +1,9 @@
-//! Emitting Verilog for the demo-guest bodies, one directive at a time.
+//! Emitting Verilog, one directive at a time.
 
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use polyasm_format::executable::Opcode;
-use polytime_machine_host::scenario::Program;
 use polytime_machine_verilog::{
     Emitter, VerilogMachine, VerilogMachineOptions,
 };
@@ -15,16 +14,25 @@ const REGISTERS: usize = 8;
 /// How much room the emitted design is given.
 const OBJECT_BYTES: usize = 1 << 20;
 
+/// How much linear memory the design is built over.
+const LINEAR_BYTES: usize = 1 << 16;
+
 /// How many directives one benchmarked record is directed with.
 const DIRECTIVES: u32 = 64;
 
+/// The bodies the design under measurement is built over.
+///
+/// One record whose window is empty, because this benchmark emits rather than
+/// runs: the module is opened for record zero and nothing here reads its
+/// instruction image.
+const ONE_EMPTY_BODY: &[[u32; 3]] = &[[0, 0, 0]];
+
 fn emit(criterion: &mut Criterion) {
-    let Ok(program) = Program::all() else { return };
-    let mut linear = vec![0; program.linear_bytes()];
-    let mut object = vec![0; OBJECT_BYTES];
+    let mut linear = vec![0_u8; LINEAR_BYTES];
+    let mut object = vec![0_u8; OBJECT_BYTES];
     let Ok(mut design) = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
+        &[],
+        ONE_EMPTY_BODY,
         &mut linear,
         &mut object,
         VerilogMachineOptions::default(),
@@ -35,20 +43,21 @@ fn emit(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("verilog-emit");
     group.bench_function("one-record", |bencher| {
         bencher.iter(|| {
-            let _ = black_box(Emitter::open(&mut design, 0));
+            black_box(Emitter::open(&mut design, 0)).ok();
             for step in 0..DIRECTIVES {
-                let _ = black_box(Emitter::emit_const(
+                black_box(Emitter::emit_const(
                     &mut design,
                     u32::from(Opcode::Xconst64.tag()),
                     1,
                     u128::from(step),
-                ));
+                ))
+                .ok();
             }
             black_box(Emitter::close(&mut design))
         })
     });
     group.bench_function("one-directive", |bencher| {
-        let _ = Emitter::open(&mut design, 0);
+        Emitter::open(&mut design, 0).ok();
         bencher.iter(|| {
             black_box(Emitter::emit_binary(
                 &mut design,
@@ -58,7 +67,7 @@ fn emit(criterion: &mut Criterion) {
                 3,
             ))
         });
-        let _ = Emitter::close(&mut design);
+        Emitter::close(&mut design).ok();
     });
     group.finish()
 }

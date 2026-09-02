@@ -108,6 +108,14 @@ struct Decoded {
     opcode: u8,
     /// The displacement that followed, where the form carried one.
     displacement: i32,
+    /// Whether the prefix says the instruction means the whole register.
+    ///
+    /// Read out of the prefix like the two register bits beside it, and
+    /// carried rather than dropped: the width is the whole of what tells a
+    /// narrow comparison from a wide one, and a test that wanted it was
+    /// reading the first byte of the instruction and comparing it against a
+    /// number of its own.
+    wide: bool,
 }
 
 /// Answers nothing for an instruction that names no registers.
@@ -130,7 +138,6 @@ fn decode(bytes: &[u8]) -> Option<Decoded> {
         base_high = byte & 1;
         index += 1;
     }
-    let _ = wide;
     let opcode = *bytes.get(index)?;
     let operands = *bytes.get(index + 1)?;
     let mode = operands >> 6;
@@ -153,6 +160,7 @@ fn decode(bytes: &[u8]) -> Option<Decoded> {
         base: (operands & 7) | (base_high << 3),
         opcode,
         displacement,
+        wide: wide == 1,
     })
 }
 
@@ -944,12 +952,10 @@ fn a_branch_compares_at_the_width_its_opcode_names() {
             .find(|entry| entry.kind == Kind::Compare)
             .copied()
             .expect("a branch that compared nothing");
-        let first = bytes_of(&machine, &compared)
-            .first()
-            .copied()
-            .expect("an instruction of no bytes");
+        let decoded = decode(bytes_of(&machine, &compared))
+            .expect("a comparison that names no register");
         assert_eq!(
-            first & REX_WIDE == REX_WIDE,
+            decoded.wide,
             wide,
             "{opcode:?} compares at the other width, so a value the guest \
              zero-extended is read against an immediate this host \
@@ -957,12 +963,6 @@ fn a_branch_compares_at_the_width_its_opcode_names() {
         );
     }
 }
-
-/// The prefix bit that says an instruction means the whole register.
-///
-/// `0x48`: the prefix's own high nibble and its wide bit together, which is
-/// what tells a wide prefix from a narrow one that names an upper register.
-const REX_WIDE: u8 = 0x48;
 
 /// A host call is one direct call between the two registers it saves, and
 /// what it enters is in the table.

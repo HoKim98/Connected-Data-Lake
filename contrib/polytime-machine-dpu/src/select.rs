@@ -45,6 +45,7 @@ use crate::{
     emit, float,
     options::DpuMachineOptions,
     sink::Sink,
+    vector,
 };
 
 /// One instruction this machine has decided to write.
@@ -146,12 +147,15 @@ impl Selected {
 /// and no per-bank width, so there is no way to answer how wide either bank
 /// is or to refuse a guest that named more of one than the split left.
 ///
-/// So the absence is a decision that has nowhere to be stated rather than an
-/// instruction the part lacks, and it is refused here instead of being
-/// written onto registers the floating bank is already using. Giving the
-/// capability a per-bank width is what would close it, and that is a change
-/// to `polytime-core` and not to this crate.
-pub fn banked(opcode: Opcode) -> Result<()> {
+/// That absence is closed now.
+/// [`::polytime_core::capability::Banks::vector_over_floating`] is where a
+/// machine says the division, [`crate::options::DpuMachineOptions::vector_registers`]
+/// is where a caller decides it, and [`crate::vector::admits`] is where it is
+/// added to every packed register written. What is left here is the refusal a
+/// caller who asked for no packed bank still gets, and it names the option
+/// rather than the capability, because the bank is now a thing that can be
+/// had.
+pub fn banked(opcode: Opcode, options: &DpuMachineOptions) -> Result<()> {
     for bank in opcode.banks().slots().iter().flatten() {
         match bank {
             Bank::Float => {
@@ -160,14 +164,21 @@ pub fn banked(opcode: Opcode) -> Result<()> {
                 }
             }
             Bank::Integer => {}
-            Bank::Vector => bail!(
-                Unsupported,
-                "{opcode:?} names the vector file. The part has NEON and \
-                 NEON spells this row, but `v0`-`v31` are the same registers \
-                 this machine's floating bank is the `s` and `d` views of, \
-                 and nothing in the capabilities can say how the thirty-two \
-                 are split between the two banks PolyASM declares"
-            ),
+            Bank::Vector => {
+                if vector::division(options)?.is_none() {
+                    bail!(
+                        Unsupported,
+                        "{opcode:?} names the packed bank, and this machine \
+                         was asked for none of it: `v0`-`v31` are the same \
+                         registers its floating bank is the `s` and `d` \
+                         views of, so a packed bank exists only where a \
+                         caller says how many of them it takes"
+                    )
+                }
+                if !vector::spells(opcode) {
+                    vector::refuse(opcode)?;
+                }
+            }
         }
     }
     Ok(())
@@ -216,13 +227,24 @@ pub fn reached(opcode: Opcode) -> Result<()> {
 /// Which slots name a register is [`Opcode::banks`]'s answer, so a schema
 /// carrying a count where another carries a register (a packed shift is the one
 /// that does) is not mistaken here for a register past the file.
-fn admitted(registers: u32, selected: &Selected, opcode: Opcode) -> Result<()> {
+fn admitted(
+    registers: u32,
+    selected: &Selected,
+    opcode: Opcode,
+    options: &DpuMachineOptions,
+) -> Result<()> {
     for (register, bank) in
         selected.registers.iter().zip(opcode.banks().slots())
     {
         match bank {
-            Some(Bank::Float) => float::admits(register.number())?,
-            Some(Bank::Integer) | Some(Bank::Vector) => {
+            Some(Bank::Float) => float::admits(
+                register.number(),
+                vector::floating_registers(options)?,
+            )?,
+            Some(Bank::Vector) => {
+                vector::admits(register.number(), options)?;
+            }
+            Some(Bank::Integer) => {
                 emit::admits(registers, register.number())?;
             }
             None => {}
@@ -336,9 +358,9 @@ pub fn lower(
 ) -> Result<()> {
     let opcode = selected.opcode()?;
     let operation = selected.operation;
-    banked(opcode)?;
+    banked(opcode, options)?;
     reached(opcode)?;
-    admitted(registers, selected, opcode)?;
+    admitted(registers, selected, opcode, options)?;
     let held = selected.registers;
     let (Some(first), Some(second), Some(third)) =
         (held.first(), held.get(1), held.get(2))
@@ -397,6 +419,9 @@ pub fn lower(
     }
     if calls(opcode) {
         return emit::call_indirect(sink, options, first);
+    }
+    if let Some(shape) = vector::shape(opcode) {
+        return vector::lower(sink, shape, [first, second, third], options);
     }
     if let Some(shape) = float::shape(opcode) {
         let Some(fourth) = held.get(3) else {

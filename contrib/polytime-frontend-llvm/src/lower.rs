@@ -3940,6 +3940,80 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.expire(instruction, order);
                 Ok(true)
             }
+            "fptosi" | "fptoui" => {
+                let saturating = head
+                    .strip_prefix(stem)
+                    .is_some_and(|rest| rest.starts_with(".sat"));
+                if !saturating {
+                    return Ok(false);
+                }
+                let from = instruction
+                    .get_operand(0)
+                    .and_then(|operand| operand.value())
+                    .map(|operand| operand.get_type());
+                let narrow = matches!(
+                    from.and_then(|ty| BasicTypeEnum::try_from(ty).ok()),
+                    Some(BasicTypeEnum::FloatType(float))
+                        if crate::is_narrow_float(&float)
+                );
+                let into = instruction.get_type().try_into().ok();
+                if narrow
+                    || self
+                        .is_wide(from.and_then(|ty| ty.try_into().ok()))
+                    || self.is_wide(into)
+                {
+                    return Ok(false);
+                }
+                let source_wide = self.width(from)? > 32;
+                let answer_wide = self.width(into)? > 32;
+                let signed = stem == "fptosi";
+                let opcode = match (answer_wide, source_wide, signed) {
+                    (false, false, true) => Opcode::X32FromF32SSat,
+                    (false, false, false) => Opcode::X32FromF32USat,
+                    (false, true, true) => Opcode::X32FromF64SSat,
+                    (false, true, false) => Opcode::X32FromF64USat,
+                    (true, false, true) => Opcode::X64FromF32SSat,
+                    (true, false, false) => Opcode::X64FromF32USat,
+                    (true, true, true) => Opcode::X64FromF64SSat,
+                    (true, true, false) => Opcode::X64FromF64USat,
+                };
+                let mut temporary = Vec::new();
+                let source = self.operand(instruction, 0, &mut temporary)?;
+                let destination = self.define(instruction, order)?;
+                self.body.binary(opcode, destination, source)?;
+                self.discard(temporary);
+                self.expire(instruction, order);
+                Ok(true)
+            }
+            "copysign" => {
+                let ty = instruction.get_type().try_into().ok();
+                let narrow = matches!(
+                    ty,
+                    Some(BasicTypeEnum::FloatType(float))
+                        if crate::is_narrow_float(&float)
+                );
+                if narrow || self.is_wide(ty) {
+                    return Ok(false);
+                }
+                let wide = self.width(ty)? > 32;
+                let mut temporary = Vec::new();
+                let magnitude = self.operand(instruction, 0, &mut temporary)?;
+                let sign = self.operand(instruction, 1, &mut temporary)?;
+                let destination = self.define(instruction, order)?;
+                self.body.packed(
+                    if wide {
+                        Opcode::FCopySign64
+                    } else {
+                        Opcode::FCopySign32
+                    },
+                    destination,
+                    magnitude,
+                    sign,
+                )?;
+                self.discard(temporary);
+                self.expire(instruction, order);
+                Ok(true)
+            }
             "fabs" => {
                 let ty = instruction.get_type().try_into().ok();
                 let narrow = matches!(

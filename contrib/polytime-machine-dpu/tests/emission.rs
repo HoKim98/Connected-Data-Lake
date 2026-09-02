@@ -52,6 +52,7 @@ fn options() -> DpuMachineOptions {
         frame_bytes: 4096,
         module_prefix: "polytime".into(),
         registered_window: true,
+        vector_registers: None,
     }
 }
 

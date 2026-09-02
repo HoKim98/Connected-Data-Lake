@@ -42,7 +42,8 @@ use ::polyasm_format::{
 use ::polytime_core::{
     Result,
     capability::{
-        Arch, Capabilities, Context, Ground, Instructions, Ordering, Windows,
+        Arch, Banks, Capabilities, Context, Ground, Instructions, Ordering,
+        Windows,
     },
     environment::Environment,
     machine::{Emitter, Machine},
@@ -58,6 +59,7 @@ use crate::{
     options::DpuMachineOptions,
     select::{self, Selected},
     sink::Sink,
+    vector,
 };
 
 /// The machine a data-path unit is.
@@ -94,6 +96,19 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         // an object of more than thirty-two gibibytes held by value and
         // cannot be instantiated.
         unsafe { u32::from_usize_unchecked(REGISTERS) }
+    }
+
+    /// Answers how many registers the floating bank was left with.
+    ///
+    /// The whole file where a caller asked for no packed bank, and what
+    /// stands below the division where one was asked for. Every site that
+    /// refuses a floating register reads this rather than the architecture's
+    /// number, because the two banks are views of one file and a refusal that
+    /// named the architecture's number would let a guest assemble a float
+    /// onto a register the packed bank owns.
+    #[inline]
+    fn floating_registers(&self) -> Result<u8> {
+        vector::floating_registers(&self.options)
     }
 
     /// Answers the floating-point shape one operation tag names.
@@ -259,6 +274,20 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
             ground: Ground::Bare,
             heap: false,
             held_registers: Self::held_registers(),
+            banks: match vector::division(&self.options) {
+                Ok(Some(division)) => Banks {
+                    floating: Some(u32::from(division)),
+                    vector: Some(u32::from(
+                        float::FLOAT_REGISTERS.saturating_sub(division),
+                    )),
+                    vector_over_floating: Some(u32::from(division)),
+                },
+                Ok(None) | Err(_) => Banks {
+                    floating: Some(u32::from(float::FLOAT_REGISTERS)),
+                    vector: None,
+                    vector_over_floating: None,
+                },
+            },
             instructions: Instructions::FLOATING
                 .union(Instructions::FOLD_IMMEDIATE)
                 .union(Instructions::INTEGER_DIVIDE),
@@ -364,7 +393,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     /// whole other record; carrying it would let a landing be written for an
     /// index nothing in the selection names.
     fn select(&self, step: Step, into: &mut [Self::Emit]) -> Result<usize> {
-        select::banked(step.opcode)?;
+        select::banked(step.opcode, &self.options)?;
         select::reached(step.opcode)?;
         let Some(slot) = into.first_mut() else {
             bail!(
@@ -512,7 +541,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             )
         };
         if let Some(shape) = Self::floating(operation)? {
-            float::admits(register)?;
+            float::admits(register, self.floating_registers()?)?;
             let slots: [u8; FLOAT_SLOTS] = [register, 0, 0, 0];
             return self
                 .write(|sink, _| emit::floating(sink, shape, slots, held));
@@ -525,7 +554,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     fn emit_move(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         if let Some(shape) = Self::floating(operation)? {
             for register in [into, from] {
-                float::admits(register)?;
+                float::admits(register, self.floating_registers()?)?;
             }
             let slots: [u8; FLOAT_SLOTS] = [into, from, 0, 0];
             return self.write(|sink, _| emit::floating(sink, shape, slots, 0));
@@ -552,7 +581,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             )
         };
         for register in [into, when_true, when_false] {
-            float::admits(register)?;
+            float::admits(register, self.floating_registers()?)?;
         }
         emit::admits(Self::held_registers(), condition)?;
         let slots: [u8; FLOAT_SLOTS] = [into, condition, when_true, when_false];
@@ -602,7 +631,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     ) -> Result<()> {
         emit::admits(Self::held_registers(), base)?;
         if Self::float_accessed(operation)? {
-            float::admits(into)?;
+            float::admits(into, self.floating_registers()?)?;
             let shape = emit::float_accessed(operation)?;
             if !shape.load {
                 bail!(Unsupported, "a float store reached a load directive")
@@ -628,7 +657,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     ) -> Result<()> {
         emit::admits(Self::held_registers(), base)?;
         if Self::float_accessed(operation)? {
-            float::admits(from)?;
+            float::admits(from, self.floating_registers()?)?;
             let shape = emit::float_accessed(operation)?;
             if shape.load {
                 bail!(Unsupported, "a float load reached a store directive")
@@ -799,20 +828,34 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         Ok(false)
     }
 
-    /// Refuses a vector step, because this machine writes none.
-    #[inline]
+    /// Writes one NEON instruction over the packed bank.
+    ///
+    /// The bank exists only where a caller divided the file for it
+    /// ([`crate::options::DpuMachineOptions::vector_registers`]), so a
+    /// machine asked for none of it refuses here exactly as it did before it
+    /// could be asked. What is refused now names the option, and what is
+    /// written names a register [`crate::vector::admits`] has divided.
     fn emit_vector(
         &mut self,
         operation: u32,
-        _into: u8,
-        _left: u8,
-        _right: u8,
+        into: u8,
+        left: u8,
+        right: u8,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "opcode {operation} names a vector step this machine does not \
-             write, which is why its capabilities answer that it has none"
-        )
+        let opcode = emit::named(operation)?;
+        let Some(shape) = vector::shape(opcode) else {
+            if vector::division(&self.options)?.is_none() {
+                bail!(
+                    Unsupported,
+                    "{opcode:?} names the packed bank, and this machine was \
+                     asked for none of it"
+                )
+            }
+            return vector::refuse(opcode);
+        };
+        self.write(|sink, options| {
+            vector::lower(sink, shape, [into, left, right], options)
+        })
     }
 
     fn emit_atomic(
