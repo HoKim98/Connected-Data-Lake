@@ -2,10 +2,10 @@
 //!
 //! An image that decodes and links still exposes nothing to call: the runtime
 //! reaches a guest through works, and a work is five records (allocate, start,
-//! poll, drop, deallocate) named by one identity. The `#[export]` macro already
+//! poll, drop, deallocate) named by one identity. The `#[export]` macro
 //! emits those five as ordinary symbols under one prefix, so this reads the
 //! prefix back out of the record names and rebuilds the table from them.
-//! Nothing here invents an index; every one is a record the image already
+//! Nothing here invents an index; every one is a record the image
 //! defines.
 
 use std::collections::{BTreeMap, HashMap};

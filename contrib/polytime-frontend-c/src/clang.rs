@@ -14,7 +14,7 @@
 //! The AST is clang's, not this crate's, and it is deliberately not copied into
 //! a tree of the frontend's own: a C++ translation unit's AST is where overload
 //! resolution, template instantiation, implicit conversion and record layout
-//! have already happened, and re-modelling it would be re-deciding them. What
+//! are settled, and re-modelling it would be re-deciding them. What
 //! the frontend builds for itself is one step further down ([`crate::CIr`]),
 //! and this module is the reading that feeds it.
 
@@ -650,7 +650,7 @@ struct Collector {
 ///
 /// The null test is not defensive about libclang: it is what makes the
 /// `unsafe` dereference below sound without assuming anything the caller did
-/// not already promise.
+/// not promise.
 extern "C" fn collect(
     cursor: CXCursor,
     _parent: CXCursor,
@@ -704,7 +704,7 @@ impl Unit {
 
     /// Parses one in-memory unit into `self`, consuming and answering it.
     ///
-    /// By value rather than `&mut self` because the half-built `Unit` already
+    /// By value rather than `&mut self` because the half-built `Unit`
     /// owns the index that must be disposed: taking it means a parse that
     /// fails drops the value and runs [`Unit`]'s destructor, rather than
     /// leaving a caller holding something half-initialised to clean up by

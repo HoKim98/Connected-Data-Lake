@@ -1,4 +1,4 @@
-use core::fmt;
+use core::{fmt, panic::Location};
 
 use crate::portable::site::Site;
 
@@ -43,6 +43,16 @@ pub struct Error {
     /// The instruction the failure belongs to, and nothing when it belongs to
     /// a whole body.
     pc: Option<u32>,
+    /// The place in this tree that refuses, and nothing where a refusal
+    /// records none.
+    ///
+    /// A category and a record name what failed and where in the guest. They
+    /// leave open which of the many refusals of one pass answered, and a pass
+    /// that refuses in seventeen places reports all seventeen alike. This is
+    /// the half a reader needs to tell them apart, and it is a source
+    /// coordinate and never an invented tag, so every refusal carries one for
+    /// free and none of them can be given the wrong one.
+    origin: Option<&'static Location<'static>>,
 }
 
 impl Error {
@@ -58,6 +68,7 @@ impl Error {
             function: Some(function),
             kind,
             pc: None,
+            origin: None,
         }
     }
 
@@ -72,13 +83,14 @@ impl Error {
             function: None,
             kind,
             pc: None,
+            origin: None,
         }
     }
 
     /// Creates a failure at whichever of the two places is known.
     ///
     /// The three constructors above are the shapes a caller usually holds.
-    /// This is the one for a caller that already carries both halves as
+    /// This is the one for a caller that carries both halves as
     /// `Option`s: taking them apart to pick a constructor and putting them
     /// back together is where a wrong pairing gets written.
     #[inline]
@@ -87,12 +99,17 @@ impl Error {
         function: Option<u32>,
         pc: Option<u32>,
     ) -> Self {
-        Self { function, kind, pc }
+        Self {
+            function,
+            kind,
+            pc,
+            origin: None,
+        }
     }
 
     /// Creates a failure at the place a machine is executing for.
     ///
-    /// A machine that carries a [`Site`] holds both halves already paired, so
+    /// A machine that carries a [`Site`] holds both halves paired, so
     /// this is the constructor it reaches for. Two loose `u32`s of the same
     /// type accept a swapped argument list without complaint, and the site
     /// fixes their order in the type.
@@ -102,6 +119,7 @@ impl Error {
             function: Some(site.function()),
             kind,
             pc: Some(site.pc()),
+            origin: None,
         }
     }
 
@@ -119,11 +137,35 @@ impl Error {
         }
     }
 
+    /// Returns this failure with the place that refused recorded on it.
+    ///
+    /// A caller that refuses in one of many places passes
+    /// [`Location::caller`] from a `#[track_caller]` helper, so the coordinate
+    /// names the branch that answered rather than the helper every branch
+    /// shares.
+    #[inline]
+    pub const fn from_origin(
+        self,
+        origin: &'static Location<'static>,
+    ) -> Self {
+        Self {
+            origin: Some(origin),
+            ..self
+        }
+    }
+
     /// Returns the failing function index, and nothing when the failure
     /// belongs to the module rather than to a body.
     #[inline]
     pub const fn function(&self) -> Option<u32> {
         self.function
+    }
+
+    /// Returns the place in this tree that refused, and nothing where the
+    /// refusal recorded none.
+    #[inline]
+    pub const fn origin(&self) -> Option<&'static Location<'static>> {
+        self.origin
     }
 
     /// Returns the error category.
@@ -166,16 +208,22 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match (self.function, self.pc) {
             (None, _) => {
-                write!(f, "PolyASM {:?} in this module", self.kind)
+                write!(f, "PolyASM {:?} in this module", self.kind)?
             }
-            (Some(function), None) => {
-                write!(f, "PolyASM {:?} in function {function}", self.kind)
+            (Some(record), None) => {
+                write!(f, "PolyASM {:?} in record {record}", self.kind)?
             }
             (Some(function), Some(pc)) => write!(
                 f,
                 "PolyASM {:?} in function {function} at instruction {pc}",
                 self.kind
-            ),
+            )?,
+        }
+        match self.origin {
+            None => Ok(()),
+            Some(origin) => {
+                write!(f, ", refused at {}:{}", origin.file(), origin.line())
+            }
         }
     }
 }

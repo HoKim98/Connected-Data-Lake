@@ -154,7 +154,8 @@ fn body() -> Vec<u8> {
     let mut linear = Vec::new();
     let mut machine = NativeMachine::<REGISTERS>::new(
         NativeMachineOptions {
-            host_dispatch_slot: DISPATCH_SLOT,
+            hold_across_branch: true,
+            live_write_back: true,
             indirect_dispatch_slot: DISPATCH_SLOT + 1,
             status_returned: 0,
             status_trapped: 1,
@@ -188,6 +189,9 @@ fn body() -> Vec<u8> {
     machine
         .emit_store(u32::from(Opcode::XStore64LeO32.tag()), 4, 2, 0)
         .expect("a store");
+    machine
+        .emit_add_wide(u32::from(Opcode::Xadd128.tag()), 5, 6, 1, 2, 3, 4)
+        .expect("a doubled-width sum");
     machine.emit_host_call(ORDINAL).expect("a host call");
     machine
         .emit_frame_close(FRAME_BYTES, SAVES_NOTHING)
@@ -195,6 +199,163 @@ fn body() -> Vec<u8> {
     machine.emit_return().expect("a return");
     machine.close().expect("a record that will not close");
     machine.body(0).expect("no such record").to_vec()
+}
+
+/// The guest register an atomic in the fixture below forms its address from.
+const ATOMIC_BASE: u8 = 1;
+
+/// The guest register an atomic in the fixture below answers into.
+const ATOMIC_INTO: u8 = 3;
+
+/// The guest register an atomic in the fixture below reads its operand from.
+const ATOMIC_OPERAND: u8 = 2;
+
+/// What an x86 decoder writes each of the fixture's indivisible instructions
+/// under.
+///
+/// Every one carries its width suffix, and that is what the list is for. A
+/// mnemonic alone is satisfied by the wrong width: a `lock` prefix written
+/// after the REX byte instead of before it leaves the REX no longer adjacent
+/// to the opcode and therefore ignored, so a sixty-four-bit compare-and-swap
+/// decodes as a thirty-two-bit one, reads as an ordinary instruction and
+/// exchanges half of what the guest named.
+const SPELLINGS: [&str; 9] = [
+    "xchgb",
+    "xchgw",
+    "xaddl",
+    "xaddq",
+    "cmpxchgb",
+    "cmpxchgl",
+    "cmpxchgq",
+    "lock",
+    "mfence",
+];
+
+/// The displacement the fixture below adds to every atomic's base.
+///
+/// Not zero, and that is the whole point of it: a displacement of zero reads
+/// the same in the text whether the emitter carried it or dropped it, so the
+/// number that proves an atomic reached the address the guest named has to be
+/// one no default would produce.
+const ATOMIC_OFFSET: i64 = 0x40;
+
+/// Answers the bytes of one record of every atomic shape this machine writes.
+///
+/// Four shapes and not one, because they are four different encodings: the
+/// exchanging add and the compare-and-exchange are two opcode bytes under a
+/// `lock` prefix, the exchange is one opcode byte under no prefix at all, and
+/// the fold is a compare-and-exchange with a branch reaching back over it. A
+/// decoder is the only reader that can say the prefix landed ahead of the REX
+/// byte rather than after it, and that the displacement is in the instruction
+/// rather than lost.
+fn atomics() -> Vec<u8> {
+    let mut code = vec![0_u8; 1 << 16];
+    let mut map = vec![Entry::EMPTY; 1 << 12];
+    let mut placed = vec![Placed::EMPTY; 64];
+    let mut pending = vec![Pending::EMPTY; 64];
+    let mut linear = Vec::new();
+    let mut machine = NativeMachine::<REGISTERS>::new(
+        NativeMachineOptions {
+            hold_across_branch: true,
+            live_write_back: true,
+            indirect_dispatch_slot: DISPATCH_SLOT + 1,
+            status_returned: 0,
+            status_trapped: 1,
+        },
+        Capabilities::NATIVE,
+        &mut code,
+        &mut map,
+        &mut placed,
+        &mut pending,
+        &mut linear,
+    );
+    machine.open(0).expect("a record that will not open");
+    for opcode in [
+        Opcode::AtomicLoadI32Little,
+        Opcode::AtomicStoreI8,
+        Opcode::AtomicAddI32Little,
+        Opcode::AtomicSubI64Little,
+        Opcode::AtomicExchangeI16Little,
+        Opcode::AtomicCompareAndSwapI64Little,
+        Opcode::AtomicOrI32Little,
+        Opcode::AtomicSignedMinI8,
+    ] {
+        machine
+            .emit_atomic(
+                u32::from(opcode.tag()),
+                ATOMIC_INTO,
+                ATOMIC_BASE,
+                ATOMIC_OFFSET,
+                ATOMIC_OPERAND,
+            )
+            .expect("an atomic this machine writes");
+    }
+    machine
+        .emit_atomic(u32::from(Opcode::AtomicFence.tag()), 0, 0, 0, 0)
+        .expect("a fence");
+    machine.emit_return().expect("a return");
+    machine.close().expect("a record that will not close");
+    machine.body(0).expect("no such record").to_vec()
+}
+
+/// Every atomic this machine writes is one an x86 decoder reads, and it
+/// reaches the address the guest named.
+///
+/// The map cannot answer either half. `Entry::kind` says an instruction is an
+/// indivisible access because that is the word the emitter passed to `close`,
+/// and the displacement it carries is never compared against the offset the
+/// directive was given. A `lock` prefix written after the REX byte instead of
+/// before it decodes as a different instruction entirely, and a displacement
+/// dropped decodes as an address the guest never named, which is exactly the
+/// wrong answer that kept every one of these refused.
+#[test]
+fn every_atomic_this_machine_writes_reaches_the_address_the_guest_named() {
+    let (read, refused) = disassembled(&atomics());
+    assert_eq!(
+        refused, 0,
+        "an x86 decoder refused {refused} of the words this machine wrote \
+         for an atomic:\n{read}"
+    );
+    for spelling in SPELLINGS {
+        assert!(
+            read.contains(spelling),
+            "the decoder read no `{spelling}`, so one of the atomic shapes \
+             this machine claims to write is spelled as something else. A \
+             width suffix that differs is the one to look at: a `lock` \
+             prefix written after the REX byte rather than before it leaves \
+             the REX ignored, which narrows a sixty-four-bit atomic to \
+             thirty-two and reads as a plausible instruction:\n{read}"
+        );
+    }
+    let reached = read
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            line.contains("xadd")
+                || line.contains("cmpxchg")
+                || line.contains("xchg")
+        })
+        .count();
+    assert!(
+        reached > 0,
+        "this fixture wrote no indivisible instruction at all:\n{read}"
+    );
+    let displaced = read
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            (line.contains("xadd")
+                || line.contains("cmpxchg")
+                || line.contains("xchg"))
+                && line.contains(&format!("{ATOMIC_OFFSET}("))
+        })
+        .count();
+    assert_eq!(
+        displaced, reached,
+        "an indivisible instruction reached its base register rather than \
+         the address the guest named; every one of them was handed \
+         {ATOMIC_OFFSET}:\n{read}"
+    );
 }
 
 /// Every byte this machine writes is one an x86 decoder reads.
@@ -217,6 +378,120 @@ fn every_byte_this_machine_writes_is_one_an_x86_decoder_reads() {
         read.contains("retq"),
         "the decoder read no return, so it did not reach the end of the \
          body:\n{read}"
+    );
+}
+
+/// The mask the fixture's byte shuffle is given.
+///
+/// Every even lane reads the second source and every odd lane the first, so
+/// neither of the two masks it is spelled with is the other and neither is
+/// all zeroes. A shuffle written with one mask twice, or with a mask left in
+/// the register from the step before, answers a vector this cannot be.
+const SHUFFLE_MASK: u128 = 0x0f_1e_0d_1c_0b_1a_09_18_07_16_05_14_03_12_01_10;
+
+/// Answers the bytes of one record whose only step is a byte shuffle.
+///
+/// Apart from [`body`] because a vector access to the register file is not a
+/// whole-word move, and [`a_write_back_stores_into_the_slot_the_guest_register_numbers`]
+/// reads every access to that file and asserts it is one. Both claims are
+/// true of their own fixture and neither is true of the other's.
+fn shuffled() -> Vec<u8> {
+    let mut code = vec![0_u8; 1 << 16];
+    let mut map = vec![Entry::EMPTY; 1 << 12];
+    let mut placed = vec![Placed::EMPTY; 64];
+    let mut pending = vec![Pending::EMPTY; 64];
+    let mut linear = Vec::new();
+    let mut machine = NativeMachine::<REGISTERS>::new(
+        NativeMachineOptions {
+            hold_across_branch: true,
+            live_write_back: true,
+            indirect_dispatch_slot: DISPATCH_SLOT + 1,
+            status_returned: 0,
+            status_trapped: 1,
+        },
+        Capabilities::NATIVE,
+        &mut code,
+        &mut map,
+        &mut placed,
+        &mut pending,
+        &mut linear,
+    );
+    machine.open(0).expect("a record that will not open");
+    machine
+        .emit_shuffle(
+            u32::from(Opcode::VectorShuffle8X128.tag()),
+            7,
+            5,
+            6,
+            SHUFFLE_MASK,
+        )
+        .expect("a byte shuffle");
+    machine.emit_return().expect("a return");
+    machine.close().expect("a record that will not close");
+    machine.body(0).expect("no such record").to_vec()
+}
+
+/// A byte shuffle reads both of its sources and neither of them twice.
+///
+/// The map cannot answer this. `Entry::kind` calls all three of the packed
+/// instructions arithmetic, and the two masks are constants placed through a
+/// register the map names nothing for, so the only reader that can say the
+/// two shuffles took different masks and that the union is an or rather than
+/// a second shuffle is a decoder.
+#[test]
+fn a_byte_shuffle_reads_both_of_its_sources_through_a_mask_each() {
+    let (read, refused) = disassembled(&shuffled());
+    assert_eq!(refused, 0, "the decoder refused a word:\n{read}");
+
+    let shuffles = read.matches("pshufb").count();
+    assert_eq!(
+        shuffles, 2,
+        "a byte shuffle over two sources is not two shuffles, so one source \
+         reaches the answer unshuffled or not at all:\n{read}"
+    );
+    assert!(
+        read.contains("por"),
+        "the two shuffled halves are not combined, so the lanes one of them \
+         supplied are lost:\n{read}"
+    );
+    let inserted = read.matches("pinsrq").count();
+    assert_eq!(
+        inserted, 2,
+        "a whole-vector mask is not built from both of its halves, so the \
+         eight lanes above the first are shuffled by whatever the register \
+         held:\n{read}"
+    );
+}
+
+/// A doubled-width sum carries its carry from one half straight to the other.
+///
+/// The map cannot answer this. `Entry::kind` calls both halves arithmetic and
+/// says nothing about which instruction each one is, and the thing that makes
+/// the pair a doubled-width sum rather than two unrelated ones is that the
+/// carry flag survives between them. Anything that writes a flag standing in
+/// the middle, a fetch that was hoisted, a spill the cache decided on, breaks
+/// it silently: both instructions still decode, both still add, and the high
+/// half is short by one wherever the low half overflowed.
+#[test]
+fn a_doubled_width_sum_lets_nothing_stand_between_its_two_halves() {
+    let (read, refused) = disassembled(&body());
+    assert_eq!(refused, 0, "the decoder refused a word:\n{read}");
+
+    let lines: Vec<&str> = read.lines().map(str::trim).collect();
+    let carried = lines
+        .iter()
+        .position(|line| line.starts_with("adcq"))
+        .expect(
+            "the decoder read no add-with-carry, so the high half of a \
+             doubled-width sum is spelled as an ordinary add and every \
+             overflow out of the low half is lost",
+        );
+    let summed = carried.checked_sub(1).and_then(|at| lines.get(at));
+    assert!(
+        summed.is_some_and(|line| line.starts_with("addq")),
+        "something other than the low sum stands immediately above the \
+         add-with-carry, so the carry it reads is whatever that instruction \
+         left:\n{read}"
     );
 }
 
@@ -243,41 +518,47 @@ fn the_decoder_this_crate_is_anchored_to_refuses_what_it_cannot_read() {
     );
 }
 
-/// A host call puts its ordinal in the register the convention names.
+/// A host call is a direct call and leaves nothing else behind.
 ///
-/// The ordinal is the one thing about a host call that a caller cannot read
-/// back out of this crate: `Entry::names` carries it for an `IndirectCall`, but
-/// that field is the argument `close` is handed and the ordinal is not in the
-/// call instruction at all. It is in a constant placed into
-/// [`HOST_CALL_ORDINAL`] some instructions earlier, and nothing asserted that
-/// constant's destination. A guest asking for one host operation and a
-/// dispatcher entering another is what that leaves open, and it is decided here
-/// instead: the number and the register are both read out of the text.
+/// Three instructions stood here once: the ordinal placed in a register, the
+/// dispatcher fetched out of the file, and an entry through it. All three are
+/// gone, and the outside opinion is what says so: the ordinal, the fetch and
+/// the indirect entry are each looked for by the text a decoder writes them
+/// under, and each has to be absent. An emitter that kept one of them and
+/// stopped reading it would leave the byte in every host call a guest makes
+/// and nothing inside this crate would notice.
+///
+/// The call itself is counted rather than matched, because its distance is
+/// left for a linker and the text a decoder writes for an unwritten distance
+/// says nothing about what is entered.
 #[test]
-fn a_host_call_puts_its_ordinal_in_the_register_the_convention_names() {
+fn a_host_call_is_a_direct_call_and_carries_no_ordinal() {
     let (read, refused) = disassembled(&body());
     assert_eq!(refused, 0, "the decoder refused a word:\n{read}");
 
     let file = named(FILE);
     let placed = format!("${ORDINAL}, {}", named(HOST_CALL_ORDINAL));
     assert!(
-        read.contains(&placed),
-        "the ordinal this body asks for is not placed in the register the \
-         convention passes it in, so the host is entered for some other \
-         operation than the one the guest named: looked for `{placed}` \
-         in:\n{read}"
+        !read.contains(&placed),
+        "the ordinal is still placed in a register nothing reads it out of: \
+         found `{placed}` in:\n{read}"
     );
 
     let fetched =
         format!("{}({}), {}", slot_of(DISPATCH_SLOT), file, named(SCRATCH));
     assert!(
-        read.contains(&fetched),
-        "the dispatch pointer is not fetched from the slot this machine is \
-         given: looked for `{fetched}` in:\n{read}"
+        !read.contains(&fetched),
+        "a dispatch pointer is still fetched from the file for a host call: \
+         found `{fetched}` in:\n{read}"
     );
     assert!(
-        read.contains(&format!("callq\t*{}", named(SCRATCH))),
-        "the host is not entered through the pointer that is fetched:\n\
+        !read.contains(&format!("callq\t*{}", named(SCRATCH))),
+        "the host is still entered through a register:\n{read}"
+    );
+    assert_eq!(
+        read.matches("callq").count(),
+        1,
+        "the body makes one call and it is the host operation it named:\n\
          {read}"
     );
 }

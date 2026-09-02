@@ -54,6 +54,29 @@ pub trait Environment {
     /// them disagree.
     fn registers(&mut self) -> &mut [u64];
 
+    /// Answers the guest's floating register file, where it carries one.
+    ///
+    /// PolyASM names two files and
+    /// [`::polyasm_format::executable::Opcode::banks`] states, slot by slot,
+    /// which of the two each operand comes from. An environment that carries
+    /// only the integer file answers nothing here, and a walk over a step
+    /// naming a floating slot refuses by name rather than reading the integer
+    /// file at the same number: the two files are separate, and a reader that
+    /// took one for the other would answer whatever the integer register
+    /// beside it happened to hold.
+    ///
+    /// An `Option` and never an empty slice, because a machine whose floating
+    /// file is genuinely zero registers wide and one that has no floating file
+    /// at all are different things, and a walk has to be able to tell a
+    /// refusal from a register that is out of range.
+    ///
+    /// The default is absence, so an environment that names no floating file
+    /// keeps the meaning it carries.
+    #[inline]
+    fn floats(&mut self) -> Option<&mut [u64]> {
+        None
+    }
+
     /// Enters one record and answers the status it returned.
     fn enter(&mut self, record: u32) -> Result<u32>;
 
@@ -71,7 +94,7 @@ pub trait Environment {
 
 /// The environment that holds nothing.
 ///
-/// The unit type is already the empty program, the identity of plugin
+/// The unit type is the empty program, the identity of plugin
 /// chaining, the placement that moves nothing and the machine that emits
 /// nothing; it is this too, so a runtime assembled without an environment
 /// names `()`, with no `cfg` asking whether one exists.

@@ -10,7 +10,14 @@ use ::polytime_frontend_cranelift::{CraneliftFrontend, Options, Shape, shape};
 
 mod fixtures;
 
-use self::fixtures::{REDUNDANT_LOAD, SCENARIOS, find};
+use self::fixtures::{REDUNDANT_LOAD, SCENARIOS, expect, find};
+
+/// The fixture the container and language tests reach for.
+///
+/// They want the smallest unit the frontend accepts and nothing else about
+/// it, so they name that one shape rather than taking whichever entry sits
+/// first in [`SCENARIOS`].
+const SMALLEST_FIXTURE: &str = "constant-return";
 
 const SHAPE_CAPACITY: usize = 8;
 
@@ -80,12 +87,12 @@ fn every_scenario_translates_into_a_program_that_links() {
 /// This is the identity path the whole trait is tested by: a PolyASM machine
 /// takes these bytes without walking a single step, so a frontend that
 /// answered `None` here would force every consumer to re-encode what it
-/// already had.
+/// holds.
 #[test]
 fn the_answered_program_still_carries_its_container() {
     let program = frontend()
-        .translate(SCENARIOS[0].source.as_bytes())
-        .expect("the frontend refused the first fixture");
+        .translate(expect(SMALLEST_FIXTURE).source.as_bytes())
+        .expect("the frontend refused the smallest fixture");
     let bytes = program.encoded().expect("the image kept no container");
     assert!(!bytes.is_empty(), "the container is empty");
 }
@@ -98,15 +105,16 @@ fn the_answered_program_still_carries_its_container() {
 /// of them produced records and the other did not.
 #[test]
 fn the_frontend_that_reads_nothing_answers_a_program_with_no_records() {
+    let source = expect(SMALLEST_FIXTURE).source.as_bytes();
     let nothing = ();
     let empty = nothing
-        .translate(SCENARIOS[0].source.as_bytes())
+        .translate(source)
         .expect("the frontend that reads nothing refused");
     assert_eq!(empty.records(), 0);
 
     let program = frontend()
-        .translate(SCENARIOS[0].source.as_bytes())
-        .expect("the frontend refused the first fixture");
+        .translate(source)
+        .expect("the frontend refused the smallest fixture");
     assert!(program.records() > 0);
     assert_ne!(frontend().language(), nothing.language());
 }
@@ -348,6 +356,119 @@ fn a_source_nothing_reads_is_refused_rather_than_guessed_at() {
         assert!(
             frontend.shape(source.as_bytes()).is_err(),
             "a source nothing reads is accepted: {source:?}"
+        );
+    }
+}
+
+/// Every fixture names a record its own source defines.
+///
+/// The `record` field is what a test looks the emitted body up by, and the
+/// `source` field is what the frontend reads, so the two drifting apart
+/// leaves a fixture naming a record nothing emits. Reading the name back out
+/// of the source is what costs that drift a failure: a `record` field alone
+/// is checked by nothing, because a frontend that emitted some other name
+/// would still answer a program that links.
+#[test]
+fn every_fixture_names_a_record_its_own_source_defines() {
+    /// What opens a record declaration in the fixture language.
+    const RECORD_KEYWORD: &str = "record ";
+
+    for scenario in SCENARIOS {
+        let declared = scenario
+            .source
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix(RECORD_KEYWORD))
+            .map(str::trim)
+            .any(|name| name == scenario.record);
+        assert!(
+            declared,
+            "{} names the record `{}`, which its own source never declares",
+            scenario.name, scenario.record,
+        );
+    }
+}
+
+/// Every fixture is reachable by its own name, and no two share one.
+///
+/// A position in [`SCENARIOS`] names nothing, so a name is the only handle a
+/// caller has. Two entries sharing a name would take that handle away from
+/// one of them without any caller noticing which.
+#[test]
+fn every_fixture_is_reached_by_its_own_name_alone() {
+    for scenario in SCENARIOS {
+        let found = expect(scenario.name);
+        assert_eq!(
+            found.source, scenario.source,
+            "`{}` reaches a fixture carrying another source",
+            scenario.name,
+        );
+        assert_eq!(
+            SCENARIOS
+                .iter()
+                .filter(|other| other.name == scenario.name)
+                .count(),
+            1,
+            "`{}` names more than one fixture",
+            scenario.name,
+        );
+    }
+}
+
+/// No fixture borrows a name the measured guest declares.
+///
+/// `contrib/demo-guest-yield` declares the workload set the benchmarks read
+/// (`copy-8`, `malloc-64-uninit-1000x`, `regex-stage-1`), and these fixtures
+/// name shapes a frontend has to lower. Holding the two name sets apart is
+/// what keeps a reader from pairing a fixture with a guest export nothing
+/// here mirrors: the guest declares 29 exports, this slice
+/// carries a different count, and the two share no name at all.
+#[test]
+fn no_fixture_borrows_a_measured_guest_export_name() {
+    /// Every name `contrib/demo-guest-yield` exports under the `yield`
+    /// namespace, as its `#[export]` attributes declare them.
+    const GUEST_EXPORTS: &[&str] = &[
+        "noop",
+        "yield-now-by-guest",
+        "yield-now-by-host",
+        "copy-8",
+        "copy-8-1000x",
+        "copy-64",
+        "copy-64-1000x",
+        "copy-4kib",
+        "copy-4kib-1000x",
+        "malloc-0-uninit",
+        "malloc-0-uninit-1000x",
+        "malloc-0-zeroed",
+        "malloc-0-zeroed-1000x",
+        "malloc-8-uninit",
+        "malloc-8-uninit-1000x",
+        "malloc-8-zeroed",
+        "malloc-8-zeroed-1000x",
+        "malloc-64-uninit",
+        "malloc-64-uninit-1000x",
+        "malloc-64-zeroed",
+        "malloc-64-zeroed-1000x",
+        "malloc-4kib-uninit",
+        "malloc-4kib-uninit-1000x",
+        "malloc-4kib-zeroed",
+        "malloc-4kib-zeroed-1000x",
+        "regex-stage-1",
+        "regex-stage-2",
+        "epipe-stage-1",
+        "epipe-stage-2",
+    ];
+
+    for scenario in SCENARIOS {
+        assert!(
+            !GUEST_EXPORTS.contains(&scenario.name),
+            "the fixture `{}` borrows a guest export name, which invites a \
+reader to pair the two by position",
+            scenario.name,
+        );
+        assert!(
+            !GUEST_EXPORTS.contains(&scenario.record),
+            "the fixture `{}` names the guest export `{}` as its record",
+            scenario.name, scenario.record,
         );
     }
 }

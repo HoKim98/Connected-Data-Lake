@@ -117,7 +117,7 @@ where
             }
         },
         GenericType::ConstPtr | GenericType::MutPtr => {
-            // SAFETY: The memory instance is already defined.
+            // SAFETY: The memory instance is defined.
             let memory = unsafe { memory.assume_init_ref() };
             let base = memory.data_ptr(&context).expose_provenance();
             let len = memory.data_size(context);
@@ -254,7 +254,7 @@ where
             }
         },
         GenericType::ConstPtr | GenericType::MutPtr => {
-            // SAFETY: The memory instance is already defined.
+            // SAFETY: The memory instance is defined.
             let memory = unsafe { memory.assume_init_ref() };
             let base = memory.data_ptr(&context).expose_provenance();
             let len = memory.data_size(context);

@@ -341,8 +341,8 @@ fn function_body_size(sections: &[(usize, usize)]) -> Option<usize> {
 
 /// Reads `count` value types, refusing any byte that names none.
 ///
-/// `with_capacity` is safe here only because the caller has already checked
-/// `count` against the format's limits; this function is never handed a count
+/// `with_capacity` is safe here only because the caller checks `count`
+/// against the format's limits; this function is never handed a count
 /// straight out of the container.
 fn decode_types(
     cursor: &mut Cursor<'_>,

@@ -667,14 +667,27 @@ impl<U> ElementState<U> {
     }
 
     /// Registers an existing buffer pool.
+    ///
+    /// What bounds the table is the identity a pool is named by and never a
+    /// count. Every pool is addressed as one `U`, so the position this one
+    /// takes has to be representable in that type, and the type is what
+    /// answers whether it is. A count compared against the widest number a
+    /// host can hold answers for the host instead: a `U` narrower than a
+    /// pointer runs out of identities long before that comparison is true,
+    /// and every pool past its last one registers into a table nothing can
+    /// name it in.
+    ///
+    /// The two siblings that hand out an identity ask the same question the
+    /// same way, so a pool registered here and a pool created there are held
+    /// to one limit.
     #[inline]
     pub fn register_buffer_pool(&mut self, buf: EPipeBufQueue) -> Result<()>
     where
         U: ShortPrimitive,
     {
         // validate size
-        if self.ctx.bufs.len().to_usize() == usize::MAX {
-            bail!(OutOfMemory, "too many buffers")
+        if U::try_from_usize(self.ctx.bufs.len()).is_none() {
+            bail!(OutOfMemory, "too many buffer pools")
         }
 
         // register

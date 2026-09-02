@@ -5,7 +5,7 @@
 //! and a record table a walk can index: a transfer's target is a relocation
 //! until [`link`] resolves it, and a relocated body is bytes until [`decode`]
 //! turns it into steps. Every stage that reads a `.poly` needs both, so they
-//! live in the crate every stage already depends on rather than in one beside
+//! live in the crate every stage depends on rather than in one beside
 //! it.
 //!
 //! [`container`] is the envelope and the section table, the two steps

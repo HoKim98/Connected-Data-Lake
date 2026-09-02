@@ -296,7 +296,11 @@ impl Benchmarker {
         {
             let f = move || {};
             while num_iter < iterations {
-                #[allow(clippy::unit_arg)]
+                #[expect(
+                    clippy::unit_arg,
+                    reason = "the unit the call answers is what is handed to \
+                              `black_box`, which is what keeps the call"
+                )]
                 black_box(f());
                 num_iter = num_iter.saturating_add(1);
             }
@@ -314,7 +318,11 @@ impl Benchmarker {
         {
             let mut f = move || routine();
             while num_iter < iterations {
-                #[allow(clippy::unit_arg)]
+                #[expect(
+                    clippy::unit_arg,
+                    reason = "the unit the call answers is what is handed to \
+                              `black_box`, which is what keeps the call"
+                )]
                 black_box(f());
                 num_iter = num_iter.saturating_add(1);
             }
@@ -355,7 +363,11 @@ impl Benchmarker {
 
         // Warm-up `elapsed`
         let mut instant = Instant::now();
-        #[allow(unused_assignments)]
+        #[expect(
+            unused_assignments,
+            reason = "the first reading warms the clock and is overwritten \
+                      before any measurement is kept"
+        )]
         let mut elapsed = instant.elapsed();
         let mut num_iter;
         let mut num_iter_batch: u32 = 0;
@@ -365,7 +377,11 @@ impl Benchmarker {
         loop {
             num_iter = 0;
             while num_iter < iterations {
-                #[allow(clippy::unit_arg)]
+                #[expect(
+                    clippy::unit_arg,
+                    reason = "the unit the call answers is what is handed to \
+                              `black_box`, which is what keeps the call"
+                )]
                 black_box(routine());
                 num_iter = num_iter.saturating_add(1);
             }

@@ -150,11 +150,11 @@ pub trait Host {
         crate::portable::call_host(self, id, args, memory, site)
     }
 
-    /// Executes one PolyASM-machine call the caller has already admitted.
+    /// Executes one PolyASM-machine call the caller admits.
     ///
     /// The default forwards to [`Self::portable_call`], which checks
     /// everything itself. An implementor overrides this to drop a check the
-    /// caller already made, for the reason
+    /// caller makes, for the reason
     /// [`crate::portable::hostcall::PortableHost::call_admitted`] records.
     ///
     /// # Safety

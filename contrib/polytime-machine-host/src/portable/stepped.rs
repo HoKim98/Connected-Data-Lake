@@ -30,7 +30,7 @@ use crate::{
 
 /// A running guest presented as the one trait the stepping loop reads.
 ///
-/// The two borrows are what a run already holds, so nothing is copied and the
+/// The two borrows are what a run holds, so nothing is copied and the
 /// adapter lives exactly as long as the invocation it serves.
 pub struct Stepped<'a, M, H> {
     /// The geometry the stepping loop reads before it takes its first step.
@@ -155,7 +155,7 @@ where
     /// Answers the linear window the guest addresses from zero.
     ///
     /// Borrowed straight out of the fixed allocation rather than rebuilt from
-    /// a base and a length: [`FixedMemory`] already answers the one mapping
+    /// a base and a length: [`FixedMemory`] answers the one mapping
     /// it is built over, so nothing here has to restate its extent and
     /// there is no pointer arithmetic to get wrong.
     #[inline]

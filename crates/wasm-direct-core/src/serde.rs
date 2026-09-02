@@ -17,7 +17,11 @@ pub enum FileType {
 
 /// A data structure that can be serialized into any data format supported by
 /// Serde.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "the returned future is awaited on the thread that made \
+              it, so the absent `Send` bound is the intent"
+)]
 pub trait BytesSerialize: Serialize {
     /// Encodes the data into bytes.
     #[inline]
@@ -50,7 +54,11 @@ pub trait BytesSerialize: Serialize {
 impl<T> BytesSerialize for T where T: Serialize + ?Sized {}
 
 /// A data structure that can be deserialized from the deserializer.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "the returned future is awaited on the thread that made \
+              it, so the absent `Send` bound is the intent"
+)]
 pub trait BytesDeserialize {
     /// Decodes a data from bytes.
     #[inline]

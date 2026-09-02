@@ -57,9 +57,9 @@ use ::polyasm_format::{
         InstructionStream, Linkage, Opcode, Relocation, RelocationKind,
         RelocationTarget,
     },
-    syscall::{self, Descriptor},
+    syscall::{self, Descriptor, PointerWidth},
 };
-use ::polytime_core::Result;
+use ::polytime_core::{Result, capability::Capabilities};
 use ::wasm_direct_core::error::bail;
 
 use crate::{
@@ -179,6 +179,18 @@ pub fn envelope(built: &Image, memory_bytes: u64) -> Result<Vec<u8>> {
     }
 }
 
+/// Answers the slot width one capability's pointer size names.
+///
+/// The closed syscall table states no scalar for an address slot, so an image
+/// writer has to say which width it is writing, and the capability the machine
+/// publishes is the one statement of that in this crate.
+fn pointer_width(bits: u32) -> Result<PointerWidth> {
+    match u8::try_from(bits).ok().and_then(|bits| PointerWidth::try_from(bits).ok()) {
+        Some(width) => Ok(width),
+        None => bail!(InvalidInput, "pointer width {bits} names no PolyASM target"),
+    }
+}
+
 /// Answers the executable image every opened record spells.
 ///
 /// Exposed rather than kept private because it is what a caller assembling a
@@ -201,12 +213,13 @@ pub fn image<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     for ordinal in 0..declared {
         built.push_function(record(machine, options, ordinal)?);
     }
+    let width = pointer_width(Capabilities::POLYASM64.pointer_width)?;
     for descriptor in hosts(machine)? {
         built.push_function(Function::syscall(
             descriptor.name(),
             CallingConvention::Fast,
-            descriptor.params().to_vec(),
-            descriptor.returns().to_vec(),
+            descriptor.params().iter().map(|slot| slot.at(width)).collect(),
+            descriptor.returns().iter().map(|slot| slot.at(width)).collect(),
             descriptor.id().to_byte(),
         ));
     }

@@ -105,6 +105,13 @@ pub(crate) const ASCII_DIGIT_ZERO: u8 = b'0';
 /// as it found it, so this is the only block type it spells.
 pub(crate) const BLOCK_TYPE_EMPTY: u8 = 0x40;
 
+/// The operand slot a step names the register it writes in.
+///
+/// The first. Every schema in the registry that writes a register names it
+/// there, which is what lets one reader ask [`::polyasm_format::bank::banks`]
+/// which file a destination belongs to without knowing the schema.
+pub(crate) const DESTINATION_SLOT: usize = 0;
+
 /// The radix a record ordinal is spelled in.
 ///
 /// Ten, by the definition of the notation rather than by any choice here.
@@ -191,6 +198,21 @@ pub(crate) const IMPORT_MODULE: &str = "polytime";
 /// The name of the import a refusal goes through.
 pub(crate) const IMPORT_TRAP: &str = "trap";
 
+/// The value every vector register global is initialised to.
+///
+/// Sixteen zero bytes, for the reason [`INITIAL_REGISTER`] is zero: a record
+/// begins with its file cleared, and this is the value the file truthfully
+/// holds at entry. Written out as bytes because a `v128` constant carries its
+/// hundred and twenty-eight bits literally and has no shorter spelling.
+pub(crate) const INITIAL_VECTOR: [u8; 16] = [0; 16];
+
+/// The operand slot a byte shuffle names its right operand in.
+///
+/// The third. A shuffle names three registers and a constant, and the constant
+/// is not one of the slots, so the right operand is where a three-register step
+/// puts it.
+pub(crate) const SHUFFLE_RIGHT_SLOT: usize = 2;
+
 /// The value every register global is initialised to.
 ///
 /// Zero, because a record begins with its file cleared. It is the value the
@@ -243,18 +265,48 @@ pub(crate) const LOCAL_DISPATCH: u32 = 0;
 
 /// How many groups of locals every record's body declares.
 ///
-/// Two: one `i32` for the dispatch, and one `i64` for the single step that
-/// needs a scratch, which is a byte-order reversal. They cost nothing where
-/// they are unread, a local an engine sees no use of is not a register it
-/// allocates.
+/// Two: one `i32` for the dispatch, and one group of `i64` scratch, sized by
+/// [`SCRATCH_LOCALS`]. They cost nothing where they are unread, a local an
+/// engine sees no use of is not a register it allocates.
 pub(crate) const LOCAL_GROUPS: u32 = 2;
 
 /// The local a step stages its first operand in.
 ///
 /// A stack machine needs no scratch for an ordinary step: both operands are
-/// pushed and consumed. A byte-order reversal is the exception (it reads one
-/// value many times), so two locals exist for it and nothing else uses them.
+/// pushed and consumed. The steps that read one operand many times are the
+/// exception, and this is where the first of them is held.
 pub(crate) const LOCAL_SCRATCH_LEFT: u32 = 1;
+
+/// The local a step stages its second operand in.
+///
+/// A widening multiply reads both of its operands four times each (a low half
+/// and a high half of either, in four partial products), and a stack machine
+/// cannot read a value twice without either duplicating it or holding it. It
+/// is held.
+pub(crate) const LOCAL_SCRATCH_RIGHT: u32 = 2;
+
+/// The local a step whose answer is two registers stages the low half in.
+///
+/// A doubled-width sum and a widening multiply each write two guest
+/// registers, and every operand has to be read before either is written
+/// because the step may name a register that is both. So the halves are
+/// computed into locals first and the two globals are written last.
+pub(crate) const LOCAL_SCRATCH_LOW: u32 = 3;
+
+/// The local a step whose answer is two registers stages the high half in.
+///
+/// Also the carry a doubled-width sum takes out of its low half, which is
+/// exactly the value the high half needs and nothing else reads.
+pub(crate) const LOCAL_SCRATCH_HIGH: u32 = 4;
+
+/// How many `i64` scratch locals a record's body declares.
+///
+/// Four, which is what the widest step here holds at once: a widening
+/// multiply keeps both operands and both halves of the product. Declared as
+/// one number so the count and the highest index named cannot drift; a body
+/// that named a local it had not declared is a module a validator refuses
+/// whole, and every record in the module would go down with it.
+pub(crate) const SCRATCH_LOCALS: u64 = 4;
 
 /// The prefixed selector answering a thirty-two-bit float as a signed
 /// thirty-two-bit integer, clamped rather than refused.
@@ -293,6 +345,50 @@ pub(crate) const MISC_MEMORY_COPY: u32 = 10;
 
 /// The prefixed selector that writes one byte across a run of memory.
 pub(crate) const MISC_MEMORY_FILL: u32 = 11;
+
+/// How many bits one half of a register holds.
+///
+/// Thirty-two. A widening multiply builds its upper half out of the four
+/// partial products of its operands' halves, and this is the shift that
+/// separates them. It is a property of the register width and not of any
+/// instruction, which is why it is one name and not a number at each of the
+/// eight sites that shift by it.
+pub(crate) const HALF_WORD_BITS: i64 = 32;
+
+/// The mask that keeps the lower half of a register.
+///
+/// Every bit below [`HALF_WORD_BITS`]. A factor kept to this is below two to
+/// the thirty-second, so the product of two of them is exact in a register,
+/// which is the whole reason the halves are taken at all.
+pub(crate) const HALF_WORD_MASK: i64 = (1 << HALF_WORD_BITS) - 1;
+
+/// The shift that spreads a register's sign bit over the whole of it.
+///
+/// Sixty-three, one below the register width, so an arithmetic shift by it
+/// answers all ones for a negative value and zero otherwise. That is the mask
+/// a signed widening multiply subtracts the other operand under.
+pub(crate) const SIGN_SHIFT: i64 = 63;
+
+/// The operand slot a conditional move names its condition in.
+///
+/// The second. `FSelect64` names the float file in its other three slots and
+/// the integer file here, which is why the slot is named rather than the
+/// step's bank being taken for the whole of it.
+pub(crate) const SELECT_CONDITION_SLOT: usize = 1;
+
+/// The operand slot a conditional move names the value it answers when the
+/// condition is nonzero.
+pub(crate) const SELECT_TRUE_SLOT: usize = 2;
+
+/// The operand slot a conditional move names the value it answers when the
+/// condition is zero.
+pub(crate) const SELECT_FALSE_SLOT: usize = 3;
+
+/// The operand slot a one-operand step names the register it reads in.
+///
+/// The second, for the same reason [`DESTINATION_SLOT`] is the first: a
+/// schema that reads one register names it after the one it writes.
+pub(crate) const SOURCE_SLOT: usize = 1;
 
 /// The mutability flag of a global something writes.
 pub(crate) const MUTABLE: u8 = 0x01;
@@ -817,18 +913,31 @@ pub(crate) const PAGE_BYTES_SHIFT: u32 = 16;
 /// needs a narrowing to reach the other.
 pub(crate) const PAGE_BYTES_WIDE: u64 = 1 << PAGE_BYTES_SHIFT;
 
-/// How many banks of registers a module declares globals for.
+/// How many banks of registers a module declares globals for without the
+/// vector file.
 ///
 /// Two: the integer bank and the float bank above it. A float register holds
 /// bits until an instruction reads them, so both banks are `i64` and only
 /// their position tells them apart.
 pub(crate) const REGISTER_BANKS: u64 = 2;
 
+/// How many it declares with the vector file.
+///
+/// Three. The vector bank is `v128` and not `i64`, so it cannot share a
+/// declaration with the other two, and a module written for an engine without
+/// the simd proposal must not declare it at all: a `v128` global is refused
+/// whole, taking every record down with it. That is why this is a second count
+/// and not a flag beside the first.
+pub(crate) const REGISTER_BANKS_VECTOR: u64 = 3;
+
 /// [`REGISTER_BANKS`] as an index into the module's globals.
 ///
 /// The same count in the width a global index carries, declared once in each
 /// width rather than converted where the stack pointer is looked up.
 pub(crate) const REGISTER_BANKS_NARROW: u32 = 2;
+
+/// [`REGISTER_BANKS_VECTOR`] in that same width.
+pub(crate) const REGISTER_BANKS_VECTOR_NARROW: u32 = 3;
 
 /// How many bytes one guest register holds.
 ///
@@ -896,6 +1005,79 @@ pub(crate) const TABLE_FUNCREF: u8 = 0x70;
 
 /// The type constructor that opens a function signature.
 pub(crate) const TYPE_FUNCTION: u8 = 0x60;
+
+/// The instruction prefix every vector step carries.
+///
+/// One byte, and the instruction after it is an unsigned LEB128 selector, the
+/// same shape [`OP_PREFIX_MISC`] has. The simd proposal is spelled this way
+/// because the single-byte opcode space was already full when it was written.
+pub(crate) const OP_PREFIX_VECTOR: u8 = 0xfd;
+
+/// The selector that reads a whole vector out of memory.
+pub(crate) const VECTOR_LOAD: u32 = 0;
+
+/// The selector that writes a whole vector into memory.
+pub(crate) const VECTOR_STORE: u32 = 11;
+
+/// The selector that places a vector constant.
+///
+/// Followed by sixteen bytes and no LEB128 length: a `v128` literal is fixed
+/// width, which is what lets a global of this type be initialised without a
+/// section that carries a size.
+pub(crate) const VECTOR_CONST: u32 = 12;
+
+/// The selector that permutes bytes by a constant naming every lane.
+pub(crate) const VECTOR_SHUFFLE: u32 = 13;
+
+/// The selector that permutes bytes by a second vector naming every lane.
+pub(crate) const VECTOR_SWIZZLE: u32 = 14;
+
+/// The selector that repeats one byte into every lane.
+pub(crate) const VECTOR_SPLAT_BYTE: u32 = 15;
+
+/// The selector that compares lanes of bytes for equality.
+pub(crate) const VECTOR_EQUAL_BYTE: u32 = 35;
+
+/// The selector that ands two vectors bit for bit.
+pub(crate) const VECTOR_AND: u32 = 78;
+
+/// The selector that ors two vectors bit for bit.
+pub(crate) const VECTOR_OR: u32 = 80;
+
+/// The selector that reads the top bit of every byte lane into an integer.
+pub(crate) const VECTOR_BITMASK_BYTE: u32 = 100;
+
+/// The selector that shifts every byte lane left.
+pub(crate) const VECTOR_SHIFT_LEFT_BYTE: u32 = 107;
+
+/// The selector that shifts every byte lane right, keeping the sign.
+pub(crate) const VECTOR_SHIFT_RIGHT_SIGNED_BYTE: u32 = 108;
+
+/// The selector that shifts every byte lane right, filling with zeroes.
+pub(crate) const VECTOR_SHIFT_RIGHT_UNSIGNED_BYTE: u32 = 109;
+
+/// How many bytes one vector register holds.
+pub(crate) const VECTOR_BYTES: u32 = 16;
+
+/// How many lanes a byte shuffle names.
+///
+/// Sixteen, one per byte of the answer. Each is an index into the two operands
+/// laid end to end, so an index below sixteen reads the left and one from
+/// sixteen up reads the right.
+pub(crate) const SHUFFLE_LANES: u32 = 16;
+
+/// How many lanes a byte shuffle may index into.
+///
+/// Thirty-two: the two operands laid end to end. A lane naming anything
+/// further is refused rather than written, because the format has no meaning
+/// for it and an engine refuses the module whole.
+pub(crate) const SHUFFLE_REACH: u8 = 32;
+
+/// How many bits one shuffle lane index occupies in the wide immediate.
+pub(crate) const SHUFFLE_LANE_BITS: u32 = 8;
+
+/// The value type of a hundred-and-twenty-eight-bit vector.
+pub(crate) const TYPE_V128: u8 = 0x7b;
 
 /// The value type of a thirty-two-bit integer.
 pub(crate) const TYPE_I32: u8 = 0x7f;

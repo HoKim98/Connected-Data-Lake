@@ -1,3 +1,11 @@
+//! Printing onto a raw file descriptor.
+//!
+//! Two paths reach a descriptor: `std`'s own macros on a hosted target, and
+//! `builtins-pipe` on a guest. A build carrying neither prints nowhere, so
+//! the whole macro surface below stands away in that configuration and a
+//! caller naming `print!` fails to resolve it, where a surface that answered
+//! `Ok` and dropped the bytes would look like a print that happened.
+
 use core::fmt;
 
 use crate::{
@@ -104,142 +112,159 @@ pub const STDOUT: Printer<RawFd> = Printer(STDOUT_FILENO.as_raw_fd());
 #[doc(hidden)]
 pub const STDERR: Printer<RawFd> = Printer(STDERR_FILENO.as_raw_fd());
 
-#[cfg_attr(not(feature = "macros"), allow(unused_imports))]
-mod macros {
-    cfg_select! {
+cfg_select! {
+    any(
         all(
             feature = "std",
             not(target_os = "none"),
             not(target_os = "unknown"),
-        ) => {
-            extern crate std;
-            pub use std::{dbg, eprint, eprintln, print, println};
-        },
-        feature = "builtins-pipe" => {
-            use crate::{builtins, primitive::U64Primitive};
-
-            /// Prints a message to the `stdout`.
-            #[inline]
-            pub async fn print(s: &str) {
-                printb(s.as_bytes()).await
-            }
-
-            /// Prints a byte message to the `stdout`.
-            #[inline]
-            pub async fn printb(src: &[u8]) {
-                let dst = super::STDOUT.0;
-                let count = src.len().to_u64();
-                let nonblock = false;
-                let _ = builtins::pipe::write(src, dst, count, nonblock).await;
-            }
-
-            /// Prints a message to the `stderr`.
-            #[inline]
-            pub async fn eprint(s: &str) {
-                eprintb(s.as_bytes()).await
-            }
-
-            /// Prints a byte message to the `stderr`.
-            #[inline]
-            pub async fn eprintb(src: &[u8]) {
-                let dst = super::STDERR.0;
-                let count = src.len().to_u64();
-                let nonblock = false;
-                let _ = builtins::pipe::write(src, dst, count, nonblock).await;
-            }
-
-            pub macro print($($arg:tt)*) {{
-                let s = $crate::error::__alloc::format!(
-                    $($arg)*
-                );
-                print(&s).await
-            }}
-
-            pub macro println($($arg:tt)*) {{
-                let mut s = $crate::error::__alloc::format!(
-                    $($arg)*
-                );
-                s.push('\n');
-                print(&s).await
-            }}
-
-            pub macro eprint($($arg:tt)*) {{
-                let s = $crate::error::__alloc::format!(
-                    $($arg)*
-                );
-                eprint(&s).await
-            }}
-
-            pub macro eprintln($($arg:tt)*) {{
-                let mut s = $crate::error::__alloc::format!(
-                    $($arg)*
-                );
-                s.push('\n');
-                eprint(&s).await
-            }}
-
-            pub macro dbg {
-                () => {
-                    $crate::print::eprintln!(
-                        "[{}:{}:{}]",
-                        $crate::error::__core::file!(),
-                        $crate::error::__core::line!(),
-                        $crate::error::__core::column!(),
-                    )
+        ),
+        feature = "builtins-pipe",
+    ) => {
+        mod macros {
+            cfg_select! {
+                all(
+                    feature = "std",
+                    not(target_os = "none"),
+                    not(target_os = "unknown"),
+                ) => {
+                    extern crate std;
+                    pub use std::{dbg, eprint, eprintln, print, println};
                 },
-                ($($val:expr),+ $(,)?) => {
-                    $crate::print::dbg_internal!(() () ($($val),+))
-                },
-            }
+                _ => {
+                    use crate::{builtins, primitive::U64Primitive};
 
-            #[doc(hidden)]
-            pub macro dbg_internal {
-                (($($piece:literal),+) ($($processed:expr => $bound:expr),+) ()) => {{
-                    $crate::print::eprint!(
-                        $crate::error::__core::concat!($($piece),+),
-                        $(
-                            $crate::error::__core::stringify!($processed),
-                            // The `&T: Debug` check happens here (not in the format literal desugaring)
-                            // to avoid format literal related messages and suggestions.
-                            &&$bound as &dyn $crate::error::__core::fmt::Debug
-                        ),+,
-                        // The location returned here is that of the macro invocation, so
-                        // it will be the same for all expressions. Thus, label these
-                        // arguments so that they can be reused in every piece of the
-                        // formatting template.
-                        file=$crate::error::__core::file!(),
-                        line=$crate::error::__core::line!(),
-                        column=$crate::error::__core::column!(),
-                    );
-                    // Comma separate the variables only when necessary so that this will
-                    // not yield a tuple for a single expression, but rather just parenthesize
-                    // the expression.
-                    ($($bound),+)
-                }},
-                (($($piece:literal),*) ($($processed:expr => $bound:expr),*) ($val:expr $(,$rest:expr)*)) => {
-                    // Use of `match` here is intentional because it affects the lifetimes
-                    // of temporaries - https://stackoverflow.com/a/48732525/1063961
-                    match $val {
-                        tmp => $crate::print::dbg_internal!(
-                            ($($piece,)* "[{file}:{line}:{column}] {} = {:#?}\n")
-                            ($($processed => $bound,)* $val => tmp)
-                            ($($rest),*)
-                        ),
+                    /// Prints a message to the `stdout`.
+                    #[inline]
+                    pub async fn print(s: &str) {
+                        printb(s.as_bytes()).await
+                    }
+
+                    /// Prints a byte message to the `stdout`.
+                    #[inline]
+                    pub async fn printb(src: &[u8]) {
+                        let dst = super::STDOUT.0;
+                        let count = src.len().to_u64();
+                        let nonblock = false;
+                        let _ = builtins::pipe::write(src, dst, count, nonblock).await;
+                    }
+
+                    /// Prints a message to the `stderr`.
+                    #[inline]
+                    pub async fn eprint(s: &str) {
+                        eprintb(s.as_bytes()).await
+                    }
+
+                    /// Prints a byte message to the `stderr`.
+                    #[inline]
+                    pub async fn eprintb(src: &[u8]) {
+                        let dst = super::STDERR.0;
+                        let count = src.len().to_u64();
+                        let nonblock = false;
+                        let _ = builtins::pipe::write(src, dst, count, nonblock).await;
+                    }
+
+                    pub macro print($($arg:tt)*) {{
+                        let s = $crate::error::__alloc::format!(
+                            $($arg)*
+                        );
+                        print(&s).await
+                    }}
+
+                    pub macro println($($arg:tt)*) {{
+                        let mut s = $crate::error::__alloc::format!(
+                            $($arg)*
+                        );
+                        s.push('\n');
+                        print(&s).await
+                    }}
+
+                    pub macro eprint($($arg:tt)*) {{
+                        let s = $crate::error::__alloc::format!(
+                            $($arg)*
+                        );
+                        eprint(&s).await
+                    }}
+
+                    pub macro eprintln($($arg:tt)*) {{
+                        let mut s = $crate::error::__alloc::format!(
+                            $($arg)*
+                        );
+                        s.push('\n');
+                        eprint(&s).await
+                    }}
+
+                    pub macro dbg {
+                        () => {
+                            $crate::print::eprintln!(
+                                "[{}:{}:{}]",
+                                $crate::error::__core::file!(),
+                                $crate::error::__core::line!(),
+                                $crate::error::__core::column!(),
+                            )
+                        },
+                        ($($val:expr),+ $(,)?) => {
+                            $crate::print::dbg_internal!(() () ($($val),+))
+                        },
+                    }
+
+                    #[doc(hidden)]
+                    pub macro dbg_internal {
+                        (($($piece:literal),+) ($($processed:expr => $bound:expr),+) ()) => {{
+                            $crate::print::eprint!(
+                                $crate::error::__core::concat!($($piece),+),
+                                $(
+                                    $crate::error::__core::stringify!($processed),
+                                    // The `&T: Debug` check happens here (not in the format literal desugaring)
+                                    // to avoid format literal related messages and suggestions.
+                                    &&$bound as &dyn $crate::error::__core::fmt::Debug
+                                ),+,
+                                // The location returned here is that of the macro invocation, so
+                                // it will be the same for all expressions. Thus, label these
+                                // arguments so that they can be reused in every piece of the
+                                // formatting template.
+                                file=$crate::error::__core::file!(),
+                                line=$crate::error::__core::line!(),
+                                column=$crate::error::__core::column!(),
+                            );
+                            // Comma separate the variables only when necessary so that this will
+                            // not yield a tuple for a single expression, but rather just parenthesize
+                            // the expression.
+                            ($($bound),+)
+                        }},
+                        (($($piece:literal),*) ($($processed:expr => $bound:expr),*) ($val:expr $(,$rest:expr)*)) => {
+                            // Use of `match` here is intentional because it affects the lifetimes
+                            // of temporaries - https://stackoverflow.com/a/48732525/1063961
+                            match $val {
+                                tmp => $crate::print::dbg_internal!(
+                                    ($($piece,)* "[{file}:{line}:{column}] {} = {:#?}\n")
+                                    ($($processed => $bound,)* $val => tmp)
+                                    ($($rest),*)
+                                ),
+                            }
+                        },
                     }
                 },
             }
-        },
-        _ => {},
-    }
-}
+        }
 
-cfg_select! {
-    feature = "macros" => {
-        #[allow(unused_imports)]
+        /// The surface itself, re-exported at this module's own visibility.
+        ///
+        /// `lib.rs` decides that visibility: the `macros` feature makes this
+        /// module `pub`, and a build without it keeps the module private, so
+        /// the same `pub use` reaches the crate alone.
+        #[cfg_attr(
+            not(feature = "macros"),
+            allow(
+                unused_imports,
+                reason = "without `macros` this module is private, so the \
+surface reaches only the crate's own callers: `panic::print`, \
+`debug::counter` and the no-std unwinder, each of which stands behind a \
+feature of its own. A build that turns an output path on and every one of \
+those off leaves the re-export with no caller at all."
+            )
+        )]
         pub use self::macros::*;
     },
-    _ => {
-        #[allow(unused_imports)]
-        pub(crate) use self::macros::*;
-    }
+    _ => {},
 }

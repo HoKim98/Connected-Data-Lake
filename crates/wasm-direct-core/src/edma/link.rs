@@ -208,10 +208,20 @@ macro_rules! link_builtins {
 
         impl $ident {
             /// Links the given module.
+            ///
+            /// Both arguments reach the per-module link calls the repetition
+            /// below writes. A build that enables none of those modules
+            /// leaves the repetition empty and the two arguments untouched,
+            /// which is what the suppression covers: the signature is the
+            /// linker's and stays the same whichever modules a build carries.
+            #[allow(
+                unused_variables,
+                reason = "an empty module repetition reaches neither argument"
+            )]
             $vis fn link(
                 &mut self,
-                #[allow(unused_variables)] id: $crate::runtime::WorkId,
-                #[allow(unused_variables)] module: *const $base,
+                id: $crate::runtime::WorkId,
+                module: *const $base,
             ) -> $crate::result::Result<()> {
                 $(
                     $(#[$meta])*

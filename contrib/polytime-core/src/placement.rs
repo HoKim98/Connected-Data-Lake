@@ -10,7 +10,7 @@
 //! # Why the policy is handed to the backend and not annotated onto the IR
 //!
 //! The other place this decision could live is the IR: a
-//! [`crate::plugin::Plugin`] walks every step already, and could mark each
+//! [`crate::plugin::Plugin`] walks every step, and could mark each
 //! record with the machine it belongs on. It is the wrong home, for two
 //! reasons that are both about what each stage may know.
 //!
@@ -22,7 +22,7 @@
 //! to it would put a target's name inside the one representation that exists to
 //! be target-neutral.
 //!
-//! What a plugin *can* do is prove things, and it already does: whether a
+//! What a plugin *can* do is prove things, and it does: whether a
 //! record's memory is static, whether it touches a float, whether it is safe
 //! under a kernel verifier. Those proofs are what [`Demands`] carries, and
 //! they are read off the steps rather than declared. The split is that the
@@ -246,11 +246,11 @@ pub trait Placement<P: Program + ?Sized = ()> {
     ///
     /// `program` and `record` are the body itself, because a cost model has to
     /// read what it is moving: how long the body is, what it reaches, what the
-    /// image claimed of it. `demands` is what a walk over that body already
-    /// established (including the verdict a plugin reached, which is the only
+    /// image claims of it. `demands` is what a walk over that body
+    /// establishes (including the verdict a plugin reaches, which is the only
     /// attribute set anything may rely on), so a policy neither repeats the
     /// walk nor has to trust the image's own word. `offers` is what each
-    /// machine said of itself, in the order the caller holds them, so an answer
+    /// machine says of itself, in the order the caller holds them, so an answer
     /// of [`Placed::Machine`] indexes that slice.
     ///
     /// The answer is total: a record nothing will take is
@@ -334,7 +334,7 @@ impl<P: Program + ?Sized> Placement<P> for FirstFit {
     ///
     /// A record no machine can spell answers `Placed::Interpreted` rather than
     /// falling back to the default machine, because the default is a machine
-    /// like any other and it has already been offered and declined.
+    /// like any other and it stands offered and declined.
     fn machine_for(
         &self,
         _program: &P,

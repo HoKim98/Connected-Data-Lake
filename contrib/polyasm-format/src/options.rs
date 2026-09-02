@@ -10,27 +10,12 @@ extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
 
-pub use crate::consts::DEFAULT_HEAP_BYTES;
+pub use crate::consts::{HEAP_BASE_SYMBOL, HEAP_END_SYMBOL};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", command(next_help_heading = "PolyASM build"))]
 pub struct BuildOptions {
-    /// The fixed guest heap an image is linked with, in bytes.
-    ///
-    /// Absent means the build named none, which is the only way an image's
-    /// own declaration is allowed to answer instead. A guest may not choose
-    /// a geometry the build did name.
-    #[cfg_attr(
-        feature = "clap",
-        arg(
-            long = "polyasm-heap-bytes",
-            env = "POLYASM_HEAP_BYTES",
-            value_parser = ::clap::value_parser!(u64).range(1..),
-        )
-    )]
-    pub heap_bytes: Option<u64>,
-
     /// Whether the Cranelift verifier runs over every lowered body.
     #[cfg_attr(
         feature = "clap",
@@ -63,7 +48,6 @@ impl Default for BuildOptions {
     #[inline]
     fn default() -> Self {
         Self {
-            heap_bytes: None,
             verify: false,
             jit_args: Vec::new(),
         }

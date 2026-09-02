@@ -54,9 +54,7 @@ pub enum FileType {
 #[repr(C)]
 pub struct OpenHow {
     pub(crate) flags: u64,
-    #[allow(dead_code)]
     mode: u64,
-    #[allow(dead_code)]
     resolve: u64,
 }
 

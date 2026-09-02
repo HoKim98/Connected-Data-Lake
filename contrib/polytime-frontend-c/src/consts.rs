@@ -89,7 +89,7 @@ pub const CONSTANTS_BASE: u64 = 0x1_0000;
 /// The C++ standard a `.cpp` unit is read under.
 ///
 /// C++20, the newest standard clang implements completely, so a unit is not
-/// refused for a construct the compiler on the machine already understands.
+/// refused for a construct the compiler on the machine understands.
 pub const CXX_STANDARD: &str = "c++20";
 
 /// How many digits the decimal notation has.

@@ -10,8 +10,8 @@
 //! * A defined function (and a defined non-virtual C++ member function) becomes
 //!   one record, named by its **mangled** name. C++ overloading, namespacing
 //!   and template instantiation are then not this frontend's problems at all:
-//!   clang has already given each of them a distinct linker name, and a
-//!   distinct linker name is a distinct record.
+//!   clang gives each of them a distinct linker name, and a distinct linker
+//!   name is a distinct record.
 //! * A declared but undefined function whose linker name is a registered
 //!   PolyASM host operation becomes one host call. C spells that with an `asm`
 //!   label, which is the only portable way to give a C identifier a name
@@ -22,8 +22,8 @@
 //!   use of it materialises [`crate::Options::constants_base`] plus that
 //!   offset.
 //! * Everything else (a type, a `typedef`, an uninstantiated template, a
-//!   `using`) contributes nothing, because clang has already applied it to the
-//!   things that do.
+//!   `using`) contributes nothing, because clang applies it to the things that
+//!   do.
 
 pub mod body;
 pub mod expr;

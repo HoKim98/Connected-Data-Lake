@@ -224,7 +224,6 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
         Ok(Pipe2 { rx, tx })
     }
 
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     #[inline]
     async unsafe fn pread_raw(
         &self,
@@ -262,7 +261,6 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
             .await
     }
 
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     #[inline]
     async unsafe fn pwrite_raw(
         &self,
@@ -300,7 +298,6 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
             .await
     }
 
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         level = tracing::Level::INFO,
         skip(),
@@ -393,7 +390,6 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
             .await
     }
 
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         level = tracing::Level::INFO,
         skip(),

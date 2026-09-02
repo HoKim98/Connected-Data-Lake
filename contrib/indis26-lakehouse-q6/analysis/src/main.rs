@@ -67,11 +67,7 @@ fn main() -> Result<()> {
     validate::final_file_sets(&args.evidence_root, &rows, &capture_info)?;
 
     let mut records = Vec::with_capacity(rows.len());
-    let mut fixed_plan = None;
-    let mut fixed_bc_operation = None;
-    let mut fixed_common_operation = None;
-    let mut fixed_scalar = None;
-    let mut fixed_route = None;
+    let mut fixed = validate::FixedValues::default();
     let mut used_capture_rounds = ::std::collections::BTreeSet::new();
     for row in &rows {
         let raw_path = args
@@ -90,11 +86,7 @@ fn main() -> Result<()> {
                 &raw,
                 &warmup,
                 &args.evidence_root,
-                &mut fixed_plan,
-                &mut fixed_bc_operation,
-                &mut fixed_common_operation,
-                &mut fixed_scalar,
-                &mut fixed_route,
+                &mut fixed,
                 &capture_info,
                 &frozen,
             )

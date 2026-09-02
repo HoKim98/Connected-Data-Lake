@@ -20,6 +20,8 @@ build-dir = "build"
 # able to compile programs for their native target.
 target = [
     "polyasm-unknown-unknown",
+    "polyasm32-unknown-unknown",
+    "polyasm64-unknown-unknown",
     "wasm32-wasip2",
     "x86_64-unknown-linux-gnu",
 ]

@@ -21,7 +21,15 @@ impl fmt::Display for BusAddr {
     #[inline]
     fn fmt(
         &self,
-        #[allow(unused_variables)] f: &mut fmt::Formatter<'_>,
+        #[cfg_attr(
+            not(feature = "pci"),
+            expect(
+                unused_variables,
+                reason = "the only bus this writes is gated to `pci`, so a \
+                          build that names no bus writes nothing"
+            )
+        )]
+        f: &mut fmt::Formatter<'_>,
     ) -> fmt::Result {
         match *self {
             #[cfg(feature = "pci")]

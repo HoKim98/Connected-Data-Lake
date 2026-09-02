@@ -189,7 +189,7 @@ impl CIr {
     ///
     /// Answers `Err` where no record is opened. A lowering that emits
     /// before opening a record is a defect in the lowering rather than in the
-    /// source unit, and the caller already carries a `Result`, so the defect
+    /// source unit, and the caller carries a `Result`, so the defect
     /// arrives as a refusal, with no unwind through a frontend that
     /// has no unwinder.
     pub fn push(&mut self, step: Step, site: Site) -> Result<u32> {
@@ -316,7 +316,7 @@ impl CIr {
         Ok(())
     }
 
-    /// Answers how many steps the record opened last carries so far.
+    /// Answers how many steps the record opened last carries.
     #[inline]
     #[must_use]
     pub fn pending(&self) -> u32 {
@@ -450,7 +450,7 @@ impl CIr {
 
     /// Scatters one step back across the same arrays.
     ///
-    /// The only caller has already resolved the position through
+    /// The only caller resolves the position through
     /// [`CIr::position`], so a slot that is not there means the arrays have
     /// fallen out of step with each other. That is a defect in this file and
     /// not something the source unit did, and it arrives as a refusal because
@@ -695,8 +695,8 @@ impl Program for CIr {
     /// Rebuilds rather than shifting in place: an insertion moves every later
     /// step in every array and changes the meaning of every branch target
     /// past it, so building the new arrays alongside and then swapping is
-    /// both simpler and the only way the old indices stay readable while
-    /// the new ones are computed.
+    /// both simpler and the only way the source indices stay readable while
+    /// the destination ones are computed.
     ///
     /// Returning early when nothing is staged is what makes committing a
     /// program with no insertions free, which every non-rewriting plugin

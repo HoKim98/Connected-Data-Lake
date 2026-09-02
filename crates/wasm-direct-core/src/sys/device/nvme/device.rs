@@ -53,12 +53,23 @@ unsafe fn build_io_entry(
             lr | fua | prinfo | nlb
         },
         cdw13: {
-            #[allow(clippy::let_and_return, clippy::unusual_byte_groupings)]
+            #[expect(
+                clippy::let_and_return,
+                clippy::unusual_byte_groupings,
+                reason = "the binding names the command field the specification \
+                          names, and that name is what the value means; the \
+                          groups are the specification's field boundaries rather \
+                          than bytes"
+            )]
             let dsm = 0b_00_00_0000; // Dataset Management (DSM)
             dsm
         },
         cdw14: {
-            #[allow(clippy::let_and_return)]
+            #[expect(
+                clippy::let_and_return,
+                reason = "the binding names the command field the specification \
+                          names, and that name is what the value means"
+            )]
             let eilbrt = 0x00000000; // Expected Initial Logical Block Reference Tag (EILBRT)
             eilbrt
         },
@@ -180,7 +191,11 @@ where
                 cntid | cns
             },
             cdw11: {
-                #[allow(clippy::let_and_return)]
+                #[expect(
+                    clippy::let_and_return,
+                    reason = "the binding names the command field the specification \
+                              names, and that name is what the value means"
+                )]
                 let nvmsetid = 0x00; // NVM Set Identifier (NVMSETID)
                 nvmsetid
             },
@@ -233,7 +248,11 @@ where
             let value: u32 = map.read(reg);
 
             // Store
-            #[allow(clippy::identity_op)]
+            #[expect(
+                clippy::identity_op,
+                reason = "the zero is the offset the specification names, so \
+                          folding it away hides which field this is"
+            )]
             let value = value & mask | (0b0 << 0);
             map.write(reg, value)
         }
@@ -331,7 +350,11 @@ where
                 }
 
                 // Store
-                #[allow(clippy::identity_op)]
+                #[expect(
+                    clippy::identity_op,
+                    reason = "the zero is the offset the specification names, so \
+                              folding it away hides which field this is"
+                )]
                 let value = value & mask | (u32::from(enable) << 0);
                 map.write(reg, value)
             }
@@ -528,7 +551,11 @@ where
                 iv | ien | pc
             },
             cdw12: {
-                #[allow(clippy::let_and_return)]
+                #[expect(
+                    clippy::let_and_return,
+                    reason = "the binding names the command field the specification \
+                              names, and that name is what the value means"
+                )]
                 let nvmsetid = 0x00; // NVM Set Identifier (NVMSETID)
                 nvmsetid
             },
@@ -557,7 +584,11 @@ where
                 cqid | qprio | pc
             },
             cdw12: {
-                #[allow(clippy::let_and_return)]
+                #[expect(
+                    clippy::let_and_return,
+                    reason = "the binding names the command field the specification \
+                              names, and that name is what the value means"
+                )]
                 let nvmsetid = 0x00; // NVM Set Identifier (NVMSETID)
                 nvmsetid
             },
@@ -643,7 +674,7 @@ where
         &mut self,
         nsid: u32,
     ) -> Result<&NvmeNamespace> {
-        // Do nothing if already exists
+        // Do nothing if it exists
         if !self.namespaces.contains_key(&nsid) {
             // Fetch the namespace identity
             let mut ctx = self.device.0.ctx.lock().await;
@@ -926,7 +957,11 @@ where
             cid,
             dptr: usize::from(ring.sq_buf().phy_addr()).to_u64(),
             cdw10: {
-                #[allow(clippy::let_and_return)]
+                #[expect(
+                    clippy::let_and_return,
+                    reason = "the binding names the command field the specification \
+                              names, and that name is what the value means"
+                )]
                 let qid = u32::from(ring.qid()); // Queue Identifier (QID)
                 qid
             },
@@ -941,7 +976,11 @@ where
                 super::squeue::NvmeCommandOpcode::AdminDeleteIOCompletionQueue,
             dptr: usize::from(ring.cq_buf().phy_addr()).to_u64(),
             cdw10: {
-                #[allow(clippy::let_and_return)]
+                #[expect(
+                    clippy::let_and_return,
+                    reason = "the binding names the command field the specification \
+                              names, and that name is what the value means"
+                )]
                 let qid = u32::from(ring.qid()); // Queue Identifier (QID)
                 qid
             },

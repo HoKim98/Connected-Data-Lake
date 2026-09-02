@@ -324,7 +324,7 @@ impl<T, const MODE: AccessMode> AllocInner<T, MODE> {
 
     /// Builds a process-local view over a shared raw header. Only the cursor
     /// atomics are subsequently reached through `raw`; address-derived fields
-    /// come from the supplied, already-validated local geometry.
+    /// come from the supplied, validated local geometry.
     ///
     /// # Safety
     ///
@@ -844,8 +844,8 @@ impl<T, const MODE: AccessMode> SlabAlloc<T, MODE> {
     /// This is the formatting step that [`SlabAlloc::new`] runs implicitly; it
     /// is exposed for callers that attach to an existing [`RawSlabAlloc`] via
     /// [`SlabAlloc::from_raw`] and want to format a *freshly created* shared
-    /// pool. Do **not** call it on a pool another process is already using. It
-    /// would clear live refcounts.
+    /// pool. Do **not** call it on a pool another process holds. It clears
+    /// live refcounts.
     #[cfg_attr(not(feature = "epipe"), allow(dead_code))]
     #[inline]
     pub(crate) fn clear_metadata(&mut self) {
@@ -944,9 +944,9 @@ impl<T, const MODE: AccessMode> SlabAlloc<T, MODE> {
     ///
     /// # Safety
     ///
-    /// The caller must ensure the pool is no longer accessed atomically by any
-    /// live handle or peer address space; a surviving atomic peer would race
-    /// with the now-plain accesses.
+    /// The caller must ensure no live handle and no peer address space
+    /// reaches the pool atomically; a surviving atomic peer races with the
+    /// plain accesses this leaves behind.
     #[inline]
     pub const unsafe fn erase_atomic(
         self,

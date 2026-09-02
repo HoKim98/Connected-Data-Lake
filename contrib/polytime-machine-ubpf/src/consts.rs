@@ -19,6 +19,25 @@
 /// downstream has to know which of the two machines it is looking at.
 pub const BOUNDED_LOOPS: bool = false;
 
+/// How many registers one eBPF program holds, counting the frame pointer.
+///
+/// Eleven, which is the instruction set's number and not this machine's: the
+/// register field of a word is four bits and `r10` is the last one named. It
+/// is [`::polytime_machine_ebpf::consts::REGISTERS`] in the width an index
+/// takes, and it is here rather than derived at each site so that no
+/// conversion of it can be written differently in two places.
+///
+/// The guest file is narrower than this and the difference is the point. The
+/// registers between the guest file and the frame pointer are what a directive
+/// claims when it needs one of its own, and a runtime that held only the guest
+/// file would refuse the very words the emitter writes for a conditional move,
+/// a doubled-width sum or a widening multiply. Those words are eBPF, and this
+/// runs eBPF, so it holds the eBPF file.
+pub const MACHINE_REGISTERS: usize = {
+    use ::wasm_direct_core::primitive::ShortPrimitive;
+    ::polytime_machine_ebpf::consts::REGISTERS.to_usize()
+};
+
 /// The mask that reads an opcode's instruction class.
 ///
 /// The low three bits. Every other field of an opcode byte is read only after

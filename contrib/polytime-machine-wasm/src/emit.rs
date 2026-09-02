@@ -47,6 +47,7 @@
 use ::polyasm_format::ir::{Program, Step};
 use ::polyasm_format::{
     access::{AddressFamily, Direction, Value},
+    bank::Bank as Declared,
     executable::{ByteOrder, Opcode},
 };
 use ::polytime_core::portable::decode::MemoryHelper;
@@ -66,8 +67,10 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{
-        ADDRESSED_BYTES, BLOCK_TYPE_EMPTY, FUNCTION_FOREIGN, FUNCTION_HOST,
-        FUNCTION_TRAP, IMPORTED_FUNCTIONS, LOCAL_DISPATCH, LOCAL_SCRATCH_LEFT,
+        ADDRESSED_BYTES, BLOCK_TYPE_EMPTY, DESTINATION_SLOT, FUNCTION_FOREIGN,
+        FUNCTION_HOST, FUNCTION_TRAP, HALF_WORD_BITS, HALF_WORD_MASK,
+        IMPORTED_FUNCTIONS, LOCAL_DISPATCH, LOCAL_SCRATCH_HIGH,
+        LOCAL_SCRATCH_LEFT, LOCAL_SCRATCH_LOW, LOCAL_SCRATCH_RIGHT,
         MISC_MEMORY_COPY, MISC_MEMORY_FILL, OP_BLOCK, OP_BR, OP_BR_IF,
         OP_BR_TABLE, OP_CALL, OP_CALL_INDIRECT, OP_END, OP_F32_ABS, OP_F32_ADD,
         OP_F32_CEIL, OP_F32_CONVERT_I32_S, OP_F32_CONVERT_I32_U,
@@ -102,7 +105,13 @@ use crate::{
         OP_I64_SUB, OP_I64_TRUNC_F32_S, OP_I64_TRUNC_F32_U, OP_I64_TRUNC_F64_S,
         OP_I64_TRUNC_F64_U, OP_I64_XOR, OP_LOCAL_GET, OP_LOCAL_SET, OP_LOOP,
         OP_PREFIX_MISC, OP_RETURN, OP_SELECT, OP_UNREACHABLE, PAGE_BYTES,
-        REGISTER_BANKS_NARROW, REGISTER_BYTES,
+        OP_PREFIX_VECTOR, REGISTER_BANKS_NARROW, REGISTER_BYTES,
+        SELECT_CONDITION_SLOT, SELECT_FALSE_SLOT, SELECT_TRUE_SLOT,
+        SHUFFLE_LANE_BITS, SHUFFLE_LANES, SHUFFLE_REACH, SHUFFLE_RIGHT_SLOT,
+        SIGN_SHIFT, SOURCE_SLOT, VECTOR_AND, VECTOR_BITMASK_BYTE, VECTOR_BYTES,
+        VECTOR_EQUAL_BYTE, VECTOR_LOAD, VECTOR_OR, VECTOR_SHIFT_LEFT_BYTE,
+        VECTOR_SHIFT_RIGHT_SIGNED_BYTE, VECTOR_SHIFT_RIGHT_UNSIGNED_BYTE,
+        VECTOR_SHUFFLE, VECTOR_SPLAT_BYTE, VECTOR_STORE, VECTOR_SWIZZLE,
     },
     leb,
     options::WasmMachineOptions,
@@ -114,17 +123,58 @@ use crate::{
 /// PolyASM has two and [`Machine`] carries one, so the opcode is what says
 /// which of them a register number belongs to.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Bank {
+pub(crate) enum Bank {
     /// The integer file, which is where every address and every count lives.
     Integer,
     /// The float file, whose registers hold bits until an instruction reads
     /// them as a number.
     Float,
+    /// The vector file, whose registers are `v128` globals and not `i64`
+    /// ones.
+    ///
+    /// The one bank whose globals a module may not declare unconditionally: an
+    /// engine without the simd proposal refuses a module carrying a `v128`
+    /// global whole, so whether these exist is
+    /// [`WasmMachineOptions::simd`]'s answer and every reader of a vector
+    /// global asks it first.
+    Vector,
+}
+
+impl Bank {
+    /// Answers which file one operand slot of a step names.
+    ///
+    /// Read off [`Opcode::banks`], where `polyasm-format` declares it, and
+    /// never off the opcode's spelling. A machine that read the file from the
+    /// name wrote `FConst64` into the integer global and left the float
+    /// register it named holding zero, and neither a validator nor an engine
+    /// reports that: the module is well formed with the constant in either
+    /// global, so the only thing that catches it is asking the registry which
+    /// one the step meant.
+    ///
+    /// A slot the opcode names no register in is a refusal and not a default.
+    /// `XmovLr` names one register and reads the return address into it, and
+    /// a machine that answered `Integer` for the slot it does not name would
+    /// have moved whichever global register zero is.
+    fn of(opcode: Opcode, slot: usize) -> Result<Self> {
+        let Some(named) = opcode.banks().slots().get(slot).copied().flatten()
+        else {
+            bail!(
+                InvalidInput,
+                "{opcode:?} names no register in operand slot {slot}, so \
+                 there is no file to read one out of"
+            )
+        };
+        match named {
+            Declared::Integer => Ok(Self::Integer),
+            Declared::Float => Ok(Self::Float),
+            Declared::Vector => Ok(Self::Vector),
+        }
+    }
 }
 
 /// What a value is while it sits on the operand stack.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     /// A thirty-two-bit integer, which a register widens into and narrows
     /// from.
     I32,
@@ -134,6 +184,14 @@ enum Kind {
     F32,
     /// A sixty-four-bit float, which is a float register as it stands.
     F64,
+    /// A hundred-and-twenty-eight-bit vector, which is a vector register as
+    /// it stands.
+    ///
+    /// Alone among these it is never converted on the way in or out. The other
+    /// four all live in an `i64` global and are reinterpreted or narrowed at
+    /// the boundary; a vector lives in a `v128` global, which holds exactly
+    /// what a vector instruction reads.
+    V128,
 }
 
 /// One step spelled as an operand pair and an instruction.
@@ -143,7 +201,7 @@ enum Kind {
 /// put the answer back into a bank as some type. Naming the four parts is what
 /// keeps a hundred opcodes from becoming a hundred emission routines.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-struct Rule {
+pub(crate) struct Rule {
     /// The bank the operands are read from.
     source: Bank,
     /// What the operands are read as.
@@ -482,20 +540,55 @@ impl<
 {
     /// Answers what WebAssembly is, rather than what would be convenient.
     ///
-    /// Four answers here are refusals and each is a property of the target as
-    /// this machine writes it. There is no vector step and no lane mask,
-    /// because `simd128` is a proposal an engine may not carry and a module
-    /// that names one it does not carry fails to load rather than running
-    /// slowly. There is no fused branch: a comparison and a `br_if` are two
-    /// instructions and always are. And no register is held, because there are
-    /// no registers, `held_registers` is zero because the file is globals and
-    /// an engine decides for itself which of them reach silicon.
+    /// The vector answers are the module's and not the language's. This
+    /// machine writes `simd128` when [`WasmMachineOptions::simd`] says to, and
+    /// then a hundred-and-twenty-eight-bit step and a lane mask are each one
+    /// instruction, which is what
+    /// [`Instructions::VECTOR128`] and [`Instructions::VECTOR_BITMASK`] state.
+    /// Nothing wider is claimed: the two-hundred-and-fifty-six-bit family
+    /// could be run as pairs of these, and a machine that said so would answer
+    /// `vector256` and then go at half the rate a caller reading that flag had
+    /// planned for. The flag exists so the caller picks the width, so the
+    /// width this target has is the width it reports.
     ///
-    /// Two answers are affirmative and worth saying. A bulk copy is one
-    /// instruction, which almost nothing else in this tree can claim. And the
-    /// ordering is [`Ordering::Single`]: without the threads proposal nothing
-    /// runs beside this module, so an atomic is a plain step and a fence is a
-    /// wasted one.
+    /// Two answers are refusals and each is a property of the target. There is
+    /// no fused branch: a comparison and a `br_if` are two instructions and
+    /// always are. And no register is held, because there are no registers,
+    /// `held_registers` is zero because the file is globals and an engine
+    /// decides for itself which of them reach silicon.
+    ///
+    /// Two are affirmative and worth saying. A bulk copy is one instruction,
+    /// which almost nothing else in this tree can claim. And the ordering is
+    /// [`Ordering::Single`]: without the threads proposal nothing runs beside
+    /// this module, so an atomic is a plain step and a fence is a wasted one.
+    ///
+    /// # What it requires of a plugin chain, and why that is nothing
+    ///
+    /// `requires` is empty, and this is the one target in the tree where that
+    /// is a claim rather than an omission. WebAssembly's linear memory is
+    /// checked by the engine on every access: an address past the declared
+    /// memory traps, and there is no instruction and no encoding that reaches
+    /// past it. So the guarantee the `bounds` plugin exists to establish is
+    /// one the target already gives, and a machine that named the plugin
+    /// anyway would be asking for a second, weaker copy of a check the engine
+    /// makes regardless.
+    ///
+    /// Nothing is required of `loops` either, and for the opposite reason from
+    /// eBPF's: no loader here demands that a loop be shown to end, so
+    /// `bounded_loops` is false and there is no demand for a proof to answer.
+    /// `cost` and `fuel` are a caller's policy and never this machine's
+    /// correctness, so neither is named.
+    ///
+    /// # What may take a body away, and why that is nothing
+    ///
+    /// [`Context::None`]. A record is one WebAssembly function and the engine
+    /// runs it to its `end`; there is no yield instruction without the stack
+    /// proposal and nothing beneath a plain module can suspend it. The state
+    /// that would have to survive a switch is not merely inconvenient to name
+    /// here, it is not nameable at all: the operand stack a step's temporaries
+    /// live on belongs to the engine and no module can read or write it. A
+    /// machine that answered wider would be promising something no embedder
+    /// could deliver.
     fn capabilities(&self) -> Capabilities {
         let wide = self.options.wide();
         Capabilities {
@@ -509,7 +602,13 @@ impl<
             instructions: Instructions::BULK_MEMORY
                 .union(Instructions::FOLD_IMMEDIATE)
                 .union(Instructions::INTEGER_DIVIDE)
-                .union(Instructions::FLOATING),
+                .union(Instructions::FLOATING)
+                .union(if self.options.simd {
+                    Instructions::VECTOR128
+                        .union(Instructions::VECTOR_BITMASK)
+                } else {
+                    Instructions::empty()
+                }),
             cache: Cache {
                 line_bytes: 0,
                 first_level_bytes: 0,
@@ -529,7 +628,11 @@ impl<
                 stack_base: self.options.stack_base,
                 stack_bytes: self.options.stack_bytes,
                 read_only_bytes: 0,
-                max_access_bytes: REGISTER_BYTES,
+                max_access_bytes: if self.options.simd {
+                    VECTOR_BYTES
+                } else {
+                    REGISTER_BYTES
+                },
                 call_depth_limit: None,
             },
             heap: true,
@@ -613,7 +716,7 @@ impl<
     /// A direct call is refused rather than carried, so no emit here holds a
     /// target that names a step of some other record.
     fn select(&self, step: Step, into: &mut [Self::Emit]) -> Result<usize> {
-        select::banked(step.opcode)?;
+        select::banked(step.opcode, self.options.simd)?;
         select::reached(step.opcode)?;
         let Some(slot) = into.first_mut() else {
             bail!(
@@ -819,7 +922,15 @@ impl<
         self.assemble(|assembler| assembler.emit_frame_pointer(into))
     }
 
-    fn emit_call(&mut self, record: u32) -> Result<()> {
+    fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()> {
+        if !arguments.is_empty() {
+            bail!(
+                Unsupported,
+                "this machine places no call argument, and dropping the ones \
+                 a call carries enters the callee with whatever its argument \
+                 registers last held"
+            )
+        }
         self.assemble(|assembler| assembler.emit_call(record))
     }
 
@@ -875,15 +986,87 @@ impl<
         })
     }
 
-    fn emit_vector(
+    fn emit_select(
         &mut self,
-        _operation: u32,
-        _into: u8,
-        _left: u8,
-        _right: u8,
+        operation: u32,
+        into: u8,
+        condition: u8,
+        when_true: u8,
+        when_false: u8,
     ) -> Result<()> {
         self.assemble(|assembler| {
-            assembler.emit_vector(_operation, _into, _left, _right)
+            assembler.emit_select(
+                operation, into, condition, when_true, when_false,
+            )
+        })
+    }
+
+    fn emit_multiply_add(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        addend: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.emit_multiply_add(operation, into, left, right, addend)
+        })
+    }
+
+    fn emit_multiply_wide(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.emit_multiply_wide(operation, low, high, left, right)
+        })
+    }
+
+    fn emit_add_wide(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left_low: u8,
+        left_high: u8,
+        right_low: u8,
+        right_high: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.emit_add_wide(
+                operation, low, high, left_low, left_high, right_low,
+                right_high,
+            )
+        })
+    }
+
+    fn emit_vector(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.emit_vector(operation, into, left, right)
+        })
+    }
+
+    fn emit_shuffle(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        mask: u128,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.emit_shuffle(operation, into, left, right, mask)
         })
     }
 
@@ -892,10 +1075,11 @@ impl<
         _operation: u32,
         _into: u8,
         _base: u8,
+        _offset: i64,
         _operand: u8,
     ) -> Result<()> {
         self.assemble(|assembler| {
-            assembler.emit_atomic(_operation, _into, _base, _operand)
+            assembler.emit_atomic(_operation, _into, _base, _offset, _operand)
         })
     }
 
@@ -1406,6 +1590,183 @@ fn unary(opcode: Opcode) -> Option<Rule> {
 /// value the integer cannot hold, and one that clamps it. PolyASM names both,
 /// and the clamping family is a prefix and a selector rather than one byte,
 /// which is why it is answered here, where a [`Rule`] could not reach it.
+/// One vector step spelled as a selector and what its right operand is.
+///
+/// Every one of PolyASM's hundred-and-twenty-eight-bit steps is one WebAssembly
+/// instruction, which is not a coincidence: both name a sixteen-lane byte
+/// vector and both spell the same twelve operations over it. So this is a
+/// table of selectors and not a lowering, and the only thing it has to carry
+/// besides the selector is which file the right operand comes out of, because
+/// three of the twelve shift a vector by a scalar.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct VectorRule {
+    /// The selector after the vector prefix.
+    selector: u32,
+    /// The bank the left operand is read from.
+    left: Bank,
+    /// What the left operand is read as.
+    left_kind: Kind,
+    /// The bank the right operand is read from, and nothing where the step
+    /// takes one operand.
+    right: Option<(Bank, Kind)>,
+    /// The bank the answer is written to.
+    destination: Bank,
+    /// What the answer is written as.
+    output: Kind,
+}
+
+impl VectorRule {
+    /// A step over three vector registers.
+    const fn lanes(selector: u32) -> Self {
+        Self {
+            selector,
+            left: Bank::Vector,
+            left_kind: Kind::V128,
+            right: Some((Bank::Vector, Kind::V128)),
+            destination: Bank::Vector,
+            output: Kind::V128,
+        }
+    }
+
+    /// A vector shifted by an amount one integer register carries.
+    const fn shifted(selector: u32) -> Self {
+        Self {
+            right: Some((Bank::Integer, Kind::I32)),
+            ..Self::lanes(selector)
+        }
+    }
+
+    /// One byte of an integer register repeated into every lane.
+    const fn splat(selector: u32) -> Self {
+        Self {
+            selector,
+            left: Bank::Integer,
+            left_kind: Kind::I32,
+            right: None,
+            destination: Bank::Vector,
+            output: Kind::V128,
+        }
+    }
+
+    /// The top bit of every lane, read into an integer register.
+    const fn bitmask(selector: u32) -> Self {
+        Self {
+            selector,
+            left: Bank::Vector,
+            left_kind: Kind::V128,
+            right: None,
+            destination: Bank::Integer,
+            output: Kind::I32,
+        }
+    }
+}
+
+/// Answers the rule one vector step is written by.
+///
+/// Only the hundred-and-twenty-eight-bit family answers. The two-hundred-and-
+/// fifty-six and five-hundred-and-twelve-bit spellings have no answer here and
+/// none is synthesised out of pairs or quadruples of this one: a machine that
+/// did would report `vector256` and then run at a quarter of the rate a caller
+/// reading that flag expected, and the flag exists so that the caller can pick
+/// the width itself.
+const fn vector(opcode: Opcode) -> Option<VectorRule> {
+    Some(match opcode {
+        Opcode::VectorCompareEq8X128 => VectorRule::lanes(VECTOR_EQUAL_BYTE),
+        Opcode::VectorAndX128 => VectorRule::lanes(VECTOR_AND),
+        Opcode::VectorOrX128 => VectorRule::lanes(VECTOR_OR),
+        Opcode::VectorSwizzle8X128 => VectorRule::lanes(VECTOR_SWIZZLE),
+        Opcode::VectorShiftLeft8X128 => {
+            VectorRule::shifted(VECTOR_SHIFT_LEFT_BYTE)
+        }
+        Opcode::VectorShiftRightSigned8X128 => {
+            VectorRule::shifted(VECTOR_SHIFT_RIGHT_SIGNED_BYTE)
+        }
+        Opcode::VectorShiftRightUnsigned8X128 => {
+            VectorRule::shifted(VECTOR_SHIFT_RIGHT_UNSIGNED_BYTE)
+        }
+        Opcode::VectorSplat8X128 => VectorRule::splat(VECTOR_SPLAT_BYTE),
+        Opcode::VectorBitmask8X128 => {
+            VectorRule::bitmask(VECTOR_BITMASK_BYTE)
+        }
+        _ => return None,
+    })
+}
+
+/// Answers whether one access moves a whole vector, and in which direction.
+///
+/// Apart from [`access`] because that one filters to
+/// [`Value::Integer`], which is what keeps a sixteen-byte access from being
+/// written as an `i64.load`. The width is the vector's and is never read off
+/// the shape, because a `v128.load` moves one register whatever the shape
+/// says about lanes.
+fn vector_access(opcode: Opcode) -> Option<bool> {
+    let shape = ::polyasm_format::access::access(opcode).filter(|shape| {
+        shape.atomic.is_none()
+            && shape.address_bytes == ADDRESSED_BYTES
+            && !matches!(shape.family, AddressFamily::Guarded)
+            && matches!(shape.value, Value::Vector { .. })
+    })?;
+    match shape.direction {
+        Direction::Read => Some(true),
+        Direction::Write => Some(false),
+        Direction::ReadModifyWrite => None,
+    }
+}
+
+/// Answers whether one vector step permutes by a constant naming every lane.
+const fn shuffling(opcode: Opcode) -> bool {
+    matches!(opcode, Opcode::VectorShuffle8X128)
+}
+
+/// Answers what a conditional move's operands are read and written as.
+///
+/// Read off the opcode and not off the bank, because the bank says which file
+/// and this says how wide. `FSelect32` and `FSelect64` both name the float
+/// file and are not the same instruction: one selects between the low halves
+/// of two float registers and the other between the whole of them, and
+/// `select` is typed, so a module that spelled the wrong one is a module a
+/// validator refuses.
+const fn selecting(opcode: Opcode) -> Option<Kind> {
+    Some(match opcode {
+        Opcode::XSelect32 => Kind::I32,
+        Opcode::XSelect64 => Kind::I64,
+        Opcode::FSelect32 => Kind::F32,
+        Opcode::FSelect64 => Kind::F64,
+        _ => return None,
+    })
+}
+
+/// Answers the width and the two instructions one accumulating multiply is.
+const fn accumulating(opcode: Opcode) -> Option<(Kind, u8, u8)> {
+    Some(match opcode {
+        Opcode::Xmadd32 => (Kind::I32, OP_I32_MUL, OP_I32_ADD),
+        Opcode::Xmadd64 => (Kind::I64, OP_I64_MUL, OP_I64_ADD),
+        _ => return None,
+    })
+}
+
+/// Answers whether one doubled-width step subtracts rather than adds.
+///
+/// An `Option` of a `bool` and not a `bool`: the absence says this is no
+/// doubled-width step at all, which is a different answer from a step that
+/// adds, and one flag could not carry both.
+const fn doubling(opcode: Opcode) -> Option<bool> {
+    Some(match opcode {
+        Opcode::Xadd128 => false,
+        Opcode::Xsub128 => true,
+        _ => return None,
+    })
+}
+
+/// Answers whether one widening multiply reads its operands as signed.
+const fn widening_product(opcode: Opcode) -> Option<bool> {
+    Some(match opcode {
+        Opcode::Xwidemul64U => false,
+        Opcode::Xwidemul64S => true,
+        _ => return None,
+    })
+}
+
 fn saturating(opcode: Opcode) -> Option<(Bank, Kind, u32, Bank, Kind)> {
     Some(match opcode {
         Opcode::X32FromF32SSat => (
@@ -1713,6 +2074,16 @@ impl<'a> Assembler<'a> {
         }
     }
 
+    /// Whether the module being written declares a vector file.
+    ///
+    /// Read through the assembler because a selection reaches the lowering
+    /// with no policy of its own, and what the module declares is the policy's
+    /// answer, not the step's.
+    #[inline]
+    pub(crate) const fn simd(&self) -> bool {
+        self.options.simd
+    }
+
     /// Answers the global one register of one bank sits in.
     pub(crate) fn global(&self, bank: Bank, register: u8) -> Result<u32> {
         let registers = self.registers;
@@ -1723,10 +2094,31 @@ impl<'a> Assembler<'a> {
                  {registers}"
             )
         }
+        let width = register_width(self.registers)?;
         Ok(match bank {
             Bank::Integer => u32::from(register),
-            Bank::Float => register_width(self.registers)?
-                .saturating_add(u32::from(register)),
+            Bank::Float => width.saturating_add(u32::from(register)),
+            Bank::Vector => {
+                if !self.options.simd {
+                    bail!(
+                        Unsupported,
+                        "this module declares no vector file, so guest \
+                         register {register} of it names no global; an engine \
+                         without the simd proposal refuses a module carrying \
+                         a v128 global whole"
+                    )
+                }
+                width
+                    .checked_mul(REGISTER_BANKS_NARROW)
+                    .map(|above| above.saturating_add(u32::from(register)))
+                    .ok_or_else(|| {
+                        error!(
+                            OutOfMemory,
+                            "a register file wider than a module can index \
+                             globals for"
+                        )
+                    })?
+            }
         })
     }
 
@@ -1734,7 +2126,7 @@ impl<'a> Assembler<'a> {
     #[inline]
     pub(crate) fn stack_pointer(&self) -> Result<u32> {
         register_width(self.registers)?
-            .checked_mul(REGISTER_BANKS_NARROW)
+            .checked_mul(self.options.banks_narrow())
             .ok_or_else(|| {
                 error!(
                     OutOfMemory,
@@ -1809,7 +2201,7 @@ impl<'a> Assembler<'a> {
         let global = self.global(bank, register)?;
         self.put_indexed(OP_GLOBAL_GET, global)?;
         match kind {
-            Kind::I64 => Ok(()),
+            Kind::V128 | Kind::I64 => Ok(()),
             Kind::I32 => self.put(OP_I32_WRAP_I64),
             Kind::F64 => self.put(OP_F64_REINTERPRET_I64),
             Kind::F32 => {
@@ -1827,7 +2219,7 @@ impl<'a> Assembler<'a> {
         kind: Kind,
     ) -> Result<()> {
         match kind {
-            Kind::I64 => {}
+            Kind::V128 | Kind::I64 => {}
             Kind::I32 => self.put(OP_I64_EXTEND_I32_U)?,
             Kind::F64 => self.put(OP_I64_REINTERPRET_F64)?,
             Kind::F32 => {
@@ -1856,9 +2248,11 @@ impl<'a> Assembler<'a> {
                 };
                 self.put_signed(i64::from(narrowed))
             }
-            Kind::F32 | Kind::F64 => bail!(
+            Kind::F32 | Kind::F64 | Kind::V128 => bail!(
                 Unsupported,
-                "a float step carries no immediate a directive can hand it"
+                "{kind:?} carries no immediate a directive can hand it: a \
+                 float and a vector each name their constant with an \
+                 instruction of their own"
             ),
         }
     }
@@ -2103,12 +2497,21 @@ impl<'a> Assembler<'a> {
     /// registry has a constant that wide; a register here is an `i64` module
     /// global, so a value past what one holds is refused rather than written
     /// with its top silently gone.
+    ///
+    /// Which file the constant lands in is [`Bank::of`]'s answer and not this
+    /// method's. `Xconst64` and `FConst64` are both constants a walk directs
+    /// here, they name different files, and the value arrives as bits either
+    /// way: a float register holds an `i64` global whose contents an
+    /// instruction reads as a number, so the same `i64.const` writes both and
+    /// only the global index tells them apart. That index is the whole
+    /// correctness of this method.
     pub(crate) fn emit_const(
         &mut self,
-        _operation: u32,
+        operation: u32,
         register: u8,
         value: u128,
     ) -> Result<()> {
+        let bank = Bank::of(self.named(operation)?, DESTINATION_SLOT)?;
         let Ok(held) = u64::try_from(value) else {
             bail!(
                 Unsupported,
@@ -2117,18 +2520,36 @@ impl<'a> Assembler<'a> {
         };
         self.put(OP_I64_CONST)?;
         self.put_signed(held.cast_signed())?;
-        self.pop(Bank::Integer, register, Kind::I64)
+        self.pop(bank, register, Kind::I64)
     }
 
-    #[inline]
+    /// Directs one register's bits into another of the same file.
+    ///
+    /// Both slots are read, and not only the first. `Xmov` names the integer
+    /// file in both and `Vmov` names the vector file in both, so a move that
+    /// consulted neither wrote the integer global for a vector step and lost
+    /// the value it was asked to carry. The two are required to agree, because
+    /// a move between files is a reinterpretation and this directive is not
+    /// the one that spells it.
     pub(crate) fn emit_move(
         &mut self,
-        _operation: u32,
+        operation: u32,
         into: u8,
         from: u8,
     ) -> Result<()> {
-        self.push(Bank::Integer, from, Kind::I64)?;
-        self.pop(Bank::Integer, into, Kind::I64)
+        let opcode = self.named(operation)?;
+        let destination = Bank::of(opcode, DESTINATION_SLOT)?;
+        let source = Bank::of(opcode, SOURCE_SLOT)?;
+        if destination != source {
+            bail!(
+                InvalidInput,
+                "{opcode:?} moves from the {source:?} file into the \
+                 {destination:?} one, which is a reinterpretation and not a \
+                 move"
+            )
+        }
+        self.push(source, from, Kind::I64)?;
+        self.pop(destination, into, Kind::I64)
     }
 
     pub(crate) fn emit_binary(
@@ -2139,6 +2560,9 @@ impl<'a> Assembler<'a> {
         right: u8,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        if vector(opcode).is_some() || shuffling(opcode) {
+            return self.emit_vector(operation, into, left, right);
+        }
         if let Some((kind, comparison)) = extremum_of(opcode) {
             return self.extremum(kind, comparison, into, left, right);
         }
@@ -2183,6 +2607,12 @@ impl<'a> Assembler<'a> {
         offset: i64,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        if let Some(loads) = vector_access(opcode) {
+            if !loads {
+                bail!(InvalidInput, "{opcode:?} is a store directed as a load")
+            }
+            return self.vector_memory(opcode, true, into, base, offset);
+        }
         let Some((load, width, signed)) = access(opcode) else {
             bail!(
                 Unsupported,
@@ -2214,6 +2644,12 @@ impl<'a> Assembler<'a> {
         offset: i64,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        if let Some(loads) = vector_access(opcode) {
+            if loads {
+                bail!(InvalidInput, "{opcode:?} is a load directed as a store")
+            }
+            return self.vector_memory(opcode, false, from, base, offset);
+        }
         let Some((load, width, _)) = access(opcode) else {
             bail!(
                 Unsupported,
@@ -2421,6 +2857,9 @@ impl<'a> Assembler<'a> {
         from: u8,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        if vector(opcode).is_some() {
+            return self.emit_vector(operation, into, from, from);
+        }
         match opcode {
             Opcode::Xmov | Opcode::Fmov => {
                 let bank = if matches!(opcode, Opcode::Fmov) {
@@ -2473,6 +2912,273 @@ impl<'a> Assembler<'a> {
         self.push(rule.source, from, rule.input)?;
         self.put(rule.opcode)?;
         self.pop(rule.destination, into, rule.output)
+    }
+
+    /// Places a nonzero test of one integer register on the stack.
+    ///
+    /// Two instructions and not a narrowing. A condition is a whole guest
+    /// register, and `i32.wrap_i64` would read four thousand million and one
+    /// as false where its low half happens to be zero, which is a wrong
+    /// answer no engine reports. Zero-testing twice answers one exactly where
+    /// the register is not zero.
+    pub(crate) fn truth(&mut self, register: u8) -> Result<()> {
+        self.push(Bank::Integer, register, Kind::I64)?;
+        self.put(OP_I64_EQZ)?;
+        self.put(OP_I32_EQZ)
+    }
+
+    /// Writes a conditional move as the one instruction WebAssembly has.
+    ///
+    /// `select` is the whole of it: three operands on the stack, the third an
+    /// `i32` condition, and the answer is the first where the condition is
+    /// nonzero. It is why this machine can spell the directive at all, and it
+    /// is spelled without a branch, so a record made entirely of selects still
+    /// needs no dispatch.
+    ///
+    /// Each of the four registers is read out of the file its own slot names.
+    /// `FSelect64` is the reason: its condition is an integer and its other
+    /// three operands are floats, so a lowering that took one bank for the
+    /// whole step would read the condition out of the float file and the
+    /// values out of the integer one.
+    pub(crate) fn emit_select(
+        &mut self,
+        operation: u32,
+        into: u8,
+        condition: u8,
+        when_true: u8,
+        when_false: u8,
+    ) -> Result<()> {
+        let opcode = self.named(operation)?;
+        let Some(kind) = selecting(opcode) else {
+            bail!(
+                Unsupported,
+                "{opcode:?} is not a conditional move WebAssembly spells"
+            )
+        };
+        let destination = Bank::of(opcode, DESTINATION_SLOT)?;
+        let tested = Bank::of(opcode, SELECT_CONDITION_SLOT)?;
+        if tested != Bank::Integer {
+            bail!(
+                InvalidInput,
+                "{opcode:?} reads its condition out of the {tested:?} file, \
+                 and `select` takes an integer"
+            )
+        }
+        self.push(Bank::of(opcode, SELECT_TRUE_SLOT)?, when_true, kind)?;
+        self.push(Bank::of(opcode, SELECT_FALSE_SLOT)?, when_false, kind)?;
+        self.truth(condition)?;
+        self.put(OP_SELECT)?;
+        self.pop(destination, into, kind)
+    }
+
+    /// Writes a multiply and the add that accumulates it.
+    ///
+    /// Two instructions, because WebAssembly has no fused form, and one
+    /// directive because the register written may be the one accumulated
+    /// into: `Xmadd64 r1, r2, r3, r1` is a step a pair of directives cannot
+    /// express, since the multiply would land on the addend before the add
+    /// read it. Here nothing lands anywhere until the whole expression is
+    /// built, so the aliasing that forced the directive to exist costs this
+    /// machine nothing.
+    ///
+    /// The product is the machine's own value on the operand stack and not a
+    /// register it reserved, which is what a stack machine has instead of a
+    /// scratch register.
+    pub(crate) fn emit_multiply_add(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        addend: u8,
+    ) -> Result<()> {
+        let opcode = self.named(operation)?;
+        let Some((kind, multiply, add)) = accumulating(opcode) else {
+            bail!(
+                Unsupported,
+                "{opcode:?} is not a multiply and an add WebAssembly spells"
+            )
+        };
+        let bank = Bank::of(opcode, DESTINATION_SLOT)?;
+        self.push(bank, left, kind)?;
+        self.push(bank, right, kind)?;
+        self.put(multiply)?;
+        self.push(bank, addend, kind)?;
+        self.put(add)?;
+        self.pop(bank, into, kind)
+    }
+
+    /// Writes a sum or a difference twice as wide as a register.
+    ///
+    /// The carry is the whole difficulty. WebAssembly has no carry flag and no
+    /// add-with-carry, so it is derived: a sum wrapped exactly where the sum
+    /// came out below the operand it was added to, which `i64.lt_u` answers
+    /// and `i64.extend_i32_u` turns into the one or zero the high half needs.
+    /// A difference borrows exactly where the left operand was below the
+    /// right, which is the same comparison made before the subtraction rather
+    /// than after it.
+    ///
+    /// Every one of the four operands is read before either of the two answers
+    /// is written, and the halves are staged in locals to make that so. The
+    /// step may name a register that is both an operand and an answer (a
+    /// running 128-bit accumulator is exactly that shape), and a lowering that
+    /// wrote the low half first would compute the high half from a register
+    /// it had already overwritten.
+    pub(crate) fn emit_add_wide(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left_low: u8,
+        left_high: u8,
+        right_low: u8,
+        right_high: u8,
+    ) -> Result<()> {
+        let opcode = self.named(operation)?;
+        let Some(subtracts) = doubling(opcode) else {
+            bail!(
+                Unsupported,
+                "{opcode:?} is not a doubled-width sum WebAssembly spells"
+            )
+        };
+        if low == high {
+            bail!(
+                InvalidInput,
+                "{opcode:?} answers in two registers and was directed at \
+                 register {low} twice, which keeps half of the answer"
+            )
+        }
+        let combine = if subtracts { OP_I64_SUB } else { OP_I64_ADD };
+        self.push(Bank::Integer, left_low, Kind::I64)?;
+        self.push(Bank::Integer, right_low, Kind::I64)?;
+        self.put(combine)?;
+        self.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_LOW)?;
+        if subtracts {
+            self.push(Bank::Integer, left_low, Kind::I64)?;
+        } else {
+            self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LOW)?;
+        }
+        self.push(Bank::Integer, right_low, Kind::I64)?;
+        self.put(OP_I64_LT_U)?;
+        self.put(OP_I64_EXTEND_I32_U)?;
+        self.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_HIGH)?;
+        self.push(Bank::Integer, left_high, Kind::I64)?;
+        self.push(Bank::Integer, right_high, Kind::I64)?;
+        self.put(combine)?;
+        self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_HIGH)?;
+        self.put(combine)?;
+        self.pop(Bank::Integer, high, Kind::I64)?;
+        self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LOW)?;
+        self.pop(Bank::Integer, low, Kind::I64)
+    }
+
+    /// Places one half of a register held in a local.
+    ///
+    /// The upper half is a logical shift and the lower half a mask, and both
+    /// answer a value below two to the thirty-second, which is what makes the
+    /// partial products of a widening multiply exact in sixty-four bits.
+    fn half(&mut self, local: u32, upper: bool) -> Result<()> {
+        self.put_indexed(OP_LOCAL_GET, local)?;
+        if upper {
+            self.constant(HALF_WORD_BITS, Kind::I64)?;
+            self.put(OP_I64_SHR_U)
+        } else {
+            self.constant(HALF_WORD_MASK, Kind::I64)?;
+            self.put(OP_I64_AND)
+        }
+    }
+
+    /// Writes a product twice as wide as either operand.
+    ///
+    /// WebAssembly has no high multiply, so the upper half is built out of the
+    /// four partial products of the operands' halves, each of which is exact
+    /// in a register because each factor is below two to the thirty-second.
+    /// The carries between them are the reason this is not four multiplies and
+    /// three adds: the middle column can carry into the top one, so the middle
+    /// sum is held and read twice, once for what it carries and once for what
+    /// it leaves.
+    ///
+    /// The signed product is the unsigned one corrected. Where an operand is
+    /// negative its unsigned reading is two to the sixty-fourth too large, and
+    /// the product is therefore too large by that much times the other
+    /// operand, which is exactly what the two masked subtractions at the end
+    /// remove. Doing it this way rather than by cases is what keeps the signed
+    /// and unsigned spellings from being two lowerings that could disagree.
+    ///
+    /// Both operands are read into locals before anything is written, for the
+    /// reason [`Self::emit_add_wide`] states: the step writes two registers
+    /// and may name either of them as an operand.
+    pub(crate) fn emit_multiply_wide(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()> {
+        let opcode = self.named(operation)?;
+        let Some(signed) = widening_product(opcode) else {
+            bail!(
+                Unsupported,
+                "{opcode:?} is not a widening multiply WebAssembly spells"
+            )
+        };
+        if low == high {
+            bail!(
+                InvalidInput,
+                "{opcode:?} answers in two registers and was directed at \
+                 register {low} twice, which keeps half of the answer"
+            )
+        }
+        self.push(Bank::Integer, left, Kind::I64)?;
+        self.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_LEFT)?;
+        self.push(Bank::Integer, right, Kind::I64)?;
+        self.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_RIGHT)?;
+        self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
+        self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_RIGHT)?;
+        self.put(OP_I64_MUL)?;
+        self.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_LOW)?;
+
+        self.half(LOCAL_SCRATCH_LEFT, true)?;
+        self.half(LOCAL_SCRATCH_RIGHT, false)?;
+        self.put(OP_I64_MUL)?;
+        self.half(LOCAL_SCRATCH_LEFT, false)?;
+        self.half(LOCAL_SCRATCH_RIGHT, false)?;
+        self.put(OP_I64_MUL)?;
+        self.constant(HALF_WORD_BITS, Kind::I64)?;
+        self.put(OP_I64_SHR_U)?;
+        self.put(OP_I64_ADD)?;
+        self.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_HIGH)?;
+
+        self.half(LOCAL_SCRATCH_LEFT, true)?;
+        self.half(LOCAL_SCRATCH_RIGHT, true)?;
+        self.put(OP_I64_MUL)?;
+        self.half(LOCAL_SCRATCH_HIGH, true)?;
+        self.put(OP_I64_ADD)?;
+        self.half(LOCAL_SCRATCH_LEFT, false)?;
+        self.half(LOCAL_SCRATCH_RIGHT, true)?;
+        self.put(OP_I64_MUL)?;
+        self.half(LOCAL_SCRATCH_HIGH, false)?;
+        self.put(OP_I64_ADD)?;
+        self.constant(HALF_WORD_BITS, Kind::I64)?;
+        self.put(OP_I64_SHR_U)?;
+        self.put(OP_I64_ADD)?;
+        if signed {
+            for (sign, other) in [
+                (LOCAL_SCRATCH_LEFT, LOCAL_SCRATCH_RIGHT),
+                (LOCAL_SCRATCH_RIGHT, LOCAL_SCRATCH_LEFT),
+            ] {
+                self.put_indexed(OP_LOCAL_GET, sign)?;
+                self.constant(SIGN_SHIFT, Kind::I64)?;
+                self.put(OP_I64_SHR_S)?;
+                self.put_indexed(OP_LOCAL_GET, other)?;
+                self.put(OP_I64_AND)?;
+                self.put(OP_I64_SUB)?;
+            }
+        }
+        self.pop(Bank::Integer, high, Kind::I64)?;
+        self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LOW)?;
+        self.pop(Bank::Integer, low, Kind::I64)
     }
 
     /// Writes a bulk memory step, whose length one register carries.
@@ -2563,20 +3269,130 @@ impl<'a> Assembler<'a> {
     /// `simd128` is a proposal rather than the language, and a module naming a
     /// `v128` instruction is refused whole by an engine that is not built
     /// with it. [`Machine::capabilities`] says `vector128: false` for that
-    /// reason, so a backend reading it never reaches here.
-    #[inline]
+    /// Writes one vector step as the one instruction WebAssembly has for it.
+    ///
+    /// PolyASM's hundred-and-twenty-eight-bit family and WebAssembly's
+    /// `simd128` name the same sixteen-lane byte vector and the same twelve
+    /// operations over it, so every one of them is a prefix, a selector, and
+    /// the operands already on the stack. There is no expansion here and
+    /// nothing synthesised: a step this machine cannot spell in one
+    /// instruction is refused by [`vector`] answering nothing, which is what
+    /// the two-hundred-and-fifty-six-bit spellings get.
+    ///
+    /// Each operand is read out of the file its own slot names. Three of the
+    /// twelve shift a vector by an amount an *integer* register carries, so a
+    /// lowering that took the step's destination bank for the whole of it
+    /// would read the shift amount out of the vector file.
     pub(crate) fn emit_vector(
         &mut self,
-        _operation: u32,
-        _into: u8,
-        _left: u8,
-        _right: u8,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "this machine writes no `simd128` instruction, and says so before \
-             it is asked"
-        )
+        let opcode = self.named(operation)?;
+        if shuffling(opcode) {
+            bail!(
+                Unsupported,
+                "{opcode:?} permutes by a constant naming every lane, which \
+                 is not an operand this directive carries; it is directed \
+                 through `emit_shuffle`, which is handed the constant"
+            )
+        }
+        let Some(rule) = vector(opcode) else {
+            bail!(
+                Unsupported,
+                "{opcode:?} is not a vector step WebAssembly spells in one \
+                 instruction"
+            )
+        };
+        self.push(rule.left, left, rule.left_kind)?;
+        if let Some((bank, kind)) = rule.right {
+            self.push(bank, right, kind)?;
+        }
+        self.put(OP_PREFIX_VECTOR)?;
+        self.put_unsigned(u64::from(rule.selector))?;
+        self.pop(rule.destination, into, rule.output)
+    }
+
+    /// Writes a byte shuffle as the instruction and the sixteen lanes it
+    /// carries.
+    ///
+    /// The constant is the whole of what the instruction does, which is why
+    /// this is a directive of its own and not [`Self::emit_vector`] with a
+    /// third register: a machine handed the two operands without it would
+    /// permute by whatever the register it read happened to hold, and the
+    /// module would be valid.
+    ///
+    /// Sixteen bytes are written and no length before them, because the
+    /// instruction's immediate is fixed width. Each names where one lane of
+    /// the answer reads from, in the two operands laid end to end, and a lane
+    /// naming anything past the second operand is refused: the format gives it
+    /// no meaning and an engine refuses the module whole rather than the
+    /// instruction.
+    pub(crate) fn emit_shuffle(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        mask: u128,
+    ) -> Result<()> {
+        let opcode = self.named(operation)?;
+        if !shuffling(opcode) {
+            bail!(
+                Unsupported,
+                "{opcode:?} is not a byte shuffle WebAssembly spells"
+            )
+        }
+        let destination = Bank::of(opcode, DESTINATION_SLOT)?;
+        self.push(Bank::of(opcode, SOURCE_SLOT)?, left, Kind::V128)?;
+        self.push(Bank::of(opcode, SHUFFLE_RIGHT_SLOT)?, right, Kind::V128)?;
+        self.put(OP_PREFIX_VECTOR)?;
+        self.put_unsigned(u64::from(VECTOR_SHUFFLE))?;
+        for lane in 0..SHUFFLE_LANES {
+            let shifted = mask >> (lane * SHUFFLE_LANE_BITS);
+            let [index, ..] = shifted.to_le_bytes();
+            if index >= SHUFFLE_REACH {
+                bail!(
+                    InvalidInput,
+                    "lane {lane} of this shuffle reads byte {index}, and the \
+                     two operands laid end to end hold {SHUFFLE_REACH}"
+                )
+            }
+            self.put(index)?;
+        }
+        self.pop(destination, into, Kind::V128)
+    }
+
+    /// Writes a whole vector out of or into memory.
+    ///
+    /// One instruction either way, with the same memory argument every other
+    /// access here carries. The width is the vector's and not the shape's: a
+    /// `v128.load` moves one register whatever the lanes in it mean, and an
+    /// alignment read off a lane count would claim more than the access
+    /// promises.
+    pub(crate) fn vector_memory(
+        &mut self,
+        opcode: Opcode,
+        loads: bool,
+        register: u8,
+        base: u8,
+        offset: i64,
+    ) -> Result<()> {
+        let bank = Bank::of(opcode, DESTINATION_SLOT)?;
+        if !loads {
+            let placed = self.address(base, offset)?;
+            self.push(bank, register, Kind::V128)?;
+            self.put(OP_PREFIX_VECTOR)?;
+            self.put_unsigned(u64::from(VECTOR_STORE))?;
+            return self.memory_argument(VECTOR_BYTES, placed);
+        }
+        let placed = self.address(base, offset)?;
+        self.put(OP_PREFIX_VECTOR)?;
+        self.put_unsigned(u64::from(VECTOR_LOAD))?;
+        self.memory_argument(VECTOR_BYTES, placed)?;
+        self.pop(bank, register, Kind::V128)
     }
 
     /// Refuses an atomic step.
@@ -2590,6 +3406,7 @@ impl<'a> Assembler<'a> {
         _operation: u32,
         _into: u8,
         _base: u8,
+        _offset: i64,
         _operand: u8,
     ) -> Result<()> {
         bail!(

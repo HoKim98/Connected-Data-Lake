@@ -89,6 +89,8 @@ impl Bodies {
                     )
                 };
                 let table = opened.push_table(spelled)?;
+                let mask = opened
+                    .push_mask(step.opcode, program.mask(ordinal, index))?;
                 if let Some(callee) = program.callee(ordinal, index) {
                     calls.push((opened.step_count()?, callee));
                 }
@@ -107,6 +109,7 @@ impl Bodies {
                     target: program_target(step.target, first, steps),
                     table,
                     table_len,
+                    mask,
                     live: true,
                     landed: false,
                     pc: step.pc,
@@ -160,7 +163,7 @@ impl Bodies {
 impl Bodies {
     /// Answers the record one step enters, by ordinal.
     ///
-    /// A transfer here is a program-wide step index, so a call already names
+    /// A transfer here is a program-wide step index, so a call names
     /// the callee's first step and this is the lookup back to the ordinal that
     /// owns it. A call landing anywhere but a body's own first step answers
     /// `None`, because entering a body part-way through is a jump.
@@ -258,7 +261,7 @@ impl Program for Bodies {
     ///
     /// The target is rebased, because the one handed in is an index into the
     /// record and the one held is an index into the flat array. A direct call
-    /// keeps the destination it already had, since the trait drops a callee
+    /// keeps the destination it holds, since the trait drops a callee
     /// rather than carrying it in [`IrStep::target`]; and a replacement that
     /// turns some other step into a direct call is refused, because there is
     /// no field on the step for the record it would enter and a call whose
@@ -347,14 +350,29 @@ impl Program for Bodies {
         written
     }
 
-    /// Answers no wide immediate, because this program carries none.
+    /// Answers the wide immediate one step carries, out of the mask arena.
     ///
-    /// Nothing that builds one emits a byte shuffle, so no step here is ever
-    /// asked for a mask. A program that gains one has to gain somewhere to
-    /// keep it, and this is the accessor that would read it.
+    /// A delegation to [`Bodies::mask_of`], so this and the accessor a walk
+    /// reaches through are one reading of the arena. Answering zero stood
+    /// here while nothing kept the value, and every machine below saw a byte
+    /// shuffle whose mask made all sixteen output lanes read the first
+    /// source's first lane, which is a mask and not an absence.
     #[inline]
-    fn mask(&self, _record: u32, _index: u32) -> u128 {
-        0
+    fn mask(&self, record: u32, index: u32) -> u128 {
+        let Some(body) = self.body_of(record) else {
+            return 0;
+        };
+        if index >= body.count {
+            return 0;
+        }
+        let Some(step) = body
+            .first
+            .checked_add(index)
+            .and_then(|at| self.steps().get(at.to_usize()))
+        else {
+            return 0;
+        };
+        Bodies::mask_of(self, step)
     }
 
     #[inline]

@@ -82,14 +82,6 @@ pub(crate) const CORE_IDS: &[Id] = &[
 /// that exists, or an unqualified run fails where the command line is read.
 pub(crate) const DEFAULT_EMITTER: Emitter = Emitter::MachineHost;
 
-/// What the pair of dispatch pointers is named in the object.
-///
-/// The register file is one per thread and these two are one per process: a
-/// host operation and a computed call reach code, and code stands at one
-/// address for every thread that runs it. They sit in ordinary data the loader
-/// fills, and each entry point copies them into the thread's own file.
-pub(crate) const DISPATCH_TABLE_SYMBOL: &str = ".guest.shim.dispatch";
-
 /// The first host register a stub keeps a value in across a guest call.
 ///
 /// One. It is caller-saved, so a stub owes it to nobody, and no body this
@@ -134,20 +126,6 @@ pub(crate) const ENTRY_SECOND_SCRATCH: u8 = 2;
 /// does, and the two have to move together.
 pub(crate) const GUEST_FIRST_ARGUMENT: u8 = 0;
 
-/// Fields the layout record a work publishes carries.
-///
-/// Six: three layouts (the future, its parameters and its result) each a size
-/// and an alignment.
-pub(crate) const GUEST_LAYOUT_FIELDS: u8 = 6;
-
-/// Bytes one field of the guest's own layout record occupies.
-///
-/// Four, because a guest pointer is four bytes wide and the record is a run
-/// of them. The host reads the same record at its own pointer width, which is
-/// [`HOST_LAYOUT_FIELD_BYTES`], and the two differing is the whole reason the
-/// entry stub copies rather than handing the address over.
-pub(crate) const GUEST_LAYOUT_FIELD_BYTES: u8 = 4;
-
 /// The poll a role answers when the body behind it refused to go on.
 ///
 /// Two, which is `wasm-direct-core`'s `GuestPoll::Trap`. It is written out
@@ -170,20 +148,28 @@ pub(crate) const GUEST_RESULT: u8 = 0;
 /// One, for the same reason [`GUEST_FIRST_ARGUMENT`] is zero.
 pub(crate) const GUEST_SECOND_ARGUMENT: u8 = 1;
 
-/// What the host operation dispatcher is looked for under.
+/// What every host operation an emitted body enters is named under.
 ///
-/// Weakly undefined, so the loader writes it into the register file where the
-/// host process exports one and leaves the slot empty where it does not. That
-/// is what makes the slot nobody's to remember: a library that is loaded into
-/// a process carrying a dispatcher has one, and a library loaded into a
-/// process without one still loads.
-pub(crate) const HOST_DISPATCH_SYMBOL: &str =
-    "wasm-direct::polytime::host-dispatch";
+/// The registered numeric identity of the operation follows, because that
+/// number is the wire and the audit name beside it in the closed table is not:
+/// two operations may never share a number, and a name is a thing a table may
+/// spell differently tomorrow. Spelling the symbol from the number is also what
+/// keeps this crate from carrying a second copy of the table.
+///
+/// Strongly undefined, one per operation. What that buys is the check an
+/// ordinal pays for on every call: a library naming an operation the process
+/// does not serve refuses to load at all, so nothing downstream has to ask
+/// whether a number names something.
+pub(crate) const HOST_CALL_SYMBOL_PREFIX: &str =
+    "wasm-direct::polytime::host-call::";
 
 /// Bytes one field of the host's copy of a layout record occupies.
 ///
 /// Eight, the host's pointer width. The host side of the layout is a run of
-/// `usize`, so a field the guest wrote in four bytes is read into eight.
+/// `usize`, and the guest's side is a run of guest pointers, so the two
+/// strides part whenever the guest is narrower than this host. How wide the
+/// guest's own field is stays `polytime-core`'s answer, because both lanes
+/// that read the record ask it there.
 pub(crate) const HOST_LAYOUT_FIELD_BYTES: u8 = 8;
 
 /// Bytes into one index entry the body's address sits at.
@@ -260,8 +246,7 @@ pub(crate) const JUMP_EXTENSION: u8 = 4;
 
 /// What the base of the guest's linear memory is looked for under.
 ///
-/// Strongly undefined, unlike [`HOST_DISPATCH_SYMBOL`]. A library with no
-/// dispatcher still loads and only refuses the host calls it never makes; a
+/// Strongly undefined, as every symbol under [`HOST_CALL_SYMBOL_PREFIX`] is. A
 /// library with no base address would take every guest access, a hundred
 /// and sixty thousand of them, to host address zero and upward. A host that
 /// does not publish this cannot open the library at all, which turns a silent
@@ -297,11 +282,19 @@ pub(crate) const LINEAR_MEMORY_BASE_SYMBOL: &str =
 /// reference the emitted code is built on. Binding the library's own symbols
 /// to its own definitions is also what a guest wants: nothing in the host
 /// process may stand in for a record of this image.
+///
+/// `-z now` is what makes the loader answer for every host operation at the
+/// moment the library is opened. Left lazy, a symbol no process defines is
+/// discovered by the first call that needs it, in the middle of a measured
+/// run, as a fatal error with no answer to give the guest; resolved eagerly,
+/// it is one open that fails and a run that never starts. It is also what
+/// takes the resolver stub off the first call to each operation.
 pub(crate) const LINKER_ARGUMENTS: &[&str] = &[
     "-shared",
     "-nostdlib",
     "-Wl,-Bsymbolic",
     "-Wl,-z,noexecstack",
+    "-Wl,-z,now",
 ];
 
 /// What is asked to turn the object into a shared library.
@@ -368,10 +361,17 @@ pub(crate) const MACHINE_HOST_MAP_ENTRIES_PER_RECORD: usize = 1 << 10;
 /// Unresolved call sites the second emitter lends per record.
 ///
 /// A call is left pending until every record is closed, because records are
-/// emitted in whatever order the walk reaches them. The budget is per record
-/// rather than per image so that the table grows with the call graph it has
-/// to hold.
-pub(crate) const MACHINE_HOST_PENDING_ENTRIES_PER_RECORD: usize = 1 << 4;
+/// emitted in whatever order the walk reaches them, and a host operation is
+/// left pending for good: its code is not in the image at all, so a
+/// relocation is the only answer and the same table carries it. The budget is
+/// per record rather than per image so that the table grows with the call
+/// graph it has to hold.
+///
+/// Thirty-two, because host calls take entries beside the calls into records
+/// and a body that makes as many of one as of the other fills a table sized
+/// for either alone. Nothing is lost by the room: the table is one word per
+/// entry and the whole of it is one allocation the emitter makes once.
+pub(crate) const MACHINE_HOST_PENDING_ENTRIES_PER_RECORD: usize = 1 << 5;
 
 /// The register file width the second emitter walks a record against.
 ///

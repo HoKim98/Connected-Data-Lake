@@ -180,8 +180,16 @@ fn a_host_call_carries_the_relocation_the_loader_reads_it_through() {
     built.push_function(Function::syscall(
         descriptor.name(),
         CallingConvention::Fast,
-        descriptor.params().to_vec(),
-        descriptor.returns().to_vec(),
+        descriptor
+            .params()
+            .iter()
+            .map(|slot| slot.at(::polyasm_format::syscall::PointerWidth::Bits64))
+            .collect(),
+        descriptor
+            .returns()
+            .iter()
+            .map(|slot| slot.at(::polyasm_format::syscall::PointerWidth::Bits64))
+            .collect(),
         ordinal,
     ));
     let bytes = image::envelope(&built, 1).expect("a file is written");

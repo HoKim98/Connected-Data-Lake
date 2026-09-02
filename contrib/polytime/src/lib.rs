@@ -720,11 +720,13 @@ where
     pub fn instantiate(&self) -> PortableResult<RuntimeWork<H>> {
         let instance =
             RuntimeInstance::new(self.image.clone(), self.host.clone())?;
+        let width = self.image.linked.pointer_width;
         RuntimeWork::open(
             instance,
             self.heap_alloc,
             self.heap_dealloc,
             self.work.clone(),
+            width,
         )
     }
 }
@@ -996,10 +998,11 @@ where
         heap_alloc: u32,
         heap_dealloc: u32,
         work: Work,
+        width: ::polyasm_format::syscall::PointerWidth,
     ) -> PortableResult<Self> {
         let wire = ::core::alloc::Layout::from_size_align(
-            ::polytime_core::consts::GUEST_LAYOUT_BYTES,
-            ::polytime_core::consts::GUEST_LAYOUT_ALIGN,
+            ::polytime_core::consts::guest_layout_bytes(width),
+            ::polytime_core::consts::guest_layout_align(width),
         )
         .map_err(|_| refusal(ErrorKind::InvalidModule))?;
         let (layout_virt, _) = allocate(&mut instance, heap_alloc, wire)?;
@@ -1007,7 +1010,7 @@ where
             work.function(Role::Alloc),
             &[u64::from(layout_virt)],
         );
-        let published = read_layout(&mut instance, layout_virt);
+        let published = read_layout(&mut instance, layout_virt, width);
         let released =
             deallocate(&mut instance, heap_dealloc, layout_virt, wire);
         let state = state?;
@@ -1016,7 +1019,7 @@ where
         let prepared = (|| {
             let published = published?;
             released?;
-            let layout = decode_layout(&published)?;
+            let layout = decode_layout(&published, width)?;
             let allocation = layout
                 .validate()
                 .map_err(|_| refusal(ErrorKind::InvalidModule))?;
@@ -1317,21 +1320,25 @@ where
 #[cfg(feature = "runtime-portable")]
 fn decode_layout(
     bytes: &[u8],
+    width: ::polyasm_format::syscall::PointerWidth,
 ) -> PortableResult<::wasm_direct_core::dylib::abi::GuestFutureLayout> {
+    let stride = ::polytime_core::consts::guest_layout_field_bytes(width);
     let field = |index: usize| -> PortableResult<usize> {
         let start = index
-            .checked_mul(::core::mem::size_of::<u32>())
+            .checked_mul(stride)
             .ok_or_else(|| refusal(ErrorKind::InvalidModule))?;
         let end = start
-            .checked_add(::core::mem::size_of::<u32>())
+            .checked_add(stride)
             .ok_or_else(|| refusal(ErrorKind::InvalidModule))?;
-        let word: [u8; ::core::mem::size_of::<u32>()] = bytes
+        let word = bytes
             .get(start..end)
-            .and_then(|window| window.try_into().ok())
             .ok_or_else(|| refusal(ErrorKind::InvalidModule))?;
-        Ok(::wasm_direct_core::primitive::ShortPrimitive::to_usize(
-            u32::from_le_bytes(word),
-        ))
+        let mut held = [0_u8; ::core::mem::size_of::<u64>()];
+        held.get_mut(..word.len())
+            .ok_or_else(|| refusal(ErrorKind::InvalidModule))?
+            .copy_from_slice(word);
+        usize::try_from(u64::from_le_bytes(held))
+            .map_err(|_| refusal(ErrorKind::NumericOverflow))
     };
     let sized = |size: usize, align: usize| {
         ::core::alloc::Layout::from_size_align(size, align)
@@ -1433,6 +1440,7 @@ where
 fn read_layout<H>(
     instance: &mut RuntimeInstance<H>,
     virt: u32,
+    width: ::polyasm_format::syscall::PointerWidth,
 ) -> PortableResult<::alloc::vec::Vec<u8>>
 where
     H: ::polytime_machine_host::Host + ::polytime_machine_host::PortableHost,
@@ -1440,7 +1448,7 @@ where
     let bytes = ::polytime_machine_host::PortableGuestMemory::read(
         instance.memory_mut(),
         u64::from(virt),
-        ::polytime_core::consts::GUEST_LAYOUT_BYTES,
+        ::polytime_core::consts::guest_layout_bytes(width),
         None,
     )?;
     Ok(bytes.to_vec())

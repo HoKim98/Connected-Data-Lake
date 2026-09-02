@@ -129,7 +129,7 @@ impl StaticElement for FileSrc {
         // get sinks
         let [sink] = sinks;
 
-        // do nothing if the file is already closed
+        // do nothing if the file is closed
         let f = match file.take() {
             Some(file) => file,
             None => return Ok(ElementResult::Consumed),

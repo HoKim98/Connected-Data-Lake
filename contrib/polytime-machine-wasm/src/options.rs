@@ -7,11 +7,17 @@
 //! different answer from
 //! [`::polytime_core::capability::Capabilities::pointer_width`].
 //!
-//! There is deliberately no switch for the vector or the atomic proposal.
-//! This machine spells neither, and
-//! [`::polytime_core::capability::Capabilities`] says so; an option that
-//! claimed one and then refused every step that used it would be a worse
-//! answer than the refusal.
+//! One more decides what the module *contains*. The vector file is `v128`
+//! globals, and a module that declares one is refused whole by an engine
+//! without the simd proposal, taking every record in it down and not only the
+//! vector steps. So the switch is not "write vector instructions or refuse
+//! them"; it is which of two modules is written, and it is off only for an
+//! engine that predates a proposal finished in 2021.
+//!
+//! There is deliberately no switch for the atomic proposal. This machine
+//! spells none, and [`::polytime_core::capability::Capabilities`] says so; an
+//! option that claimed one and then refused every step that used it would be a
+//! worse answer than the refusal.
 //!
 //! Nothing here is a name or a path: a machine may not allocate, so every
 //! option is a number or a flag and the few strings the format needs are
@@ -21,8 +27,9 @@ use ::clap::Parser;
 use ::std::string::String;
 
 use crate::consts::{
-    ADDRESS_BITS, LINEAR_BYTES, PAGE_BYTES_WIDE, STACK_BASE, STACK_BYTES,
-    WIDE_ADDRESS_BITS,
+    ADDRESS_BITS, LINEAR_BYTES, PAGE_BYTES_WIDE, REGISTER_BANKS,
+    REGISTER_BANKS_NARROW, REGISTER_BANKS_VECTOR,
+    REGISTER_BANKS_VECTOR_NARROW, STACK_BASE, STACK_BYTES, WIDE_ADDRESS_BITS,
 };
 
 /// The policy one WebAssembly emission is asked for.
@@ -63,6 +70,29 @@ pub struct WasmMachineOptions {
         default_value_t = LINEAR_BYTES
     )]
     pub linear_bytes: u64,
+
+    /// Whether the module declares a vector file and spells vector steps.
+    ///
+    /// On by default. `simd128` has been part of the language rather than a
+    /// proposal since 2021 and every engine in general use carries it, and
+    /// PolyASM's own vector instruction set is one this target spells
+    /// one-for-one: a splat, a byte compare, an and, an or, a bitmask, a
+    /// swizzle, three shifts and a shuffle are twelve steps and twelve
+    /// instructions.
+    ///
+    /// Turning it off is not a policy about what to emit, it is a different
+    /// module. The vector file is `v128` globals, and an engine without the
+    /// proposal refuses a module declaring one *whole*, so a body that never
+    /// touched a vector would fail to load beside one that did. That is why
+    /// the option exists at all rather than the machine simply spelling what
+    /// the format has.
+    #[arg(
+        long = "machine-wasm-simd",
+        env = "POLYTIME_MACHINE_WASM_SIMD",
+        default_value = "true",
+        action = ::clap::ArgAction::Set
+    )]
+    pub simd: bool,
 
     /// Lowest address the guest stack pointer may name.
     #[arg(
@@ -113,6 +143,7 @@ impl WasmMachineOptions {
             address_bits: ADDRESS_BITS,
             export_records: true,
             linear_bytes: LINEAR_BYTES,
+            simd: true,
             stack_base: STACK_BASE,
             stack_bytes: STACK_BYTES,
         }
@@ -131,6 +162,32 @@ impl WasmMachineOptions {
     #[inline]
     pub const fn wide(&self) -> bool {
         self.address_bits == WIDE_ADDRESS_BITS
+    }
+
+    /// How many banks of globals the module declares.
+    ///
+    /// Two without the vector file and three with it, and the number is read
+    /// here rather than counted at each site so that the global the stack
+    /// pointer sits in and the count the global section declares cannot come
+    /// to disagree. A body indexing a global the module did not declare is a
+    /// module a validator refuses whole.
+    #[inline]
+    pub const fn banks(&self) -> u64 {
+        if self.simd {
+            REGISTER_BANKS_VECTOR
+        } else {
+            REGISTER_BANKS
+        }
+    }
+
+    /// The same count in the width a global index carries.
+    #[inline]
+    pub const fn banks_narrow(&self) -> u32 {
+        if self.simd {
+            REGISTER_BANKS_VECTOR_NARROW
+        } else {
+            REGISTER_BANKS_NARROW
+        }
     }
 
     /// How many pages the declared memory holds.

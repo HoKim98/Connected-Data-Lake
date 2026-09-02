@@ -19,7 +19,7 @@ Complete the toolchain setup in the repository [README](../../../README.md) once
 ordinary Cargo:
 
 ```bash
-cd contrib/polyasm-cargo-example
+cd contrib/legacy/polyasm-cargo-example
 cargo build --target polyasm-unknown-unknown
 ```
 
@@ -135,7 +135,7 @@ span covering the loop. The proof cannot drift away from the body it describes.
 
 The repository's mixed example is the same shape at scale. `universal` is its
 simplest eligible function,
-[`contrib/polyasm-cargo-example/src/lib.rs`](../../polyasm-cargo-example/src/lib.rs):
+[`contrib/legacy/polyasm-cargo-example/src/lib.rs`](../../legacy/polyasm-cargo-example/src/lib.rs):
 
 ```rust
 #[inline(never)]
@@ -193,7 +193,7 @@ which Cargo command tells you:
 - The `Always`/`NotAlways` bound is answered during type checking, from a
   conservative HIR pre-proof. Trait selection cannot query MIR while the
   callable's owner is still being type checked, so this stage deliberately
-  fails closed. `cargo check` already reports it.
+  fails closed. `cargo check` reports it.
 - Every concrete code-generation instance is then revalidated against
   normalized MIR before the marker is erased
   (`rustc_monomorphize/src/mono_checks/polyasm.rs`). A failure here is a
@@ -387,7 +387,7 @@ machine needs a native-width 32-bit or 64-bit integer scalar.
 Both functions live in one Cargo library and one `.poly` module. `polytime`
 names those two lanes `ExecutionLane::EbpfKernel` (defined as a program proven
 `Always<LinuxSafe>`), and `ExecutionLane::EbpfUser`
-([`contrib/polytime-compiler/src/placement.rs`](../../polytime-compiler/src/placement.rs)),
+([`contrib/legacy/polytime-compiler/src/placement.rs`](../../legacy/polytime-compiler/src/placement.rs)),
 so this one pair of proofs is what separates the two candidates in the plan.
 Neither proof says the region *ran*: a candidate is only prepared once its
 runtime is available and (on the kernel path) the loader and the real verifier
@@ -397,7 +397,7 @@ accept it.
 
 A closure with a unit environment is proved exactly like a function item. Each
 closure literal is its own compiler item, so `verify_offload_matrix` in
-[`contrib/polyasm-cargo-example/src/lib.rs`](../../polyasm-cargo-example/src/lib.rs)
+[`contrib/legacy/polyasm-cargo-example/src/lib.rs`](../../legacy/polyasm-cargo-example/src/lib.rs)
 binds each one once and asserts both directions:
 
 ```rust
@@ -418,7 +418,7 @@ A closure that captures state is not. From
 which the compiler rejects with *the current closed device executor has no
 binder for a runtime closure environment*.
 
-Statements are different in kind. Every normalized statement already gets its
+Statements are different in kind. Every normalized statement gets its
 own automatic scope, so `require_statement` does not manufacture evidence. It
 makes the build fail unless one exact expression range has the property. That is
 how a function that can never prove `EBPF` as a whole can still pin down an

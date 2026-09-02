@@ -26,6 +26,7 @@ use ::polytime_core::{
     environment::Environment,
     machine::{Emitter, Machine},
 };
+use crate::consts::ARGUMENT_WINDOW;
 use ::wasm_direct_core::{
     error::bail,
     primitive::{Primitive, ShortPrimitive},
@@ -179,6 +180,14 @@ pub enum Directive {
     Call {
         /// The record entered.
         record: u32,
+        /// The registers the call carries, in the order they are passed in.
+        ///
+        /// A fixed array because a directive allocates nothing, and `named`
+        /// says how many of it are the call's own; the rest are zero and no
+        /// register of the step.
+        arguments: [u8; ARGUMENT_WINDOW],
+        /// How many of `arguments` this call names.
+        named: u8,
     },
     /// An entry into whatever record a register names is directed.
     CallIndirect {
@@ -235,6 +244,36 @@ pub enum Directive {
         /// The register read second.
         right: u8,
     },
+    /// A byte shuffle is directed.
+    Shuffle {
+        /// The PolyASM opcode tag the step came from.
+        operation: u32,
+        /// The register written.
+        into: u8,
+        /// The vector the low half of the mask indexes.
+        left: u8,
+        /// The vector the high half of the mask indexes.
+        right: u8,
+        /// Where every output lane reads from, one byte per lane.
+        mask: u128,
+    },
+    /// A sum twice as wide as a register is directed.
+    AddWide {
+        /// The PolyASM opcode tag the step came from.
+        operation: u32,
+        /// The register the low half of the answer is written into.
+        low: u8,
+        /// The register the high half of the answer is written into.
+        high: u8,
+        /// The register the left operand's low half is read from.
+        left_low: u8,
+        /// The register the left operand's high half is read from.
+        left_high: u8,
+        /// The register the right operand's low half is read from.
+        right_low: u8,
+        /// The register the right operand's high half is read from.
+        right_high: u8,
+    },
     /// An atomic step is directed.
     Atomic {
         /// The PolyASM opcode tag the step came from.
@@ -243,6 +282,8 @@ pub enum Directive {
         into: u8,
         /// The register the address is in.
         base: u8,
+        /// The displacement the address adds to the base.
+        offset: i64,
         /// The register the operand is in.
         operand: u8,
     },
@@ -266,8 +307,8 @@ impl Directive {
 
     /// Answers whether this directive is one of the record's directed steps.
     ///
-    /// A label names where the step after it sits; it is not one, and the ordinals
-    /// a transfer carries count only steps.
+    /// A label names where the step after it sits; it is not one, and the
+    /// ordinals a transfer carries count only steps.
     #[inline]
     pub const fn steps(&self) -> bool {
         !matches!(self, Self::Label { .. })
@@ -473,7 +514,7 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
 
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
-            bail!(InvalidInput, "a record opened while one is already open")
+            bail!(InvalidInput, "a record opened while one is open")
         }
         let Some(first) = u32::try_from_usize(self.directives.len()) else {
             bail!(OutOfMemory, "more directives than the numbering can name")
@@ -686,8 +727,20 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         self.push(Directive::FramePointer { into })
     }
 
-    fn emit_call(&mut self, record: u32) -> Result<()> {
-        self.push(Directive::Call { record })
+    fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()> {
+        let mut carried = [0_u8; ARGUMENT_WINDOW];
+        let Some(room) = carried.get_mut(..arguments.len()) else {
+            bail!(InvalidInput, "a call names more arguments than one holds")
+        };
+        room.copy_from_slice(arguments);
+        let Some(named) = u8::try_from_usize(arguments.len()) else {
+            bail!(InvalidInput, "a call names more arguments than one counts")
+        };
+        self.push(Directive::Call {
+            record,
+            arguments: carried,
+            named,
+        })
     }
 
     fn emit_call_indirect(&mut self, register: u8) -> Result<()> {
@@ -774,13 +827,53 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operation: u32,
         into: u8,
         base: u8,
+        offset: i64,
         operand: u8,
     ) -> Result<()> {
         self.push(Directive::Atomic {
             operation,
             into,
             base,
+            offset,
             operand,
+        })
+    }
+
+    fn emit_shuffle(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        mask: u128,
+    ) -> Result<()> {
+        self.push(Directive::Shuffle {
+            operation,
+            into,
+            left,
+            right,
+            mask,
+        })
+    }
+
+    fn emit_add_wide(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left_low: u8,
+        left_high: u8,
+        right_low: u8,
+        right_high: u8,
+    ) -> Result<()> {
+        self.push(Directive::AddWide {
+            operation,
+            low,
+            high,
+            left_low,
+            left_high,
+            right_low,
+            right_high,
         })
     }
 

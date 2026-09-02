@@ -20,7 +20,7 @@
 /// conversions come from `num_enum` rather than from a `match` written here:
 /// [`Into`] leaves the enum, [`TryFrom`] enters it and answers the byte that
 /// names no role, and `unsafe_from_unchecked` enters it where the caller
-/// already proved the byte came from this type. A `match` written by hand
+/// proves the byte comes from this type. A `match` written by hand
 /// beside the numbers is a second answer that drifts from the first.
 #[derive(
     Copy,

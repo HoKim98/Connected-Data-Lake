@@ -50,6 +50,35 @@ pub enum Packed {
     /// Each byte lane is taken from the lane the second vector's matching
     /// lane names, and zeroed where that lane has its high bit set.
     SwizzleBytes,
+    /// The bitwise and of the second whole vector with the complement of the
+    /// first, written over the first.
+    ///
+    /// The operand order is the instruction's own and is the opposite of
+    /// every other member here: the register the answer lands in is the one
+    /// that is complemented.
+    AndNot,
+    /// One whole vector copied over another.
+    CopyWhole,
+    /// Each sixteen-bit lane shifted left by the count in the low quadword of
+    /// the second vector, zeroes filling behind it.
+    ShiftLeftWords,
+    /// Each sixteen-bit lane shifted right by that count, zeroes filling in.
+    ShiftRightWords,
+    /// Each sixteen-bit lane shifted right by that count, the sign filling in.
+    ///
+    /// A count above fifteen fills every lane with its sign, which is the
+    /// instruction's own rule and what makes an eight-bit arithmetic shift by
+    /// eight or more answer the sign rather than zero.
+    ShiftRightSignedWords,
+    /// Every sixteen-bit lane of the two vectors narrowed to a byte, clamped
+    /// to what an unsigned byte holds.
+    PackUnsignedBytes,
+    /// The same narrowing, clamped to what a signed byte holds.
+    PackSignedBytes,
+    /// The low eight byte lanes of the two vectors interleaved into sixteen.
+    InterleaveLowBytes,
+    /// The high eight byte lanes of the two vectors interleaved into sixteen.
+    InterleaveHighBytes,
 }
 
 impl Packed {
@@ -65,6 +94,15 @@ impl Packed {
             Self::And => &[0x0f, 0xdb],
             Self::Or => &[0x0f, 0xeb],
             Self::SwizzleBytes => &[0x0f, 0x38, 0x00],
+            Self::AndNot => &[0x0f, 0xdf],
+            Self::CopyWhole => &[0x0f, 0x6f],
+            Self::ShiftLeftWords => &[0x0f, 0xf1],
+            Self::ShiftRightWords => &[0x0f, 0xd1],
+            Self::ShiftRightSignedWords => &[0x0f, 0xe1],
+            Self::PackUnsignedBytes => &[0x0f, 0x67],
+            Self::PackSignedBytes => &[0x0f, 0x63],
+            Self::InterleaveLowBytes => &[0x0f, 0x60],
+            Self::InterleaveHighBytes => &[0x0f, 0x68],
         }
     }
 }
@@ -120,6 +158,80 @@ pub enum Kind {
     Return = 14,
     /// The body refused to go on.
     Trap = 15,
+    /// The guest linear memory is read and written indivisibly.
+    ///
+    /// Apart from [`Self::MemoryLoad`] and [`Self::MemoryStore`] because it is
+    /// neither: one instruction reads and writes the same location with no
+    /// other thread able to observe it half done. A reader counting stores
+    /// would count one of these as a store and lose the read, and a reader
+    /// asking which instructions this machine ordered against a concurrent
+    /// thread has no other way to find them.
+    MemoryAtomic = 16,
+    /// One host register is put on this host's own stack across an entry that
+    /// does not answer for it.
+    ///
+    /// Apart from [`Self::Prologue`], which is the guest frame: a frame is
+    /// pushed once for a whole body and popped at each of its exits, and this
+    /// is pushed and popped around a single entry. A reader counting frames
+    /// would count one of these as a body that keeps a frame.
+    Preserved = 17,
+    /// One host register is taken back off this host's own stack after the
+    /// entry that did not answer for it.
+    Recovered = 18,
+}
+
+/// One indivisible read-modify-write this host performs in one instruction.
+///
+/// An enum and never loose opcode bytes, because the three differ in more
+/// than a byte: the exchange is one opcode byte where the other two are two,
+/// and the exchange needs no `lock` prefix where the other two are ordinary
+/// read-modify-writes without it. A caller handed the bytes alone could spell
+/// a pair no instruction names, and a caller deciding the prefix could leave
+/// an addition that two threads observe half done.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Indivisible {
+    /// The register is added into memory, and the value memory held before
+    /// the addition is answered in that register.
+    ExchangeAdd,
+    /// Memory is compared against [`SCRATCH`] and written with the register
+    /// where the two agree. [`SCRATCH`] is answered the value memory held
+    /// either way, and the zero flag says whether the write happened.
+    CompareExchange,
+    /// The register and the memory trade values.
+    Exchange,
+}
+
+impl Indivisible {
+    /// Answers the opcode bytes this operation is spelled with, after any
+    /// prefix.
+    ///
+    /// `narrow` selects the one-byte form, which is a different opcode and
+    /// not the same one under a prefix, which is why the width cannot be left
+    /// to the caller's prefixes the way an operand size can.
+    #[inline]
+    const fn tail(self, narrow: bool) -> &'static [u8] {
+        match (self, narrow) {
+            (Self::ExchangeAdd, true) => &[0x0f, 0xc0],
+            (Self::ExchangeAdd, false) => &[0x0f, 0xc1],
+            (Self::CompareExchange, true) => &[0x0f, 0xb0],
+            (Self::CompareExchange, false) => &[0x0f, 0xb1],
+            (Self::Exchange, true) => &[0x86],
+            (Self::Exchange, false) => &[0x87],
+        }
+    }
+
+    /// Answers whether the prefix that holds the bus has to be written.
+    ///
+    /// The exchange answers false, and it is still indivisible: the
+    /// architecture asserts the lock for an exchange whose operand is memory
+    /// whether or not the prefix is written, which is what makes it the
+    /// sequentially consistent store this machine spells. The other two are
+    /// ordinary read-modify-writes without the prefix and two threads would
+    /// observe them half done.
+    #[inline]
+    const fn locks(self) -> bool {
+        !matches!(self, Self::Exchange)
+    }
 }
 
 /// What the operand of one transfer instruction names.
@@ -315,13 +427,13 @@ impl<'a> Assembler<'a> {
         }
     }
 
-    /// Answers the code written so far.
+    /// Answers the code written to this point.
     #[inline]
     pub fn code(&self) -> &[u8] {
         self.code.get(..self.written.to_usize()).unwrap_or_default()
     }
 
-    /// Answers the map of what is written so far.
+    /// Answers the map of what is written to this point.
     #[inline]
     pub fn map(&self) -> &[Entry] {
         self.map.get(..self.entries.to_usize()).unwrap_or_default()
@@ -356,12 +468,12 @@ impl<'a> Assembler<'a> {
     ///
     /// The first instruction at or after the step named, and not the one that
     /// names it exactly. A directive is allowed to write nothing: a copy
-    /// whose source is already held in the destination's host register is the
+    /// whose source stands in the destination's host register is the
     /// common one, and it takes a step ordinal without leaving an entry that
     /// carries it. Control reaching such a step falls into whatever follows,
     /// so that is what a transfer aiming at it has to be given. Demanding an
-    /// exact match refused every body that branched to a copy which turned
-    /// out to be free.
+    /// exact match refuses every body that branches to a copy which costs
+    /// nothing.
     ///
     /// The scan is linear and answers the earliest such entry, which is the
     /// right one because a record's entries are written in order and a step
@@ -389,7 +501,7 @@ impl<'a> Assembler<'a> {
         Ok(())
     }
 
-    /// Writes one distance into an already-written transfer.
+    /// Writes one distance into a written transfer.
     pub fn resolve(&mut self, entry: u32, distance: i32) -> Result<()> {
         let slot = self
             .map
@@ -557,6 +669,28 @@ impl<'a> Assembler<'a> {
         let at = self.here();
         self.put(&[0x58 | (FRAME & 7)])?;
         self.close(at, Kind::Epilogue, None)
+    }
+
+    /// Puts one host register on this host's own stack.
+    ///
+    /// The fourth bit of the register name rides in a REX prefix, exactly as
+    /// it does for every other instruction here, so the whole file is
+    /// reachable and not only the eight the one-byte form names.
+    #[inline]
+    pub fn preserve(&mut self, host: u8) -> Result<u32> {
+        let at = self.here();
+        self.rex(false, 0, 0, host)?;
+        self.put(&[0x50 | (host & 7)])?;
+        self.close(at, Kind::Preserved, None)
+    }
+
+    /// Takes one host register back off this host's own stack.
+    #[inline]
+    pub fn recover(&mut self, host: u8) -> Result<u32> {
+        let at = self.here();
+        self.rex(false, 0, 0, host)?;
+        self.put(&[0x58 | (host & 7)])?;
+        self.close(at, Kind::Recovered, None)
     }
 
     /// Fetches one guest register out of the file.
@@ -998,10 +1132,101 @@ impl<'a> Assembler<'a> {
         self.put(&[0x66])
     }
 
+    /// Writes the prefix that holds the bus for the instruction after it.
+    ///
+    /// `0xf0`, and it sits ahead of the operand-size prefix and the REX
+    /// prefix both, which is the order the encoding fixes.
+    #[inline]
+    fn locked(&mut self) -> Result<()> {
+        self.put(&[0xf0])
+    }
+
+    /// Reads and writes the guest linear memory at one register plus one
+    /// offset, indivisibly.
+    ///
+    /// The address is formed exactly as [`Self::memory_load`] forms one, so an
+    /// atomic and a plain access of the same base and displacement reach the
+    /// same byte. `bytes` names the width, and it selects an opcode rather
+    /// than a prefix at one byte: the narrow form is its own opcode and no
+    /// prefix turns the wide one into it.
+    ///
+    /// No REX prefix is forced for the one-byte form. It would be needed to
+    /// name the low byte of a register the legacy encoding numbers as the high
+    /// byte of another, which is registers four through seven, and the only
+    /// host registers reaching here are [`SCRATCH`] and [`HELD`], none of
+    /// which is one of those four.
+    pub fn indivisible(
+        &mut self,
+        operation: Indivisible,
+        host: u8,
+        base: u8,
+        displacement: i32,
+        bytes: u8,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        if operation.locks() {
+            self.locked()?;
+        }
+        match bytes {
+            1 | 4 => {}
+            2 => self.packed()?,
+            8 => {}
+            _ => bail!(
+                Unsupported,
+                "this machine spells no indivisible access {bytes} bytes wide"
+            ),
+        }
+        self.rex(bytes == 8, host, base, MEMORY)?;
+        self.put(operation.tail(bytes == 1))?;
+        self.indexed(host, MEMORY, base, displacement)?;
+        self.close(at, Kind::MemoryAtomic, Some(guest))
+    }
+
+    /// Adds one register into another with the carry the last sum left.
+    ///
+    /// The pair of this and [`Self::add`] is how a sum twice as wide as a
+    /// register is spelled, and nothing that writes a flag may stand between
+    /// them. Every move this assembler writes leaves the flags alone, which is
+    /// what lets the two halves be fetched before the low sum and stored after
+    /// the high one.
+    #[inline]
+    pub fn add_carrying(
+        &mut self,
+        destination: u8,
+        source: u8,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(wide, source, 0, destination)?;
+        self.put(&[0x11])?;
+        self.modrm(0b11, source, destination)?;
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
+    /// Subtracts one register from another with the borrow the last
+    /// difference left, which is [`Self::add_carrying`]'s opposite and
+    /// carries the same rule about what may stand between the two halves.
+    #[inline]
+    pub fn subtract_borrowing(
+        &mut self,
+        destination: u8,
+        source: u8,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(wide, source, 0, destination)?;
+        self.put(&[0x19])?;
+        self.modrm(0b11, source, destination)?;
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
     /// Finishes every write this thread began before any it begins after.
     ///
     /// `mfence`, which is what the format's fence means on silicon whose
-    /// loads and stores are already ordered against each other: the one
+    /// loads and stores are ordered against each other: the one
     /// reordering this hardware performs is a store followed by a load, and
     /// this is the instruction that stops it.
     pub fn fence(&mut self) -> Result<u32> {
@@ -1028,6 +1253,49 @@ impl<'a> Assembler<'a> {
         self.put(&[0x0f, 0xd7])?;
         self.modrm(0b11, destination, source)?;
         self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
+    /// Moves the whole of one general register into the low half of a vector
+    /// one, clearing the half above it.
+    ///
+    /// The first of the two steps a whole-vector constant is placed by. This
+    /// silicon materialises an immediate into a general register and nowhere
+    /// else, and a body reaches no constant pool, so a vector constant is two
+    /// words moved across rather than one load.
+    pub fn vector_from_bits(
+        &mut self,
+        vector: u8,
+        host: u8,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.packed()?;
+        self.rex(true, vector, 0, host)?;
+        self.put(&[0x0f, 0x6e])?;
+        self.modrm(0b11, vector, host)?;
+        self.close(at, Kind::Move, Some(guest))
+    }
+
+    /// Writes the whole of one general register over the high half of a
+    /// vector one, leaving the low half as it found it.
+    ///
+    /// The second of the two steps. The immediate byte is the half being
+    /// written and is always one: the low half is what
+    /// [`Self::vector_from_bits`] wrote, and writing it again here would
+    /// undo that.
+    pub fn vector_high_from_bits(
+        &mut self,
+        vector: u8,
+        host: u8,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.packed()?;
+        self.rex(true, vector, 0, host)?;
+        self.put(&[0x0f, 0x3a, 0x22])?;
+        self.modrm(0b11, vector, host)?;
+        self.put(&[1])?;
+        self.close(at, Kind::Move, Some(guest))
     }
 
     /// Combines two whole vectors, writing the answer over the first.

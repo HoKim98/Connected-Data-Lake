@@ -36,3 +36,11 @@ polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
 tracing = { workspace = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true }
+
+[dev-dependencies]
+# The test harness links `std`, which owns `panic_impl`, while
+# `wasm-direct-core` defines that lang item itself for a guest that has no
+# `std` to hand it to. Naming `foreign-lang-items` here hands it over for
+# the test and bench targets alone, so a normal build of this crate keeps
+# the guest configuration it is written for.
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

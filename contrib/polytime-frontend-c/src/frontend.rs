@@ -17,7 +17,7 @@
 //!
 //! The frontend that reads nothing is `()`, whose `Output` is the program
 //! that carries nothing, which is also `()`. No `NoopFrontend` is named,
-//! because the unit type already means it.
+//! because the unit type means it.
 
 use ::alloc::{string::String, vec::Vec};
 pub use ::polytime_core::frontend::Frontend;
@@ -118,7 +118,7 @@ macro_rules! frontend {
             /// [`CIr`], because clang gives this
             /// frontend a syntax tree and the lowering builds steps from it.
             /// There are no bytes until something encodes them. A frontend that
-            /// already had a container would answer one that wraps the bytes
+            /// holds a container answers one that wraps the bytes
             /// instead; both satisfy [`crate::Program`], which is the whole
             /// point of the bound.
             type Output = CIr;

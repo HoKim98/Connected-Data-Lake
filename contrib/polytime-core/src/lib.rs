@@ -32,7 +32,7 @@
 //! real one elsewhere, so a runtime that has not turned something on names
 //! the no-op, with no `cfg` asking whether it exists. Where that
 //! implementation carries no state it is the unit type itself, because `()`
-//! already means "nothing", and inventing a `Noop*` name beside it would be a
+//! means "nothing", and inventing a `Noop*` name beside it would be a
 //! second spelling for the same thing.
 //!
 //! Every boundary also carries `&mut T` and `Box<T>` implementations, which

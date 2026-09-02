@@ -394,6 +394,28 @@ impl<const REGISTERS: usize, const STEPS: usize> Environment
     /// refused by the loader, and a placement that could not read either would
     /// send them anyway, so both are answers this machine gives before a record
     /// is walked rather than refusals it discovers after.
+    ///
+    /// # What it requires of a plugin chain
+    ///
+    /// [`crate::consts::REQUIRES`], which names `loops` and nothing else.
+    /// There is no bounds check in this crate and there must not be: every
+    /// access a program makes is either inside the frame the kernel lends or
+    /// through a pointer the verifier proved, and neither is something an
+    /// emission can establish. `cost` and `fuel` are a caller's policy rather
+    /// than this machine's correctness. `loops` is named because
+    /// [`Capabilities::bounded_loops`] is a *demand*, and a machine that
+    /// demanded a proof while naming nothing to produce it could never be
+    /// satisfied.
+    ///
+    /// # What may take a body away
+    ///
+    /// [`::polytime_core::capability::Context::None`], inherited from
+    /// [`Capabilities::BPF`]. An eBPF program runs to its `exit` with nothing
+    /// beneath it that can suspend it: there is no yield instruction, the
+    /// kernel does not preempt a program in flight, and the verifier's whole
+    /// argument that the program ends rests on it running through. A machine
+    /// that answered anything wider would be describing a kernel that does not
+    /// exist.
     #[inline]
     fn capabilities(&self) -> Capabilities {
         let mut instructions =
@@ -655,13 +677,22 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
     /// eBPF spells a constant at sixty-four bits and no wider, so a value
     /// past that is refused here. Truncating would place a different number
     /// and leave the emitted word looking well formed.
+    ///
+    /// Which file the constant is bound for is asked before anything is
+    /// written. A walk classifies `FConst64` and `Xconst64` as the same kind
+    /// of directive and hands both to this method, and the register number
+    /// alone does not say them apart, so a machine that read only the number
+    /// wrote the bits of a double into an integer register. That word
+    /// disassembles and the kernel verifier takes it, which is why the
+    /// refusal has to be made here and cannot be discovered later.
     #[inline]
     fn emit_const(
         &mut self,
-        _operation: u32,
+        operation: u32,
         register: u8,
         value: u128,
     ) -> Result<()> {
+        select::integral(select::named(operation)?)?;
         let Ok(narrow) = u64::try_from(value) else {
             bail!(Unsupported, "no eBPF constant is that wide")
         };
@@ -670,9 +701,138 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
     }
 
     /// Directs one register's value into another.
+    ///
+    /// Refused where the opcode names a file this instruction set has not
+    /// got, for the reason [`Emitter::emit_const`] states: `Vmov` and `Xmov`
+    /// carry the same two register numbers and mean different registers.
     #[inline]
-    fn emit_move(&mut self, _operation: u32, into: u8, from: u8) -> Result<()> {
+    fn emit_move(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
+        select::integral(select::named(operation)?)?;
         self.assemble(|assembler| assembler.moved(into, from))?;
+        self.stepped()
+    }
+
+    /// Refuses a byte shuffle, because there are no bytes to shuffle.
+    ///
+    /// Stated here rather than left to the trait's default, so the refusal
+    /// carries this target's reason and not a generic one. eBPF has one file
+    /// of eleven sixty-four-bit registers and no vector unit at all, and a
+    /// shuffle is not a step a scalar machine can approximate: it permutes
+    /// sixteen bytes by a constant, which is sixteen extracts and sixteen
+    /// inserts here, and the register file leaves nowhere to build them.
+    /// A machine that wrote that run would be answering a directive with a
+    /// subroutine.
+    #[inline]
+    fn emit_shuffle(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        mask: u128,
+    ) -> Result<()> {
+        let _ = (into, left, right, mask);
+        bail!(
+            Unsupported,
+            "eBPF has no vector unit, so {operation} names a permutation of \
+             sixteen byte lanes this instruction set holds none of"
+        )
+    }
+
+    /// Refuses a call into a record placed on another machine.
+    ///
+    /// Also stated here rather than defaulted. An eBPF program leaves itself
+    /// in exactly two ways: a `call` to a displacement inside the same
+    /// program, and a `call` to a helper the *kernel* publishes. The first
+    /// cannot reach another machine by construction, and the second is not
+    /// extensible: the helper table is the running kernel's, so there is no
+    /// number this machine could write that means "enter the record the
+    /// placement put elsewhere". A seam here would have to be a helper that
+    /// does not exist, which is why `polytime-machine-wasm` can spell one (an
+    /// import is a name the embedder supplies) and this cannot.
+    #[inline]
+    fn emit_call_foreign(
+        &mut self,
+        record: u32,
+        machine: ::polytime_core::placement::Placed,
+    ) -> Result<()> {
+        let _ = machine;
+        bail!(
+            Unsupported,
+            "record {record} is placed on another machine, and eBPF reaches \
+             out of a program only through a helper the running kernel \
+             publishes; no helper number means `enter a record elsewhere`"
+        )
+    }
+
+    /// Directs a conditional move.
+    #[inline]
+    fn emit_select(
+        &mut self,
+        operation: u32,
+        into: u8,
+        condition: u8,
+        when_true: u8,
+        when_false: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.selected(
+                operation, into, condition, when_true, when_false,
+            )
+        })?;
+        self.stepped()
+    }
+
+    /// Directs a multiply that accumulates into a fourth register.
+    #[inline]
+    fn emit_multiply_add(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        addend: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.multiply_add(operation, into, left, right, addend)
+        })?;
+        self.stepped()
+    }
+
+    /// Directs a product twice as wide as either operand.
+    #[inline]
+    fn emit_multiply_wide(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.multiply_wide(operation, low, high, left, right)
+        })?;
+        self.stepped()
+    }
+
+    /// Directs a sum or a difference twice as wide as a register.
+    #[inline]
+    fn emit_add_wide(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left_low: u8,
+        left_high: u8,
+        right_low: u8,
+        right_high: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.add_wide(
+                operation, low, high, left_low, left_high, right_low,
+                right_high,
+            )
+        })?;
         self.stepped()
     }
 
@@ -803,7 +963,15 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
 
     /// Directs a call and leaves its displacement to a linker.
     #[inline]
-    fn emit_call(&mut self, record: u32) -> Result<()> {
+    fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()> {
+        if !arguments.is_empty() {
+            bail!(
+                Unsupported,
+                "this machine places no call argument, and dropping the ones \
+                 a call carries enters the callee with whatever its argument \
+                 registers last held"
+            )
+        }
         let at = self.assemble(|assembler| assembler.call())?;
         self.relocate(at, record)?;
         self.stepped()
@@ -919,10 +1087,11 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         operation: u32,
         into: u8,
         base: u8,
+        offset: i64,
         operand: u8,
     ) -> Result<()> {
         self.assemble(|assembler| {
-            assembler.atomic(operation, into, base, operand)
+            assembler.atomic(operation, into, base, offset, operand)
         })?;
         self.stepped()
     }

@@ -7,7 +7,6 @@ use wasm_direct_core::{
     mmap::Mmap,
 };
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 struct Message<'a> {
@@ -15,7 +14,6 @@ struct Message<'a> {
     str: &'a str,
 }
 
-#[allow(dead_code)]
 impl Message<'static> {
     fn sample() -> Self {
         Self {

@@ -78,12 +78,24 @@ macro_rules! define_error_kind {
         }
 
         impl Error { $(
-            #[allow(non_snake_case)]
+            #[expect(
+                non_snake_case,
+                reason = "the constructor is named after the kind it answers"
+            )]
             #[doc = concat!("Creates a new `", stringify!($kind), "` [`Error`].")]
+            ///
+            /// The value keeps a category and the words go to the log, so the
+            /// place that refused travels with them: `#[track_caller]` reads
+            /// the site the caller wrote rather than this one line every kind
+            /// shares.
             $(#[$meta])*
+            #[track_caller]
             pub fn $kind(msg: __core::fmt::Arguments<'_>) -> Self {
                 #[cfg(feature = "tracing")]
-                ::tracing::warn!(msg);
+                ::tracing::warn!(
+                    "{msg}, refused at {}",
+                    __core::panic::Location::caller(),
+                );
 
                 let _ = msg;
 
@@ -95,8 +107,8 @@ macro_rules! define_error_kind {
 
 define_error_kind! {
     builtins: {
-        /// A socket address could not be bound because the address is already in
-        /// use elsewhere.
+        /// A socket address refuses a bind because the address is in use
+        /// elsewhere.
         ///
         AddrInUse = EADDRINUSE == 98,
 
@@ -105,7 +117,7 @@ define_error_kind! {
         ///
         AddrNotAvailable = EADDRNOTAVAIL == 99,
 
-        /// An entity already exists, often a file.
+        /// An entity of that name exists, often a file.
         ///
         AlreadyExists = EEXIST == 17,
 
@@ -358,7 +370,7 @@ impl ErrorKind {
             // tidy-alphabetical-start
             AddrInUse => "address in use",
             AddrNotAvailable => "address not available",
-            AlreadyExists => "entity already exists",
+            AlreadyExists => "entity exists",
             ArgumentListTooLong => "argument list too long",
             BrokenPipe => "broken pipe",
             ConnectionAborted => "connection aborted",
@@ -498,9 +510,13 @@ const impl From<ErrorKind> for Error {
 
 impl From<::core::alloc::LayoutError> for Error {
     #[inline]
+    #[track_caller]
     fn from(_: ::core::alloc::LayoutError) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("invalid memory layout");
+        ::tracing::warn!(
+            "invalid memory layout, refused at {}",
+            ::core::panic::Location::caller(),
+        );
 
         Self::from_kind(ErrorKind::InvalidInput)
     }
@@ -508,9 +524,13 @@ impl From<::core::alloc::LayoutError> for Error {
 
 impl From<::core::ffi::FromBytesWithNulError> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::core::ffi::FromBytesWithNulError) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::InvalidInput)
@@ -519,9 +539,13 @@ impl From<::core::ffi::FromBytesWithNulError> for Error {
 
 impl From<::core::net::AddrParseError> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::core::net::AddrParseError) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::InvalidInput)
@@ -530,9 +554,13 @@ impl From<::core::net::AddrParseError> for Error {
 
 impl From<::core::str::Utf8Error> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::core::str::Utf8Error) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::InvalidInput)
@@ -541,9 +569,13 @@ impl From<::core::str::Utf8Error> for Error {
 
 impl From<::jiff::Error> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::jiff::Error) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::InvalidInput)
@@ -553,9 +585,13 @@ impl From<::jiff::Error> for Error {
 #[cfg(feature = "alloc")]
 impl From<__alloc::ffi::NulError> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: __alloc::ffi::NulError) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::InvalidInput)
@@ -565,9 +601,13 @@ impl From<__alloc::ffi::NulError> for Error {
 #[cfg(feature = "alloc")]
 impl From<__alloc::string::FromUtf8Error> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: __alloc::string::FromUtf8Error) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::InvalidData)
@@ -577,9 +617,13 @@ impl From<__alloc::string::FromUtf8Error> for Error {
 #[cfg(feature = "anyhow")]
 impl From<::anyhow::Error> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::anyhow::Error) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::Other)
@@ -589,9 +633,13 @@ impl From<::anyhow::Error> for Error {
 #[cfg(feature = "object")]
 impl From<::object::Error> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::object::Error) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::Other)
@@ -601,9 +649,13 @@ impl From<::object::Error> for Error {
 #[cfg(feature = "regex")]
 impl From<::regex::Error> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::regex::Error) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::Other)
@@ -633,9 +685,13 @@ impl From<::serde_json::Error> for Error {
 #[cfg(feature = "serde-urlencoded")]
 impl From<::serde_urlencoded::de::Error> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::serde_urlencoded::de::Error) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::InvalidInput)
@@ -645,9 +701,13 @@ impl From<::serde_urlencoded::de::Error> for Error {
 #[cfg(feature = "serde-urlencoded")]
 impl From<::serde_urlencoded::ser::Error> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::serde_urlencoded::ser::Error) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::InvalidData)
@@ -709,9 +769,13 @@ impl From<std::io::Error> for Error {
 #[cfg(feature = "std")]
 impl From<&std::io::Error> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: &std::io::Error) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
 
         Self::from_kind(error.kind().into())
     }
@@ -720,9 +784,13 @@ impl From<&std::io::Error> for Error {
 #[cfg(feature = "wamr")]
 impl From<::wamr::RuntimeError> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::wamr::RuntimeError) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::Other)
@@ -732,9 +800,13 @@ impl From<::wamr::RuntimeError> for Error {
 #[cfg(feature = "wasmer")]
 impl From<::wasmer::ExportError> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::wasmer::ExportError) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::Other)
@@ -744,9 +816,13 @@ impl From<::wasmer::ExportError> for Error {
 #[cfg(feature = "wasmer")]
 impl From<::wasmer::InstantiationError> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::wasmer::InstantiationError) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::Other)
@@ -756,9 +832,13 @@ impl From<::wasmer::InstantiationError> for Error {
 #[cfg(feature = "wasmer")]
 impl From<::wasmer::IoCompileError> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::wasmer::IoCompileError) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::Other)
@@ -768,9 +848,13 @@ impl From<::wasmer::IoCompileError> for Error {
 #[cfg(feature = "wasmer")]
 impl From<::wasmer::MemoryError> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::wasmer::MemoryError) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::Other)
@@ -780,9 +864,13 @@ impl From<::wasmer::MemoryError> for Error {
 #[cfg(feature = "wasmer")]
 impl From<::wasmer::RuntimeError> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::wasmer::RuntimeError) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::Other)
@@ -792,9 +880,13 @@ impl From<::wasmer::RuntimeError> for Error {
 #[cfg(feature = "wasmtime")]
 impl From<::wasmtime::Error> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::wasmtime::Error) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::Other)
@@ -804,9 +896,13 @@ impl From<::wasmtime::Error> for Error {
 #[cfg(feature = "edma-tokio")]
 impl From<::tokio::task::JoinError> for Error {
     #[inline]
+    #[track_caller]
     fn from(error: ::tokio::task::JoinError) -> Self {
         #[cfg(feature = "tracing")]
-        ::tracing::warn!("{error}");
+        ::tracing::warn!(
+            "{error}, refused at {}",
+            ::core::panic::Location::caller(),
+        );
         let _ = error;
 
         Self::from_kind(ErrorKind::Other)

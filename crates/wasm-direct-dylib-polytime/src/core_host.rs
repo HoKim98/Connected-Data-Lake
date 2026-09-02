@@ -239,7 +239,9 @@ where
                     .params()
                     .iter()
                     .zip(args)
-                    .any(|(param, value)| !value_matches(*param, *value))
+                    .any(|(param, value)| {
+                        !value_matches(param.at(ADDRESS_SLOT_WIDTH), *value)
+                    })
             {
                 return Err(failure(
                     ::polytime_core::portable::error::ErrorKind::InvalidArgument,
@@ -267,7 +269,11 @@ where
         };
         match descriptor.returns() {
             [] if value == 0 => Ok(0),
-            [param] if value_matches(*param, value) => Ok(value),
+            [::polyasm_format::syscall::Param::Scalar(param)]
+                if value_matches(*param, value) =>
+            {
+                Ok(value)
+            }
             _ => Err(failure(
                 ::polytime_core::portable::error::ErrorKind::InvalidArgument,
                 site,
@@ -275,6 +281,18 @@ where
         }
     }
 }
+
+/// The width this boundary reads an address slot at.
+///
+/// A registered import's address slots state no scalar, and the width that
+/// fills them is the image's. Decoding fixes it: an image whose
+/// imports disagree about their address width is refused before it loads, so
+/// by the time a call arrives here the image has exactly one width and the
+/// only question left is whether the value fits an address. The wider of the
+/// two answers that for both, and reading it narrower would refuse a
+/// sixty-four-bit image's own addresses.
+const ADDRESS_SLOT_WIDTH: ::polyasm_format::syscall::PointerWidth =
+    ::polyasm_format::syscall::PointerWidth::Bits64;
 
 impl<A> Host for CorePortableHost<A>
 where
@@ -639,9 +657,16 @@ mod tests {
 ///
 /// The runtime owns the category mapping, so a trapped work handle and this
 /// boundary cannot disagree about what a PolyASM failure means.
+///
+/// The category is all the core result keeps, so the whole of what the PolyASM
+/// value says goes out here, where the value still holds it: the record, the
+/// instruction, and the place in the tree that refused.
 #[inline]
 pub fn map_result<T>(
     result: ::polytime_core::portable::error::Result<T>,
 ) -> ::wasm_direct_core::result::Result<T> {
-    result.map_err(Into::into)
+    result.map_err(|error| {
+        ::std::eprintln!("polytime: {error}");
+        error.into()
+    })
 }

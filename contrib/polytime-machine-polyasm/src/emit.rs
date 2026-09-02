@@ -1157,9 +1157,34 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
 
     /// Writes a call and leaves its distance to a linker.
     #[inline]
-    fn emit_call(&mut self, record: u32) -> Result<()> {
+    fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()> {
+        let spelling = match arguments.len() {
+            0 => Opcode::Call,
+            1 => Opcode::Call1,
+            2 => Opcode::Call2,
+            3 => Opcode::Call3,
+            4 => Opcode::Call4,
+            named => bail!(
+                Unsupported,
+                "PolyASM spells no call carrying {named} arguments"
+            ),
+        };
+        let mut scratch = [0_u8; SCRATCH];
+        let Some(room) = scratch.get_mut(..arguments.len()) else {
+            bail!(OutOfMemory, "a call outran this machine's scratch")
+        };
+        room.copy_from_slice(arguments);
+        let Some(operands) =
+            scratch.get_mut(arguments.len()..arguments.len() + 4)
+        else {
+            bail!(OutOfMemory, "a call outran this machine's scratch")
+        };
+        operands.copy_from_slice(&[0; 4]);
+        let Some(written) = scratch.get(..arguments.len() + 4) else {
+            bail!(OutOfMemory, "a call outran this machine's scratch")
+        };
         let origin = self.pc;
-        let at = self.write(Opcode::Call, &[0; 4])?;
+        let at = self.write(spelling, written)?;
         self.relocate(at, origin, record)?;
         self.stepped()
     }
@@ -1287,11 +1312,18 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     /// names none, a load names no source, a store names no destination), so it
     /// is read off [`::polyasm_format::executable::AtomicOperation`] rather
     /// than assumed.
+    ///
+    /// The displacement is written where the encoding puts it, between the
+    /// base register and the source. A zero stood here while the directive
+    /// carried no displacement to write, which re-spelled every atomic of a
+    /// guest as one addressing its base, so a re-emitted image named a
+    /// different location than the one it was read from.
     fn emit_atomic(
         &mut self,
         operation: u32,
         into: u8,
         base: u8,
+        offset: i64,
         operand: u8,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
@@ -1310,6 +1342,12 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         else {
             bail!(Unsupported, "{opcode:?} names no atomic operation")
         };
+        let Ok(displacement) = i32::try_from(offset) else {
+            bail!(
+                InvalidInput,
+                "an atomic carries a thirty-two bit displacement and is given                  {offset}"
+            )
+        };
         let mut scratch = [0_u8; SCRATCH];
         let mut len = 0;
         let spelled = atomic
@@ -1317,7 +1355,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
             .then_some(into)
             .into_iter()
             .chain(::core::iter::once(base))
-            .chain(0_i32.to_le_bytes())
+            .chain(displacement.to_le_bytes())
             .chain(atomic.names_source().then_some(operand));
         for byte in spelled {
             let Some(slot) = scratch.get_mut(len) else {

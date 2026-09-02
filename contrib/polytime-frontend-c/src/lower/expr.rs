@@ -666,7 +666,7 @@ impl Body<'_, '_> {
     /// Materialises an integer literal from clang's own folding.
     ///
     /// Clang is asked for the value rather than the token being re-parsed here:
-    /// the literal can be an expression clang already evaluated, and a
+    /// the literal can be an expression clang evaluates, and a
     /// second parser would have to agree with it about every promotion rule
     /// in C. A literal it folded nothing for is refused with its line,
     /// since that is the only thing that identifies it to a reader.
@@ -735,7 +735,7 @@ impl Body<'_, '_> {
 
     /// Interns a string literal and answers its address.
     ///
-    /// The bytes come from clang already unescaped, so the escape rules are not
+    /// The bytes come from clang unescaped, so the escape rules are not
     /// reimplemented here. What is produced is an address, and no value,
     /// because a string literal in C is an array and every use of one is a
     /// reference to its storage.

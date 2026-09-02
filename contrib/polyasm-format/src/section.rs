@@ -5,12 +5,11 @@ use alloc::vec::Vec;
 stable_enum! {
     /// A standardized executable or metadata section kind.
     ///
-    /// The numbering starts at two because one named the Cranelift
-    /// interchange, which no longer exists. The gap is left rather than
-    /// closed: renumbering the kinds that survive would change what every
-    /// already-linked image means without changing a single call site, and
-    /// a number nothing names is refused by [`Section::kind`]'s reader
-    /// anyway.
+    /// The numbering starts at two: zero and one name no kind. The gap is
+    /// left rather than closed, because renumbering the kinds that follow
+    /// would change what every linked image means without changing a single
+    /// call site, and a number nothing names is refused by
+    /// [`Section::kind`]'s reader anyway.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum SectionKind: u16 {
         NativeX86_64 = 2,
@@ -27,7 +26,7 @@ stable_enum! {
 ///
 /// A section carries no version of its own. There is one encoding of this
 /// format and a reader interprets it directly, so a number saying which
-/// encoding to expect could only ever say the one thing every reader already
+/// encoding to expect could only ever say the one thing every reader
 /// assumes. A kind this build does not name is refused at
 /// [`Section::standardized_kind`] rather than carried, because carrying it
 /// would be granting an unknown producer a place in an image nothing checks.

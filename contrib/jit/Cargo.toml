@@ -30,9 +30,13 @@ crate-type = ["rlib"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-# `bench` is off by default: it forwards to `std`, and `std` can never be
-# enabled by default.
-default = ["unwind"]
+# Nothing is on by default. Every feature this crate carries forwards to
+# `std` -- the JIT lane needs an executable anonymous mapping, which only
+# `memmap2` gives it -- and `std` can never be enabled by default: it turns
+# `wasm-direct-core/foreign-lang-items` on, which Cargo then unifies across
+# the whole build graph and which withholds `panic_impl` and the allocator
+# from every other member of it.
+default = []
 # `wasm-direct-core` is drawn on per functionality: `foreign-lang-items` hands
 # `panic_impl` and the allocator over to the linked `std`, which is the only
 # thing this crate needs from it. The `std` suite is never forwarded.
@@ -44,11 +48,17 @@ std = [
     "gimli?/std",
     "object/write_std",
     "target-lexicon/std",
+    "tracing/std",
     "wasm-direct-core/foreign-lang-items",
     "wasm-direct-utils?/std",
 ]
 bench = ["dep:wasm-direct-utils", "std"]
-unwind = ["cranelift-codegen/unwind", "dep:gimli"]
+# `unwind` forwards to `std` because there is nothing to describe without it:
+# the frame descriptions name addresses inside the executable mapping, and no
+# mapping is made unless `std` brings `memmap2` in. Left independent, the
+# registry would compile into a build that never reaches it, which is a
+# placeholder wearing a feature gate.
+unwind = ["cranelift-codegen/unwind", "dep:gimli", "std"]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = [
@@ -65,10 +75,12 @@ cranelift-codegen = { workspace = true, features = ["core"] }
 cranelift-frontend = { workspace = true, features = ["core"] }
 gimli = { version = "=0.33", optional = true, default-features = false }
 memmap2 = { version = "=0.9", default-features = false, optional = true }
+num_enum = { workspace = true }
 object = { version = "=0.38", default-features = false, features = [
     "elf",
     "write_core",
 ] }
 target-lexicon = { version = "=0.13", default-features = false }
+tracing = { workspace = true }
 
 pin-project = { workspace = true }

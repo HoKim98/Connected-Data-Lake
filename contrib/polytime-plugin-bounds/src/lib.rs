@@ -37,10 +37,7 @@
 extern crate std;
 
 use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
-use ::polyasm_format::{
-    executable::{Opcode, OperandLayout},
-    options::DEFAULT_HEAP_BYTES,
-};
+use ::polyasm_format::executable::{Opcode, OperandLayout};
 use ::polytime_core::Result;
 use ::polytime_core::consts::{PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES};
 pub use ::polytime_core::plugin::{Guard, Refusal};
@@ -83,7 +80,7 @@ pub struct BoundsPlugin {
     #[arg(
         long = "bounds-linear-bytes",
         env = "POLYTIME_BOUNDS_LINEAR_BYTES",
-        default_value_t = DEFAULT_HEAP_BYTES,
+        required = true,
     )]
     pub linear_bytes: u64,
 
@@ -129,11 +126,18 @@ pub struct BoundsPlugin {
     pub read_only_bytes: u64,
 }
 
-impl Default for BoundsPlugin {
-    fn default() -> Self {
+impl BoundsPlugin {
+    /// Returns a guard over a window of the stated length.
+    ///
+    /// There is no `Default`. The window's length is the one figure this
+    /// guard cannot pick for a caller: the polyasm targets define no heap
+    /// size, so a guard that filled one in would be checking accesses against
+    /// a bound nothing in the image ever stated.
+    #[inline]
+    pub fn over(linear_bytes: u64) -> Self {
         Self {
             tested: true,
-            linear_bytes: DEFAULT_HEAP_BYTES,
+            linear_bytes,
             stack_base: PORTABLE_STACK_BASE,
             stack_bytes: u64::from_usize(PORTABLE_STACK_BYTES),
             max_access_bytes: DEFAULT_MAX_ACCESS_BYTES,

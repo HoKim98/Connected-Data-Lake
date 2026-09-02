@@ -69,6 +69,7 @@ use alloc::{string::String, vec::Vec};
 use core::fmt;
 use std::{fs, path::Path};
 
+pub use ::polyasm_format::syscall;
 pub use ::polyasm_format::work::Work;
 use wasm_direct_core::{default::TryDefault, result::Result};
 
@@ -83,13 +84,30 @@ use wasm_direct_core::{default::TryDefault, result::Result};
 pub use self::{
     abi::LinkedCoreAbi,
     core_host::{CoreAbi, CorePortableHost, UnavailableCoreAbi, map_result},
-    dispatch::host_dispatch,
+    dispatch::host_call,
     emitter::Emitter,
     work::{
         PolytimeWork, PolytimeWorkInstance, PolytimeWorkModule,
         PolytimeWorkTemplate,
     },
 };
+
+/// Answers what one host operation is named in an emitted object.
+///
+/// Both sides of the boundary read this: the object leaves an undefined symbol
+/// under the name for every registered operation, and the process a guest is
+/// loaded into defines one under the same name. Spelled here rather than in
+/// each of them, so the two cannot part.
+///
+/// The registered numeric identity and not the audit name the closed table
+/// carries beside it. The number is what the format holds and what an emitted
+/// call site is written from; the name is a label a table may respell, and it
+/// is the link name of the host interface the operation reaches, so
+/// reusing it would give one symbol two meanings.
+#[inline]
+pub fn host_call_symbol(named: u8) -> String {
+    ::alloc::format!("{}{named}", self::consts::HOST_CALL_SYMBOL_PREFIX)
+}
 
 /// Compiles one `.poly` into the shared object a run then loads.
 ///
@@ -160,16 +178,18 @@ pub fn reserve_aot_guest_memory(
     let reserved =
         ::polytime_machine_host::virtual_memory::GuestMapping::map(bytes)
             .map_err(|_| {
-                ::wasm_direct_core::error::Error::from_kind(
-                    ::wasm_direct_core::error::ErrorKind::OutOfMemory,
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "the kernel places no reservation of {bytes} guest bytes"
                 )
             })?;
     let base = reserved.base();
     // SAFETY: the reservation is just made at this address for this length.
     unsafe { ::polytime_machine_host::virtual_memory::commit_at(base, bytes) }
         .map_err(|_| {
-            ::wasm_direct_core::error::Error::from_kind(
-                ::wasm_direct_core::error::ErrorKind::OutOfMemory,
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the kernel commits none of the {bytes} reserved guest bytes"
             )
         })?;
     let runtime = ::polytime::Runtime::<(), (), (), ()>::default();

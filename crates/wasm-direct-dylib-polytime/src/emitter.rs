@@ -192,6 +192,8 @@ fn spelled_at(
 struct Linked {
     /// The work table, naming the record behind each lifecycle role.
     lifecycle: ::polyasm_format::work::Table,
+    /// The width every guest address of this image is spelled at.
+    pointer_width: ::polyasm_format::syscall::PointerWidth,
     /// Every record, linked and decoded.
     program: ::polytime_core::portable::decode::Program,
 }
@@ -226,6 +228,7 @@ fn linked_program(bytes: &[u8]) -> ::wasm_direct_core::result::Result<Linked> {
     let linked = crate::core_host::map_result(
         ::polytime_core::portable::link::link(&sections, header),
     )?;
+    let pointer_width = linked.pointer_width;
     let Some(lifecycle) = linked.lifecycle else {
         ::wasm_direct_core::error::bail!(
             InvalidData,
@@ -236,7 +239,11 @@ fn linked_program(bytes: &[u8]) -> ::wasm_direct_core::result::Result<Linked> {
     let program = crate::core_host::map_result(
         ::polytime_core::portable::decode::decode(&linked.functions),
     )?;
-    Ok(Linked { lifecycle, program })
+    Ok(Linked {
+        lifecycle,
+        pointer_width,
+        program,
+    })
 }
 
 /// Emits one `.poly` through `polytime-machine-host`'s own lowering.
@@ -308,8 +315,11 @@ pub(crate) fn compile_shared_object(
         MACHINE_HOST_PENDING_ENTRIES_PER_RECORD, MACHINE_HOST_REGISTERS,
     };
 
-    let Linked { lifecycle, program } =
-        self::linked_program(&::std::fs::read(poly)?)?;
+    let Linked {
+        lifecycle,
+        pointer_width,
+        program,
+    } = self::linked_program(&::std::fs::read(poly)?)?;
     let backend = AheadOfTime::default();
     let options = backend.jit().options();
     let mut metrics = Metrics::default();
@@ -470,6 +480,7 @@ pub(crate) fn compile_shared_object(
             options: native,
             pending: &emitted_pending,
             placed: &emitted_placed,
+            pointer_width,
             stack,
         },
         &labels,
@@ -480,13 +491,14 @@ pub(crate) fn compile_shared_object(
         "machine-host bound {} call sites by relocation, {} of them to a \
          record no body stands for; {} records a computed call reaches \
          through the index; {} works publish; {} object bytes link to {} \
-         bytes at {}",
+         bytes fingerprinted {:016x} at {}",
         emitted.bound,
         emitted.refused,
         emitted.indexed,
         emitted.published,
         emitted.object_bytes,
         emitted.library_bytes,
+        emitted.library_fingerprint,
         out.display(),
     );
     Ok(())

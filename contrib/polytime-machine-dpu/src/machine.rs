@@ -35,6 +35,7 @@
 //! the record table is a const-generic array.
 
 use ::polyasm_format::{
+    bank::Bank,
     ir::{Program, Step},
     transfer::calls,
 };
@@ -52,8 +53,8 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
-    consts::REGISTERS as CONVENTION,
-    emit,
+    consts::{FLOAT_SLOTS, REGISTERS as CONVENTION},
+    emit, float,
     options::DpuMachineOptions,
     select::{self, Selected},
     sink::Sink,
@@ -93,6 +94,40 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         // an object of more than thirty-two gibibytes held by value and
         // cannot be instantiated.
         unsafe { u32::from_usize_unchecked(REGISTERS) }
+    }
+
+    /// Answers the floating-point shape one operation tag names.
+    ///
+    /// `None` is an integer step and never a refusal, so a caller may fall
+    /// through to the integer tables on it. A float row this machine has no
+    /// spelling for is refused *here* rather than falling through, because
+    /// falling through is how a float constant comes to be written into the
+    /// general file with nothing said about it.
+    fn floating(operation: u32) -> Result<Option<float::Shape>> {
+        let opcode = emit::named(operation)?;
+        if let Some(shape) = float::shape(opcode) {
+            return Ok(Some(shape));
+        }
+        let names_float = opcode
+            .banks()
+            .slots()
+            .iter()
+            .flatten()
+            .any(|bank| matches!(bank, Bank::Float));
+        if names_float && float::accessed(opcode).is_none() {
+            float::refuse(opcode)?;
+        }
+        Ok(None)
+    }
+
+    /// Answers whether one operation tag names an access that moves a float.
+    ///
+    /// Asked before the integer access tables, which refuse a float access
+    /// for naming a value kind they do not carry; the refusal is right for
+    /// them and wrong for the machine, which has a floating file to move it
+    /// through.
+    fn float_accessed(operation: u32) -> Result<bool> {
+        Ok(float::accessed(emit::named(operation)?).is_some())
     }
 
     /// Reads a machine that writes into `object` and spells what `options`
@@ -224,9 +259,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
             ground: Ground::Bare,
             heap: false,
             held_registers: Self::held_registers(),
-            instructions: Instructions::FOLD_IMMEDIATE
+            instructions: Instructions::FLOATING
+                .union(Instructions::FOLD_IMMEDIATE)
                 .union(Instructions::INTEGER_DIVIDE),
             ordering: Ordering::Relaxed,
+            requires: crate::consts::REQUIRES,
             windows: Windows {
                 linear_bytes: 0,
                 stack_base: 0,
@@ -463,11 +500,10 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     /// with its top silently gone.
     fn emit_const(
         &mut self,
-        _operation: u32,
+        operation: u32,
         register: u8,
         value: u128,
     ) -> Result<()> {
-        emit::admits(Self::held_registers(), register)?;
         let Ok(held) = u64::try_from(value) else {
             bail!(
                 Unsupported,
@@ -475,14 +511,53 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                  {value} does not fit one"
             )
         };
+        if let Some(shape) = Self::floating(operation)? {
+            float::admits(register)?;
+            let slots: [u8; FLOAT_SLOTS] = [register, 0, 0, 0];
+            return self
+                .write(|sink, _| emit::floating(sink, shape, slots, held));
+        }
+        emit::admits(Self::held_registers(), register)?;
         self.write(|sink, _| emit::constant(sink, register, held))
     }
 
     #[inline]
-    fn emit_move(&mut self, _operation: u32, into: u8, from: u8) -> Result<()> {
+    fn emit_move(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
+        if let Some(shape) = Self::floating(operation)? {
+            for register in [into, from] {
+                float::admits(register)?;
+            }
+            let slots: [u8; FLOAT_SLOTS] = [into, from, 0, 0];
+            return self.write(|sink, _| emit::floating(sink, shape, slots, 0));
+        }
         emit::admits(Self::held_registers(), into)?;
         emit::admits(Self::held_registers(), from)?;
         self.write(|sink, _| emit::moved(sink, into, from))
+    }
+
+    #[inline]
+    fn emit_select(
+        &mut self,
+        operation: u32,
+        into: u8,
+        condition: u8,
+        when_true: u8,
+        when_false: u8,
+    ) -> Result<()> {
+        let Some(shape) = Self::floating(operation)? else {
+            bail!(
+                Unsupported,
+                "opcode {operation} selects into a file this machine has no \
+                 conditional move for; the floating file has `fcsel`"
+            )
+        };
+        for register in [into, when_true, when_false] {
+            float::admits(register)?;
+        }
+        emit::admits(Self::held_registers(), condition)?;
+        let slots: [u8; FLOAT_SLOTS] =
+            [into, condition, when_true, when_false];
+        self.write(|sink, _| emit::floating(sink, shape, slots, 0))
     }
 
     #[inline]
@@ -493,6 +568,10 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         left: u8,
         right: u8,
     ) -> Result<()> {
+        if let Some(shape) = Self::floating(operation)? {
+            let slots: [u8; FLOAT_SLOTS] = [into, left, right, 0];
+            return self.write(|sink, _| emit::floating(sink, shape, slots, 0));
+        }
         for register in [into, left, right] {
             emit::admits(Self::held_registers(), register)?;
         }
@@ -522,8 +601,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         base: u8,
         offset: i64,
     ) -> Result<()> {
-        emit::admits(Self::held_registers(), into)?;
         emit::admits(Self::held_registers(), base)?;
+        if Self::float_accessed(operation)? {
+            float::admits(into)?;
+            let shape = emit::float_accessed(operation)?;
+            if !shape.load {
+                bail!(Unsupported, "a float store reached a load directive")
+            }
+            return self.write(|sink, _| {
+                emit::float_transfer(sink, shape, into, base, offset)
+            });
+        }
+        emit::admits(Self::held_registers(), into)?;
         let shape = emit::access(operation)?;
         if !shape.loads() {
             bail!(Unsupported, "a store tag reached a load directive")
@@ -538,8 +627,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         base: u8,
         offset: i64,
     ) -> Result<()> {
-        emit::admits(Self::held_registers(), from)?;
         emit::admits(Self::held_registers(), base)?;
+        if Self::float_accessed(operation)? {
+            float::admits(from)?;
+            let shape = emit::float_accessed(operation)?;
+            if shape.load {
+                bail!(Unsupported, "a float load reached a store directive")
+            }
+            return self.write(|sink, _| {
+                emit::float_transfer(sink, shape, from, base, offset)
+            });
+        }
+        emit::admits(Self::held_registers(), from)?;
         let shape = emit::access(operation)?;
         if shape.loads() {
             bail!(Unsupported, "a load tag reached a store directive")
@@ -582,7 +681,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     }
 
     #[inline]
-    fn emit_call(&mut self, record: u32) -> Result<()> {
+    fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()> {
+        if !arguments.is_empty() {
+            bail!(
+                Unsupported,
+                "this machine places no call argument, and dropping the ones \
+                 a call carries enters the callee with whatever its argument \
+                 registers last held"
+            )
+        }
         self.write(|sink, options| emit::call(sink, options, record))
     }
 
@@ -652,6 +759,10 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
 
     #[inline]
     fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
+        if let Some(shape) = Self::floating(operation)? {
+            let slots: [u8; FLOAT_SLOTS] = [into, from, 0, 0];
+            return self.write(|sink, _| emit::floating(sink, shape, slots, 0));
+        }
         emit::admits(Self::held_registers(), into)?;
         emit::admits(Self::held_registers(), from)?;
         self.write(|sink, _| emit::unary(sink, operation, into, from))
@@ -710,12 +821,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operation: u32,
         into: u8,
         base: u8,
+        offset: i64,
         operand: u8,
     ) -> Result<()> {
         for register in [into, base, operand] {
             emit::admits(Self::held_registers(), register)?;
         }
-        self.write(|sink, _| emit::atomic(sink, operation, into, base, operand))
+        self.write(|sink, _| {
+            emit::atomic(sink, operation, into, base, offset, operand)
+        })
     }
 
     #[inline]

@@ -5,7 +5,7 @@
 //! names the hardware it runs on.
 //!
 //! [`HostMachine`] is that boundary answered by the processor this process
-//! already runs on: a register file that is a fixed array, a linear memory
+//! runs on: a register file that is a fixed array, a linear memory
 //! the caller lends, and a host call that writes its answer into the
 //! caller's slice. Nothing the trait reaches allocates, so the same
 //! implementation shape serves a machine with no heap at all.
@@ -24,10 +24,7 @@
 //!
 //! The other two are these. [`options`] is the one
 //! place a tuning decision is spelled, as a `clap` struct with a long name,
-//! an environment variable and a default. [`scenario`] is the guest side:
-//! a test or
-//! a closed set of body shapes written as PolyASM, so a test or a benchmark
-//! of any machine drives the same work through each of them.
+//! an environment variable and a default.
 
 #![feature(const_trait_impl)]
 #![feature(thread_local)]
@@ -49,7 +46,6 @@ pub mod machine;
 pub mod native;
 pub mod options;
 pub mod portable;
-pub mod scenario;
 pub mod step;
 pub mod syscall;
 pub mod value;

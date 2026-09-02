@@ -18,8 +18,6 @@ use core::mem;
 
 use ::polyasm_format::syscall;
 
-use crate::scenario::{Named, Scenario};
-
 ::polyasm_format::polyasm_supported_host! { all()
     /// Every system call number this lane issues.
     ///
@@ -121,7 +119,7 @@ use crate::scenario::{Named, Scenario};
 
     /// The `mmap` flag that demands the requested address and fails if it is taken.
     ///
-    /// Plain `MAP_FIXED` would silently unmap whatever already held the address,
+    /// Plain `MAP_FIXED` would silently unmap whatever holds the address,
     /// which would let a reservation destroy live memory; this flag fails instead.
     /// That failure is what makes reserving the guest's fixed address space safe to
     /// attempt at all.
@@ -244,7 +242,7 @@ pub const ADD_EXTENSION: u8 = 0;
 pub const AND_EXTENSION: u8 = 4;
 
 /// The host alignment one indivisible access of the widest PolyASM atomic width
-/// needs, and therefore the alignment both memory bases already carry.
+/// needs, and therefore the alignment both memory bases carry.
 ///
 /// Eight bytes, written as the size of the widest atomic type, and never as
 /// a literal so that widening that type carries the alignment with it. Both
@@ -252,6 +250,30 @@ pub const AND_EXTENSION: u8 = 4;
 /// further down this file; that is what lets the guest address alone decide
 /// whether an atomic is aligned, with no run-time test of the host base.
 pub const ATOMIC_ALIGNMENT: usize = mem::size_of::<u64>();
+
+/// The host register an atomic step forms its guest address in.
+///
+/// The first of [`HELD`], taken the way [`PAIRED_OPERAND`] is taken and for
+/// the same reason: every atomic spills the cache first, so nothing a guest
+/// named is standing in any of them. It is derived from [`HELD`] rather than
+/// written as a number so that the three an atomic takes are visibly three
+/// *different* members of the one set.
+pub const ATOMIC_ADDRESS: u8 = HELD[0];
+
+/// The host register an atomic step reads its operand out of.
+///
+/// The second of [`HELD`]. It cannot be [`SCRATCH`], because a
+/// compare-and-swap reads its expected value out of the accumulator and the
+/// encoding names no other register for it.
+pub const ATOMIC_OPERAND: u8 = HELD[1];
+
+/// The host register an atomic fold computes its next value in.
+///
+/// The third of [`HELD`]. An operation this silicon has no single instruction
+/// for is spelled as a compare-and-swap that repeats until it takes, and the
+/// value being offered has to live somewhere that is neither the accumulator
+/// holding the value observed nor the register holding the operand.
+pub const ATOMIC_FOLD: u8 = HELD[2];
 
 /// How many bytes the displacement at the tail of a transfer occupies.
 ///
@@ -268,8 +290,8 @@ pub const DISPLACEMENT_BYTES: usize = mem::size_of::<i32>();
 /// One, which is the second of [`HELD`]. A division and a widening multiply
 /// both spend the accumulator and the register above it on their doubled
 /// operand, so neither can name either of those as its other operand; this is
-/// a third that is neither, and every body has already spilled it by the time
-/// one of those steps is reached.
+/// a third that is neither, and every body spills it before one of those
+/// steps is reached.
 pub const PAIRED_OPERAND: u8 = 1;
 
 /// The host register a doubled-width step leaves its high half in.
@@ -279,12 +301,24 @@ pub const PAIRED_OPERAND: u8 = 1;
 /// half are both read back from here.
 pub const PAIRED_HIGH_HALF: u8 = 2;
 
+/// The host register a doubled-width sum reads its second operand's high half
+/// out of.
+///
+/// The third of [`HELD`]. A sum twice as wide as a register reads four
+/// registers before it writes anything, because the carry between its two
+/// halves is a flag and nothing that fetches a register may stand between the
+/// low sum and the high one. [`SCRATCH`], [`PAIRED_OPERAND`] and
+/// [`PAIRED_HIGH_HALF`] hold the other three, and every body spills the cache
+/// before one of these steps is reached, which is what makes a fourth free to
+/// take.
+pub const WIDE_HIGH_OPERAND: u8 = HELD[2];
+
 /// The byte offset of the floating bank in the guest register file.
 ///
 /// Read off [`crate::file::Region`] rather than derived a second time here.
 /// The file's regions is four constants that had to agree with each
 /// other by hand, and the one time they did not the host's dispatch pointer
-/// is given the slot floating register zero already held. The map is a type
+/// is given the slot floating register zero holds. The map is a type
 /// now: each region begins where the one before it ends, so this is a
 /// question with one answer and this constant is where the encoder reads it.
 ///
@@ -342,14 +376,14 @@ pub const BODY_WORDS: usize = 3;
 ///
 /// Seven is `rdi`, the first integer argument in the host calling
 /// convention, so a compiled body receives the pointer to the guest register
-/// file already in place and spends no instruction moving it. Pairing it
+/// file in place and spends no instruction moving it. Pairing it
 /// with [`MEMORY`] in the second argument register is what lets a body be
 /// entered by an ordinary host call with no shim in between.
 pub const FILE: u8 = 7;
 
 /// The host register a kept frame stands in.
 ///
-/// Five is `rbp`, the frame pointer the host ABI already reserves for this,
+/// Five is `rbp`, the frame pointer the host ABI reserves for this,
 /// so a body that keeps a frame is walkable by an ordinary host unwinder and
 /// a profiler can attribute its samples. It is callee-saved, which is why it
 /// is not in [`HELD`]: a body that keeps a frame pays a prologue for it, and
@@ -370,10 +404,9 @@ pub const GUEST_ADDRESS_BYTES: usize = 1 << 32;
 /// Sixty-four kibibytes. It is the unit this crate's own linear extent is
 /// counted in: [`PORTABLE_MAX_MEMORY_PAGES`] is a page count and
 /// [`crate::fixed::MemoryLayout`] captures an allocation by one. The wire
-/// format no longer carries a page, having moved to a byte count that needs
-/// no second unit to agree with, so the page survives here as the host's own
-/// allocation unit and is named here rather than read out of a crate that no
-/// longer declares it.
+/// format carries a byte count that needs no second unit to agree with, so
+/// the page lives here as the host's own allocation unit and is named here
+/// rather than read out of a crate that declares none.
 ///
 /// It is not [`::wasm_direct_core::page::PAGE_SIZE`], which is the host's
 /// four-kibibyte virtual page. Substituting one for the other would size
@@ -442,7 +475,7 @@ pub const HOST_CALL_ORDINAL: u8 = HELD[1];
 /// The host register the indirect dispatcher is handed a counter in.
 ///
 /// One, which is the first of [`HELD`]. Any of them serves: the shim is
-/// entered with the cache already spilled, so no guest register stands in a
+/// entered with the cache spilled, so no guest register stands in a
 /// host one and every caller-saved register is free. One of [`HELD`] is named
 /// here, and no register of its own, so that the shim's contract costs the
 /// cache nothing.
@@ -589,202 +622,12 @@ pub const SAVED_BANK_WIDTH: u8 = 16;
 /// that is something they say rather than something they leave unsaid.
 pub const SAVES_NOTHING: u32 = 0;
 
-/// Every body this crate writes, in record order.
-///
-/// The order is the one the executable format requires of a name table:
-/// strictly ascending by name, so a record number is the position of its name
-/// in that order. Each body is named for the shape it exercises (a copy of one
-/// word, an allocation of one page, a call that yields) rather than for
-/// anything a separate harness measures, because what this crate writes is
-/// machine code for a shape and nothing here depends on what is timed
-/// elsewhere.
-pub const SCENARIOS: &[Named] = &[
-    Named {
-        name: "allocate-one-cache-line-uninitialized",
-        scenario: Scenario::Malloc {
-            bytes: 64,
-            repeats: 1,
-            zeroed: false,
-        },
-    },
-    Named {
-        name: "allocate-one-cache-line-uninitialized-in-loop",
-        scenario: Scenario::Malloc {
-            bytes: 64,
-            repeats: 1000,
-            zeroed: false,
-        },
-    },
-    Named {
-        name: "allocate-one-cache-line-zeroed",
-        scenario: Scenario::Malloc {
-            bytes: 64,
-            repeats: 1,
-            zeroed: true,
-        },
-    },
-    Named {
-        name: "allocate-one-cache-line-zeroed-in-loop",
-        scenario: Scenario::Malloc {
-            bytes: 64,
-            repeats: 1000,
-            zeroed: true,
-        },
-    },
-    Named {
-        name: "allocate-one-page-uninitialized",
-        scenario: Scenario::Malloc {
-            bytes: 4096,
-            repeats: 1,
-            zeroed: false,
-        },
-    },
-    Named {
-        name: "allocate-one-page-uninitialized-in-loop",
-        scenario: Scenario::Malloc {
-            bytes: 4096,
-            repeats: 1000,
-            zeroed: false,
-        },
-    },
-    Named {
-        name: "allocate-one-page-zeroed",
-        scenario: Scenario::Malloc {
-            bytes: 4096,
-            repeats: 1,
-            zeroed: true,
-        },
-    },
-    Named {
-        name: "allocate-one-page-zeroed-in-loop",
-        scenario: Scenario::Malloc {
-            bytes: 4096,
-            repeats: 1000,
-            zeroed: true,
-        },
-    },
-    Named {
-        name: "allocate-one-word-uninitialized",
-        scenario: Scenario::Malloc {
-            bytes: 8,
-            repeats: 1,
-            zeroed: false,
-        },
-    },
-    Named {
-        name: "allocate-one-word-uninitialized-in-loop",
-        scenario: Scenario::Malloc {
-            bytes: 8,
-            repeats: 1000,
-            zeroed: false,
-        },
-    },
-    Named {
-        name: "allocate-one-word-zeroed",
-        scenario: Scenario::Malloc {
-            bytes: 8,
-            repeats: 1,
-            zeroed: true,
-        },
-    },
-    Named {
-        name: "allocate-one-word-zeroed-in-loop",
-        scenario: Scenario::Malloc {
-            bytes: 8,
-            repeats: 1000,
-            zeroed: true,
-        },
-    },
-    Named {
-        name: "allocate-zero-bytes-uninitialized",
-        scenario: Scenario::Malloc {
-            bytes: 0,
-            repeats: 1,
-            zeroed: false,
-        },
-    },
-    Named {
-        name: "allocate-zero-bytes-uninitialized-in-loop",
-        scenario: Scenario::Malloc {
-            bytes: 0,
-            repeats: 1000,
-            zeroed: false,
-        },
-    },
-    Named {
-        name: "allocate-zero-bytes-zeroed",
-        scenario: Scenario::Malloc {
-            bytes: 0,
-            repeats: 1,
-            zeroed: true,
-        },
-    },
-    Named {
-        name: "allocate-zero-bytes-zeroed-in-loop",
-        scenario: Scenario::Malloc {
-            bytes: 0,
-            repeats: 1000,
-            zeroed: true,
-        },
-    },
-    Named {
-        name: "constant-return",
-        scenario: Scenario::Noop,
-    },
-    Named {
-        name: "copy-one-cache-line",
-        scenario: Scenario::Copy {
-            bytes: 64,
-            repeats: 1,
-        },
-    },
-    Named {
-        name: "copy-one-cache-line-in-loop",
-        scenario: Scenario::Copy {
-            bytes: 64,
-            repeats: 1000,
-        },
-    },
-    Named {
-        name: "copy-one-page",
-        scenario: Scenario::Copy {
-            bytes: 4096,
-            repeats: 1,
-        },
-    },
-    Named {
-        name: "copy-one-page-in-loop",
-        scenario: Scenario::Copy {
-            bytes: 4096,
-            repeats: 1000,
-        },
-    },
-    Named {
-        name: "copy-one-word",
-        scenario: Scenario::Copy {
-            bytes: 8,
-            repeats: 1,
-        },
-    },
-    Named {
-        name: "copy-one-word-in-loop",
-        scenario: Scenario::Copy {
-            bytes: 8,
-            repeats: 1000,
-        },
-    },
-    Named {
-        name: "host-timed-op-call",
-        scenario: Scenario::YieldNowByHost,
-    },
-];
-
 /// The host register a status is answered in, and the only scratch.
 ///
-/// Zero is `rax`, which the host calling convention already designates as
+/// Zero is `rax`, which the host calling convention designates as
 /// the return register, so a body's status needs no move to reach its
 /// caller. It doubles as the emitter's one scratch register: reserving
-/// exactly one, and the one that is already clobbered by every call, is what
+/// exactly one, and the one that every call clobbers, is what
 /// leaves [`HELD`] as wide as it is.
 pub const SCRATCH: u8 = 0;
 
@@ -877,17 +720,16 @@ pub const SUBTRACT_EXTENSION: u8 = 5;
 /// the floating bank, which is directly above the integer bank.
 ///
 /// It sits there and not above the dispatch pointers, and the reason is the
-/// one a real collision already taught this file. The banks are guest state
+/// one a real collision teaches this file. The banks are guest state
 /// and the dispatch pointers are addresses the host installs, and every
 /// number a caller may move belongs above every number the format fixes.
-/// Putting the vector bank above the pointers would have cost nothing today,
-/// because the slot after them is already aligned for it, and it would make
-/// the bank's offset depend on the *default* of two options a caller may
-/// raise. A caller that raised them would then have moved a host pointer into
-/// the middle of a bank the guest writes, which is precisely the failure the
-/// host dispatch slot's old default of thirty-two already caused against
-/// floating register zero. A constant whose correctness rests on another
-/// option's default is not a constant.
+/// Putting the vector bank above the pointers costs nothing, because the slot
+/// after them is aligned for it, and it makes the bank's offset depend on the
+/// *default* of two options a caller may raise. A caller that raises them
+/// moves a host pointer into the middle of a bank the guest writes, which is
+/// precisely the failure a host dispatch slot default of thirty-two causes
+/// against floating register zero. A constant whose correctness rests on
+/// another option's default is not a constant.
 ///
 /// What it costs instead is that the two dispatch slots sit above it, which
 /// is a default and not a layout: nothing derives from them.
@@ -926,6 +768,73 @@ pub const VECTOR_OPERAND: u8 = FLOAT_OPERAND;
 /// scalar step wrote.
 pub const VECTOR_SCRATCH: u8 = FLOAT_SCRATCH;
 
+/// The vector host register a whole-vector constant is built in.
+///
+/// The same physical register [`FLOAT_MASK`] names, and derived from it for
+/// the reason [`VECTOR_SCRATCH`] is derived from [`FLOAT_SCRATCH`]: it is
+/// that register named at a different width, and nothing is held in either
+/// across a step. A byte shuffle needs a third vector register because the
+/// two it is given hold its two sources, and the thing that decides where
+/// every output lane reads from is a constant that has to sit somewhere the
+/// shuffle can read it.
+pub const VECTOR_MASK: u8 = FLOAT_MASK;
+
+/// The vector host register a packed shift's count is moved into.
+///
+/// Three, and it is the first vector register no scalar float step names: a
+/// packed shift reads its count out of a vector register and nowhere else,
+/// and a byte-lane shift holds the source, both halves of its answer and that
+/// count at once. Nothing is held in a vector host register across a step, so
+/// taking a fourth costs the same as taking the first three.
+pub const VECTOR_COUNT: u8 = 3;
+
+/// How many bits one byte lane of a vector carries.
+///
+/// Eight. It is what a shift of byte lanes is spelled around: this silicon's
+/// narrowest packed shift moves sixteen-bit lanes, so a byte shift is that
+/// shift with a mask, and every count the mask is built from is this many
+/// bits away from the one the guest named.
+pub const VECTOR_LANE_BITS: i32 = 8;
+
+/// How many bits the packed shift this silicon has moves at once.
+///
+/// Sixteen, which is twice [`VECTOR_LANE_BITS`] and is written that way
+/// rather than as its own number: the whole reason a byte-lane shift needs a
+/// mask is that the shift available is one lane wider, and the two constants
+/// drifting apart would leave the mask covering the wrong bits.
+pub const VECTOR_PACKED_SHIFT_BITS: i32 = VECTOR_LANE_BITS * 2;
+
+/// How many byte lanes one vector of this machine's narrowest width carries.
+///
+/// Sixteen, which is [`VECTOR_BYTES`] read as lanes rather than bytes: a byte
+/// lane is one byte. It is named apart so that a shuffle index compared
+/// against it reads as a question about lanes, which is what the format's
+/// mask counts in.
+pub const VECTOR_LANES: u8 = VECTOR_BYTES;
+
+/// The same count, at the width an array length is spelled in.
+///
+/// Derived from [`VECTOR_LANES`] rather than written again, so a vector that
+/// grew lanes cannot leave a mask sized for the old count.
+///
+/// The unreachable arm answers zero, which sizes every shuffle mask to
+/// nothing and so refuses every shuffle. That is the safe direction: a length
+/// guessed at would build a mask shorter than the lanes it covers and shuffle
+/// the rest from whatever the register held.
+pub const VECTOR_LANE_SLOTS: usize = match VECTOR_LANES.try_to_usize() {
+    Some(lanes) => lanes,
+    None => 0,
+};
+
+/// The shuffle index that names no lane at all.
+///
+/// The high bit, which is the architecture's own rule for the byte shuffle:
+/// an index with it set writes zero into that output lane rather than
+/// selecting anything. It is what a lane belonging to the *other* source is
+/// given in each of the two masks a shuffle is spelled with, so the two
+/// halves never write the same lane and their union is the whole answer.
+pub const VECTOR_LANE_ZEROED: u8 = 0x80;
+
 /// Bytes one guest register occupies when a frame preserves it.
 ///
 /// Eight, stated as an access width because that is the shape the store and
@@ -937,22 +846,6 @@ pub const WORD_BYTES: u8 = 8;
 ///
 /// Six, from the same group-1 table as [`ADD_EXTENSION`].
 pub const XOR_EXTENSION: u8 = 6;
-
-/// The guest register a counted loop keeps its trip count in.
-///
-/// It is guest register zero because that is also the register a record
-/// answers in: a scenario that counts down to zero leaves its answer where
-/// the ABI already expects to find it, so the loop needs no closing move.
-pub(crate) const COUNTER: u8 = 0;
-
-/// The guest register a scenario's writing cursor lives in.
-///
-/// The last of the seven registers the body shapes claim, paired with
-/// [`SOURCE`] one below it so a copy reads its two cursors from adjacent
-/// numbers. The scenarios take registers 0 through 6 and no more, which
-/// keeps every body inside the smallest register file any machine here
-/// declares.
-pub(crate) const DESTINATION: u8 = 6;
 
 /// The guest register an inner loop compares its byte offset against.
 ///
@@ -979,14 +872,6 @@ pub(crate) const FALSE: u64 = 0;
 /// is a consequence of what a step is, not a limit chosen here.
 pub(crate) const FLOOR: usize = 3;
 
-/// The guest register a counted loop compares its trip count against.
-///
-/// The repeat count the scenario is built with, held next to [`COUNTER`] so
-/// the loop's compare reads two adjacent registers. It is a register rather
-/// than an immediate because the same emitted body serves every repeat count
-/// the scenario table names.
-pub(crate) const LIMIT: u8 = 1;
-
 /// The bytes one byte-wide guest access touches.
 ///
 /// One. PolyASM spells a byte load and a byte store as their own opcodes, so
@@ -995,7 +880,7 @@ pub(crate) const NARROW_ACCESS_BYTES: usize = 1;
 
 /// The guest register an inner loop keeps its byte offset in.
 ///
-/// The distance walked into the region so far, in bytes rather than in
+/// The distance walked into the region, in bytes rather than in
 /// elements, so the cursor arithmetic is an addition and the bound check
 /// against [`EXTENT`] is a comparison of two byte counts with no scaling in
 /// between.
@@ -1007,13 +892,6 @@ pub(crate) const OFFSET: u8 = 2;
 /// returns leaves its answer there and this machine reads it from there, so a
 /// return is a read of one named register rather than of an arbitrary one.
 pub(crate) const RETURNED: u8 = 0;
-
-/// The guest register a scenario's reading cursor lives in.
-///
-/// Held one below [`DESTINATION`] so a copy's two cursors are adjacent
-/// register numbers, which keeps the emitted body's register operands
-/// readable when the encoding is being checked by hand.
-pub(crate) const SOURCE: u8 = 5;
 
 /// The bytes at the top of the private stack that a reset always scrubs.
 ///

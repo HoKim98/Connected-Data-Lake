@@ -173,8 +173,8 @@ pub struct LlvmFrontendOptions {
     ///
     /// The plan decides up front what lives in a register, but selection
     /// still needs working registers it cannot foresee. When it runs out,
-    /// something already holding one is written to a slot and read back at
-    /// its next use, so running out of registers is no longer a refusal. A
+    /// something holding one is written to a slot and read back at its
+    /// following use, so running out of registers stands short of a refusal. A
     /// body reserves one slot per value it defines, which is the most it can
     /// ever evict; this is the ceiling on that, so a pathological body is
     /// refused rather than given an enormous frame.

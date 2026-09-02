@@ -58,9 +58,18 @@ pub fn decode(bytes: &[u8]) -> Result<ExecutableContainer> {
     Ok(ExecutableContainer { header, sections })
 }
 
+/// Refuses the envelope, and records which of this pass's refusals answered.
+///
+/// This pass refuses in five places and every one of them answers the one
+/// category and names no record, so the value a caller reads says which file
+/// it read and nothing of where it stopped reading. The caller's coordinate is
+/// what tells a truncated envelope from a payload whose two candidate layouts
+/// disagree.
 #[inline]
+#[track_caller]
 fn invalid() -> Error {
     Error::in_module(ErrorKind::InvalidModule)
+        .from_origin(::core::panic::Location::caller())
 }
 
 #[cfg(test)]

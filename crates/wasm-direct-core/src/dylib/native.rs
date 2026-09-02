@@ -1,7 +1,7 @@
 extern crate alloc;
 
 use alloc::{rc::Rc, string::String, sync::Arc, vec::Vec};
-use core::{cell::UnsafeCell, ffi::c_void, fmt, mem, pin::Pin, ptr};
+use core::{any::Any, cell::UnsafeCell, ffi::c_void, fmt, mem, pin::Pin, ptr};
 
 use libloading::os::unix::Library;
 use pin_project::{pin_project, pinned_drop};
@@ -100,7 +100,12 @@ impl NativeWorkModule {
             }
         }
 
-        #[allow(clippy::missing_transmute_annotations)]
+        #[expect(
+            clippy::missing_transmute_annotations,
+            reason = "each symbol is transmuted to the vtable field it is \
+                      assigned to, so the target type is spelled by the \
+                      field and repeating it adds no check"
+        )]
         let vtable = NativeWorkVTable {
             alloc: unsafe {
                 mem::transmute(get_symbol(
@@ -141,12 +146,15 @@ impl NativeWorkModule {
             },
         };
 
-        Ok(NativeWorkTemplate(Arc::new(NativeWorkTemplateInner {
-            name,
-            namespace,
-            module: self.clone(),
-            vtable,
-        })))
+        Ok(NativeWorkTemplate {
+            reserved: None,
+            inner: Arc::new(NativeWorkTemplateInner {
+                name,
+                namespace,
+                module: self.clone(),
+                vtable,
+            }),
+        })
     }
 
     /// Lists all available [`super::Symbol`]s.
@@ -194,27 +202,91 @@ struct NativeWorkVTable {
 struct NativeWorkTemplateInner {
     name: String,
     namespace: String,
-    #[allow(dead_code)]
-    module: NativeWorkModule, // a lifetime holder
+    /// The loaded object this template's symbols point into, kept standing
+    /// until it is dropped.
+    module: NativeWorkModule,
     vtable: NativeWorkVTable,
 }
 
+/// What a caller hands in as one guest memory reservation.
+///
+/// No method, because nothing here asks a reservation anything. Its whole
+/// contract is `Drop`: while one stands the mapping stands, and when the last
+/// holder goes the mapping goes with it. A named trait says what the value is
+/// for where `dyn Any` would only say that it is something, and the blanket
+/// implementation admits whatever an engine maps, because which type that is
+/// belongs to the engine that maps and never to this crate.
+///
+/// `Send` and `Sync`, so that binding a reservation to a template leaves the
+/// template exactly as sendable as an unbound one. A mapping is one thread's
+/// to make, and holding it costs no thread anything.
+pub trait GuestReservation: Send + Sync {}
+
+impl<T> GuestReservation for T where T: Send + Sync {}
+
+/// One thread's guest memory reservation, held for as long as anything runs
+/// against it.
+///
+/// A reservation is a mapping the kernel placed and the thread that asked for
+/// it owns. What this crate needs of one is that it stands: an emitted guest
+/// forms every access against the base its own thread mapped, so the mapping
+/// outlives every work that thread lent, and the last holder to drop it is
+/// what releases it. Reference counted for exactly that, and type erased
+/// because this crate holds it and reads nothing out of it.
+///
+/// Absent where an engine reserved nothing, which is why every field that
+/// carries one is an [`Option`]: a native guest that addresses no guest memory
+/// asks for no mapping, and a reservation made for it would be a mapping
+/// nothing reads.
+pub type Reserved = Arc<dyn GuestReservation>;
+
 /// A global native work template.
 #[derive(Clone)]
-pub struct NativeWorkTemplate(Arc<NativeWorkTemplateInner>);
+pub struct NativeWorkTemplate {
+    /// What the guest this template enters runs against, where the engine
+    /// that emitted it reserved anything.
+    ///
+    /// Outside the shared inner value on purpose. The inner value is what one
+    /// library's symbols resolve to and is the same on every thread; a
+    /// reservation is what one thread mapped, so two threads entering the same
+    /// library hold two templates that agree on every symbol and differ in
+    /// exactly this.
+    reserved: Option<Reserved>,
+    /// The library, the names and the entry points, shared by every clone.
+    inner: Arc<NativeWorkTemplateInner>,
+}
 
 impl fmt::Debug for NativeWorkTemplate {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NativeWorkTemplate")
-            .field("name", &self.0.name)
-            .field("namespace", &self.0.namespace)
-            .field("module", &self.0.module)
+            .field("name", &self.inner.name)
+            .field("namespace", &self.inner.namespace)
+            .field("module", &self.inner.module)
+            .field("reserved", &self.reserved.is_some())
             .finish()
     }
 }
 
 impl NativeWorkTemplate {
+    /// Answers this template kept standing over one reservation.
+    ///
+    /// The reservation is bound here rather than to the module, because a
+    /// module is one library opened once for the whole process and a
+    /// reservation is one thread's own. A caller that maps per thread takes a
+    /// template per thread through this, and each of them keeps its own
+    /// reservation standing for as long as any work it lent can run.
+    ///
+    /// The latest one stands, because a caller that binds twice has answered
+    /// the question twice and the second answer is the one its works run
+    /// against.
+    #[inline]
+    #[must_use]
+    pub fn holding(mut self, reserved: Reserved) -> Self {
+        self.reserved = Some(reserved);
+        self
+    }
+
     /// Creates a new [`NativeWorkPool`] on the current thread.
     #[inline]
     pub fn create_pool(&self) -> NativeWorkPool {
@@ -229,14 +301,14 @@ impl NativeWorkTemplate {
     /// Answers a `Result` because the guest's allocator answers a null
     /// pointer where it has nothing to lend, and a null that is stored
     /// rather than read here reaches the host as an ordinary pointer and
-    /// faults inside `dealloc`. The sibling engines already answer a
+    /// faults inside `dealloc`. The sibling engines answer a
     /// `Result` here for the same reason.
     ///
     /// The layout is read only after the pointer is known to be real. A
     /// refusing allocator writes nothing into it, so reading it first would
     /// be reading what is never written.
     pub fn instantiate(&self) -> Result<NativeWork> {
-        let vtable = self.0.vtable;
+        let vtable = self.inner.vtable;
 
         // Allocate
         let mut layout = mem::MaybeUninit::uninit();
@@ -255,7 +327,8 @@ impl NativeWorkTemplate {
             state: GuestPoll::Ready,
             layout,
             vtable,
-            module: self.0.module.clone(),
+            module: self.inner.module.clone(),
+            reserved: self.reserved.clone(),
         })
     }
 }
@@ -300,8 +373,22 @@ pub struct NativeWork {
     state: GuestPoll,
     layout: GuestFutureLayout,
     vtable: NativeWorkVTable,
-    #[allow(dead_code)]
-    module: NativeWorkModule, // a lifetime holder
+    /// The loaded object this work's guest runs in, kept standing until it
+    /// is dropped.
+    #[expect(
+        dead_code,
+        reason = "the field is held for its `Drop` and no code reads it"
+    )]
+    module: NativeWorkModule,
+    /// What this work's guest runs against, kept standing until it is dropped.
+    ///
+    /// A work outlives the template that lent it whenever a caller drops the
+    /// template first, so the reservation is carried here as well as there.
+    #[expect(
+        dead_code,
+        reason = "the field is held for its `Drop` and no code reads it"
+    )]
+    reserved: Option<Reserved>,
 }
 
 impl NativeWork {
@@ -338,7 +425,7 @@ impl GuestWorkHandle for NativeWork {
 
     #[inline]
     fn poll(&mut self) -> GuestPoll {
-        // Do nothing if the work is already completed.
+        // Do nothing if the work is complete.
         if matches!(self.state, GuestPoll::Ready) {
             return GuestPoll::Ready;
         }
@@ -413,14 +500,14 @@ impl GuestWorkHandle for NativeWorkInstance {
 
     #[inline]
     fn poll(&mut self) -> GuestPoll {
-        // Do nothing if the work is already completed.
+        // Do nothing if the work is complete.
         let work = unsafe { self.work.assume_init_mut() };
         work.poll()
     }
 
     #[inline]
     fn manifest_ptr(&mut self) -> *const u8 {
-        // Do nothing if the work is already completed.
+        // Do nothing if the work is complete.
         let work = unsafe { self.work.assume_init_mut() };
         work.manifest_ptr()
     }

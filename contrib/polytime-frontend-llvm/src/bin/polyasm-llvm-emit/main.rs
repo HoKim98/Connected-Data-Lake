@@ -18,7 +18,7 @@
 //! One or more LLVM modules, textual or bitcode, which are linked into one
 //! before anything is lowered, a record's callee has to be in the same module
 //! as its caller for the image to name it, so a crate graph reaches here
-//! already merged, which is what fat LTO leaves behind.
+//! merged, which is what fat LTO leaves behind.
 
 use ::std::{
     fmt::{Debug, Write as _},
@@ -51,7 +51,7 @@ use crate::consts::ONLY_SPAN;
 /// A compiler backend runs this as a program and reads its exit status, so a
 /// refusal that said nothing would be a refusal nobody could act on. `tracing`
 /// says nothing without a subscriber, so this is that subscriber: it writes
-/// each event to the error stream the backend already inherits, which is
+/// each event to the error stream the backend inherits, which is
 /// where a person running `rustc` is looking.
 struct Report;
 
@@ -120,7 +120,7 @@ struct Arguments {
 ///
 /// A single module is handed through untouched rather than round-tripped,
 /// because re-serializing it is work that answers nothing: the one case this
-/// path exists for is fat LTO, which already leaves one module behind.
+/// path exists for is fat LTO, which leaves one module behind.
 fn merged(context: &Context, modules: &[PathBuf]) -> Result<Vec<u8>> {
     let Some((first, rest)) = modules.split_first() else {
         bail!(InvalidInput, "no module is named");

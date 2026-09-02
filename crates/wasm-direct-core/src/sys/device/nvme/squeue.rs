@@ -1,4 +1,9 @@
-#![allow(clippy::unusual_byte_groupings)]
+#![allow(
+    clippy::unusual_byte_groupings,
+    reason = "the literals in this module mirror the NVMe command \
+layout, whose bit fields group on the boundaries the specification \
+draws, and clippy reads those groups against a four-digit habit"
+)]
 
 use core::fmt;
 

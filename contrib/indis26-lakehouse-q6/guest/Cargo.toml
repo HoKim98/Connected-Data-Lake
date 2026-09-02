@@ -31,6 +31,7 @@ serde = { version = "=1.0.228", default-features = false, features = [
 serde_json = { version = "=1.0.151", default-features = false, features = [
     "alloc",
 ] }
+polyasm-format = { workspace = true }
 wasm-direct-core = { workspace = true, features = [
     "alloc",
     "builtins-fs",

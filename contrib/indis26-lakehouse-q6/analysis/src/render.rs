@@ -187,22 +187,24 @@ pub fn latex(analysis: &Analysis) -> Result<String> {
         ),
     );
 
+    let serial_row = format!(
+        "Serial-offloading traffic difference (DataFusion minus serial eDMA) & {} & \\multicolumn{{2}}{{l}}{{Paired traffic difference; identical scalar}} \\\\",
+        interval(&ab.estimate, GIB, "GiB")
+    );
+    let complete_row = format!(
+        "Complete-path paired difference (DataFusion minus batch eDMA) & {} & {} & identical scalar; traffic one-sided probability {}; elapsed-time one-sided probability {} \\\\",
+        interval(&ac_traffic.estimate, GIB, "GiB"),
+        interval(&ac_elapsed.estimate, NSEC_PER_SEC, "s"),
+        exact_p(p_traffic),
+        exact_p(p_elapsed)
+    );
     let rows = format!(
         "{}\n{}\n{}\n{}\n{}",
         condition_row("Compute-pulls-data", practical_a),
         condition_row("Wasm serial eDMA", practical_b),
         condition_row("Wasm batch eDMA", practical_c),
-        format!(
-            "Serial-offloading traffic difference (DataFusion minus serial eDMA) & {} & \\multicolumn{{2}}{{l}}{{Paired traffic difference; identical scalar}} \\\\",
-            interval(&ab.estimate, GIB, "GiB")
-        ),
-        format!(
-            "Complete-path paired difference (DataFusion minus batch eDMA) & {} & {} & identical scalar; traffic one-sided probability {}; elapsed-time one-sided probability {} \\\\",
-            interval(&ac_traffic.estimate, GIB, "GiB"),
-            interval(&ac_elapsed.estimate, NSEC_PER_SEC, "s"),
-            exact_p(p_traffic),
-            exact_p(p_elapsed)
-        )
+        serial_row,
+        complete_row,
     );
     command(&mut output, "PracticalResultRows", &rows);
     command(
@@ -395,17 +397,18 @@ fn latex_r10(analysis: &Analysis) -> Result<String> {
             fixed(offload.elapsed_ns.mean / NSEC_PER_SEC, 3),
         ),
     );
+    let paired_row = format!(
+        "Paired difference (compute-pulls-data minus Wasm+eDMA) & {} & {} & identical scalar; traffic one-sided probability {}; elapsed-time one-sided probability {} \\\\",
+        interval(&traffic.estimate, GIB, "GiB"),
+        interval(&elapsed.estimate, NSEC_PER_SEC, "s"),
+        exact_p(p_traffic),
+        exact_p(p_elapsed),
+    );
     let rows = format!(
         "{}\n{}\n{}",
         condition_row("Compute-pulls-data", conventional),
         condition_row_with_traffic_unit("Wasm+eDMA", offload, KIB, "KiB", 1),
-        format!(
-            "Paired difference (compute-pulls-data minus Wasm+eDMA) & {} & {} & identical scalar; traffic one-sided probability {}; elapsed-time one-sided probability {} \\\\",
-            interval(&traffic.estimate, GIB, "GiB"),
-            interval(&elapsed.estimate, NSEC_PER_SEC, "s"),
-            exact_p(p_traffic),
-            exact_p(p_elapsed),
-        )
+        paired_row,
     );
     command(&mut output, "PracticalResultRows", &rows);
     command(

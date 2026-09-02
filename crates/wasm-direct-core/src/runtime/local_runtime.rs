@@ -24,7 +24,7 @@ use super::{
     work_tree::WorkTree,
 };
 
-/// A reference to the runtime that currently has control of the thread.
+/// A reference to the runtime that has control of the thread.
 #[cfg_attr(feature = "std", thread_local)]
 static LOCAL_RUNTIME: LocalRuntimeRef = LocalRuntimeRef::null();
 
@@ -322,7 +322,7 @@ where
     ///
     /// # Safety
     ///
-    /// There must not be an already running runtime.
+    /// This thread runs no runtime.
     #[inline]
     #[track_caller]
     unsafe fn enter_unchecked<'a>(&self) -> LocalRuntimeGuard<'a> {
@@ -670,7 +670,7 @@ where
                         // Wake up the parent
                         'wake_parent: {
                             if let Some(parent) = work_tree.get_parent(id) {
-                                // Do nothing if the parent work is already
+                                // Do nothing if the parent work stands
                                 // queued.
                                 if !parent.is_spawned() || parent.is_queued() {
                                     break 'wake_parent;
@@ -911,7 +911,7 @@ where
 {
     #[inline]
     fn drop(&mut self) {
-        // SAFETY: There must not be an already running runtime.
+        // SAFETY: This thread runs no runtime.
         unsafe {
             let guard = self.enter_unchecked();
 
@@ -1001,7 +1001,7 @@ mod abi {
                 let is_queued = work.is_queued();
                 work.abort();
 
-                // Do nothing if the work is already queued.
+                // Do nothing if the work stands queued.
                 if is_queued {
                     return;
                 }
@@ -1080,13 +1080,13 @@ mod abi {
             }
 
             rt.with_work_tree(|work_tree| {
-                // Do nothing if the target work is already terminated.
+                // Do nothing if the target work is terminated.
                 let work = match unsafe { work_tree.get(target) } {
                     None => return,
                     Some(work) => work,
                 };
 
-                // Do nothing if the work is already queued.
+                // Do nothing if the work stands queued.
                 if !work.is_spawned() || work.is_queued() {
                     return;
                 }

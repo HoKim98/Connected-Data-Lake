@@ -223,10 +223,10 @@ pub struct Memory<M> {
     ///
     /// The stack is entered at its top and grows down, so every byte a guest
     /// can still observe from an earlier entry lies at or above this offset,
-    /// and nothing below it has ever been written. Clearing the stack for the
-    /// next entry therefore has to clear exactly this suffix; clearing the
-    /// whole eight-megabyte extent restated the same guarantee at the cost of
-    /// one full-extent `memset` per guest entry.
+    /// and nothing below it carries a guest write. Clearing the stack for the
+    /// following entry therefore has to clear exactly this suffix; clearing
+    /// the whole eight-megabyte extent restates the same guarantee at the cost
+    /// of one full-extent `memset` per guest entry.
     stack_dirty: usize,
 }
 
@@ -234,8 +234,8 @@ pub struct Memory<M> {
 ///
 /// A narrow atomic and a narrow store are both defined to act on the low bytes
 /// of the value the instruction carried and to leave the rest untouched, so
-/// the discard is a decision the instruction already made rather than one this
-/// crate makes. `Primitive` names lossless conversions, checked ones and
+/// the discard belongs to the instruction rather than to this crate.
+/// `Primitive` names lossless conversions, checked ones and
 /// saturating ones, and a width-defined discard is none of the three, so it is
 /// named here: every implementation reads the little-endian bytes it keeps and
 /// the array widths are what prove nothing is read that is not there.
@@ -659,9 +659,9 @@ where
 
     /// Clears the private stack suffix the last entry reached.
     ///
-    /// Only the suffix, because [`Self::mark_stack_dirty`] already says how
-    /// far down a guest wrote and nothing below that mark has ever been
-    /// written. The mark is read through `get_mut` rather than sliced with,
+    /// Only the suffix, because [`Self::mark_stack_dirty`] says how far down
+    /// a guest writes and nothing below that mark carries a guest write.
+    /// The mark is read through `get_mut` rather than sliced with,
     /// so a mark that has drifted past the stack refuses the reset instead of
     /// faulting the host in the middle of a guest entry.
     pub fn reset_stack(&mut self, site: Option<Site>) -> Result<()> {
@@ -1430,7 +1430,7 @@ mod tests {
     }
 
     /// The relocation is caught by the identity check and not by the access:
-    /// an access reads a range the layout already captured, so it cannot
+    /// an access reads a range the layout captures, so it cannot
     /// notice that the provider moved underneath it. The machine asks once per
     /// instruction instead, which is what this asserts.
     #[test]

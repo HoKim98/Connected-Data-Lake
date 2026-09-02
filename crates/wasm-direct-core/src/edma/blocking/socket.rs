@@ -216,7 +216,12 @@ pub(crate) macro setsockopts {
 /// A union of available socket addresses.
 /// It's reference can be used as [::libc::sockaddr].
 pub(crate) union SocketAddr {
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "the union exists to hand `::libc` a `sockaddr` \
+pointer, so the field carries the storage and the layout while the \
+kernel side performs the read"
+    )]
     v4: ::libc::sockaddr_in,
 }
 
@@ -416,7 +421,6 @@ impl crate::builtins::socket::Socket for super::Blocking {
             .block_once()
     }
 
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         level = tracing::Level::INFO,
         skip(),
@@ -453,7 +457,6 @@ impl crate::builtins::socket::Socket for super::Blocking {
             .await
     }
 
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         level = tracing::Level::INFO,
         skip(),

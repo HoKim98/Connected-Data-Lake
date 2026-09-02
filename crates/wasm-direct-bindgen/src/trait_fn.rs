@@ -6,6 +6,15 @@ use syn::{
     Visibility, punctuated::Punctuated, token,
 };
 
+/// The declared argument count `clippy::too_many_arguments` tolerates.
+///
+/// Clippy reports a function once its declared argument count passes
+/// `too-many-arguments-threshold`, and a tree that carries no `clippy.toml`
+/// runs that lint on the default this value mirrors. A generated wrapper
+/// copies the annotated argument list, so the macro reaches the same count
+/// ahead of expansion and marks the signatures that pass it.
+const TOO_MANY_ARGUMENTS_THRESHOLD: usize = 7;
+
 #[derive(Clone, Debug)]
 pub(super) struct TraitFn<'a> {
     pub(super) attrs: &'a [Attribute],
@@ -25,6 +34,29 @@ impl TraitFn<'_> {
         let ident = self.ident;
         let span = ident.span();
         Ident::new(&format!("__{ident}"), span)
+    }
+
+    /// Renders the suppression `clippy::too_many_arguments` calls for.
+    ///
+    /// `extra` counts the parameters a generated signature adds ahead of the
+    /// annotated ones, such as a receiver or a return slot. The suppression
+    /// reaches an emitted item whose total passes
+    /// [`TOO_MANY_ARGUMENTS_THRESHOLD`], and an empty stream reaches every
+    /// shorter one, which leaves clippy free to report a long interface
+    /// method to the crate that declares it.
+    fn format_arity_suppression(&self, extra: usize) -> TokenStream {
+        let count = extra + self.format_input_fields().count();
+        if count > TOO_MANY_ARGUMENTS_THRESHOLD {
+            quote! {
+                #[allow(
+                    clippy::too_many_arguments,
+                    reason = "the generated wrapper copies the annotated \
+argument list, whose length the declaring interface method fixes"
+                )]
+            }
+        } else {
+            TokenStream::new()
+        }
     }
 
     fn format_export_name(&self, trait_name: &Ident) -> String {
@@ -87,9 +119,10 @@ impl TraitFn<'_> {
         // Format the input types
         let input_fields = self.format_input_fields();
 
+        let arity_suppression = self.format_arity_suppression(0);
         quote! {
             #(#attrs)*
-            #[allow(clippy::too_many_arguments)]
+            #arity_suppression
             pub #asyncness #unsafety #fn_token #ident
             (#(#input_fields),*) #output #default
         }
@@ -160,9 +193,9 @@ impl TraitFn<'_> {
                     self::#extern_fn_name(&__ret, #(#input_idents),*)
                 };
 
-                // Detect if the work has been completed.
+                // Detect whether the work is complete.
                 if id.is_nil() {
-                    // SAFETY: The work was completed.
+                    // SAFETY: The work is complete.
                     return unsafe { __ret.take() };
                 }
 
@@ -195,9 +228,10 @@ impl TraitFn<'_> {
         let input_fields = self.format_input_fields();
         let input_idents = self.format_input_idents();
 
+        let arity_suppression = self.format_arity_suppression(0);
         quote! {
             #(#attrs)*
-            #[allow(clippy::too_many_arguments)]
+            #arity_suppression
             #[inline]
             #vis #asyncness #unsafety #fn_token #ident #generics
             (#(#input_fields),*) #output {
@@ -245,11 +279,13 @@ impl TraitFn<'_> {
         // Format the output types
         let output_ty = self.format_output_ty();
 
+        let arity_suppression = self.format_arity_suppression(0);
+        let arity_suppression_raw = self.format_arity_suppression(1);
         quote! {
             #(#attrs)*
-            #[allow(clippy::too_many_arguments)]
+            #arity_suppression_raw
             #[inline]
-            #vis #unsafety #fn_token #extern_fn_name(
+            #vis unsafe #fn_token #extern_fn_name(
                 __ret: *const #crate_path::edma::result::IntoReturn<
                     #output_ty
                 >,
@@ -271,22 +307,25 @@ impl TraitFn<'_> {
             }
 
             #(#attrs)*
-            #[allow(clippy::too_many_arguments)]
+            #arity_suppression
             #[inline]
             #vis #asyncness #unsafety #fn_token #ident #generics
             (#(#input_fields),*) #output {
                 // Call
                 let __ret = #crate_path::edma::result::Return::uninit();
-                let id = #unsafety {
+                // SAFETY: `__ret` is this call's own return slot, live and
+                // aligned for the whole call, which is the obligation the
+                // wrapper takes on for the pointer it is handed.
+                let id = unsafe {
                     self::#extern_fn_name(
                         &raw const __ret,
                         #(#input_idents),*
                     )
                 };
 
-                // Detect if the work has been completed.
+                // Detect whether the work is complete.
                 if id.is_nil() {
-                    // SAFETY: The work was completed.
+                    // SAFETY: The work is complete.
                     return unsafe { __ret.take() };
                 }
 
@@ -402,12 +441,13 @@ impl TraitFn<'_> {
 
         // Format the input types
         let input_idents: Vec<_> = self.format_input_idents().collect();
-        let unsafety = self.unsafety;
 
         // Handle the extern call
         quote! {{
             let name = #export_name;
-            let f = |__ret, #(#input_idents),*| #unsafety {
+            // SAFETY: `__ret` is the return slot the linker hands this call,
+            // which is the obligation the wrapper takes on for its pointer.
+            let f = |__ret, #(#input_idents),*| unsafe {
                 self::#extern_fn_name(__ret, #(#input_idents),*)
             };
             linker.wrap_func(name, f)?
@@ -449,7 +489,6 @@ impl TraitFn<'_> {
 
         // Handle the extern call
         quote! {
-            #[allow(clippy::too_many_arguments)]
             #[unsafe(export_name = #export_name)]
             unsafe extern "C" #fn_token #extern_fn_name (
                 __ret: &'static #crate_path::edma::result::IntoReturn<
@@ -527,8 +566,9 @@ impl TraitFn<'_> {
         let output_ty = self.format_output_ty();
 
         // Handle the extern call
+        let arity_suppression = self.format_arity_suppression(2);
         quote! {
-            #[allow(clippy::too_many_arguments)]
+            #arity_suppression
             #unsafety #fn_token #extern_fn_name (
                 &'static self,
                 __ret: &'static #crate_path::edma::result::IntoReturn<
@@ -562,7 +602,13 @@ impl TraitFn<'_> {
             const #options: #crate_path::edma::link::LinkOptions =
                 #crate_path::edma::link::core::default::Default::default();
 
-            #[allow(async_fn_in_trait, unused_attributes)]
+            #[expect(
+                async_fn_in_trait,
+                reason = "`TraitFn` holds a mandatory `async` token, so \
+every emitted method is an async trait method, and this runtime drives \
+the returned future on the executor that owns the guest, which fixes \
+the auto-trait bounds the lint asks a caller to spell out"
+            )]
             #(#attrs)*
             #asyncness #unsafety #fn_token #ident #generics (#inputs) #output
             #default #semi_token

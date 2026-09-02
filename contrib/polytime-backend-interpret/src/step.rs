@@ -28,6 +28,7 @@ use alloc::vec::Vec;
 
 use ::polyasm_format::{
     access::{Direction, Value},
+    bank::Bank,
     executable::{Opcode, OperandLayout},
 };
 use ::polytime_backend_jit::analysis::{
@@ -36,7 +37,7 @@ use ::polytime_backend_jit::analysis::{
 };
 use ::polytime_core::{Result, environment::Environment};
 use ::wasm_direct_core::{
-    error::bail,
+    error::{bail, error},
     primitive::{
         Primitive, ShortPrimitive, SignedPrimitive, U64Primitive,
         UnsignedPrimitive,
@@ -45,8 +46,8 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{
-        BYTE_WIDTH, HALF_WORD_WIDTH, LOW_WORD_MASK, WIDEST_HOST_CALL,
-        WORD_WIDTH,
+        ARGUMENT_WINDOW, BYTE_WIDTH, HALF_WORD_WIDTH, LOW_WORD_MASK,
+        WIDEST_HOST_CALL, WORD_WIDTH,
     },
     options::InterpretOptions,
 };
@@ -256,7 +257,10 @@ where
         | Opcode::Call1
         | Opcode::Call2
         | Opcode::Call3
-        | Opcode::Call4 => Next::Enter(record_of(bodies, step)?),
+        | Opcode::Call4 => {
+            placed_arguments::<E>(step, environment)?;
+            Next::Enter(record_of(bodies, step)?)
+        }
         Opcode::CallIndirect => {
             Next::Enter(low(read(environment, step.regs[0])?))
         }
@@ -287,6 +291,47 @@ where
             Next::Onward
         }
     })
+}
+
+/// Moves the registers one call names into the registers the ABI passes in.
+///
+/// `Call1` through `Call4` are a call *and* the moves before it: the format
+/// spells `call2 arg1, arg2` for "the first argument is in `arg1`, the second
+/// in `arg2`, now enter", and a reader that entered without moving them hands
+/// the callee whatever the argument registers last held. Plain `Call` names
+/// none and moves nothing, which is what a caller that already placed them
+/// writes.
+///
+/// Every source is read before any destination is written, and that is not a
+/// tidiness: the destinations are the first registers of the file, so a
+/// source may *be* a destination of an earlier argument. `call2 x24, x0`
+/// means the second argument is the value `x0` holds now, and writing
+/// `x0 = x24` first would pass that value twice.
+///
+/// How many registers one of these names is the registry's answer, read off
+/// the operand schema, so a fifth spelling is carried by this without a word.
+fn placed_arguments<E>(step: &Step, environment: &mut E) -> Result<()>
+where
+    E: Environment + ?Sized,
+{
+    let OperandLayout::RegistersTarget(named) = step.opcode.operand_layout()
+    else {
+        return Ok(());
+    };
+    let mut held = [u64::ZERO; ARGUMENT_WINDOW];
+    let Some(sources) = step.regs.get(..usize::from(named)) else {
+        bail!(InvalidData, "a call names more registers than a step holds")
+    };
+    for (slot, source) in held.iter_mut().zip(sources) {
+        *slot = read(environment, *source)?;
+    }
+    for (destination, value) in held.iter().enumerate().take(sources.len()) {
+        let Some(register) = u8::try_from_usize(destination) else {
+            bail!(InvalidData, "a call names more arguments than a register")
+        };
+        write(environment, register, *value)?;
+    }
+    Ok(())
 }
 
 /// Answers the record one call enters.
@@ -461,19 +506,30 @@ const fn narrow_branch(opcode: Opcode) -> bool {
 }
 
 /// Answers the constant one branch or arithmetic step carries.
+///
+/// The two branch shapes are answered here and nowhere else, because a branch
+/// is the one thing that carries two numbers: the decoder puts the value
+/// compared against in the auxiliary word and the step it reaches in the
+/// immediate, so a reader that took the immediate would compare against the
+/// destination.
+///
+/// Every other shape is [`::polytime_backend_jit::walk::immediate_of`]'s
+/// answer and never a second reading of the same layouts. A copy of that
+/// table stood here and disagreed with it at exactly the two shapes nothing
+/// in this tree had ever run: a `U8` and an `I8` arithmetic step keep their
+/// operand in the immediate and this looked in the auxiliary word, which no
+/// decode ever writes for them, so `Xsub64U8` subtracted nothing and the
+/// register it wrote never moved. A decode round trip cannot tell that apart,
+/// because both fields survive it; only performing the step can.
 fn immediate(step: &Step) -> i64 {
     match step.opcode.operand_layout() {
-        OperandLayout::RegisterImmediate8Target
-        | OperandLayout::TwoRegistersI8 => {
+        OperandLayout::RegisterImmediate8Target => {
             lowest_byte_of_word(step.aux).to_signed().to_i64()
         }
         OperandLayout::RegisterImmediate32Target => {
             step.aux.to_signed().to_i64()
         }
-        OperandLayout::TwoRegistersU8 | OperandLayout::TwoRegistersU32 => {
-            step.aux.to_i64()
-        }
-        _ => step.immediate,
+        _ => ::polytime_backend_jit::walk::immediate_of(step),
     }
 }
 
@@ -497,6 +553,16 @@ where
     if opcode == Opcode::Xmov {
         let value = read(environment, step.regs[1])?;
         write(environment, step.regs[0], value)?;
+        return Ok(());
+    }
+    if let Some(answer) = chosen(opcode, step, environment)? {
+        write(environment, step.regs[0], answer)?;
+        return Ok(());
+    }
+    if multiplied_wide::<E>(opcode, step, environment)? {
+        return Ok(());
+    }
+    if floated::<E>(opcode, step, environment)? {
         return Ok(());
     }
     let left = read(environment, step.regs[1])?;
@@ -533,6 +599,321 @@ fn placed(opcode: Opcode, step: &Step) -> Option<u64> {
         | Opcode::Xconst64 => unsigned(step.immediate),
         _ => return None,
     })
+}
+
+/// Performs one full-width multiplication, and says whether it is one.
+///
+/// PolyASM spells this `widemul low, high, left, right`: two destinations and
+/// then the two operands, which is the one shape in the file where the first
+/// two slots are both written. Both halves of a one-hundred-and-twenty-eight
+/// bit product are named because that is what a caller asking whether a
+/// sixty-four bit multiplication overflowed needs, and forming it as two
+/// sixty-four bit steps is what this exists to avoid.
+///
+/// A step whose two destinations are the same register keeps the high half,
+/// because the low one is written first and the high one after it, which is
+/// the order every machine here emits.
+fn multiplied_wide<E>(
+    opcode: Opcode,
+    step: &Step,
+    environment: &mut E,
+) -> Result<bool>
+where
+    E: Environment + ?Sized,
+{
+    let reads_signed = match opcode {
+        Opcode::Xwidemul64S => true,
+        Opcode::Xwidemul64U => false,
+        _ => return Ok(false),
+    };
+    let left = read(environment, step.regs[2])?;
+    let right = read(environment, step.regs[3])?;
+    let product = if reads_signed {
+        i128::from(signed(left)).wrapping_mul(i128::from(signed(right)))
+    } else {
+        u128::from(left).wrapping_mul(u128::from(right)).cast_signed()
+    };
+    let [low, high] = halves(product);
+    write(environment, step.regs[0], low)?;
+    write(environment, step.regs[1], high)?;
+    Ok(true)
+}
+
+/// Answers one wide product as its low and its high half.
+///
+/// The bytes are taken rather than shifted, because a shift of sixty-four is
+/// the one amount a sixty-four bit shift cannot name and the arithmetic that
+/// avoids it is arithmetic a reader has to check.
+fn halves(product: i128) -> [u64; 2] {
+    let bytes = product.to_le_bytes();
+    let [
+        a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p,
+    ] = bytes;
+    [
+        u64::from_le_bytes([a, b, c, d, e, f, g, h]),
+        u64::from_le_bytes([i, j, k, l, m, n, o, p]),
+    ]
+}
+
+/// Performs one floating step, and says whether it is one.
+///
+/// The operands come through [`read_slot`] and the answer goes back through
+/// [`write_slot`], so which file each one belongs to is the registry's answer
+/// and never this function's: `Feq64` reads two floats and writes an integer,
+/// and nothing here has to say so twice.
+///
+/// A narrow step is performed at thirty-two bits and widened back, because a
+/// register is sixty-four bits wide and an `f32` occupies its low half; doing
+/// it at sixty-four would answer a number no `f32` holds.
+///
+/// The comparisons answer `false` on a NaN operand and never a refusal, which
+/// is what the ordered comparisons mean. PolyASM spells the four ordered ones
+/// and leaves the unordered ones to be built out of them, so a lowering that
+/// wants `UNO` writes the negation itself.
+fn floated<E>(
+    opcode: Opcode,
+    step: &Step,
+    environment: &mut E,
+) -> Result<bool>
+where
+    E: Environment + ?Sized,
+{
+    if opcode == Opcode::Fmov {
+        let source = read_slot(environment, step, 1)?;
+        write_slot(environment, step, 0, source)?;
+        return Ok(true);
+    }
+    if let Some(kind) = unary_float(opcode) {
+        let source = read_slot(environment, step, 1)?;
+        let answer = performed_unary_float(kind, source);
+        write_slot(environment, step, 0, answer)?;
+        return Ok(true);
+    }
+    if let Some(kind) = binary_float(opcode) {
+        let left = read_slot(environment, step, 1)?;
+        let right = read_slot(environment, step, 2)?;
+        let answer = performed_binary_float(kind, left, right);
+        write_slot(environment, step, 0, answer)?;
+        return Ok(true);
+    }
+    if matches!(opcode, Opcode::FSelect32 | Opcode::FSelect64) {
+        let condition = read_slot(environment, step, 1)?;
+        let when_true = read_slot(environment, step, 2)?;
+        let when_false = read_slot(environment, step, 3)?;
+        let held = if condition == u64::ZERO {
+            when_false
+        } else {
+            when_true
+        };
+        let answer = if opcode == Opcode::FSelect32 {
+            wide(low(held))
+        } else {
+            held
+        };
+        write_slot(environment, step, 0, answer)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Which width one floating step works at.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Precision {
+    /// Thirty-two bits, held in the low half of a register.
+    Narrow,
+    /// Sixty-four bits, the whole of one.
+    Wide,
+}
+
+/// What one single-operand floating step makes of its operand.
+///
+/// The rounding family is absent, and its absence is the point: `sqrt`,
+/// `floor`, `ceil`, `trunc` and `nearest` are not operations `core` carries,
+/// and this crate is `no_std`. Answering them from arithmetic written here
+/// would be this tree deciding what a rounding means, which is the one thing
+/// a judge may not do. They stay refused by name until something that owns
+/// the answer is reachable.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum UnaryFloat {
+    /// The operand with its sign flipped.
+    Negate,
+    /// The operand with its sign cleared.
+    Magnitude,
+}
+
+/// What one two-operand floating step makes of its operands.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum BinaryFloat {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    /// The left operand carrying the right one's sign.
+    CopySign,
+    /// Whether the two are equal, which no NaN is to anything.
+    Equal,
+    /// Whether the two differ, which every NaN does from everything.
+    NotEqual,
+    /// Whether the left is below the right, ordered.
+    Less,
+    /// Whether the left is at or below the right, ordered.
+    LessOrEqual,
+}
+
+/// Answers which single-operand floating step one opcode names.
+fn unary_float(opcode: Opcode) -> Option<(UnaryFloat, Precision)> {
+    Some(match opcode {
+        Opcode::Fneg32 => (UnaryFloat::Negate, Precision::Narrow),
+        Opcode::Fneg64 => (UnaryFloat::Negate, Precision::Wide),
+        Opcode::Fabs32 => (UnaryFloat::Magnitude, Precision::Narrow),
+        Opcode::Fabs64 => (UnaryFloat::Magnitude, Precision::Wide),
+        _ => return None,
+    })
+}
+
+/// Answers which two-operand floating step one opcode names.
+fn binary_float(opcode: Opcode) -> Option<(BinaryFloat, Precision)> {
+    Some(match opcode {
+        Opcode::Fadd32 => (BinaryFloat::Add, Precision::Narrow),
+        Opcode::Fadd64 => (BinaryFloat::Add, Precision::Wide),
+        Opcode::Fsub32 => (BinaryFloat::Subtract, Precision::Narrow),
+        Opcode::Fsub64 => (BinaryFloat::Subtract, Precision::Wide),
+        Opcode::Fmul32 => (BinaryFloat::Multiply, Precision::Narrow),
+        Opcode::Fmul64 => (BinaryFloat::Multiply, Precision::Wide),
+        Opcode::Fdiv32 => (BinaryFloat::Divide, Precision::Narrow),
+        Opcode::Fdiv64 => (BinaryFloat::Divide, Precision::Wide),
+        Opcode::FCopySign32 => (BinaryFloat::CopySign, Precision::Narrow),
+        Opcode::FCopySign64 => (BinaryFloat::CopySign, Precision::Wide),
+        Opcode::Feq32 => (BinaryFloat::Equal, Precision::Narrow),
+        Opcode::Feq64 => (BinaryFloat::Equal, Precision::Wide),
+        Opcode::Fneq32 => (BinaryFloat::NotEqual, Precision::Narrow),
+        Opcode::Fneq64 => (BinaryFloat::NotEqual, Precision::Wide),
+        Opcode::Flt32 => (BinaryFloat::Less, Precision::Narrow),
+        Opcode::Flt64 => (BinaryFloat::Less, Precision::Wide),
+        Opcode::Flteq32 => (BinaryFloat::LessOrEqual, Precision::Narrow),
+        Opcode::Flteq64 => (BinaryFloat::LessOrEqual, Precision::Wide),
+        _ => return None,
+    })
+}
+
+/// Performs one single-operand floating step.
+///
+/// Both are spelled as bit work, because that is what they are: a sign is one
+/// bit, and flipping or clearing it is exact for every value including the
+/// NaNs and the zeroes. A subtraction from zero answers something else at a
+/// negative zero and at every NaN.
+fn performed_unary_float(
+    kind: (UnaryFloat, Precision),
+    source: u64,
+) -> u64 {
+    let (operation, precision) = kind;
+    let sign = match precision {
+        Precision::Narrow => crate::consts::NARROW_FLOAT_SIGN,
+        Precision::Wide => crate::consts::WIDE_FLOAT_SIGN,
+    };
+    let held = match precision {
+        Precision::Narrow => wide(low(source)),
+        Precision::Wide => source,
+    };
+    match operation {
+        UnaryFloat::Negate => held ^ sign,
+        UnaryFloat::Magnitude => held & !sign,
+    }
+}
+
+/// Performs one two-operand floating step.
+fn performed_binary_float(
+    kind: (BinaryFloat, Precision),
+    left: u64,
+    right: u64,
+) -> u64 {
+    let (operation, precision) = kind;
+    if operation == BinaryFloat::CopySign {
+        let sign = match precision {
+            Precision::Narrow => crate::consts::NARROW_FLOAT_SIGN,
+            Precision::Wide => crate::consts::WIDE_FLOAT_SIGN,
+        };
+        let held = match precision {
+            Precision::Narrow => wide(low(left)),
+            Precision::Wide => left,
+        };
+        return (held & !sign) | (right & sign);
+    }
+    match precision {
+        Precision::Narrow => {
+            let first = f32::from_bits(low(left));
+            let second = f32::from_bits(low(right));
+            match operation {
+                BinaryFloat::Add => wide((first + second).to_bits()),
+                BinaryFloat::Subtract => wide((first - second).to_bits()),
+                BinaryFloat::Multiply => wide((first * second).to_bits()),
+                BinaryFloat::Divide => wide((first / second).to_bits()),
+                BinaryFloat::Equal => held_by(first == second),
+                BinaryFloat::NotEqual => held_by(first != second),
+                BinaryFloat::Less => held_by(first < second),
+                BinaryFloat::LessOrEqual => held_by(first <= second),
+                BinaryFloat::CopySign => u64::ZERO,
+            }
+        }
+        Precision::Wide => {
+            let first = f64::from_bits(left);
+            let second = f64::from_bits(right);
+            match operation {
+                BinaryFloat::Add => (first + second).to_bits(),
+                BinaryFloat::Subtract => (first - second).to_bits(),
+                BinaryFloat::Multiply => (first * second).to_bits(),
+                BinaryFloat::Divide => (first / second).to_bits(),
+                BinaryFloat::Equal => held_by(first == second),
+                BinaryFloat::NotEqual => held_by(first != second),
+                BinaryFloat::Less => held_by(first < second),
+                BinaryFloat::LessOrEqual => held_by(first <= second),
+                BinaryFloat::CopySign => u64::ZERO,
+            }
+        }
+    }
+}
+
+/// Answers which of one choice step's two values it names, or nothing where
+/// the step is no choice.
+///
+/// PolyASM spells a choice `select into, condition, when_true, when_false`.
+/// The condition is the first source and not the last, which is what
+/// [`::polyasm_format::executable::Opcode::banks`] states by declaring
+/// `FSelect32` as an integer sitting between three floats, and what every
+/// machine in this tree reads. A reader that took the last slot as the
+/// condition still runs and still answers a number, and the number is one of
+/// the two values wherever the condition happens to be zero or one, which is
+/// most arguments; so the order is read from the same declaration the
+/// machines read rather than from the shape of a call.
+///
+/// A narrow choice answers the low half alone, the way every other
+/// thirty-two bit step here answers one, so that a value carried with
+/// anything above it cannot reach a register through a choice.
+///
+/// The floating choices are absent for the reason this whole module states:
+/// there is one register file here and PolyASM names two.
+fn chosen<E>(
+    opcode: Opcode,
+    step: &Step,
+    environment: &mut E,
+) -> Result<Option<u64>>
+where
+    E: Environment + ?Sized,
+{
+    let narrow = match opcode {
+        Opcode::XSelect32 => true,
+        Opcode::XSelect64 => false,
+        _ => return Ok(None),
+    };
+    let condition = read(environment, step.regs[1])?;
+    let when_true = read(environment, step.regs[2])?;
+    let when_false = read(environment, step.regs[3])?;
+    let held = if condition == u64::ZERO {
+        when_false
+    } else {
+        when_true
+    };
+    Ok(Some(if narrow { wide(low(held)) } else { held }))
 }
 
 /// Answers what one single-operand step makes of its operand.
@@ -811,6 +1192,98 @@ where
     Ok(*value)
 }
 
+/// Reads one operand out of the file the opcode declares for its slot.
+///
+/// PolyASM names two register files, and which one a slot belongs to is
+/// [`::polyasm_format::executable::Opcode::banks`]'s answer and never
+/// something read off the opcode's spelling: `Feq32` writes an integer and
+/// `FSelect32` takes an integer condition between three floats. So the bank
+/// is asked per slot, here, and a step that names a floating slot in an
+/// environment carrying no floating file is refused by name rather than
+/// served the integer register at the same number.
+fn read_slot<E>(
+    environment: &mut E,
+    step: &Step,
+    slot: usize,
+) -> Result<u64>
+where
+    E: Environment + ?Sized,
+{
+    let register = *step.regs.get(slot).ok_or_else(|| {
+        error!(InvalidInput, "a step names no operand {slot}")
+    })?;
+    if !names_float(step.opcode, slot) {
+        return read(environment, register);
+    }
+    let Some(file) = environment.floats() else {
+        bail!(
+            Unsupported,
+            "{:?} reads its operand {slot} from the floating file, which \
+             this environment does not carry",
+            step.opcode
+        )
+    };
+    let Some(value) = file.get(usize::from(register)) else {
+        bail!(
+            InvalidInput,
+            "a step reads floating register {register}, which is past the \
+             end of the file this environment carries"
+        )
+    };
+    Ok(*value)
+}
+
+/// Writes one answer into the file the opcode declares for its slot.
+///
+/// The companion of [`read_slot`], and separate from [`write`] for the same
+/// reason: slot zero is a floating register at `Fadd64` and an integer one at
+/// `Feq64`, and only the registry says which.
+fn write_slot<E>(
+    environment: &mut E,
+    step: &Step,
+    slot: usize,
+    value: u64,
+) -> Result<()>
+where
+    E: Environment + ?Sized,
+{
+    let register = *step.regs.get(slot).ok_or_else(|| {
+        error!(InvalidInput, "a step names no operand {slot}")
+    })?;
+    if !names_float(step.opcode, slot) {
+        return write(environment, register, value);
+    }
+    let Some(file) = environment.floats() else {
+        bail!(
+            Unsupported,
+            "{:?} writes its operand {slot} into the floating file, which \
+             this environment does not carry",
+            step.opcode
+        )
+    };
+    let Some(cell) = file.get_mut(usize::from(register)) else {
+        bail!(
+            InvalidInput,
+            "a step writes floating register {register}, which is past the \
+             end of the file this environment carries"
+        )
+    };
+    *cell = value;
+    Ok(())
+}
+
+/// Whether one slot of one opcode names the floating file.
+///
+/// A slot the registry leaves unnamed is not a register at all, and a slot it
+/// names as anything but [`Bank::Float`] is read out of the integer file, so
+/// both answer `false` and the caller reaches [`read`] for them.
+fn names_float(opcode: Opcode, slot: usize) -> bool {
+    matches!(
+        opcode.banks().slots().get(slot).copied().flatten(),
+        Some(Bank::Float)
+    )
+}
+
 /// Writes one guest register.
 ///
 /// Answers a `Result` for the same reason [`read`] does: a slice has no
@@ -921,9 +1394,9 @@ const fn lowest_byte(value: u64) -> u8 {
 
 /// The lowest byte of a 32-bit operand field.
 ///
-/// The immediate a `TwoRegistersI8` step carries is stored in a 32-bit
-/// auxiliary field and means only its lowest byte, so the other three are
-/// dropped here where that is visible.
+/// The value a branch of the `RegisterImmediate8Target` shape compares
+/// against is stored in a 32-bit auxiliary field and means only its lowest
+/// byte, so the other three are dropped here where that is visible.
 #[inline]
 const fn lowest_byte_of_word(value: u32) -> u8 {
     let [first, ..] = value.to_le_bytes();

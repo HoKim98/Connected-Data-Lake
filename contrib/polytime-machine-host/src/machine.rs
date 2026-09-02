@@ -164,7 +164,7 @@ impl<'a> Operands<'a> {
 ///
 /// The layout is the one the opcode registry names, so nothing here decides
 /// what an operand list looks like; it only reads the shape the format
-/// already published for that opcode.
+/// publishes for that opcode.
 fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
     let mut operands = Operands::new(frame.operands());
     let mut fields = Fields::default();
@@ -330,7 +330,7 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
         })
     }
 
-    /// Answers the step table emitted so far.
+    /// Answers the step table emitted to this point.
     #[inline]
     pub fn emitted(&self) -> &[u8] {
         self.object.get(..self.emitted).unwrap_or_default()
@@ -481,7 +481,7 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
     /// from the instruction, so an image that names a syscall cannot also
     /// decide how many registers it reads. Arguments are taken from `x0`
     /// upward and answers written back the same way, which is the calling
-    /// convention the descriptor table already fixes.
+    /// convention the descriptor table fixes.
     ///
     /// The arrays are fixed at `HOST_CALL_WIDTH` so this allocates nothing,
     /// which is the whole crate's constraint.
@@ -528,7 +528,7 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
     /// Returning a [`Flow`] rather than mutating a program counter field is
     /// what keeps the fetch loop in [`Machine::enter`] able to tell a
     /// fall-through from a taken branch: a fall-through can reuse the
-    /// cursor it already has, while a transfer has to seek. Collapsing the
+    /// cursor it holds, while a transfer has to seek. Collapsing the
     /// two would make every instruction pay for the seek.
     fn execute(
         &mut self,
@@ -683,7 +683,7 @@ impl<const REGISTERS: usize> Environment for HostMachine<'_, REGISTERS> {
     /// reaches.
     ///
     /// Its memory is a slice the caller lent and cannot be grown a page at a
-    /// time, which is the same thing PolyASM already says of itself: it
+    /// time, which is the same thing PolyASM says of itself: it
     /// carries its heap and never pages.
     ///
     /// It counts instructions rather than cycles, so it states no timing at
@@ -872,7 +872,7 @@ impl<const REGISTERS: usize> Emitter for HostMachine<'_, REGISTERS> {
     )]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.opened.is_some() {
-            bail!(InvalidInput, "a record is already open for emission")
+            bail!(InvalidInput, "a record stands open for emission")
         }
         self.body(record)?;
         self.opened = Some(record);
@@ -941,7 +941,7 @@ impl<const REGISTERS: usize> Emitter for HostMachine<'_, REGISTERS> {
         self.step(Step::new(StepKind::Binary, into, left, right, operation, 0))
     }
 
-    /// Folds the immediate, because one table entry already carries one.
+    /// Folds the immediate, because one table entry carries one.
     ///
     /// A step of this table has a field for a constant that a plain
     /// arithmetic step leaves empty, so folding costs this machine nothing
@@ -1066,7 +1066,7 @@ impl<const REGISTERS: usize> Emitter for HostMachine<'_, REGISTERS> {
     /// into an emission failure, where the backend still knows which directive
     /// it is, rather than into a `NotFound` in the middle of a later run.
     #[inline]
-    fn emit_call(&mut self, record: u32) -> Result<()> {
+    fn emit_call(&mut self, record: u32, _arguments: &[u8]) -> Result<()> {
         self.body(record)?;
         self.step(Step::new(StepKind::Call, 0, 0, 0, 0, u64::from(record)))
     }
@@ -1193,6 +1193,7 @@ impl<const REGISTERS: usize> Emitter for HostMachine<'_, REGISTERS> {
         _operation: u32,
         _into: u8,
         _base: u8,
+        _offset: i64,
         _operand: u8,
     ) -> Result<()> {
         bail!(Unsupported, "this machine's step table has no atomic lane")
@@ -1206,8 +1207,8 @@ impl<const REGISTERS: usize> Emitter for HostMachine<'_, REGISTERS> {
         self.step(Step::new(StepKind::Trap, 0, 0, 0, kind, u64::from(pc)))
     }
 
-    /// Writes the return step. It carries no operands: the record's answer is
-    /// already in `x0`, which is where the interpreter reads it.
+    /// Writes the return step. It carries no operands: the record's answer
+    /// stands in `x0`, which is where the interpreter reads it.
     #[inline]
     fn emit_return(&mut self) -> Result<()> {
         self.step(Step::new(StepKind::Return, 0, 0, 0, 0, 0))

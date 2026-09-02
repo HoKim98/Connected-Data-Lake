@@ -109,7 +109,7 @@ macro_rules! define_opcodes {
             /// An exhaustive match and not a read of the `repr`, so this is
             /// the exact inverse of [`Opcode::from_tag`] and a variant given
             /// a new number changes both directions at once. A cast would
-            /// keep answering the old number after a renumbering and the
+            /// keep answering the number before a renumbering and the
             /// image would decode as some other instruction.
             #[inline]
             pub const fn tag(self) -> u16 {

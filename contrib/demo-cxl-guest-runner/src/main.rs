@@ -24,7 +24,6 @@
 
 use core::{
     ffi::c_void,
-    mem::size_of,
     sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering},
 };
 use std::{
@@ -41,8 +40,9 @@ use clap::{Parser, Subcommand};
 // by index.
 use demo_cxl_guest_runner::epipe_cxl::{
     CxlfilesrcBuilder, CxlsrcBuilder, EPipeSuccessTerminal, EPipeTerminalRole,
-    RegionsrcBuilder, clear_epipe_success_terminal, clear_region_capabilities,
-    register_region_capability, take_epipe_success_terminal,
+    RegionsrcBuilder, clear_epipe_rejection, clear_epipe_success_terminal,
+    clear_region_capabilities, register_region_capability,
+    take_epipe_rejection, take_epipe_success_terminal,
 };
 use wasm_direct_core::{
     RuntimeBuilder,
@@ -54,8 +54,8 @@ use wasm_direct_core::{
     },
     edma::mmap::EdmaMmap,
     epipe::{
-        EPipeCommand, EPipeEntry, EPipeInterpreter, EPipeRejection, EPipeSize,
-        SeqParser, builtins::NoopBuilder,
+        EPipeCommand, EPipeInterpreter, EPipeSize, SeqParser,
+        builtins::NoopBuilder,
     },
     error::{bail, error},
     future::yield_now,
@@ -506,9 +506,9 @@ async fn run_guest(
     let template = unsafe { module.get("env".into(), "cxl-share".into())? };
     let mut pool = template.create_pool();
 
-    let mut instance = pool
-        .instantiate()
-        .typed::<(u64, u64, u64, u64, u64, u64, u64), u32>()?;
+    let mut instance =
+        pool.instantiate()?
+            .typed::<(u64, u64, u64, u64, u64, u64, u64), u32>()?;
     let instance = &mut instance;
     instance(
         arena_base as u64,
@@ -668,28 +668,6 @@ fn region_consume_command(
         epipe.timeout_ms,
         epipe.fold,
     )
-}
-
-fn guest_region_consume_command(
-    capability: u64,
-    epipe: &EpipeArgs,
-    extent: usize,
-) -> Result<String> {
-    let fold = match epipe.fold.trim().to_ascii_lowercase().as_str() {
-        "fnv" | "fnv1a" => "fnv",
-        "crc32c" | "crc" => "crc32c",
-        other => bail!(InvalidInput, "unknown fold {other:?}"),
-    };
-    Ok(format!(
-        "regionsrc capability={} offset=0 size={} chunk-size={} ring-capacity={} pool-min-chunks={} timeout-ms={} fold={} ! noop",
-        capability,
-        extent,
-        epipe.chunk_size,
-        epipe.ring_capacity,
-        epipe.pool_min_chunks,
-        epipe.timeout_ms,
-        fold,
-    ))
 }
 
 #[derive(Debug, Copy, Clone)]

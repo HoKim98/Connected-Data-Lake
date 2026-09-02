@@ -111,21 +111,25 @@ impl Selected {
 /// Refuses a step whose operands name a register file this module has none of.
 ///
 /// One of the two refusals made from the opcode alone, and part of the reason
-/// [`::polytime_core::machine::Emitter::select`] weighs anything at all. This
-/// machine holds two banks of `i64` globals, integer and float, and no third:
-/// `simd128` is a proposal and a module naming a `v128` instruction is refused
-/// whole by an engine without it, which is why the capabilities answer
-/// `vector128: false`. Read off [`Opcode::banks`], where the registry declares
-/// it, so a machine never reads the file off the opcode's name.
-pub fn banked(opcode: Opcode) -> Result<()> {
+/// [`::polytime_core::machine::Emitter::select`] weighs anything at all. Two
+/// of the three banks are always here, integer and float, and both are `i64`
+/// globals. The third is the module's own decision: a `v128` global is refused
+/// *whole* by an engine without the simd proposal, taking every record with it
+/// and not only the vector steps, so a module written for such an engine
+/// declares no vector file and every step naming one is refused here.
+///
+/// Read off [`Opcode::banks`], where the registry declares it, so a machine
+/// never reads the file off the opcode's name.
+pub fn banked(opcode: Opcode, simd: bool) -> Result<()> {
     for bank in opcode.banks().slots().iter().flatten() {
         match bank {
             Bank::Float | Bank::Integer => {}
+            Bank::Vector if simd => {}
             Bank::Vector => bail!(
                 Unsupported,
-                "{opcode:?} names the vector file, and a module naming a \
-                 v128 instruction is refused whole by an engine without the \
-                 simd proposal"
+                "{opcode:?} names the vector file, and this module declares \
+                 none: an engine without the simd proposal refuses a module \
+                 carrying a v128 global whole"
             ),
         }
     }
@@ -260,11 +264,24 @@ pub fn landed(emits: &[Selected], index: u32) -> bool {
 pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
     let opcode = selected.opcode()?;
     let operation = selected.operation;
-    banked(opcode)?;
+    banked(opcode, assembler.simd())?;
     reached(opcode)?;
     let held = selected.registers;
-    let (Some(first), Some(second), Some(third)) =
-        (held.first(), held.get(1), held.get(2))
+    let (
+        Some(first),
+        Some(second),
+        Some(third),
+        Some(fourth),
+        Some(fifth),
+        Some(sixth),
+    ) = (
+        held.first(),
+        held.get(1),
+        held.get(2),
+        held.get(3),
+        held.get(4),
+        held.get(5),
+    )
     else {
         bail!(
             InvalidData,
@@ -285,9 +302,13 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
                 *second,
                 selected.immediate,
             ),
-            Direction::ReadModifyWrite => {
-                assembler.emit_atomic(operation, *first, *second, *third)
-            }
+            Direction::ReadModifyWrite => assembler.emit_atomic(
+                operation,
+                *first,
+                *second,
+                selected.immediate,
+                *third,
+            ),
         };
     }
     if branches(opcode) {
@@ -349,9 +370,13 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
             OperandLayout::PackedRegisters | OperandLayout::ThreeRegisters => {
                 assembler.emit_binary(operation, *first, *second, *third)
             }
-            OperandLayout::Atomic => {
-                assembler.emit_atomic(operation, *first, *second, *third)
-            }
+            OperandLayout::Atomic => assembler.emit_atomic(
+                operation,
+                *first,
+                *second,
+                selected.immediate,
+                *third,
+            ),
             OperandLayout::TwoRegistersI8
             | OperandLayout::TwoRegistersU8
             | OperandLayout::TwoRegistersU32 => assembler.emit_binary_constant(
@@ -360,10 +385,41 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
                 *second,
                 folded(selected, opcode)?,
             ),
+            OperandLayout::FourRegisters => match opcode {
+                Opcode::XSelect32
+                | Opcode::XSelect64
+                | Opcode::FSelect32
+                | Opcode::FSelect64 => assembler.emit_select(
+                    operation, *first, *second, *third, *fourth,
+                ),
+                Opcode::Xmadd32 | Opcode::Xmadd64 => assembler
+                    .emit_multiply_add(
+                        operation, *first, *second, *third, *fourth,
+                    ),
+                Opcode::Xwidemul64S | Opcode::Xwidemul64U => assembler
+                    .emit_multiply_wide(
+                        operation, *first, *second, *third, *fourth,
+                    ),
+                _ => bail!(
+                    Unsupported,
+                    "{opcode:?} names four registers and is none of the \
+                     four-register steps this machine spells"
+                ),
+            },
+            OperandLayout::SixRegisters => assembler.emit_add_wide(
+                operation, *first, *second, *third, *fourth, *fifth, *sixth,
+            ),
+            OperandLayout::ThreeRegistersU128 => bail!(
+                Unsupported,
+                "{opcode:?} permutes by a hundred-and-twenty-eight-bit \
+                 constant, which a step does not carry and a selection \
+                 therefore cannot hold; this machine spells it from the \
+                 directive that is handed the constant"
+            ),
             layout => bail!(
                 Unsupported,
                 "{opcode:?} carries a {layout:?} operand, which this machine \
-                 does not spell yet"
+                 does not spell"
             ),
         },
     }

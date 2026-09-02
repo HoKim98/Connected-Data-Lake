@@ -81,8 +81,9 @@ use wasm_direct_core::{
     buf::{Buf, BufDyn, BufMut},
     edma::mmap::EdmaMmap,
     epipe::{
-        EPipeBuf, EPipeBufQueue, EPipeRejection, ElementContext, ElementResult,
-        StaticElement, static_element,
+        EPipeBuf, EPipeBufQueue, EPipeRejection, EPipeRejectionReason,
+        EPipeRejectionStage, ElementContext, ElementResult, StaticElement,
+        static_element,
     },
     error::bail,
     fs,
@@ -458,12 +459,12 @@ fn crc32c(h: u64, bytes: &[u8]) -> u64 {
 unsafe fn crc32c_hw(h: u64, bytes: &[u8]) -> u64 {
     use core::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u64};
     let mut c = h & 0xffff_ffff;
-    let mut chunks = bytes.chunks_exact(8);
-    for w in &mut chunks {
-        c = _mm_crc32_u64(c, u64::from_le_bytes(w.try_into().unwrap()));
+    let (words, remainder) = bytes.as_chunks::<{ size_of::<u64>() }>();
+    for word in words {
+        c = _mm_crc32_u64(c, u64::from_le_bytes(*word));
     }
     let mut c32 = c as u32;
-    for &b in chunks.remainder() {
+    for &b in remainder {
         c32 = _mm_crc32_u8(c32, b);
     }
     c32 as u64
@@ -574,6 +575,36 @@ struct SuccessTerminalRecorder {
 thread_local! {
     static SUCCESS_TERMINAL: RefCell<SuccessTerminalRecorder> =
         RefCell::new(SuccessTerminalRecorder::default());
+
+    static REJECTION: RefCell<Option<EPipeRejection>> =
+        const { RefCell::new(None) };
+
+    static REGION_CAPABILITIES: RefCell<BTreeMap<u64, RegionCapability>> =
+        const { RefCell::new(BTreeMap::new()) };
+
+    static CXL_STAGE: RefCell<VecDeque<StagedRegion>> =
+        const { RefCell::new(VecDeque::new()) };
+}
+
+/// Forgets the refusal a previous run recorded.
+pub fn clear_epipe_rejection() {
+    REJECTION.with(|slot| *slot.borrow_mut() = None);
+}
+
+/// Answers the refusal this run recorded, and forgets it.
+#[must_use]
+pub fn take_epipe_rejection() -> Option<EPipeRejection> {
+    REJECTION.with(|slot| slot.borrow_mut().take())
+}
+
+/// Records one refusal, keeping the first where a run answers several.
+fn record_epipe_rejection(rejection: EPipeRejection) {
+    REJECTION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(rejection);
+        }
+    });
 }
 
 pub fn clear_epipe_success_terminal() {
@@ -776,11 +807,6 @@ struct RegionCapability {
     max_wait: Duration,
 }
 
-thread_local! {
-    static REGION_CAPABILITIES: RefCell<BTreeMap<u64, RegionCapability>> =
-        const { RefCell::new(BTreeMap::new()) };
-}
-
 /// Register a numeric capability granted by the embedding runtime.
 ///
 /// `base_offset..base_offset+extent` is the only part of `fd` visible through
@@ -914,6 +940,10 @@ fn take_region_capability(id: u64) -> Result<RegionCapability> {
     REGION_CAPABILITIES.with(|caps| match caps.borrow_mut().remove(&id) {
         Some(cap) => Ok(cap),
         None => {
+            record_epipe_rejection(EPipeRejection::new(
+                EPipeRejectionReason::CapabilityNotFound,
+                EPipeRejectionStage::CapabilityLookup,
+            ));
             bail!(
                 NotFound,
                 "region capability {id} was not granted or was already consumed"
@@ -959,16 +989,12 @@ fn map_registered_capability(
             bail!(InvalidInput, "region capability mapping address overflows")
         }
     };
-    let overlay = match Mmap::with_capacity(size)
+    let overlay = Mmap::with_capacity(size)
         .addr(target as *mut c_void)
         .fd(cap.fd.as_raw_fd())
         .offset(offset as i64)
         .shared()
-        .build()
-    {
-        Ok(overlay) => overlay,
-        Err(error) => return Err(error),
-    };
+        .build()?;
     mem::forget(overlay);
     Ok((
         EdmaMmap::from_mmap_region(arena, target - raw, size)?,
@@ -1231,11 +1257,6 @@ struct StagedRegion {
     run_nonce: u64,
 }
 
-thread_local! {
-    static CXL_STAGE: RefCell<VecDeque<StagedRegion>> =
-        const { RefCell::new(VecDeque::new()) };
-}
-
 fn stage_put(
     map: EdmaMmap,
     layout: RegionLayout,
@@ -1303,10 +1324,16 @@ pub struct Cxlfilesrc {
     completed: bool,
     layout: RegionLayout,
     timeout: Duration,
-    // The eDMA mmap owns the region's lifetime (idle child work). Declared
-    // last so the region is released only after `Drop for Cxlfilesrc` has
-    // published the final checksum / end-of-stream through `base`.
-    #[allow(dead_code)]
+    /// The eDMA mapping that owns the region's lifetime as idle child work.
+    ///
+    /// Declaration order puts the field last, so the region drops once
+    /// `Drop for Cxlfilesrc` publishes the final checksum and the
+    /// end-of-stream marker through `base`.
+    #[expect(
+        dead_code,
+        reason = "the mapping holds the region open for the length of the \
+element's life, and drop order carries the whole of its work"
+    )]
     map: EdmaMmap,
 }
 
@@ -1673,7 +1700,15 @@ struct ConsumerCore {
     fold: FoldKind,
     layout: RegionLayout,
     timeout: Duration,
-    #[allow(dead_code)]
+    /// The eDMA mapping that owns the consumer region's lifetime.
+    ///
+    /// Declaration order puts the field last, so the region drops once the
+    /// consumer publishes its final fold.
+    #[expect(
+        dead_code,
+        reason = "the mapping holds the region open for the length of the \
+consumer's life, and drop order carries the whole of its work"
+    )]
     map: EdmaMmap,
 }
 
@@ -1698,9 +1733,9 @@ fn init_consumer(fold: FoldKind) -> Result<ConsumerCore> {
     })
 }
 
-// Unit tests install a one-shot reverse-schedule action at the exact point
-// after the first epoch read and before the refcount claim. Production builds
-// contain neither the hook storage nor the call below.
+/// A one-shot reverse-schedule action installed at the point after the first
+/// epoch read and before the refcount claim. The storage and its call site are
+/// gated to test builds.
 #[cfg(test)]
 type ConsumerPreclaimHook = alloc::boxed::Box<dyn FnMut(u64, u64, u64)>;
 
@@ -2391,6 +2426,56 @@ mod early_contain_tests {
     }
 
     #[test]
+    fn the_rejection_recorder_answers_the_first_refusal_once() {
+        let first = EPipeRejection::new(
+            EPipeRejectionReason::CapabilityNotFound,
+            EPipeRejectionStage::CapabilityLookup,
+        );
+        clear_epipe_rejection();
+        assert_eq!(take_epipe_rejection(), None);
+
+        record_epipe_rejection(first);
+        record_epipe_rejection(first);
+        assert_eq!(take_epipe_rejection(), Some(first));
+        assert_eq!(take_epipe_rejection(), None);
+
+        record_epipe_rejection(first);
+        clear_epipe_rejection();
+        assert_eq!(take_epipe_rejection(), None);
+    }
+
+    #[test]
+    fn a_missing_region_capability_records_a_refusal() {
+        clear_region_capabilities();
+        clear_epipe_rejection();
+        assert!(take_region_capability(0xDEAD_BEEF).is_err());
+        let rejection = take_epipe_rejection();
+        assert_eq!(
+            rejection.map(|rejection| rejection.reason().as_str()),
+            Some("capability_not_found")
+        );
+    }
+
+    #[test]
+    fn a_refusal_spells_the_tokens_the_harness_parses() {
+        let rejection = EPipeRejection::new(
+            EPipeRejectionReason::CapabilityNotFound,
+            EPipeRejectionStage::CapabilityLookup,
+        );
+        assert_eq!(rejection.reason().as_str(), "capability_not_found");
+        assert_eq!(rejection.stage().as_str(), "capability_lookup");
+        for token in [rejection.reason().as_str(), rejection.stage().as_str()] {
+            assert!(!token.is_empty());
+            assert!(
+                token
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+                "{token}"
+            );
+        }
+    }
+
+    #[test]
     fn success_terminal_recorder_is_single_use_and_role_bound() {
         let terminal = EPipeSuccessTerminal {
             role: EPipeTerminalRole::Consumer,
@@ -2632,6 +2717,7 @@ mod early_contain_tests {
     }
 
     #[test]
+    #[cfg_attr(not(miri), ::serial_test::file_serial(block_on))]
     fn prepared_window_rejects_stale_before_ready_and_cleans_claim() {
         use core::ffi::c_void;
         use std::{cell::RefCell as StdRefCell, rc::Rc};
@@ -2774,6 +2860,7 @@ mod early_contain_tests {
     }
 
     #[test]
+    #[cfg_attr(not(miri), ::serial_test::file_serial(block_on))]
     fn absent_producer_times_out_promptly_and_releases_mapping() {
         use core::ffi::c_void;
 

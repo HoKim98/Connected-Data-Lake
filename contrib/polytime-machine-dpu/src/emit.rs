@@ -22,15 +22,21 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{
-        ADDRESSED_BYTES, BASE, BODY, FRAME_POINTER, IMMEDIATE_CEILING,
-        REGISTERS, SCRATCH, SECOND,
+        ADDRESSED_BYTES, BASE, BODY, FLOAT_SLOTS, FRAME_POINTER,
+        IMMEDIATE_CEILING, REGISTERS, SCRATCH, SECOND,
     },
+    float,
     options::DpuMachineOptions,
     sink::Sink,
 };
 
 /// Answers the opcode one tag names.
-fn named(operation: u32) -> Result<Opcode> {
+///
+/// Public because every road into this machine has to ask it before it can
+/// ask anything else: whether a step names a float file, whether it touches
+/// memory and what it does there are all the opcode's answers, and a crate
+/// that decoded the tag twice would have two ways to disagree about it.
+pub fn named(operation: u32) -> Result<Opcode> {
     u16::try_from(operation)
         .ok()
         .and_then(Opcode::from_tag)
@@ -646,6 +652,76 @@ pub fn access(operation: u32) -> Result<Transfer> {
     Ok(answer)
 }
 
+/// The float access one memory opcode names.
+///
+/// Two fields and not three: what a float access moves is the view's own
+/// answer, because a float is not extended and the bit pattern that crosses
+/// is the value. That is the whole difference from [`Transfer`], and the
+/// reason this is a type of its own rather than four more variants of it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FloatAccess {
+    /// Whether the step reads memory rather than writing it.
+    pub load: bool,
+
+    /// The view of the floating file the value crosses through.
+    pub width: float::Width,
+}
+
+/// Answers the float access one load or store tag names.
+///
+/// The same questions [`access`] asks, minus the one about the value's kind:
+/// this is only reached where the registry already answered that the value is
+/// a float. A guarded access is refused for the reason it is refused there,
+/// and a big-endian one because no AArch64 transfer reverses while it moves.
+pub fn float_accessed(operation: u32) -> Result<FloatAccess> {
+    let opcode = named(operation)?;
+    let Some(width) = float::accessed(opcode) else {
+        bail!(Unsupported, "{opcode:?} moves no float this machine names")
+    };
+    let Some(shape) =
+        ::polyasm_format::access::access(opcode).filter(|shape| {
+            shape.atomic.is_none()
+                && shape.address_bytes == ADDRESSED_BYTES
+                && !matches!(shape.family, AddressFamily::Guarded)
+                && !matches!(shape.order, Some(ByteOrder::Big))
+        })
+    else {
+        bail!(
+            Unsupported,
+            "{opcode:?} is not a float access this unit addresses: a guarded \
+             one carries a bound this convention checks nowhere, a \
+             big-endian one reverses bytes no transfer reverses, and an \
+             eight-byte address is not the one it forms"
+        )
+    };
+    Ok(FloatAccess {
+        load: matches!(shape.direction, Direction::Read),
+        width,
+    })
+}
+
+/// Writes one float access, address and all.
+pub fn float_transfer(
+    sink: &mut Sink<'_>,
+    shape: FloatAccess,
+    register: u8,
+    base: u8,
+    offset: i64,
+) -> Result<()> {
+    address(sink, base)?;
+    float::transfer(sink, shape.width, shape.load, register, SCRATCH, offset)
+}
+
+/// Writes one floating-point step that touches no memory.
+pub fn floating(
+    sink: &mut Sink<'_>,
+    shape: float::Shape,
+    registers: [u8; FLOAT_SLOTS],
+    constant: u64,
+) -> Result<()> {
+    float::lower(sink, shape, registers, constant)
+}
+
 /// Writes the head of the emitted image.
 pub fn header(sink: &mut Sink<'_>) -> Result<()> {
     sink.text(".text\n.balign 4\n\n")
@@ -1013,6 +1089,7 @@ pub fn atomic(
     operation: u32,
     into: u8,
     base: u8,
+    offset: i64,
     operand: u8,
 ) -> Result<()> {
     let opcode = named(operation)?;
@@ -1039,6 +1116,16 @@ pub fn atomic(
         ),
     };
     address(sink, base)?;
+    if offset != 0 {
+        sink.indent(BODY)?;
+        sink.text("add ")?;
+        sink.wide(SCRATCH)?;
+        sink.text(", ")?;
+        sink.wide(SCRATCH)?;
+        sink.text(", #")?;
+        sink.signed(offset)?;
+        sink.newline()?;
+    }
     sink.indent(BODY)?;
     sink.text(mnemonic)?;
     sink.text(" ")?;

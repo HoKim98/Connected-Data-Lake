@@ -113,6 +113,7 @@ linked_calls! {
         "wasm-direct::interface::filesystem-stream::listdir-raw", p p w;
     ClockWallClockNowRaw,
         "wasm-direct::interface::clock::wall-clock-now-raw", p;
+    TimeSleepRaw, "wasm-direct::interface::time::sleep-raw", p w u;
     ClockFillRandomRaw, "wasm-direct::interface::clock::fill-random-raw",
         p p w;
     EpipeSpawnRaw, "wasm-direct::interface::e-pipe::spawn-raw",
@@ -250,5 +251,60 @@ impl CoreAbi for LinkedCoreAbi {
                 | Id::RuntimeCurrentId
         ) || self::is_linked(id)
             || self.inner.supports(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ::polyasm_format::syscall::Id;
+
+    use super::LinkedCoreAbi;
+    use crate::{consts::CORE_IDS, core_host::CoreAbi};
+
+    /// Every core operation this provider knowingly does not serve.
+    ///
+    /// Written out by name rather than counted, for the reason
+    /// `polyasm_format`'s own import inventory is written out: a count beside
+    /// the table it describes is satisfied by raising the count, and a gap
+    /// that widens by one is exactly what has to be stated twice.
+    ///
+    /// `e-pipe::run-host-raw` is here because nothing in this process defines
+    /// the symbol it would be reached through. That is a gap and not a
+    /// decision, and it is written here so that closing it is one line in two
+    /// places rather than a discovery.
+    const UNSERVED: &[Id] = &[Id::EpipeRunHostRaw];
+
+    /// Nothing the core inventory declares is left unserved without being
+    /// named unserved.
+    ///
+    /// `time::sleep-raw` sat outside the link table with nothing saying so.
+    /// The provider answered `UnsupportedSyscall`, the dispatch turned that
+    /// into the trapped status, and the emitted call site drops the status,
+    /// so a guest that slept read a stale answer as its eDMA identity and
+    /// waited on a handle nothing would ever complete. The run did not fail:
+    /// it span in the host's poll loop until something killed it.
+    #[test]
+    fn every_core_operation_is_served_or_named_unserved() {
+        let abi = LinkedCoreAbi::new();
+        for &id in CORE_IDS {
+            assert_eq!(
+                abi.supports(id),
+                !UNSERVED.contains(&id),
+                "{id:?} is declared in the core inventory and this provider \
+                 neither serves it nor names it unserved",
+            );
+        }
+    }
+
+    /// Nothing is named unserved that the inventory never declared.
+    #[test]
+    fn nothing_named_unserved_is_outside_the_core_inventory() {
+        for &id in UNSERVED {
+            assert!(
+                CORE_IDS.contains(&id),
+                "{id:?} is named unserved and the core inventory does not \
+                 declare it, so the name guards nothing",
+            );
+        }
     }
 }

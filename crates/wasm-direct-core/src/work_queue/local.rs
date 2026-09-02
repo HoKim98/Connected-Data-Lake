@@ -252,7 +252,7 @@ impl<T> LocalWorkTable<T> {
             let id = entry.work_id();
             debug_assert!(id < this.queue.capacity());
 
-            // do nothing if the entry is already submitted
+            // do nothing if the entry stands submitted
             let id = unsafe { id.to_usize_unchecked() };
             let state = &mut this.state[id];
             if matches!(*state, LocalWorkState::Enqueued) {

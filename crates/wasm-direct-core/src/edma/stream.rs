@@ -188,7 +188,7 @@ impl<T> ::futures::stream::FusedStream for WorkStream<T> {
 impl<T> PinnedDrop for WorkStream<T> {
     #[inline]
     fn drop(self: Pin<&mut Self>) {
-        // Do nothing if the stream is already closed.
+        // Do nothing if the stream is closed.
         if self.is_terminated() {
             return;
         }

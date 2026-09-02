@@ -11,7 +11,10 @@
 //! re-exported from the module that owns its subject, so the public paths are
 //! unchanged.
 
-use crate::executable::{AbiParam, Extension, Opcode, Purpose, ScalarType};
+use crate::{
+    executable::{AbiParam, Extension, Opcode, Purpose, ScalarType},
+    syscall::Param,
+};
 
 /// Stable report bits allowed in serialized [`AlwaysScope`] metadata.
 ///
@@ -113,14 +116,64 @@ pub const DEBUG_SCOPE_SIZE: usize = 4;
 /// counts in the header are what say how far.
 pub const DEBUG_VARIABLE_HEADER_SIZE: usize = 20;
 
-/// How many bytes of fixed heap an image is linked with when nothing says.
+/// Spells one PolyASM heap symbol.
 ///
-/// Sixteen mebibytes, which carries a guest that allocates without a link-time
-/// figure to go on. It sizes one guest and never the process: guests run one
-/// to a thread, so a run with eight threads reserves eight of these, and a
-/// number chosen as a whole-process budget would divide by a thread count this
-/// crate has no way to know.
-pub const DEFAULT_HEAP_BYTES: u64 = 16 * 1024 * 1024;
+/// The three arms below are the only place any of these names is written. The
+/// constants beside this macro read it, and so does every macro that has to
+/// put a name where a `#[link_name]` or an `#[export_name]` goes, because an
+/// attribute takes a literal and takes no constant. A consumer that spelled
+/// one for itself would be a second owner of a name this crate exists to own.
+#[macro_export]
+macro_rules! heap_symbol {
+    (base) => {
+        "polyasm::heap-base"
+    };
+    (end) => {
+        "polyasm::heap-end"
+    };
+    (bytes) => {
+        "polyasm::heap-bytes"
+    };
+}
+
+/// Declares the two heap boundaries a guest allocator reads.
+///
+/// The allocator names its own statics and this states what they link to, so
+/// the spelling stays with the format and the allocator carries none of it.
+/// Both are declared together, because an extent is a pair and an allocator
+/// handed one half of it has no extent at all.
+#[macro_export]
+macro_rules! heap_boundaries {
+    ($base:ident, $end:ident) => {
+        unsafe extern "C" {
+            #[link_name = "polyasm::heap-base"]
+            static $base: u8;
+
+            #[link_name = "polyasm::heap-end"]
+            static $end: u8;
+        }
+    };
+}
+
+/// The symbol the linker places the first byte of the guest heap on.
+///
+/// PolyASM spells its own boundary. `__heap_base` is wasm-lld's convention and
+/// carries wasm-lld's contract with it, and an image linked here has neither:
+/// this linker places the heap, this format states where, and a guest that
+/// reads the wasm spelling is reading a name whose owner never linked it.
+///
+/// It names an address and never an object. Nothing may define it, and a
+/// definition in an input object is refused rather than placed, because two
+/// answers to where the heap starts is one heap the allocator and the linker
+/// disagree about.
+pub const HEAP_BASE_SYMBOL: &str = crate::heap_symbol!(base);
+
+/// The symbol the linker places the byte past the guest heap on.
+///
+/// The companion of [`HEAP_BASE_SYMBOL`], spelled by the same owner for the
+/// same reason. The pair is what an allocator reads to learn the one extent it
+/// is given, so the two are stated together or neither is.
+pub const HEAP_END_SYMBOL: &str = crate::heap_symbol!(end);
 
 /// First PolyASM-owned atomic instruction.
 ///
@@ -362,7 +415,7 @@ pub const MAX_FUNCTIONS: usize = usize::from(u16::MAX);
 ///
 /// 2^20. Hints are advisory, so the bound exists to stop a module from
 /// costing a decoder unbounded work rather than to express anything the
-/// encoding requires; a million hints on one function is already far past
+/// encoding requires; a million hints on one function is far past
 /// what any compiler emits.
 pub const MAX_HINTS: usize = 1_048_576;
 
@@ -487,15 +540,15 @@ pub const NO_ENTRY: u32 = u32::MAX;
 ///
 /// It is public because a producer needs it as much as a reader does: a
 /// linker that writes this into a role learns so here rather than from a
-/// refusal at load time, which is the shape of defect that put `u32::MAX`
-/// into an image's entry field once already.
+/// refusal at load time, which is the shape of defect that puts `u32::MAX`
+/// into an image's entry field.
 pub const NO_FUNCTION: u32 = u32::MAX;
 
 /// The parent field a root debug scope is encoded as.
 ///
 /// A scope index is a position in the function's own scope table, and a table
-/// that reached this many entries would already are refused by the
-/// section limits, so the reserved spelling can never name a real scope. It
+/// that reaches this many entries is refused by the section limits, so the
+/// reserved spelling can never name a real scope. It
 /// stops at the decoder: the model carries `Option<u32>`.
 pub const NO_PARENT_SCOPE: u32 = u32::MAX;
 
@@ -735,21 +788,42 @@ pub(crate) const DATA_HEADER_BYTES: usize = 16;
 /// descriptor, argument-pointer and flag layout that call takes, and it is
 /// spelled once here so the descriptor table and the host implementation cannot
 /// disagree.
-pub(crate) const EIGHT_EPIPE_SPAWN: &[AbiParam] =
-    &[I32, I32, I64, I32, I64, I32, I32, I32];
+pub(crate) const EIGHT_EPIPE_SPAWN: &[Param] = &[
+    Param::Address,
+    Param::Address,
+    Param::Scalar(I64),
+    Param::Address,
+    Param::Scalar(I64),
+    Param::Address,
+    Param::Address,
+    Param::Address,
+];
 
 /// An argument list of eight machine words.
 ///
 /// The widest all-word signature in the table. Eight is also the number of
 /// integer argument registers the host ABI passes in, so a call of this shape
 /// is still made without touching the stack.
-pub(crate) const EIGHT_I64: &[AbiParam] =
-    &[I64, I64, I64, I64, I64, I64, I64, I64];
+pub(crate) const EIGHT_I64: &[Param] = &[
+    Param::Scalar(I64),
+    Param::Scalar(I64),
+    Param::Scalar(I64),
+    Param::Scalar(I64),
+    Param::Scalar(I64),
+    Param::Scalar(I64),
+    Param::Scalar(I64),
+    Param::Scalar(I64),
+];
 
 /// An argument list of four machine words.
 ///
 /// The shape of the eDMA transfers: source, destination, length and flags.
-pub(crate) const FOUR_I64: &[AbiParam] = &[I64, I64, I64, I64];
+pub(crate) const FOUR_I64: &[Param] = &[
+    Param::Scalar(I64),
+    Param::Scalar(I64),
+    Param::Scalar(I64),
+    Param::Scalar(I64),
+];
 
 /// The encoded bytes preceding one instruction's operands in a `.poly`
 /// executable.
@@ -789,7 +863,7 @@ pub(crate) const I32: AbiParam = AbiParam::normal(ScalarType::I32);
 /// A return list of one thirty-two-bit value.
 ///
 /// The shape of a call that answers a status or a descriptor and nothing else.
-pub(crate) const I32_RESULT: &[AbiParam] = &[I32];
+pub(crate) const I32_RESULT: &[Param] = &[Param::Scalar(I32)];
 
 /// One ordinary sixty-four-bit ABI parameter.
 ///
@@ -800,21 +874,21 @@ pub(crate) const I64: AbiParam = AbiParam::normal(ScalarType::I64);
 /// A return list of one sixty-four-bit value.
 ///
 /// The shape of a call that answers a length, an address or a time.
-pub(crate) const I64_RESULT: &[AbiParam] = &[I64];
+pub(crate) const I64_RESULT: &[Param] = &[Param::Scalar(I64)];
 
 /// The empty parameter list.
 ///
 /// Named rather than written as an empty slice at each site so that a call
 /// which genuinely takes nothing is spelled the same way every time, and so the
 /// table reads as a table.
-pub(crate) const NONE: &[AbiParam] = &[];
+pub(crate) const NONE: &[Param] = &[];
 
 /// An argument list of one thirty-two-bit value.
 ///
 /// Identical in content to [`I32_RESULT`] and named separately because one
 /// describes what a call takes and the other what it answers; keeping them
 /// distinct is what lets a signature be read without counting positions.
-pub(crate) const ONE_I32: &[AbiParam] = &[I32];
+pub(crate) const ONE_I32: &[Param] = &[Param::Scalar(I32)];
 
 /// The four bytes a `.poly` executable section begins with.
 ///
@@ -897,71 +971,126 @@ pub(crate) const RELOCATION_HEADER_BYTES: usize = 28;
 /// Almost every call in the table answers exactly this, so it is the default
 /// shape and the longer `RET_*` lists are the exceptions that carry an
 /// out-value alongside the status.
-pub(crate) const RET: &[AbiParam] = &[I32];
+pub(crate) const RET: &[Param] = &[Param::Address];
 
 /// A return list of a status and one guest address.
-pub(crate) const RET_ADDR: &[AbiParam] = &[I32, I64];
+pub(crate) const RET_ADDR: &[Param] = &[Param::Address, Param::Scalar(I64)];
 
 /// A return list for an ePipe command: a status, a descriptor and a command
 /// address.
-pub(crate) const RET_EPIPE_COMMAND: &[AbiParam] = &[I32, I32, I64];
+pub(crate) const RET_EPIPE_COMMAND: &[Param] =
+    &[Param::Address, Param::Address, Param::Scalar(I64)];
 
 /// A return list of a status and one descriptor.
-pub(crate) const RET_FD: &[AbiParam] = &[I32, I32];
+pub(crate) const RET_FD: &[Param] = &[Param::Address, Param::Scalar(I32)];
 
 /// A return list of a status, a descriptor and a backlog depth.
-pub(crate) const RET_FD_BACKLOG: &[AbiParam] = &[I32, I32, I32];
+pub(crate) const RET_FD_BACKLOG: &[Param] =
+    &[Param::Address, Param::Scalar(I32), Param::Scalar(I32)];
 
 /// A return list of a status, a descriptor and a path address.
-pub(crate) const RET_PATH: &[AbiParam] = &[I32, I32, I64];
+pub(crate) const RET_PATH: &[Param] =
+    &[Param::Address, Param::Address, Param::Scalar(I64)];
 
 /// A return list of a status, a descriptor, a path address, a mode and a
 /// recursive flag.
 ///
 /// The flag is [`I8_U`] rather than `I32` because it is a boolean and the ABI
 /// has to say that its upper bits are zero, not sign.
-pub(crate) const RET_PATH_MODE_RECURSIVE: &[AbiParam] =
-    &[I32, I32, I64, I32, I8_U];
+pub(crate) const RET_PATH_MODE_RECURSIVE: &[Param] = &[
+    Param::Address,
+    Param::Address,
+    Param::Scalar(I64),
+    Param::Scalar(I32),
+    Param::Scalar(I8_U),
+];
 
 /// A return list of a status, a descriptor, a path address and an options word.
-pub(crate) const RET_PATH_OPTIONS: &[AbiParam] = &[I32, I32, I64, I32];
+pub(crate) const RET_PATH_OPTIONS: &[Param] = &[
+    Param::Address,
+    Param::Address,
+    Param::Scalar(I64),
+    Param::Scalar(I32),
+];
 
 /// A return list for a pipe copy: a status, the two descriptors and offsets it
 /// names, and the byte count moved.
-pub(crate) const RET_PIPE_COPY: &[AbiParam] = &[I32, I32, I64, I32, I64, I64];
+pub(crate) const RET_PIPE_COPY: &[Param] = &[
+    Param::Address,
+    Param::Scalar(I32),
+    Param::Scalar(I64),
+    Param::Scalar(I32),
+    Param::Scalar(I64),
+    Param::Scalar(I64),
+];
 
 /// A return list for a pipe read: a status, a descriptor, a buffer address, a
 /// length, an offset and a blocking flag.
-pub(crate) const RET_PIPE_READ: &[AbiParam] = &[I32, I32, I64, I32, I64, I8_U];
+pub(crate) const RET_PIPE_READ: &[Param] = &[
+    Param::Address,
+    Param::Scalar(I32),
+    Param::Scalar(I64),
+    Param::Address,
+    Param::Scalar(I64),
+    Param::Scalar(I8_U),
+];
 
 /// A return list for a sequential pipe operation: a status, a descriptor, a
 /// length, an address and a blocking flag.
-pub(crate) const RET_PIPE_SEQUENTIAL: &[AbiParam] = &[I32, I32, I32, I64, I8_U];
+pub(crate) const RET_PIPE_SEQUENTIAL: &[Param] = &[
+    Param::Address,
+    Param::Scalar(I32),
+    Param::Scalar(I32),
+    Param::Scalar(I64),
+    Param::Scalar(I8_U),
+];
 
 /// A return list for a pipe write: a status, a descriptor, a length, a buffer
 /// address, an offset and a blocking flag.
-pub(crate) const RET_PIPE_WRITE: &[AbiParam] = &[I32, I32, I32, I64, I64, I8_U];
+pub(crate) const RET_PIPE_WRITE: &[Param] = &[
+    Param::Address,
+    Param::Address,
+    Param::Scalar(I32),
+    Param::Scalar(I64),
+    Param::Scalar(I64),
+    Param::Scalar(I8_U),
+];
 
 /// A return list for a random fill: a status, a length and a buffer address.
-pub(crate) const RET_RANDOM_FILL: &[AbiParam] = &[I32, I32, I64];
+pub(crate) const RET_RANDOM_FILL: &[Param] =
+    &[Param::Address, Param::Address, Param::Scalar(I64)];
 
 /// A return list for a sleep: a status, the nanoseconds requested and the
 /// remaining count.
-pub(crate) const RET_SLEEP: &[AbiParam] = &[I32, I64, I32];
+pub(crate) const RET_SLEEP: &[Param] =
+    &[Param::Address, Param::Scalar(I64), Param::Scalar(I32)];
 
 /// A return list for a socket receive: a status, a descriptor, a length, a
 /// buffer address and a blocking flag.
-pub(crate) const RET_SOCKET_READ: &[AbiParam] = &[I32, I32, I32, I64, I8_U];
+pub(crate) const RET_SOCKET_READ: &[Param] = &[
+    Param::Address,
+    Param::Scalar(I32),
+    Param::Address,
+    Param::Scalar(I64),
+    Param::Scalar(I8_U),
+];
 
 /// A return list for a socket send: a status, a descriptor, a length, a buffer
 /// address and a blocking flag.
-pub(crate) const RET_SOCKET_WRITE: &[AbiParam] = &[I32, I32, I32, I64, I8_U];
+pub(crate) const RET_SOCKET_WRITE: &[Param] = &[
+    Param::Address,
+    Param::Address,
+    Param::Scalar(I32),
+    Param::Scalar(I64),
+    Param::Scalar(I8_U),
+];
 
 /// An argument list of three machine words.
 ///
 /// The shape of the ePipe transfers: a buffer address, a length and an
 /// endpoint.
-pub(crate) const THREE_I64: &[AbiParam] = &[I64, I64, I64];
+pub(crate) const THREE_I64: &[Param] =
+    &[Param::Scalar(I64), Param::Scalar(I64), Param::Scalar(I64)];
 
 /// The encoded bytes of one work record's fixed header.
 ///

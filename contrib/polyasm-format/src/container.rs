@@ -2,7 +2,7 @@
 //!
 //! The envelope carries no version. There is one encoding of this format and
 //! this is its reader, so a number saying which encoding to expect could only
-//! ever say what every reader already assumes; the magic is what tells a
+//! ever say what every reader assumes; the magic is what tells a
 //! reader it is holding a `.poly` at all, and that is a different question.
 
 extern crate alloc;

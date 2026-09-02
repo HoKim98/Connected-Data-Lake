@@ -10,13 +10,26 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use ::polyasm_format::{container, executable::Opcode};
+use ::polyasm_format::executable::Opcode;
 use ::polytime_core::Result;
-use ::polytime_core::portable::{decode, link};
+use ::polytime_core::portable::{container, decode, link};
 use ::wasm_direct_core::{
     error::bail,
     primitive::{Primitive, ShortPrimitive},
 };
+
+/// Answers whether one opcode carries a wide immediate.
+///
+/// Read off the operand schema the registry publishes and never off a list of
+/// the three shuffles written here, so a fourth row that carries one is
+/// carried by this without a word.
+#[inline]
+fn carries_mask(opcode: Opcode) -> bool {
+    matches!(
+        opcode.operand_layout(),
+        ::polyasm_format::executable::OperandLayout::ThreeRegistersU128
+    )
+}
 
 /// One decoded instruction in the form the passes rewrite.
 #[derive(Clone, Debug)]
@@ -40,6 +53,16 @@ pub struct Step {
     pub table: u32,
     /// How many arms this step's jump table carries.
     pub table_len: u32,
+    /// Where this step's wide immediate sits in the mask arena.
+    ///
+    /// An index and not the value, because the value is one hundred and
+    /// twenty-eight bits and three opcodes out of six hundred and eighty-five
+    /// carry one; holding it here would cost every other step the space. Which
+    /// steps carry one is the registry's answer and not a flag kept beside
+    /// this index, so a step whose opcode names no wide immediate is never
+    /// read through it and what this holds for one of those is the arena's
+    /// length at the moment it was pushed.
+    pub mask: u32,
     /// Whether emission still writes this step.
     pub live: bool,
     /// Whether some transfer in this body lands on this step.
@@ -113,6 +136,27 @@ impl Step {
         )
     }
 
+    /// Answers how many argument registers this step's entry carries.
+    ///
+    /// PolyASM spells an entry that moves registers as its own opcode, and the
+    /// count rides in the operand schema. A pass that reaches past an entry,
+    /// or drops one, drops that move with it, so the count is what says
+    /// whether reaching past is a saving or a lost argument. It is read off
+    /// the registry rather than matched against a list of `Call1` through
+    /// `Call4` here, so a fifth spelling is carried without a word.
+    ///
+    /// Zero for everything that is not an entry naming registers, which is
+    /// what makes it safe to ask of any step: no registers named is no move
+    /// to lose.
+    pub const fn call_arguments(&self) -> u8 {
+        match self.opcode.operand_layout() {
+            ::polyasm_format::executable::OperandLayout::RegistersTarget(
+                named,
+            ) => named,
+            _ => 0,
+        }
+    }
+
     /// Answers whether this step's transfer reads a relative target.
     pub const fn reads_target(&self) -> bool {
         self.transfers()
@@ -154,6 +198,13 @@ pub struct Bodies {
     data: Vec<u8>,
     names: Vec<u8>,
     steps: Vec<Step>,
+    /// Every wide immediate a step carries, laid end to end.
+    ///
+    /// Only the byte shuffles reach it, so it is empty for almost every
+    /// program. It is an arena rather than a field on [`Step`] for the reason
+    /// [`Step::mask`] gives: one hundred and twenty-eight bits on every step
+    /// to serve three opcodes.
+    masks: Vec<u128>,
     /// Every step's jump-table arms, laid end to end.
     ///
     /// An arm is an `Option` because a switch slot no case claimed and no
@@ -166,6 +217,17 @@ pub struct Bodies {
 
 impl Bodies {
     /// Opens one container's records into the form the passes read.
+    ///
+    /// The envelope is read through [`container::decode`] and not by taking
+    /// the payload and looking for a section table in it. A container carries
+    /// its payload one of two ways: a source-language artifact writes its
+    /// domain records ahead of the section table, and only a transitional
+    /// artifact with no domain records begins with the table itself. Reading
+    /// the table directly could therefore open the second kind and nothing
+    /// else, so every guest a real compilation produces was refused here as
+    /// `InvalidData` while the emitter, which reads the envelope both ways,
+    /// opened the same bytes without complaint. Two readers of one format
+    /// disagreed, and the one nothing measured is the one that was wrong.
     #[::tracing::instrument(
         name = "open_bodies",
         level = tracing::Level::INFO,
@@ -173,17 +235,16 @@ impl Bodies {
         err(Display),
     )]
     pub fn open(program: &[u8]) -> Result<Self> {
-        let Ok(view) = container::decode_container(program) else {
+        let Ok(container::ExecutableContainer { header, sections }) =
+            container::decode(program)
+        else {
             bail!(InvalidData, "not a polyasm container")
         };
-        let Ok(sections) = container::decode_sections(view.payload()) else {
-            bail!(InvalidData, "container carries no section table")
-        };
-        let linked = link::link(&sections, view.header())?;
+        let linked = link::link(&sections, header)?;
         let decoded = decode::decode(&linked.functions)?;
         let mut opened = Self {
             data: linked.data.clone(),
-            entry: view.header().entry(),
+            entry: header.entry(),
             ..Default::default()
         };
         for raw in &linked.functions {
@@ -213,6 +274,10 @@ impl Bodies {
                     )
                 };
                 let table = opened.push_table(&arms)?;
+                let mask = opened.push_mask(
+                    instruction.opcode,
+                    instruction.mask,
+                )?;
                 opened.push_step(Step {
                     opcode: instruction.opcode,
                     regs: instruction.regs,
@@ -221,6 +286,7 @@ impl Bodies {
                     target: instruction.target_index,
                     table,
                     table_len,
+                    mask,
                     live: true,
                     landed: false,
                     pc: instruction.pc,
@@ -275,7 +341,7 @@ impl Bodies {
         Ok(count)
     }
 
-    /// Adds one body, which must name steps already added.
+    /// Adds one body, which must name steps this arena holds.
     ///
     /// Refuses at the numbering limit so that [`Bodies::records`] may answer
     /// its count without a fallible conversion: the refusal here is what
@@ -314,6 +380,27 @@ impl Bodies {
             bail!(OutOfMemory, "more table arms than the numbering can name")
         };
         self.tables.extend_from_slice(arms);
+        Ok(at)
+    }
+
+    /// Adds one step's wide immediate and answers where it went.
+    ///
+    /// The opcode decides whether anything is stored, because the registry is
+    /// what says which rows carry one. A step that carries none stores
+    /// nothing and is given the arena's current length, which nothing reads:
+    /// [`Bodies::mask_of`] asks the registry the same question before it
+    /// indexes.
+    pub(crate) fn push_mask(
+        &mut self,
+        opcode: Opcode,
+        value: u128,
+    ) -> Result<u32> {
+        let Some(at) = u32::try_from_usize(self.masks.len()) else {
+            bail!(OutOfMemory, "more wide immediates than one can name")
+        };
+        if carries_mask(opcode) {
+            self.masks.push(value);
+        }
         Ok(at)
     }
 
@@ -366,6 +453,22 @@ impl Bodies {
         self.tables
             .get(start..start + step.table_len.to_usize())
             .unwrap_or_default()
+    }
+
+    /// Answers the wide immediate one step carries.
+    ///
+    /// Zero for a step whose opcode names none, and that is not a default
+    /// standing in for an absent value: the registry says which three rows
+    /// carry one, so a step that is asked and answers zero has been asked the
+    /// wrong question. A shuffle whose index fell outside the arena answers
+    /// zero for the reason [`Bodies::table`] answers no arms: the span is this
+    /// crate's own.
+    #[inline]
+    pub fn mask_of(&self, step: &Step) -> u128 {
+        if !carries_mask(step.opcode) {
+            return 0;
+        }
+        self.masks.get(step.mask.to_usize()).copied().unwrap_or(0)
     }
 
     /// Answers one body's name.

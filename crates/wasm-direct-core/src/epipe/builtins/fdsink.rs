@@ -75,7 +75,7 @@ impl StaticElement for FdSink {
         // get sinks
         let [] = sinks;
 
-        // do nothing if the fd is already closed
+        // do nothing if the fd is closed
         if fd.is_broken() {
             return Ok(ElementResult::Terminate);
         }

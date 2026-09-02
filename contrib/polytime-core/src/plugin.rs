@@ -12,21 +12,21 @@
 //! [`Plugin::transform`] edits the IR, so it has to name it. Every `admits_*`
 //! answer, [`Guard::refuse`], [`Guard::settled`] and [`Guard::proven`] name no
 //! IR at all: they are questions about one site or one record, answered out of
-//! what the asking site already holds.
+//! what the asking site holds.
 //!
 //! **No backend calls [`Plugin::transform`].** A backend consults the read half
-//! at every site it lowers and never rewrites anything, rewriting happened
+//! at every site it lowers and never rewrites anything, rewriting happens
 //! before the backend is handed the program. Holding both jobs in one trait
 //! therefore forced every backend to carry an IR type parameter it never used,
 //! and a parameter nothing constrains gets filled with whatever compiles:
-//! `polytime-jit` spelled it `Plugin<()>`, naming the empty program as the IR
+//! `polytime-jit` spells it `Plugin<()>`, naming the empty program as the IR
 //! of a lowering that walks a real one.
 //!
 //! So [`Guard`] is the read half and names no IR, and `Plugin<Ir>: Guard`
 //! adds the write half on top of it. A backend takes `impl Guard`; only the
 //! code that assembles plugins knows the IR type. `guard-cost` and
-//! `guard-bounds` are already what this project calls the tests a lowering
-//! plants, so the name is the one already in use.
+//! `guard-bounds` are what this project calls the tests a lowering
+//! plants, so the name is the one in use.
 //!
 //! # What the read half is
 //!
@@ -35,7 +35,7 @@
 //! what the test finds.
 //!
 //! A question belongs in the read half only when a lowering can answer it
-//! truthfully out of what it already holds at the site that asks. A question
+//! truthfully out of what it holds at the site that asks. A question
 //! whose arguments a lowering could only fill with a placeholder is a question
 //! this trait should not carry: the placeholder would read as an answer.
 //!
@@ -126,12 +126,12 @@ pub enum Refusal {
     Write,
     /// [`Guard::admits_division`] refused an untested division.
     Division,
-    /// [`Guard::settled`] refused the body once it is lowered.
+    /// [`Guard::settled`] refuses the body once it is lowered.
     Settled,
     /// The walk directs no step spelled the way this one is.
     ///
     /// Not a guard's answer but the walk's own, and it is here because this
-    /// is the channel that already names a site. A report built from the
+    /// is the channel that names a site. A report built from the
     /// opcodes a refused record *contains* names every one of them and says
     /// which is the cause of none: a record refused for one opcode carries
     /// all its neighbours into the tally, and the loudest entry in such a
@@ -148,7 +148,7 @@ pub enum Refusal {
 /// of what a backend is handed. It names no IR, because none of these
 /// questions depends on how a program is represented: a site asks about an
 /// offset, a width, a depth, an opcode tag or a record ordinal, and every one
-/// of those is a number the site already holds.
+/// of those is a number the site holds.
 ///
 /// Dyn-compatible, so a runtime that must hold several unlike guards together
 /// stores them as trait objects while every stage still takes one by generic
@@ -275,7 +275,7 @@ pub trait Plugin<Ir: Program + ?Sized>: Guard {
     ///
     /// This is the whole of what a plugin may change, and the whole of when
     /// it may change it. The IR is held mutably rather than returned, so a
-    /// rewrite is an edit of what is already there and costs no allocation
+    /// rewrite is an edit of what stands there and costs no allocation
     /// and no second copy; a plugin that has nothing to rewrite leaves this
     /// as the default and costs nothing at all.
     ///
@@ -354,8 +354,8 @@ impl<Ir: Program + ?Sized> Plugin<Ir> for () {}
 ///
 /// **This is not commutative, and it is where [`ChainPlugin`] parts company
 /// with a chain of predicates.** `first` runs, and `second` is handed what
-/// `first` produced: [`Plugin::transform`] rewrites the IR in place, so by the
-/// time `second` sees it the IR is no longer the one the frontend emitted. A
+/// `first` produces: [`Plugin::transform`] rewrites the IR in place, so by the
+/// time `second` sees it the IR differs from the one the frontend emits. A
 /// reader who assumes the pair can be swapped will write a chain that silently
 /// means something else, a plugin that folds constants ahead of one that prices
 /// instructions prices the folded body, and the same pair reversed prices the
@@ -440,9 +440,9 @@ impl<T1: Guard, T2: Guard> Guard for ChainPlugin<T1, T2> {
         self.first.admits_opcode(opcode) && self.second.admits_opcode(opcode)
     }
 
-    /// Both must admit the read. Note that `&&` short-circuits, so a guard that
-    /// counts what it is asked about will not see the accesses the first one
-    /// already refused, which is the same rule the refusal path states.
+    /// Both must admit the read. `&&` short-circuits, so a guard that counts
+    /// what it is asked about will not see the accesses the first one
+    /// refuses, which is the same rule the refusal path states.
     #[inline]
     fn admits_access(&self, offset: i64, width: u32) -> bool {
         self.first.admits_access(offset, width)

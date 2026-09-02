@@ -41,9 +41,9 @@ pub trait Frontend {
     ///
     /// It is the frontend's to choose and not the caller's because only the
     /// frontend knows what shape its output is cheapest to hold in: one that
-    /// already has a `.poly` container answers a type that wraps the bytes,
-    /// one that built a graph answers the graph. A caller that named the type
-    /// would be choosing a representation for work it did not do.
+    /// holds a `.poly` container answers a type that wraps the bytes,
+    /// one that builds a graph answers the graph. A caller that names the type
+    /// chooses a representation for work it does not do.
     ///
     /// It is a concrete type, so nothing at this boundary is a `dyn`: a caller
     /// gets the frontend's own program and reads it through [`Program`],
@@ -78,7 +78,7 @@ impl Frontend for () {
     /// The program that carries nothing, which is also `()`.
     ///
     /// The two meet here: a frontend that reads nothing can only answer a
-    /// program that holds nothing, and `polyasm-format` already spells that
+    /// program that holds nothing, and `polyasm-format` spells that
     /// program as the unit type.
     type Output = ();
 

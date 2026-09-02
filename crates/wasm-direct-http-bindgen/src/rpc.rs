@@ -4,7 +4,12 @@ use quote::quote;
 use serde::Serialize;
 use syn::{Error, Ident, ItemFn, Result, parse};
 
-#[allow(clippy::upper_case_acronyms, non_camel_case_types)]
+#[expect(
+    clippy::upper_case_acronyms,
+    non_camel_case_types,
+    reason = "each variant is spelled the way the attribute renames it, so \
+              the Rust name and the wire name are one spelling"
+)]
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, FromMeta, Serialize)]
 enum Architecture {
     #[darling(rename = "CPU")]
@@ -15,7 +20,11 @@ enum Architecture {
     eBPF,
 }
 
-#[allow(clippy::upper_case_acronyms)]
+#[expect(
+    clippy::upper_case_acronyms,
+    reason = "each variant is the method name HTTP spells, so the Rust name \
+              and the wire name are one spelling"
+)]
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, FromMeta, Serialize)]
 enum Method {
     #[darling(rename = "DELETE")]

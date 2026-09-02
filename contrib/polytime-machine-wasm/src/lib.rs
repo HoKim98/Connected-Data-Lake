@@ -16,8 +16,11 @@
 //! function, and a PolyASM call passes its arguments and its answer in
 //! registers, so a file held in locals would be marshalled at every call and a
 //! file held in globals is the PolyASM calling convention spelled exactly.
-//! There are two banks, integer and float, because PolyASM names two and the
-//! trait carries one, which bank a register belongs to is read from the opcode.
+//! There are three banks, integer, float and vector, because PolyASM names
+//! three and the trait carries one; which bank a register belongs to is read
+//! from `polyasm-format`'s own declaration and never from the opcode's name.
+//! Two of them are `i64` globals and the third is `v128`, which is why the
+//! third is declared only where the module has it.
 //!
 //! A transfer is a dispatch. WebAssembly has no branch to an arbitrary
 //! instruction; it has structured blocks a branch may only leave. A record
@@ -31,8 +34,16 @@
 //! Each of these is a property of the target, and each
 //! is stated in [`Machine::capabilities`] before it is met in an emission.
 //!
-//! * There is no vector step: `simd128` is a proposal, and a module naming a
-//!   `v128` instruction is refused whole by an engine without it.
+//! * There is no vector step wider than a hundred and twenty-eight bits.
+//!   `simd128` is one width and the format has no second, so PolyASM's
+//!   two-hundred-and-fifty-six and five-hundred-and-twelve-bit families are
+//!   refused rather than expanded into pairs and quadruples: a machine that
+//!   expanded them would report the wider flag and then run at a fraction of
+//!   the rate a caller reading it had planned for.
+//! * There is no vector step at all where the module declares no vector file.
+//!   That is [`WasmMachineOptions::simd`]'s answer and not the step's,
+//!   because a `v128` global is refused *whole* by an engine without the
+//!   proposal and would take every record in the module down with it.
 //! * There is no atomic step and no fence, because without the threads proposal
 //!   nothing runs beside the module.
 //! * There is no fused compare and branch: `br_if` reads a condition another

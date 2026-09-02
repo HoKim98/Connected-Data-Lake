@@ -3472,13 +3472,19 @@ mod tests {
     }
 
     #[derive(Debug, Deserialize)]
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "the decoder writes these fields and the test asserts the shape parses"
+    )]
     struct DecodeMap {
         map: BTreeMap<String, i32>,
     }
 
     #[derive(Debug, Deserialize)]
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "the decoder writes these fields and the test asserts the shape parses"
+    )]
     struct DecodeSimple {
         #[serde(rename = "@attribute")]
         attribute: Vec<String>,
@@ -3487,7 +3493,10 @@ mod tests {
     }
 
     #[derive(Debug, Deserialize)]
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "the decoder writes these fields and the test asserts the shape parses"
+    )]
     enum DecodeVariants {
         Unit,
         Newtype(u32),
@@ -3496,14 +3505,20 @@ mod tests {
     }
 
     #[derive(Debug, Deserialize)]
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "the decoder writes these fields and the test asserts the shape parses"
+    )]
     struct DecodeValue {
         #[serde(rename = "$value")]
         value: DecodeVariants,
     }
 
     #[derive(Debug, Deserialize)]
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "the decoder writes these fields and the test asserts the shape parses"
+    )]
     struct DecodeNamed {
         value: DecodeVariants,
     }

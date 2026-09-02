@@ -482,7 +482,7 @@ pub enum Context {
     /// A body hands the target over at points it names itself.
     ///
     /// The yield is the body's, so the state that has to survive is the state
-    /// the body is already keeping at that point. `wasm-direct-core` drives
+    /// the body keeps at that point. `wasm-direct-core` drives
     /// its guests this way.
     Cooperative,
 
@@ -554,8 +554,8 @@ pub struct Capabilities {
     /// count them.
     ///
     /// The absence is the type's, and no `counted: bool` beside the
-    /// counts, so a backend that reads a cycle number has already been handed
-    /// proof that the number means something.
+    /// counts, so a backend that reads a cycle number holds proof that the
+    /// number means something.
     pub timing: Option<Timing>,
     /// What a design needs stated, where this machine is built rather than
     /// run, and `None` where it is run.
@@ -978,7 +978,7 @@ impl Capabilities {
     /// so every cell it names is lent to it and none is allocated behind its
     /// back, and its pointer is as wide as this host's, so no address it
     /// forms can fail to be one here. Under both, a guest address *is* a host
-    /// address and the add that every access carries today is a wasted
+    /// address and the add that every access carries is a wasted
     /// instruction.
     ///
     /// This is worth asking because the bias is not free: it is one truncate

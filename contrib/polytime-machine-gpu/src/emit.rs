@@ -38,14 +38,20 @@ use ::wasm_direct_core::error::{bail, error};
 use crate::{
     consts::{
         ADDRESS, ADDRESSED_BYTES, ANSWER, BASE, BODY, FRAME, MEMORY, NARROW,
-        POINTER, PREDICATES,
+        FLOAT_SLOTS, POINTER, PREDICATES,
     },
+    float,
     options::GpuMachineOptions,
     sink::Sink,
 };
 
 /// Answers the opcode one tag names.
-fn named(operation: u32) -> Result<Opcode> {
+///
+/// Public because every road into this machine has to ask it before it can
+/// ask anything else: whether a step names a float file, whether it touches
+/// memory and what it does there are all the opcode's answers, and a crate
+/// that decoded the tag twice would have two ways to disagree about it.
+pub fn named(operation: u32) -> Result<Opcode> {
     u16::try_from(operation)
         .ok()
         .and_then(Opcode::from_tag)
@@ -322,6 +328,86 @@ pub fn access(operation: u32) -> Result<Access> {
     })
 }
 
+/// The float access one memory opcode names.
+///
+/// Two fields and not three: what a float access moves is the width's own
+/// answer (a `.f32` is four bytes and there is no sign to widen by), which is
+/// the whole difference from [`Access`] and the reason it is a type of its
+/// own rather than a variant of that one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FloatAccess {
+    /// Whether the step reads memory rather than writing it.
+    pub load: bool,
+
+    /// The floating-point file the value crosses through.
+    pub width: float::Width,
+}
+
+/// Answers the float access one load or store tag names.
+///
+/// The same four questions [`access`] asks, minus the one about the value's
+/// kind: this is only reached where the registry already answered that the
+/// value is a float. A guarded access is refused for the reason it is
+/// refused there, and a big-endian one for the reason PTX has no instruction
+/// that reverses while it moves.
+pub fn float_accessed(operation: u32) -> Result<FloatAccess> {
+    let opcode = named(operation)?;
+    let Some(width) = float::accessed(opcode) else {
+        bail!(Unsupported, "{opcode:?} moves no float this machine names")
+    };
+    let Some(shape) =
+        ::polyasm_format::access::access(opcode).filter(|shape| {
+            shape.atomic.is_none()
+                && shape.address_bytes == ADDRESSED_BYTES
+                && !matches!(shape.family, AddressFamily::Guarded)
+                && !matches!(shape.order, Some(ByteOrder::Big))
+        })
+    else {
+        bail!(
+            Unsupported,
+            "{opcode:?} is not a float access this machine addresses: a \
+             guarded one carries a bound no PTX instruction checks, a \
+             big-endian one reverses bytes no PTX access reverses, and an \
+             eight-byte address is not the one this module forms"
+        )
+    };
+    Ok(FloatAccess {
+        load: matches!(shape.direction, Direction::Read),
+        width,
+    })
+}
+
+/// Writes one float access, address and all.
+pub fn float_transfer(
+    sink: &mut Sink<'_>,
+    shape: FloatAccess,
+    register: u8,
+    base: u8,
+    offset: i64,
+) -> Result<()> {
+    address(sink, base, offset)?;
+    float::transfer(sink, shape.width, shape.load, register, ADDRESS)
+}
+
+/// Writes one floating-point step that touches no memory.
+///
+/// The condition of a select is narrowed here rather than inside
+/// [`float::lower`], because it names the *integer* file and every other
+/// operand of every other shape names a float one; folding it in would have
+/// put an integer slot on shapes that have none.
+pub fn floating(
+    sink: &mut Sink<'_>,
+    shape: float::Shape,
+    registers: [u8; FLOAT_SLOTS],
+    constant: u64,
+) -> Result<()> {
+    if matches!(shape, float::Shape::Select { .. }) {
+        let [_, condition, ..] = registers;
+        float::condition(sink, condition)?;
+    }
+    float::lower(sink, shape, registers, constant)
+}
+
 /// Writes the module header every emitted image opens with.
 pub fn header(sink: &mut Sink<'_>, options: &GpuMachineOptions) -> Result<()> {
     sink.text(".version 8.0\n.target ")?;
@@ -353,6 +439,7 @@ pub fn open(
     sink.text(".reg .pred %p<")?;
     sink.decimal(u64::from(PREDICATES))?;
     sink.text(">;\n")?;
+    float::declare(sink, registers)?;
     for declaration in [
         (".reg .b64 ", BASE),
         (".reg .b64 ", POINTER),
@@ -693,6 +780,7 @@ pub fn atomic(
     operation: u32,
     into: u8,
     base: u8,
+    offset: i64,
     operand: u8,
 ) -> Result<()> {
     let opcode = named(operation)?;
@@ -718,7 +806,7 @@ pub fn atomic(
         AtomicOperation::Xor => "xor.b64",
         atomic => bail!(Unsupported, "PTX has no atomic {atomic:?}"),
     };
-    address(sink, base, 0)?;
+    address(sink, base, offset)?;
     sink.indent(BODY)?;
     sink.text("atom.")?;
     sink.text(&options.scope)?;

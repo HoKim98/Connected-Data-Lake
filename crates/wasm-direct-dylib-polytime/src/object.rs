@@ -15,16 +15,17 @@
 //! rather than the distance, and which is also the only party that can bind a
 //! call whose callee is a refusal, and no record.
 //!
-//! The object is relocatable and the shared library is linked from it. The
-//! image defines every symbol it names (a host operation is reached through a
-//! pointer the register file carries, not through an undefined symbol), so the
-//! link needs no runtime and resolves nothing at load time, and the file is
-//! exported so a host can write that pointer into it.
+//! The object is relocatable and the shared library is linked from it. What
+//! the image leaves undefined is exactly what only the process it is loaded
+//! into can answer: the base of this thread's guest memory, and one symbol per
+//! registered host operation. Everything else it names it defines, so the link
+//! needs no runtime, and the register file is exported because the loader is
+//! what places it in the calling thread.
 
 extern crate alloc;
 extern crate std;
 
-use ::alloc::{format, string::String, vec, vec::Vec};
+use ::alloc::{format, string::String, vec::Vec};
 use ::object::{
     Architecture, BinaryFormat, Endianness, RelocationFlags, SymbolFlags,
     SymbolKind, SymbolScope,
@@ -36,7 +37,7 @@ use ::object::{
 use ::polyasm_format::work::{Table, Work};
 use ::polytime_machine_host::{
     encode::{Entry, WORD_BYTES},
-    native::{Pending, Placed},
+    native::{Entered, Pending, Placed},
     options::NativeMachineOptions,
 };
 use ::std::{fs, path::Path, process::Command};
@@ -48,17 +49,16 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{
-        BORROW_FRAME, CALL_DISPLACEMENT, HOST_DISPATCH_SYMBOL,
-        INDEX_ADDRESS_OFFSET, INDEX_ALIGNMENT, INDEX_ENTRY_BYTES, INDEX_SYMBOL,
-        INDIRECT_SYMBOL, LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS,
-        LINKER_PROGRAM, MANIFEST_ALIGNMENT, MANIFEST_LENGTH_KIND,
-        DISPATCH_TABLE_SYMBOL, MANIFEST_POINTER_KIND, MANIFEST_SYMBOL_PREFIX,
-        OBJECT_EXTENSION,
-        RECORD_SYMBOL_PREFIX, REFUSE_FIRST, REFUSE_SECOND, REFUSED_SYMBOL,
-        REGISTER_FILE_ALIGNMENT, REGISTER_FILE_SYMBOL, RELOCATION_ABSOLUTE,
-        RELOCATION_ENTERED, RELOCATION_RELATIVE,
-        RELOCATION_TLS_GENERAL_DYNAMIC, RETURN_FRAME, RETURN_TO_CALLER,
-        SYMBOL_SEPARATOR, TEXT_ALIGNMENT, TLS_RESOLVER_SYMBOL,
+        BORROW_FRAME, CALL_DISPLACEMENT, INDEX_ADDRESS_OFFSET,
+        INDEX_ALIGNMENT, INDEX_ENTRY_BYTES, INDEX_SYMBOL, INDIRECT_SYMBOL,
+        LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS, LINKER_PROGRAM,
+        MANIFEST_ALIGNMENT, MANIFEST_LENGTH_KIND, MANIFEST_POINTER_KIND,
+        MANIFEST_SYMBOL_PREFIX, OBJECT_EXTENSION, RECORD_SYMBOL_PREFIX,
+        REFUSE_FIRST, REFUSE_SECOND, REFUSED_SYMBOL, REGISTER_FILE_ALIGNMENT,
+        REGISTER_FILE_SYMBOL, RELOCATION_ABSOLUTE, RELOCATION_ENTERED,
+        RELOCATION_RELATIVE, RELOCATION_TLS_GENERAL_DYNAMIC, RETURN_FRAME,
+        RETURN_TO_CALLER, SYMBOL_SEPARATOR, TEXT_ALIGNMENT,
+        TLS_RESOLVER_SYMBOL,
     },
     stub::{Patch, Reach, Stub},
 };
@@ -72,12 +72,34 @@ pub(crate) struct Emitted {
     pub(crate) indexed: usize,
     /// Bytes the shared library occupies.
     pub(crate) library_bytes: usize,
+    /// One value that differs whenever two emitted libraries differ.
+    ///
+    /// A measurement runs the library's bytes and records a length, and two
+    /// libraries of one length are indistinguishable in that record. Lowering
+    /// answers the same bytes for one image on every host binary built from
+    /// one emitter, so two artifacts that answer different values here came
+    /// from two emitters and belong in no one table.
+    pub(crate) library_fingerprint: u64,
     /// Bytes the relocatable object it is linked from occupies.
     pub(crate) object_bytes: usize,
     /// Works the library publishes an entry point for each role of.
     pub(crate) published: usize,
     /// Call sites among those that reached a record with no body.
     pub(crate) refused: usize,
+}
+
+/// Returns one value that differs whenever two byte runs differ.
+///
+/// A digest and never a proof: what it answers is whether two artifacts are
+/// the same bytes, which is the whole of what a comparison across two runs
+/// needs, and it asks for no dependency beyond the ones this crate carries.
+fn fingerprint(bytes: &[u8]) -> u64 {
+    let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in bytes {
+        digest ^= u64::from(*byte);
+        digest = digest.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    digest
 }
 
 /// Everything one image needs beyond its bytes to become a library.
@@ -93,6 +115,11 @@ pub(crate) struct Image<'a> {
     pub(crate) options: NativeMachineOptions,
     /// Every call site the machine left for someone else to bind.
     pub(crate) pending: &'a [Pending],
+    /// The width every guest address of this image is spelled at.
+    ///
+    /// The linker's answer and never a guess made here, because the one stub
+    /// that copies a guest-written record reads it at exactly this stride.
+    pub(crate) pointer_width: ::polyasm_format::syscall::PointerWidth,
     /// Where each emitted record's body sits in [`Self::code`].
     pub(crate) placed: &'a [Placed],
     /// The guest address a body's stack pointer starts at.
@@ -255,7 +282,6 @@ pub(crate) fn write(
         )?;
     }
 
-    let data = object.section_id(StandardSection::Data);
     // The register file is one per thread. Two guests entered at once through
     // one file would write each other's banks and the guest stack pointer they
     // share from the first instruction on, so the file lives in thread storage
@@ -299,45 +325,27 @@ pub(crate) fn write(
         section: SymbolSection::Undefined,
         flags: SymbolFlags::None,
     });
-    let host = object.add_symbol(Symbol {
-        name: HOST_DISPATCH_SYMBOL.as_bytes().to_vec(),
-        value: 0,
-        size: 0,
-        kind: SymbolKind::Unknown,
-        scope: SymbolScope::Dynamic,
-        weak: true,
-        section: SymbolSection::Undefined,
-        flags: SymbolFlags::None,
-    });
-
-    // Both dispatch pointers name code, and code stands at one address for the
-    // whole process, so one pair serves every thread and each entry carries it
-    // into that thread's own file.
-    let pair = object.add_symbol(Symbol {
-        name: DISPATCH_TABLE_SYMBOL.as_bytes().to_vec(),
-        value: 0,
-        size: 0,
-        kind: SymbolKind::Data,
-        scope: SymbolScope::Compilation,
-        weak: false,
-        section: SymbolSection::Undefined,
-        flags: SymbolFlags::None,
-    });
-    let word = u64::from(WORD_BYTES);
-    let stood = object.add_symbol_data(
-        pair,
-        data,
-        &vec![0_u8; usize::from(WORD_BYTES) * 2],
-        REGISTER_FILE_ALIGNMENT,
-    );
-    for (index, symbol) in [host, dispatcher].into_iter().enumerate() {
-        let Some(offset) = u64::try_from_usize(index)
-            .and_then(|index| index.checked_mul(word))
-            .and_then(|at| stood.checked_add(at))
-        else {
-            bail!(InvalidData, "a dispatch pair past the data it sits in")
-        };
-        self::bind(&mut object, data, offset, symbol, RELOCATION_ABSOLUTE, 0)?;
+    // One undefined symbol per registered host operation, declared whether or
+    // not this image enters it. Declaring only what is entered would make the
+    // set of names a library imports a property of the guest it holds, so two
+    // libraries of the same tree would disagree about what a
+    // host has to publish; declaring all of them makes it one contract, and a
+    // process that serves the table opens every library or none of it.
+    let mut operations: Vec<(u8, SymbolId)> =
+        Vec::with_capacity(::polyasm_format::syscall::DESCRIPTORS.len());
+    for descriptor in ::polyasm_format::syscall::DESCRIPTORS {
+        let named = descriptor.id().to_byte();
+        let symbol = object.add_symbol(Symbol {
+            name: crate::host_call_symbol(named).into_bytes(),
+            value: 0,
+            size: 0,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Dynamic,
+            weak: false,
+            section: SymbolSection::Undefined,
+            flags: SymbolFlags::None,
+        });
+        operations.push((named, symbol));
     }
 
     let mut refused = 0_usize;
@@ -349,12 +357,28 @@ pub(crate) fn write(
         else {
             bail!(NotFound, "a body enters through no written instruction")
         };
-        let symbol = match self::body_of(&bodies, site.record) {
-            Some(symbol) => symbol,
-            None => {
-                refused += 1;
-                refusal
+        let symbol = match site.entered {
+            Entered::Host(named) => {
+                let Some((_, symbol)) = operations
+                    .iter()
+                    .find(|(held, _)| *held == named)
+                    .copied()
+                else {
+                    bail!(
+                        NotFound,
+                        "a body enters host operation {named}, which the \
+                         closed table does not register"
+                    )
+                };
+                symbol
             }
+            Entered::Record(record) => match self::body_of(&bodies, record) {
+                Some(symbol) => symbol,
+                None => {
+                    refused += 1;
+                    refusal
+                }
+            },
         };
         self::bind(
             &mut object,
@@ -422,6 +446,7 @@ pub(crate) fn write(
                 work.function(role),
                 image.lifecycle.heap_alloc(),
                 image.stack,
+                image.pointer_width,
                 image.options,
             )?;
             let symbol = ::wasm_direct_core::dylib::get_symbol(
@@ -446,7 +471,7 @@ pub(crate) fn write(
                 file,
                 memory,
                 resolver,
-                pair,
+                dispatcher,
             )?;
         }
     }
@@ -472,8 +497,10 @@ pub(crate) fn write(
             relocatable.display(),
         )
     }
+    let written = fs::read(out)?;
     Ok(Emitted {
         library_bytes: fs::metadata(out)?.len().to_usize_or_max(),
+        library_fingerprint: self::fingerprint(&written),
         object_bytes: bytes.len(),
         bound: image.pending.len(),
         indexed: index.len(),
@@ -520,13 +547,12 @@ fn named(work: &Work) -> Option<(&str, &str)> {
 /// The file's own layout is [`Region`]'s answer and is not restated here: the
 /// regions begin where the ones below them end, so the map cannot overlap and
 /// cannot leave a hole. What is asked here is the one thing the map does not
-/// settle. A caller may move either dispatch pointer, and a pointer moved
-/// past the map's own end has to be covered by the file that carries it.
+/// settle. A caller may move the dispatch pointer, and a pointer moved past
+/// the map's own end has to be covered by the file that carries it.
 fn register_file_bytes(options: NativeMachineOptions) -> Result<usize> {
     let word = usize::from(WORD_BYTES);
     let Some(moved) = options
-        .host_dispatch_slot
-        .max(options.indirect_dispatch_slot)
+        .indirect_dispatch_slot
         .try_to_usize()
         .and_then(|slot| slot.checked_add(1))
         .and_then(|slots| slots.checked_mul(word))
@@ -660,26 +686,17 @@ fn patch(
     file: SymbolId,
     memory: SymbolId,
     resolver: SymbolId,
-    pair: SymbolId,
+    dispatcher: SymbolId,
 ) -> Result<()> {
     for &Patch { offset, reach } in &stub.patches {
         let Some(at) = base.checked_add(offset) else {
             bail!(InvalidData, "an entry point reaches past its own section")
         };
-        let mut addend = CALL_DISPLACEMENT;
+        let addend = CALL_DISPLACEMENT;
         let (symbol, kind) = match reach {
             Reach::File => (file, RELOCATION_TLS_GENERAL_DYNAMIC),
             Reach::Resolver => (resolver, RELOCATION_ENTERED),
-            Reach::Dispatch(index) => {
-                let Some(shifted) = i64::from(index)
-                    .checked_mul(i64::from(WORD_BYTES))
-                    .and_then(|at| addend.checked_add(at))
-                else {
-                    bail!(InvalidData, "a dispatch word past the pair")
-                };
-                addend = shifted;
-                (pair, RELOCATION_RELATIVE)
-            }
+            Reach::Dispatch => (dispatcher, RELOCATION_RELATIVE),
             Reach::Manifest => {
                 bail!(InvalidData, "an entry point reaches a manifest")
             }
@@ -758,7 +775,7 @@ mod tests {
     #[test]
     fn a_dispatch_pointer_moved_past_the_map_is_still_covered() {
         let options = NativeMachineOptions {
-            host_dispatch_slot: 4096,
+            indirect_dispatch_slot: 4096,
             ..NativeMachineOptions::default()
         };
         let bytes =
@@ -769,21 +786,15 @@ mod tests {
         );
     }
 
-    /// The defaults put both pointers above every bank the guest writes.
+    /// The default puts the pointer above every bank the guest writes.
     #[test]
-    fn the_default_slots_sit_above_every_bank() {
+    fn the_default_slot_sits_above_every_bank() {
         let options = NativeMachineOptions::default();
         let banks = Region::Vector.end();
-        for slot in [options.host_dispatch_slot, options.indirect_dispatch_slot]
-        {
-            assert!(
-                slot.to_usize() * usize::from(WORD_BYTES) >= banks,
-                "slot {slot} sits inside a bank the guest writes",
-            );
-        }
-        assert_ne!(
-            options.host_dispatch_slot, options.indirect_dispatch_slot,
-            "two dispatchers cannot share one slot",
+        let slot = options.indirect_dispatch_slot;
+        assert!(
+            slot.to_usize() * usize::from(WORD_BYTES) >= banks,
+            "slot {slot} sits inside a bank the guest writes",
         );
     }
 }

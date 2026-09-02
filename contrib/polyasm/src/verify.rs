@@ -761,7 +761,7 @@ fn verify_instruction(
 /// This is what makes a module's bytes its identity: if an unused register or
 /// immediate could hold anything, two different byte sequences would describe
 /// the same program, and the `encoded()` pass-through path (where a `.poly` is
-/// copied through rather than re-emitted) would no longer be an identity.
+/// copied through rather than re-emitted) would not be an identity.
 /// Rejecting here is what lets every other layer treat the bytes as canonical.
 fn canonical(
     instruction: &Instruction,
@@ -868,7 +868,7 @@ fn canonical(
 /// A 32-bit type must carry an immediate that round-trips through its own
 /// width, so that `-1` as an `i32` and `0xffff_ffff` as a `u32` have exactly
 /// one encoding each. The 64-bit types accept anything because the field is
-/// already their width and there is nothing to normalise.
+/// their width and there is nothing to normalise.
 ///
 /// A vector type is never canonical here, because a vector never carries an
 /// immediate constant at all: it is built by a splat or read from memory, so
@@ -1168,7 +1168,7 @@ mod tests {
 /// program counter in this file is spelled in.
 ///
 /// A code array is bounded by [`MAX_CODE`], which fits the counter width, so
-/// the refusal here is a limit the caller has already been told about rather
+/// the refusal here is a limit the caller is told about rather
 /// than a case a valid module can reach. It is a refusal and not a saturation
 /// because a truncated length would let a branch past the end compare as
 /// inside it.

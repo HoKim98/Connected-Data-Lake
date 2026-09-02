@@ -307,7 +307,7 @@ fn a_call_enters_another_record_and_comes_back_through_its_own_frame() {
     Emitter::close(&mut user).expect("the callee closes");
 
     Emitter::open(&mut user, 0).expect("the caller opens");
-    Emitter::emit_call(&mut user, 1).expect("a call");
+    Emitter::emit_call(&mut user, 1, &[]).expect("a call");
     Emitter::emit_binary_constant(&mut user, tag(Opcode::Xadd64U32), 0, 0, 1)
         .expect("a step of the answer");
     Emitter::emit_return(&mut user).expect("a return");
@@ -747,5 +747,433 @@ fn an_outside_decoder_reads_the_same_text_out_of_both_machines() {
     assert_eq!(
         disassembled(kernel.instructions()),
         disassembled(user.instructions())
+    );
+}
+
+/// Neither machine writes a step naming a file the instruction set has not
+/// got, and both refuse the same ones.
+///
+/// This is the sameness assertion at its sharpest, because the two machines
+/// are supposed to differ only in what `Capabilities` states and a register
+/// file is not one of the fields they differ in. A userspace run has no
+/// verifier above it, so a float constant written into an integer register
+/// here would not merely emit a wrong word, it would *execute* one: the run
+/// would carry the bit pattern of a double through an integer register and
+/// answer with it, and no assertion below the answer would see anything
+/// wrong.
+///
+/// So both are asked and both are held to the same refusal. The integer
+/// constant beside them is what keeps the claim from being satisfied by a
+/// pair of machines that decline everything.
+#[test]
+fn neither_machine_writes_a_step_naming_a_file_bpf_has_not_got() {
+    let mut kernel =
+        BpfMachine::<REGISTERS, STEPS>::new(BpfMachineOptions::literal());
+    let mut linear = vec![0_u8; LINEAR];
+    let mut user = UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
+        &mut linear,
+        UbpfMachineOptions::default(),
+    );
+
+    Emitter::open(&mut kernel, 0).expect("the kernel record opens");
+    Emitter::open(&mut user, 0).expect("the userspace record opens");
+
+    let bits = u128::from(3.5_f64.to_bits());
+    let kernel_float =
+        Emitter::emit_const(&mut kernel, tag(Opcode::FConst64), 1, bits);
+    let user_float =
+        Emitter::emit_const(&mut user, tag(Opcode::FConst64), 1, bits);
+    let kernel_vector =
+        Emitter::emit_move(&mut kernel, tag(Opcode::Vmov), 1, 2);
+    let user_vector = Emitter::emit_move(&mut user, tag(Opcode::Vmov), 1, 2);
+    let kernel_integer =
+        Emitter::emit_const(&mut kernel, tag(Opcode::Xconst64), 1, 1);
+    let user_integer =
+        Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 1, 1);
+
+    assert_eq!(
+        kernel_float.is_err(),
+        user_float.is_err(),
+        "the two machines share an instruction set, so a float constant is \
+         refused by both or by neither"
+    );
+    assert!(
+        kernel_float.is_err(),
+        "`FConst64` writes the float file, which neither machine has; a \
+         userspace run would carry the bits of a double through an integer \
+         register and answer with them"
+    );
+    assert_eq!(
+        kernel_vector.is_err(),
+        user_vector.is_err(),
+        "a vector move is refused by both or by neither"
+    );
+    assert!(kernel_vector.is_err(), "`Vmov` names the vector file");
+    assert!(
+        kernel_integer.is_ok() && user_integer.is_ok(),
+        "`Xconst64` names the one file both machines hold, so the refusals \
+         above are about the file and not about constants"
+    );
+}
+
+/// How wide a register file leaves eBPF the four registers a widening
+/// multiply builds its partial products in.
+///
+/// Six. A guest register lands on the eBPF register of the same number and
+/// the frame pointer is the tenth, so a file of six leaves four unclaimed,
+/// which is exactly what the step asks for and one fewer than a file of seven
+/// leaves.
+const NARROW_REGISTERS: usize = 6;
+
+/// A conditional move runs, and answers the side its condition names even
+/// where the answer lands in one of the sides.
+///
+/// eBPF has no conditional move, so this is a jump over the side that is not
+/// taken, and the order the two sides are written in is the whole of the
+/// lowering. Writing the taken side first destroys the other side wherever the
+/// destination *is* the other side, which is the ordinary shape of a running
+/// minimum, so the fixture directs two selects at exactly that shape and reads
+/// back what the runtime left.
+///
+/// The condition is also chosen against a lowering that narrows it: four
+/// thousand million and ninety-six is not zero and its low half is, so a
+/// thirty-two-bit test reads it as false.
+#[test]
+fn a_conditional_move_runs_and_answers_the_side_its_whole_condition_names() {
+    /// The value answered when the condition holds.
+    const TAKEN: u64 = 5;
+    /// The value answered when it does not.
+    const LEFT_ALONE: u64 = 9;
+    /// A condition that is true and whose low thirty-two bits are all zero.
+    const HIGH_BIT_ONLY: u64 = 1 << 32;
+    /// What the two aliasing selects hold before either runs.
+    const HELD: u64 = 7;
+
+    let mut linear = vec![0_u8; LINEAR];
+    let mut user = UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
+        &mut linear,
+        UbpfMachineOptions::default(),
+    );
+    Emitter::open(&mut user, 0).expect("the record opens");
+    Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 1, u128::from(TAKEN))
+        .expect("the taken side");
+    Emitter::emit_const(
+        &mut user,
+        tag(Opcode::Xconst64),
+        2,
+        u128::from(LEFT_ALONE),
+    )
+    .expect("the untaken side");
+    Emitter::emit_const(
+        &mut user,
+        tag(Opcode::Xconst64),
+        3,
+        u128::from(HIGH_BIT_ONLY),
+    )
+    .expect("a condition that holds");
+    Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 4, 0)
+        .expect("a condition that does not");
+    Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 6, u128::from(HELD))
+        .expect("what one aliasing select holds");
+    Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 7, u128::from(HELD))
+        .expect("what the other holds");
+    Emitter::emit_select(&mut user, tag(Opcode::XSelect64), 0, 3, 1, 2)
+        .expect("a select whose condition holds");
+    Emitter::emit_select(&mut user, tag(Opcode::XSelect64), 5, 4, 1, 2)
+        .expect("a select whose condition does not");
+    Emitter::emit_select(&mut user, tag(Opcode::XSelect64), 6, 4, 1, 6)
+        .expect("a select answering into its own untaken side");
+    Emitter::emit_select(&mut user, tag(Opcode::XSelect64), 7, 3, 1, 7)
+        .expect("a select answering over its own untaken side");
+    Emitter::emit_return(&mut user).expect("a return");
+    Emitter::close(&mut user).expect("the record closes");
+
+    user.enter(0).expect("the record runs");
+    assert_eq!(
+        user.registers()[0],
+        TAKEN,
+        "a condition of {HIGH_BIT_ONLY} is not zero, so the select answers \
+         {TAKEN}; a machine that tested only its low half read it as false"
+    );
+    let held = user.registers();
+    assert_eq!(
+        (held[5], held[6], held[7]),
+        (LEFT_ALONE, HELD, TAKEN),
+        "the two selects that answer into their own untaken side keep it \
+         where the condition is zero and replace it where it is not, which a \
+         lowering that wrote the taken side first would have destroyed \
+         before it could read it"
+    );
+}
+
+/// A multiply that accumulates into its own answer runs, and so does one that
+/// does not.
+///
+/// The first is why the directive exists: eBPF arithmetic reads and writes one
+/// register, so a multiply directive followed by an add directive would land
+/// the product on the addend before the add read it. The second takes a
+/// different path through the same method, three instructions instead of four,
+/// and the fixture runs both so neither path is only compiled.
+#[test]
+fn a_multiply_that_accumulates_into_its_own_answer_runs_and_so_does_one_that_does_not()
+{
+    /// What the accumulator holds before the step.
+    const HELD: u64 = 10;
+    /// The left factor.
+    const LEFT_FACTOR: u64 = 3;
+    /// The right factor.
+    const RIGHT_FACTOR: u64 = 4;
+    /// What the accumulator holds after the step that reads it.
+    const ACCUMULATED: u64 = HELD + LEFT_FACTOR * RIGHT_FACTOR;
+    /// What the step that accumulates the first answer comes to.
+    const AGAIN: u64 = ACCUMULATED + LEFT_FACTOR * RIGHT_FACTOR;
+
+    let mut linear = vec![0_u8; LINEAR];
+    let mut user = UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
+        &mut linear,
+        UbpfMachineOptions::default(),
+    );
+    Emitter::open(&mut user, 0).expect("the record opens");
+    Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 0, u128::from(HELD))
+        .expect("the accumulator");
+    Emitter::emit_const(
+        &mut user,
+        tag(Opcode::Xconst64),
+        1,
+        u128::from(LEFT_FACTOR),
+    )
+    .expect("the left factor");
+    Emitter::emit_const(
+        &mut user,
+        tag(Opcode::Xconst64),
+        2,
+        u128::from(RIGHT_FACTOR),
+    )
+    .expect("the right factor");
+    Emitter::emit_multiply_add(&mut user, tag(Opcode::Xmadd64), 0, 1, 2, 0)
+        .expect("a multiply accumulating into its own answer");
+    Emitter::emit_multiply_add(&mut user, tag(Opcode::Xmadd64), 3, 1, 2, 0)
+        .expect("a multiply accumulating into another register");
+    Emitter::emit_return(&mut user).expect("a return");
+    Emitter::close(&mut user).expect("the record closes");
+
+    user.enter(0).expect("the record runs");
+    assert_eq!(
+        user.registers()[0],
+        ACCUMULATED,
+        "the step multiplied {LEFT_FACTOR} by {RIGHT_FACTOR} into the \
+         register holding {HELD}, and a lowering that let the product land \
+         on the addend would have answered {} instead",
+        LEFT_FACTOR * RIGHT_FACTOR
+    );
+    assert_eq!(
+        user.registers()[3],
+        AGAIN,
+        "the step whose answer is neither its addend nor its right operand \
+         takes the shorter path through the same method and has to come to \
+         the same kind of answer"
+    );
+}
+
+/// A doubled-width sum carries and a doubled-width difference borrows, both
+/// while writing the registers they read.
+///
+/// eBPF has no carry flag, so both are a jump over an adjustment of the high
+/// half, and the two differ in when the comparison is made: after the addition
+/// and before the subtraction. Each step here is directed at the same pair of
+/// registers it reads its left operand out of, which is what a running
+/// hundred-and-twenty-eight-bit accumulator is, so a lowering that wrote
+/// either half before it had read every operand answers the other half out of
+/// a register it had already overwritten.
+#[test]
+fn a_doubled_width_sum_carries_and_a_difference_borrows_while_they_accumulate()
+{
+    /// A low half with every bit set, so adding anything to it carries.
+    const FULL: u64 = u64::MAX;
+    /// The high half the sum carries into.
+    const HIGH: u64 = 1;
+    /// What is added to the low half, and taken from the other one.
+    const ONE_AND_TWO: u64 = 3;
+
+    let mut linear = vec![0_u8; LINEAR];
+    let mut user = UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
+        &mut linear,
+        UbpfMachineOptions::default(),
+    );
+    Emitter::open(&mut user, 0).expect("the record opens");
+    Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 1, u128::from(FULL))
+        .expect("a full low half");
+    Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 2, u128::from(HIGH))
+        .expect("a high half");
+    Emitter::emit_const(
+        &mut user,
+        tag(Opcode::Xconst64),
+        3,
+        u128::from(ONE_AND_TWO),
+    )
+    .expect("what is added");
+    Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 4, 0)
+        .expect("a zero high half");
+    Emitter::emit_add_wide(&mut user, tag(Opcode::Xadd128), 1, 2, 1, 2, 3, 4)
+        .expect("a doubled-width sum");
+    Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 5, 0)
+        .expect("an empty low half");
+    Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 6, u128::from(HIGH))
+        .expect("a high half to borrow from");
+    Emitter::emit_add_wide(&mut user, tag(Opcode::Xsub128), 5, 6, 5, 6, 3, 4)
+        .expect("a doubled-width difference");
+    Emitter::emit_return(&mut user).expect("a return");
+    Emitter::close(&mut user).expect("the record closes");
+
+    user.enter(0).expect("the record runs");
+    let held = user.registers();
+    let summed = u128::from(FULL) + (u128::from(HIGH) << 64) + u128::from(ONE_AND_TWO);
+    let differed =
+        (u128::from(HIGH) << 64).wrapping_sub(u128::from(ONE_AND_TWO));
+
+    assert_eq!(
+        (held[1], held[2]),
+        (
+            u64::try_from(summed & u128::from(u64::MAX)).expect("a low half"),
+            u64::try_from(summed >> 64).expect("a high half")
+        ),
+        "the run's answer is checked against the same sum taken a hundred \
+         and twenty-eight bits at a time, which is an oracle this machine \
+         had no part in"
+    );
+    assert_eq!(
+        (held[5], held[6]),
+        (
+            u64::try_from(differed & u128::from(u64::MAX)).expect("a low half"),
+            u64::try_from(differed >> 64).expect("a high half")
+        ),
+        "and the difference against the same difference taken whole"
+    );
+}
+
+/// A widening multiply runs, and the signed and unsigned spellings answer
+/// differently about the same bits.
+///
+/// eBPF multiplies sixty-four bits into sixty-four, so this is four partial
+/// products and the carries between them, and the operands are chosen so that
+/// every one of those carries happens: two middle products that each carry,
+/// and a middle column that carries into the top. What comes back is checked
+/// against the same multiplication done a hundred and twenty-eight bits at a
+/// time, which is an oracle this lowering had no part in writing.
+#[test]
+fn a_widening_multiply_runs_and_reads_the_sign_the_opcode_names() {
+    /// The left operand, negative when read as signed.
+    const LEFT: u64 = 0xDEAD_BEEF_1234_5678;
+    /// The right operand, also negative when read as signed.
+    const RIGHT: u64 = 0xFEED_FACE_9ABC_DEF0;
+
+    let mut linear = vec![0_u8; LINEAR];
+    let mut user = UbpfMachine::<NARROW_REGISTERS, STEPS, DEPTH>::new(
+        &mut linear,
+        UbpfMachineOptions::default(),
+    );
+    Emitter::open(&mut user, 0).expect("the record opens");
+    Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 1, u128::from(LEFT))
+        .expect("the left operand");
+    Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 2, u128::from(RIGHT))
+        .expect("the right operand");
+    Emitter::emit_multiply_wide(
+        &mut user,
+        tag(Opcode::Xwidemul64U),
+        3,
+        4,
+        1,
+        2,
+    )
+    .expect("an unsigned widening multiply");
+    Emitter::emit_multiply_wide(
+        &mut user,
+        tag(Opcode::Xwidemul64S),
+        5,
+        0,
+        1,
+        2,
+    )
+    .expect("a signed widening multiply");
+    Emitter::emit_return(&mut user).expect("a return");
+    Emitter::close(&mut user).expect("the record closes");
+
+    user.enter(0).expect("the record runs");
+    let held = user.registers();
+    let unsigned = u128::from(LEFT) * u128::from(RIGHT);
+    let signed = i128::from(LEFT.cast_signed()) * i128::from(RIGHT.cast_signed());
+    let signed = signed.cast_unsigned();
+
+    assert_eq!(
+        (held[3], held[4]),
+        (
+            u64::try_from(unsigned & u128::from(u64::MAX)).expect("a low half"),
+            u64::try_from(unsigned >> 64).expect("a high half")
+        ),
+        "the unsigned product is checked against the same multiplication \
+         done whole"
+    );
+    assert_eq!(
+        (held[5], held[0]),
+        (
+            u64::try_from(signed & u128::from(u64::MAX)).expect("a low half"),
+            u64::try_from(signed >> 64).expect("a high half")
+        ),
+        "and the signed one against the same bits multiplied as signed, \
+         which differs from the unsigned answer only in the upper half"
+    );
+}
+
+/// A widening multiply is refused where the guest file leaves too few
+/// registers, and the refusal says how many are missing.
+///
+/// A guest register lands on the eBPF register of the same number, so what is
+/// spare is what the file does not claim. Four partial products and the
+/// carries between them need four spare registers; a file of eight leaves two.
+/// The refusal is the honest answer, and a machine that emitted anyway would
+/// have built the product out of registers the guest was using.
+#[test]
+fn a_widening_multiply_is_refused_where_the_file_leaves_too_few_registers() {
+    let mut wide = vec![0_u8; LINEAR];
+    let mut eight = UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
+        &mut wide,
+        UbpfMachineOptions::default(),
+    );
+    Emitter::open(&mut eight, 0).expect("the record opens");
+    let refused = Emitter::emit_multiply_wide(
+        &mut eight,
+        tag(Opcode::Xwidemul64U),
+        3,
+        4,
+        1,
+        2,
+    );
+
+    let mut narrow = vec![0_u8; LINEAR];
+    let mut six = UbpfMachine::<NARROW_REGISTERS, STEPS, DEPTH>::new(
+        &mut narrow,
+        UbpfMachineOptions::default(),
+    );
+    Emitter::open(&mut six, 0).expect("the record opens");
+    let written = Emitter::emit_multiply_wide(
+        &mut six,
+        tag(Opcode::Xwidemul64U),
+        3,
+        4,
+        1,
+        2,
+    );
+
+    assert!(
+        refused.is_err(),
+        "a file of {REGISTERS} leaves eBPF two spare registers and the step \
+         needs four, so it is refused rather than built out of registers the \
+         guest holds"
+    );
+    assert!(
+        written.is_ok(),
+        "a file of {NARROW_REGISTERS} leaves exactly four, which is what the \
+         step asks for, so the refusal above is about the count and not about \
+         the step"
     );
 }

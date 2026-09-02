@@ -45,9 +45,9 @@ use crate::{
 /// The split is what makes method syntax work. `P` is a parameter of
 /// [`Machine`], so a method that never mentions it gives inference nothing to
 /// solve from, and a machine implementing `Machine<P>` for every `P` (which
-/// every machine here does) left `machine.open(0)` ambiguous with no way for a
-/// caller to say which `P` it meant. Naming the two that read a program apart
-/// from the thirty that do not is the type stating what is already true of the
+/// every machine here does) leaves `machine.open(0)` ambiguous with no way for
+/// a caller to say which `P` it means. Naming the two that read a program apart
+/// from the thirty that do not is the type stating what holds of the
 /// thirty.
 ///
 /// [`Self::REGISTERS`] is an associated constant,
@@ -62,8 +62,8 @@ use crate::{
 /// and learns from it that one writes the float file and the other the integer
 /// file. The alternative is a directive per bank (a `emit_const` beside a
 /// `emit_const_float`, and so on down the family), and it is worse twice over.
-/// It triples a surface that is already thirty methods, and it puts the bank in
-/// the *caller's* hands, so a walk that classified one opcode wrongly hands a
+/// It triples a surface of thirty methods, and it puts the bank in
+/// the *caller's* hands, so a walk that classifies one opcode wrongly hands a
 /// float to the integer file and the machine writes the wrong slot without
 /// refusing. A tag cannot be wrong that way: it names one instruction, and what
 /// that instruction is is the registry's answer and no one else's.
@@ -340,6 +340,26 @@ pub trait Emitter: Environment {
     /// wrong.
     fn emit_label(&mut self, step: u32) -> Result<()>;
 
+    /// Names the guest registers a later step may still read.
+    ///
+    /// A machine that holds guest registers in host ones writes them back
+    /// wherever control can leave, and a register nothing reads again is
+    /// written back for no reader. This carries the set that a reader exists
+    /// for, as a bit set over the integer file with bit `n` naming guest
+    /// register `n`, so the write-back can drop the rest.
+    ///
+    /// The default accepts it and does nothing, because the set is an
+    /// permission to write less and never an instruction to write differently:
+    /// a machine that writes every held register back is correct whatever this
+    /// says, so a machine with no register cache owes this nothing.
+    ///
+    /// A walk that answers nothing leaves the set at every bit, which is what
+    /// a machine reads before the first call.
+    #[inline]
+    fn live(&mut self, registers: u32) {
+        let _ = registers;
+    }
+
     /// Directs the frame pointer into a register.
     ///
     /// The guest reads it wherever it takes the address of one of its own
@@ -347,7 +367,22 @@ pub trait Emitter: Environment {
     fn emit_frame_pointer(&mut self, into: u8) -> Result<()>;
 
     /// Directs a call of one record.
-    fn emit_call(&mut self, record: u32) -> Result<()>;
+    /// Directs a call into another record, placing its arguments first.
+    ///
+    /// `arguments` names the registers the call carries, in the order the
+    /// convention passes them: the value in `arguments[i]` becomes the value
+    /// register `i` holds when the callee is entered. It is empty for a call
+    /// whose caller already placed them, which is what PolyASM's plain `Call`
+    /// spells; `Call1` through `Call4` name one to four.
+    ///
+    /// **Every source is read before any destination is written.** The
+    /// destinations are the first registers of the file, so a source may be
+    /// the destination of an earlier argument: `call2 x24, x0` passes the
+    /// value `x0` holds on the way in, and a machine that moved them one at
+    /// a time would pass the first argument twice. That is a parallel move,
+    /// which needs somewhere to stand, and only the machine has one, which is
+    /// why this is one directive and not a run of [`Self::emit_move`]s.
+    fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()>;
 
     /// Directs a call of whatever record a register names.
     fn emit_call_indirect(&mut self, register: u8) -> Result<()>;
@@ -455,12 +490,87 @@ pub trait Emitter: Environment {
         right: u8,
     ) -> Result<()>;
 
+    /// Directs a byte shuffle, which names where every output lane reads from.
+    ///
+    /// `mask` is the wide immediate the step carries: byte `i` of it names
+    /// where output lane `i` reads from, zero through fifteen indexing `left`
+    /// and sixteen through thirty-one indexing `right`. It is a parameter and
+    /// not something the machine fetches, because a machine is handed one
+    /// directive at a time and never the program.
+    ///
+    /// Apart from [`Self::emit_vector`] because a shuffle is not two whole
+    /// vectors answering a third: it is two vectors and a constant, and the
+    /// constant is what the whole instruction does. A machine given the pair
+    /// without it shuffled by whatever was left in the register it read.
+    ///
+    /// The default refuses, exactly as [`Self::select`] does.
+    #[inline]
+    fn emit_shuffle(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        mask: u128,
+    ) -> Result<()> {
+        let _ = (into, left, right, mask);
+        bail!(
+            Unsupported,
+            "this machine spells no byte shuffle for {operation}"
+        )
+    }
+
+    /// Directs a sum or a difference twice as wide as a register.
+    ///
+    /// Six registers, because both operands and the answer are pairs: a low
+    /// half and a high half each, little end first, which is the order
+    /// PolyASM's `Xadd128` takes them in. One directive and never a plain add
+    /// beside a carry step, because the carry out of the low half is a flag
+    /// on most silicon and a register on the rest, and a walk that spelled
+    /// the pair would have to name a place for it that no format field holds.
+    ///
+    /// The default refuses, exactly as [`Self::select`] does, so a machine
+    /// whose lowering has not been written against a doubled-width sum says
+    /// so at the step that asked rather than answering half of one.
+    #[inline]
+    fn emit_add_wide(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left_low: u8,
+        left_high: u8,
+        right_low: u8,
+        right_high: u8,
+    ) -> Result<()> {
+        let _ = (low, high, left_low, left_high, right_low, right_high);
+        bail!(
+            Unsupported,
+            "this machine spells no doubled-width sum for {operation}"
+        )
+    }
+
     /// Directs an atomic step, by the PolyASM opcode tag it came from.
+    ///
+    /// The address is `base` plus `offset`, and both halves are carried
+    /// because the format spells an atomic's address that way and neither
+    /// half alone is one. A directive that named only the base reached the
+    /// guest's memory wherever the base happened to point, which under
+    /// concurrency is a wrong answer no run reports, so every machine here
+    /// is handed the displacement whether or not it folds it into an
+    /// instruction.
+    ///
+    /// `into` is the register the observed value is answered in and is also
+    /// the register a compare-and-swap reads its expected value out of;
+    /// `operand` is the value the operation combines or stores. Which of the
+    /// two a step names is [`::polyasm_format::executable::AtomicOperation`]'s
+    /// answer, read off the tag, and never a decision made here.
     fn emit_atomic(
         &mut self,
         operation: u32,
         into: u8,
         base: u8,
+        offset: i64,
         operand: u8,
     ) -> Result<()>;
 
@@ -480,10 +590,10 @@ pub trait Emitter: Environment {
 /// [`Emitter`], and this is the rest: the two methods that walk a record.
 /// The split is not a tidying. `P` is a parameter of the trait, so a method
 /// that does not mention it cannot have it inferred from its own call, and a
-/// machine carrying a blanket implementation over every `P` left every one of
+/// machine carrying a blanket implementation over every `P` leaves every one of
 /// the thirty directives below ambiguous at method syntax. Naming the two
 /// that read a program apart from the thirty that do not is the type saying
-/// what is already true.
+/// what holds.
 pub trait Machine<P: Program + ?Sized = ()>: Emitter {
     /// Selects the instructions one whole record becomes.
     ///
@@ -531,7 +641,7 @@ pub trait Machine<P: Program + ?Sized = ()>: Emitter {
 
 /// The machine that emits nothing.
 ///
-/// The unit type is that machine. It is already the empty program, the
+/// The unit type is that machine. It is the empty program, the
 /// identity of plugin chaining and the placement that moves nothing, so a
 /// runtime assembled without a machine names `()`, and no second
 /// spelling of the same idea; its state half is
@@ -791,7 +901,7 @@ impl Emitter for () {
     /// lower it. Accepting moves the refusal to [`Self::enter`], which is
     /// the honest place for "no machine is assembled".
     #[inline]
-    fn emit_call(&mut self, _record: u32) -> Result<()> {
+    fn emit_call(&mut self, _record: u32, _arguments: &[u8]) -> Result<()> {
         Ok(())
     }
 
@@ -919,7 +1029,42 @@ impl Emitter for () {
         _operation: u32,
         _into: u8,
         _base: u8,
+        _offset: i64,
         _operand: u8,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// Accepts the directive and writes nothing, for the reason every other
+    /// directive here does: an unassembled runtime refuses at
+    /// [`Self::enter`], which is where "no machine is assembled" is the
+    /// honest answer, and not at a step that reads like a lowering gap.
+    #[inline]
+    fn emit_shuffle(
+        &mut self,
+        _operation: u32,
+        _into: u8,
+        _left: u8,
+        _right: u8,
+        _mask: u128,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// Accepts the directive and writes nothing, for the reason every other
+    /// directive here does: an unassembled runtime refuses at
+    /// [`Self::enter`], which is where "no machine is assembled" is the
+    /// honest answer, and not at a step that reads like a lowering gap.
+    #[inline]
+    fn emit_add_wide(
+        &mut self,
+        _operation: u32,
+        _low: u8,
+        _high: u8,
+        _left_low: u8,
+        _left_high: u8,
+        _right_low: u8,
+        _right_high: u8,
     ) -> Result<()> {
         Ok(())
     }
@@ -1160,6 +1305,12 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         (**self).emit_label(step)
     }
 
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn live(&mut self, registers: u32) {
+        (**self).live(registers)
+    }
+
     /// Forwards to the value borrowed. The trait requires this method, so the
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
@@ -1172,8 +1323,8 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
     #[inline]
-    fn emit_call(&mut self, record: u32) -> Result<()> {
-        (**self).emit_call(record)
+    fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()> {
+        (**self).emit_call(record, arguments)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
@@ -1280,9 +1431,42 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         operation: u32,
         into: u8,
         base: u8,
+        offset: i64,
         operand: u8,
     ) -> Result<()> {
-        (**self).emit_atomic(operation, into, base, operand)
+        (**self).emit_atomic(operation, into, base, offset, operand)
+    }
+
+    /// Forwards to the value borrowed, so a borrowed machine that spells a
+    /// byte shuffle is not answered by the refusing default instead.
+    #[inline]
+    fn emit_shuffle(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        mask: u128,
+    ) -> Result<()> {
+        (**self).emit_shuffle(operation, into, left, right, mask)
+    }
+
+    /// Forwards to the value borrowed, so a borrowed machine that spells a
+    /// doubled-width sum is not answered by the refusing default instead.
+    #[inline]
+    fn emit_add_wide(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left_low: u8,
+        left_high: u8,
+        right_low: u8,
+        right_high: u8,
+    ) -> Result<()> {
+        (**self).emit_add_wide(
+            operation, low, high, left_low, left_high, right_low, right_high,
+        )
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
@@ -1522,6 +1706,12 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
         (**self).emit_label(step)
     }
 
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn live(&mut self, registers: u32) {
+        (**self).live(registers)
+    }
+
     /// Forwards to the value borrowed. The trait requires this method, so the
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
@@ -1534,8 +1724,8 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
     #[inline]
-    fn emit_call(&mut self, record: u32) -> Result<()> {
-        (**self).emit_call(record)
+    fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()> {
+        (**self).emit_call(record, arguments)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
@@ -1642,9 +1832,42 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
         operation: u32,
         into: u8,
         base: u8,
+        offset: i64,
         operand: u8,
     ) -> Result<()> {
-        (**self).emit_atomic(operation, into, base, operand)
+        (**self).emit_atomic(operation, into, base, offset, operand)
+    }
+
+    /// Forwards to the value borrowed, so a borrowed machine that spells a
+    /// byte shuffle is not answered by the refusing default instead.
+    #[inline]
+    fn emit_shuffle(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        mask: u128,
+    ) -> Result<()> {
+        (**self).emit_shuffle(operation, into, left, right, mask)
+    }
+
+    /// Forwards to the value borrowed, so a borrowed machine that spells a
+    /// doubled-width sum is not answered by the refusing default instead.
+    #[inline]
+    fn emit_add_wide(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left_low: u8,
+        left_high: u8,
+        right_low: u8,
+        right_high: u8,
+    ) -> Result<()> {
+        (**self).emit_add_wide(
+            operation, low, high, left_low, left_high, right_low, right_high,
+        )
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the

@@ -1294,7 +1294,6 @@ pub struct DMABuf<'a, T = u8, B = Box<dyn ::core::any::Any + 'a>, U = usize> {
     capacity: U,
     phys: PhyAddr,
     virt: *mut mem::MaybeUninit<T>,
-    #[allow(dead_code)]
     data: B,
     parent: PhantomData<&'a ()>,
 }

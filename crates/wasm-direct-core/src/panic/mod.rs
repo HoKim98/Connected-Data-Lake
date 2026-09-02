@@ -27,7 +27,7 @@ cfg_select! {
 
         cfg_select! {
             feature = "atomic" => {
-                mod atomio;
+                mod atomic;
             },
             _ => {
                 mod unsafe_single_thread;
@@ -91,8 +91,8 @@ impl PanicHookOptions {
 ///
 /// # Panics
 ///
-/// This program would be aborted if this function has already been called
-/// during the lifetime of the program.
+/// This program aborts on a second call to this function during the
+/// lifetime of the program.
 #[inline]
 pub fn set_hook_and_catch_unwind<F, R>(
     options: PanicHookOptions,

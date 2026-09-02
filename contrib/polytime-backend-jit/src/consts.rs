@@ -4,22 +4,13 @@
 //! it holds. Each is re-exported from the module that owns its subject, so no
 //! public path changes by living here.
 
-/// The record name every scenario's helper allocator is published under.
-///
-/// A scenario is assembled from separately named records so a pass can be
-/// pointed at one of them, and the allocator is the record the yield lane
-/// calls into. The name is what the guest's relocation resolves against, so
-/// it is spelled once here and shared by every scenario that installs an
-/// allocator rather than being retyped per scenario.
-pub const ALLOCATOR: &str = "shape/allocator";
-
 /// The constant a materialised immediate is written under.
 ///
 /// `Xconst64`, because a walk that cannot fold an immediate into the
 /// instruction that combines it must first put it in a register, and the
 /// directive that does so carries an opcode tag saying which bank and which
 /// width it writes. Every step this arises for is an integer step whose
-/// immediate is already widened to a signed word, so the sixty-four-bit
+/// immediate is widened to a signed word, so the sixty-four-bit
 /// integer constant is the one that names it. It is spelled here rather than
 /// at the site because it is the walk's own choice of spelling and not the
 /// step's.
@@ -33,22 +24,6 @@ pub const MATERIALISED_CONSTANT: ::polyasm_format::executable::Opcode =
 /// adding a count cannot leave the reader and the writer disagreeing about
 /// how far to advance.
 pub const BYTES: usize = FIELDS * 4;
-
-/// The guest linear address every scenario writes its output to.
-///
-/// It sits a full 64 KiB page above [`SRC`], which is far enough that no
-/// scenario's copy can have its source and destination ranges overlap, so a
-/// measured copy is never quietly turned into an aliasing one. Fixing the
-/// address also keeps two scenarios comparable: the addresses are not part of
-/// what varies between them.
-pub const DST: i64 = 65536;
-
-/// The record name every scenario's empty allocator is published under.
-///
-/// This is the do-nothing counterpart to [`ALLOCATOR`]: same call shape, no
-/// work in the body. Measuring against it is how the cost of the allocator
-/// body is separated from the cost of reaching it.
-pub const EMPTY: &str = "shape/allocator-empty";
 
 /// The number of counts one image header carries.
 ///
@@ -82,14 +57,6 @@ pub const MINIMUM_SWEEPS: usize = 1;
 /// reading alike, the same reason [`SAVES_NOTHING`] is named.
 pub const NO_FRAME_BYTES: u32 = 0;
 
-/// The source-record count every scenario's image header carries.
-///
-/// A scenario is written as records and transfers directly rather than
-/// compiled from a source, so the image genuinely carries no source table.
-/// An empty count read honestly is a value, not an absence, so it is a
-/// constant here, with no `Option` around it.
-pub const NO_SOURCES: u32 = 0;
-
 /// The bytes one instruction's opcode tag occupies ahead of its operands.
 ///
 /// `polyasm_format`'s instruction stream writes the opcode tag as a
@@ -121,23 +88,6 @@ pub const REFUSAL: u32 = 1;
 /// a bare zero whose meaning a reader would have to reconstruct.
 pub const SAVES_NOTHING: u32 = 0;
 
-/// The linear memory every scenario's image header asks for.
-///
-/// One WebAssembly page, which is enough for every body here: [`SRC`] and
-/// [`DST`] name addresses a scenario never actually dereferences on the paths
-/// under measurement, and asking for more would make the image's demand
-/// differ between scenarios that are meant to be comparable. It is declared
-/// in bytes because the container header is.
-pub const SCENARIO_MEMORY_BYTES: u64 = 64 << 10;
-
-/// The guest linear address every scenario reads its input from.
-///
-/// It is one 4 KiB page in, so the region never starts at zero (a null guest
-/// pointer stays distinguishable from a valid one), and it is page aligned, so
-/// a copy out of it is not measuring an unaligned head. Fixing the address
-/// keeps scenarios comparable to each other.
-pub const SRC: i64 = 4096;
-
 /// How many times every pass is run over one body by default.
 ///
 /// One pass opens work for another (a dropped frame leaves a body a leaf, a
@@ -156,13 +106,6 @@ pub const SWEEPS: usize = 3;
 /// body.
 pub const TABLE_ARMS: usize = 256;
 
-/// The bytes one transfer's displacement field occupies.
-///
-/// Every reaching form in this crate's scenarios carries its displacement as
-/// a trailing little-endian `i32`, so a resolved target is written over
-/// exactly this many bytes at the end of the operand block.
-pub const TARGET_BYTES: usize = 4;
-
 /// How many transfers one retargeting may walk through by default.
 ///
 /// A chain can close on itself, and a bound is what makes walking one
@@ -179,22 +122,12 @@ pub const THREAD_LIMIT: usize = 32;
 /// the answer is the arity itself.
 pub const VECTOR_OPERANDS: usize = 3;
 
-/// The record name every scenario's trampoline is published under.
+/// How many registers the widest call that carries its own arguments names.
 ///
-/// The trampoline is the indirect thunk a scenario calls through rather than
-/// calling [`ALLOCATOR`] directly, which is what makes the call site
-/// unresolvable at compile time. It is named separately so a pass can be
-/// aimed at the thunk without touching the allocator behind it.
-pub const TRAMPOLINE: &str = "shape/allocator-thunk";
-
-/// The iteration count every thousandfold scenario runs its body for.
-///
-/// The paired scenarios in this crate come as a single-turn body and a
-/// repeated one, and a thousand turns is what lifts the repeated body clear
-/// of measurement noise while still finishing fast enough to run in a test.
-/// Sharing one count keeps every pair scaled by the same factor, so the two
-/// measurements divide cleanly.
-pub const TURNS: u32 = 1000;
+/// Four, which is the widest `RegistersTarget` the format spells for a call.
+/// It is a ceiling on a fixed array and never a count of anything: how many
+/// registers one call names is read off that call's own operand schema.
+pub const ARGUMENT_WINDOW: usize = 4;
 
 /// The address width this pass's cell model reasons about.
 ///
@@ -205,10 +138,3 @@ pub const TURNS: u32 = 1000;
 /// is named here so the restriction reads as a decision, with no bare
 /// number in a filter.
 pub const UNGUARDED_ADDRESS_BYTES: u8 = 4;
-
-/// The bytes one guest machine word occupies.
-///
-/// PolyASM's registers are 64 bits, so a body stepping through words steps by
-/// eight. Named because the stride is a property of the register width and
-/// not a number a scenario chose.
-pub const WORD_BYTES: u32 = 8;

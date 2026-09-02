@@ -1,5 +1,18 @@
-#![allow(incomplete_features)]
-#![allow(internal_features)]
+#![expect(
+    incomplete_features,
+    reason = "`adt_const_params` and `generic_const_exprs` below carry \
+the compiler's unfinished mark, and the const-generic shapes this crate \
+builds its typed rings from rest on both"
+)]
+#![cfg_attr(
+    all(not(feature = "std"), not(feature = "sys")),
+    expect(
+        internal_features,
+        reason = "the same gate turns on `core_intrinsics`, whose \
+compiler-private surface carries this lint, and a build that reaches \
+either `std` or `sys` leaves both alone"
+    )
+)]
 #![cfg_attr(all(feature = "alloc", feature = "runtime"), feature(fn_traits))]
 #![cfg_attr(
     all(
@@ -188,8 +201,8 @@ where
 ///
 /// # Panics
 ///
-/// This program would be aborted if this function has already been called
-/// during the lifetime of the program.
+/// This program aborts on a second call to this function during the
+/// lifetime of the program.
 #[inline]
 pub fn entrypoint<F>(main: F) -> i32
 where
@@ -214,8 +227,8 @@ impl RuntimeBuilder {
     ///
     /// # Panics
     ///
-    /// Panics if the main function is nested, `eDMA` has already been
-    /// initialized, or the [`Result`] of the main operation is [`Err`].
+    /// Panics if the main function is nested, `eDMA` holds an
+    /// initialization, or the [`Result`] of the main operation is [`Err`].
     #[inline]
     #[track_caller]
     pub fn block_on<F, R>(self, future: F) -> R
@@ -276,9 +289,8 @@ impl RuntimeBuilder {
     }
 
     /// Starts execution of the asynchronous main task with a custom runtime.
-    /// Returns an [`Err`] if the main function is nested, `eDMA` has
-    /// already been initialized, or the [`Result`] of the main operation is
-    /// [`Err`].
+    /// Returns an [`Err`] if the main function is nested, `eDMA` holds an
+    /// initialization, or the [`Result`] of the main operation is [`Err`].
     ///
     /// In environments such as embedded systems where entrypoint is not
     /// provided by default, you must wrap it with the [`entrypoint`] function.
@@ -297,7 +309,7 @@ impl RuntimeBuilder {
 }
 
 /// Starts execution of the asynchronous main task. Returns an [`Err`] if the
-/// main function is nested, `eDMA` has already been initialized, or the
+/// main function is nested, `eDMA` holds an initialization, or the
 /// [`Result`] of the main operation is [`Err`].
 ///
 /// In environments such as embedded systems where entrypoint is not provided by
@@ -316,7 +328,7 @@ where
 ///
 /// # Panics
 ///
-/// Panics if the main function is nested, `eDMA` has already been initialized,
+/// Panics if the main function is nested, `eDMA` holds an initialization,
 /// or the [`Result`] of the main operation is [`Err`].
 #[cfg(feature = "runtime")]
 #[inline]

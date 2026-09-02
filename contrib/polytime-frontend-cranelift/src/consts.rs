@@ -10,24 +10,6 @@
 
 use ::cranelift_codegen::ir::types;
 
-/// The alias region every guest access is lowered into.
-///
-/// `heap`, because a guest access reaches the linear memory the record is
-/// entered with, and Cranelift forwards a load from a store only where it can
-/// prove the two touch the same region. Naming one is what makes that proof
-/// possible at all: leaving accesses unregioned makes every store opaque to
-/// every load, and the redundant-load scenario stops being one.
-pub const ALIAS_REGION: &str = "heap";
-
-/// The name of the local every record is entered with.
-///
-/// A record's first parameter is always the guest's linear-memory base, and
-/// the source language gives it this fixed name rather than letting a body
-/// declare its own, so every `load` and `store` in every scenario addresses
-/// off the same spelling. The reader binds it before it reads a body, which
-/// is why the name has to be one declaration shared with the parser.
-pub const BASE_LOCAL: &str = "base";
-
 /// Bytes moved by one lowered word copy.
 ///
 /// Eight, because [`WORD`] is `I64` and a copy is lowered as whole-word loads
@@ -126,23 +108,6 @@ pub const OPCODE_ADVANCE: u16 = 1;
 /// other.
 pub const OPERAND_OFFSET: u16 = 1;
 
-/// The Cranelift optimization level the mid-end runs at.
-///
-/// `speed` rather than `speed_and_size`, because this frontend's output is
-/// judged by what the emitted PolyASM costs to run and never by how many
-/// bytes it occupies: a size term would trade away the very inlining and
-/// unrolling the scenarios exist to observe. `none` is what a caller names to
-/// see the unoptimized lowering.
-pub const OPT_LEVEL: &str = "speed";
-
-/// Whether the ISA is asked for a stack probe on entry.
-///
-/// Off, because a record lowered here takes no frame: every local is a
-/// register and none needs a frame cell, which is what
-/// `no_scenario_ever_names_the_stack_pointer` pins. A probe would emit a
-/// prologue for a stack that is never grown.
-pub const PROBESTACK: bool = false;
-
 /// The alignment every emitted record declares.
 ///
 /// One, meaning none is required, because a PolyASM record is entered by
@@ -150,14 +115,6 @@ pub const PROBESTACK: bool = false;
 /// depends on where a record's bytes begin. A larger value is a request passed
 /// through to the emitter, not something this lowering needs.
 pub const RECORD_ALIGNMENT: u32 = 1;
-
-/// The token that opens a record.
-///
-/// A unit is a flat sequence of records, so this keyword is the only thing
-/// that starts one; anything else at the top level of a unit is a
-/// declaration or an error. Naming it once keeps the reader and every
-/// scenario source in this crate spelling it the same way.
-pub const RECORD_KEYWORD: &str = "record";
 
 /// The Cranelift external-name namespace every record reference is named in.
 ///
@@ -177,22 +134,6 @@ pub const RECORD_NAMESPACE: u32 = 0;
 /// lowering rather than producing an operand the format cannot encode.
 pub const REGISTER_LIMIT: usize = 32;
 
-/// The character that opens a source remark.
-///
-/// A semicolon, following assembler convention, which keeps a remark
-/// visually distinct from the comment forms of the languages around it and
-/// from Rust source when a unit is embedded in one, as every scenario in this
-/// module is.
-pub const REMARK_PREFIX: char = ';';
-
-/// The token that opens a counted repeat.
-///
-/// The language has no general loop: a `repeat` takes a literal count and is
-/// closed by [`END_KEYWORD`]. That is deliberate, because it makes every body
-/// in this crate terminating by construction, and it is what the `-1000x`
-/// scenarios are written with.
-pub const REPEAT_KEYWORD: &str = "repeat";
-
 /// The register one record answers its result in, and takes its first
 /// argument in.
 ///
@@ -211,16 +152,6 @@ pub const RESULT_REGISTER: u8 = 0;
 /// cannot know in advance which records will need them. Zero is accepted and
 /// turns the cycle case into a refusal, with no wrong lowering behind it.
 pub const SCRATCH_REGISTERS: u8 = 2;
-
-/// The largest repeat count still raised as straight-line IR.
-///
-/// Above this a `repeat` is raised as a loop, so a record's length stops
-/// following its trip count, which is what keeps a thousand-iteration scenario
-/// from raising a thousand copies of its body and timing the frontend instead
-/// of the guest. The boundary is what matters here; the particular figure is
-/// not recorded anywhere this crate can point at, so a caller comparing
-/// unrolled against looped output names its own.
-pub const UNROLL_LIMIT: u64 = 4;
 
 /// Whether Cranelift's own IR verifier runs over the raised function.
 ///

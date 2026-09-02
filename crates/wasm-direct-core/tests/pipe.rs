@@ -55,7 +55,7 @@ fn test_builtins_pipe_double() {
 
         let src = pipe2.rx;
         let dst = &mut buf;
-        let count = msg.as_bytes().len().to_u64();
+        let count = msg.len().to_u64();
         let nonblock = false;
         builtins::pipe::read(src, dst, count, nonblock)
             .await

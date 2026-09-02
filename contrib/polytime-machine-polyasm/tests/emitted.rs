@@ -558,7 +558,7 @@ fn leaves_a_call_for_a_linker_because_one_record_cannot_place_another() {
     Emitter::open(&mut machine, 4).expect("a record refused to open");
     Emitter::emit_const(&mut machine, u32::from(Opcode::Xconst64.tag()), 0, 1)
         .expect("a constant is refused");
-    Emitter::emit_call(&mut machine, 9).expect("a call is refused");
+    Emitter::emit_call(&mut machine, 9, &[]).expect("a call is refused");
     Emitter::emit_return(&mut machine).expect("a return is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
 

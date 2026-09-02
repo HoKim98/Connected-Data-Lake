@@ -200,6 +200,83 @@ fn a_body_of_arithmetic_leaves_its_answer_in_the_file() {
     assert_eq!(lent.registers[3], 105);
 }
 
+/// The value the caller below puts in the register it names first.
+const FIRST: u32 = 7;
+
+/// The value it leaves standing in the register the first argument lands in.
+///
+/// Different from [`FIRST`], and it has to be: the second argument names
+/// register zero, which is where the first argument is written. A run that
+/// moved the arguments one at a time would pass this call `FIRST` twice and a
+/// sum of fourteen, which is why the two numbers and the sum they make are
+/// all distinct.
+const SECOND: u32 = 9;
+
+/// A call that carries its arguments places them before the callee reads them.
+///
+/// `Call1` through `Call4` are a call *and* the moves before it: the format
+/// spells `call2 arg1, arg2` as "the first argument is in `arg1`, the second
+/// in `arg2`, now enter". A run that entered without moving them hands the
+/// callee whatever the argument registers last held, which is what a caller
+/// that placed its own arguments would have left there and what one of these
+/// calls deliberately did not.
+///
+/// The second argument names register zero on purpose. That is the case a
+/// sequential move gets wrong: the first argument is written into register
+/// zero, so reading the second afterwards reads the first again. Both sources
+/// have to be read before either destination is written, and the sum is what
+/// says whether they were.
+#[test]
+fn a_call_that_carries_its_arguments_places_them_before_it_enters() {
+    let mut callee = Body::default();
+    callee.mov(2, 0);
+    callee.mov(3, 1);
+    callee.ret();
+
+    let mut caller = Body::default();
+    caller.constant(5, i64::from(FIRST));
+    caller.constant(0, i64::from(SECOND));
+    caller.call_two(5, 0, 1);
+    caller.ret();
+
+    let mut guest = Guest::default();
+    let entry = guest.record("stepping/caller", caller);
+    let entered = guest.record("stepping/z-callee", callee);
+    assert_eq!(entered, 1, "the callee is the record the call names");
+    guest.enter(entry);
+    let program = guest.build().expect("a guest that will not be written");
+
+    let mut lent = Lent::default();
+    let backend = InterpretBackend::default();
+    backend
+        .perform::<Lent>(
+            &Bodies::open(&program).expect("a program opened"),
+            Reach::Entered(only(&program)),
+            &mut lent,
+        )
+        .expect("a run that will not fail");
+
+    assert_eq!(
+        lent.registers[0],
+        u64::from(FIRST),
+        "the first argument never reached the register the callee reads it \
+         from, so the callee was handed whatever the caller left there",
+    );
+    assert_eq!(
+        lent.registers[1],
+        u64::from(SECOND),
+        "the second argument never reached its register, or it read the \
+         first argument's destination after that destination was written",
+    );
+    assert_eq!(
+        (lent.registers[2], lent.registers[3]),
+        (u64::from(FIRST), u64::from(SECOND)),
+        "the callee read something other than the two values the call \
+         carried; the two assertions above say what the registers hold when \
+         the run ends and this one says what the callee saw while it ran",
+    );
+}
+
 /// A body that stores and loads reaches the memory it is lent.
 #[test]
 fn a_body_that_stores_reaches_the_memory_it_was_lent() {

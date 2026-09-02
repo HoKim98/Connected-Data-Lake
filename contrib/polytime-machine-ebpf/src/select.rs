@@ -25,6 +25,7 @@
 
 use ::polyasm_format::{
     access::{AddressFamily, Direction, Value, access},
+    bank::Bank,
     executable::{AtomicOperation, Opcode, OperandLayout},
     ir::STEP_REGISTERS,
     transfer::{branches, calls},
@@ -41,13 +42,15 @@ use ::wasm_direct_core::{
 use crate::{
     consts::{
         ADDRESS_BYTES, ALU32, ALU64, ATOMIC_CMPXCHG, ATOMIC_FETCH, ATOMIC_XCHG,
-        CALL_PSEUDO, FRAME_POINTER, INSTRUCTION_BYTES, JMP, JMP32, LD, LDX,
-        LOW_WORD_MASK, MODE_ATOMIC, MODE_IMM, MODE_MEM, NO_FRAME_BYTES, OP_ADD,
+        CALL_PSEUDO, CARRY, FIRST_SCRATCH, FOURTH_SCRATCH, FRAME_POINTER,
+        HALF_WORD_BITS, INSTRUCTION_BYTES, JMP, JMP32, LD, LDX, LOW_WORD_MASK,
+        MODE_ATOMIC, MODE_IMM, MODE_MEM, NO_FRAME_BYTES, OP_ADD,
         OP_AND, OP_ARSH, OP_CALL, OP_DIV, OP_END, OP_EXIT, OP_JA, OP_JEQ,
         OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSGE, OP_JSGT, OP_JSLE,
         OP_JSLT, OP_LSH, OP_MOD, OP_MOV, OP_MUL, OP_NEG, OP_OR, OP_RSH, OP_SUB,
-        OP_XOR, REFUSED_STATUS, SIGNED, SIZE_B, SIZE_DW, SIZE_H, SIZE_W,
-        SKIPS_ONE, SOURCE_IMMEDIATE, SOURCE_REGISTER, STX, WORD_BITS,
+        OP_XOR, REFUSED_STATUS, SECOND_SCRATCH, SIGN_SHIFT, SIGNED, SIZE_B,
+        SIZE_DW, SIZE_H, SIZE_W, SKIPS_ONE, SOURCE_IMMEDIATE, SOURCE_REGISTER,
+        STX, THIRD_SCRATCH, WORD_BITS,
     },
     emit::Insn,
     options::BpfMachineOptions,
@@ -219,6 +222,87 @@ impl Sink for Counted {
     fn put(&mut self, _slot: u32, _insn: Insn) -> Result<()> {
         Ok(())
     }
+}
+
+/// Answers the jump class one conditional move tests its condition with.
+///
+/// `JMP` is a sixty-four-bit test and `JMP32` a thirty-two-bit one, and the
+/// difference is not cosmetic: `XSelect32` names a thirty-two-bit condition,
+/// and testing the whole register would read a value whose upper half some
+/// earlier step left behind. The float spellings have no answer here at all,
+/// which [`integral`] refuses before this is asked.
+const fn selecting(opcode: Opcode) -> Option<u8> {
+    Some(match opcode {
+        Opcode::XSelect32 => JMP32,
+        Opcode::XSelect64 => JMP,
+        _ => return None,
+    })
+}
+
+/// Answers the arithmetic class one accumulating multiply is written in.
+const fn accumulating(opcode: Opcode) -> Option<u8> {
+    Some(match opcode {
+        Opcode::Xmadd32 => ALU32,
+        Opcode::Xmadd64 => ALU64,
+        _ => return None,
+    })
+}
+
+/// Answers whether one doubled-width step subtracts rather than adds.
+///
+/// An `Option` of a `bool` and not a `bool`: the absence says this is no
+/// doubled-width step at all, which is a different answer from a step that
+/// adds, and one flag could not carry both.
+const fn doubling(opcode: Opcode) -> Option<bool> {
+    Some(match opcode {
+        Opcode::Xadd128 => false,
+        Opcode::Xsub128 => true,
+        _ => return None,
+    })
+}
+
+/// Answers whether one widening multiply reads its operands as signed.
+const fn widening_product(opcode: Opcode) -> Option<bool> {
+    Some(match opcode {
+        Opcode::Xwidemul64U => false,
+        Opcode::Xwidemul64S => true,
+        _ => return None,
+    })
+}
+
+/// Refuses a step naming a register file this instruction set has not got.
+///
+/// eBPF has one file. Every other machine in this tree has at least two, so a
+/// directive arriving here may name a float or a vector register and the
+/// number it carries indexes nothing: `R3` of the float file and `R3` of the
+/// integer file are the same three, and a machine that never asked which file
+/// it was handed wrote the integer one.
+///
+/// That is not a hypothetical. `FConst64` reaches
+/// [`::polytime_core::machine::Emitter::emit_const`] exactly as `Xconst64`
+/// does (a walk classifies both as a constant), it carries the bit pattern of
+/// a double, and a machine that read only the register number placed those
+/// bits in an integer register and reported nothing. The word emitted is a
+/// well-formed `mov`, the disassembler reads it, and the kernel verifier
+/// takes it, so nothing downstream of here can catch it. Only the registry
+/// can, and this is where it is asked.
+///
+/// Every named slot is checked and not only the destination.
+/// `X64FromF64SSat` writes the integer file and reads the float one, and a
+/// check that looked at what a step writes would have admitted it.
+pub fn integral(opcode: Opcode) -> Result<()> {
+    for (slot, bank) in opcode.banks().slots().iter().enumerate() {
+        match bank {
+            None | Some(Bank::Integer) => {}
+            Some(named) => bail!(
+                Unsupported,
+                "{opcode:?} names the {named:?} file in operand slot {slot}, \
+                 and eBPF holds one file of ten integer registers and no \
+                 other"
+            ),
+        }
+    }
+    Ok(())
 }
 
 /// The frame one reservation leaves open, and the peak it sets.
@@ -594,18 +678,34 @@ impl<'a, S: Sink> Assembler<'a, S> {
         Ok(at)
     }
 
-    /// The eBPF register a directive may use when it needs a third one.
+    /// The eBPF register a directive may use when it needs one of its own.
     ///
     /// eBPF arithmetic reads and writes one register, so a three-operand
     /// directive whose destination is also its right operand has nowhere to
-    /// stage the left one. Where the guest file is narrower than the machine,
-    /// the register below the frame pointer is unclaimed and serves; where it
-    /// is not, there is no answer and the directive is refused rather than
-    /// mis-spelled.
+    /// stage the left one. Every register between the guest file and the frame
+    /// pointer is unclaimed, so `index` names which of them is wanted, counting
+    /// down from the register below the frame pointer; where the file leaves
+    /// fewer than that, there is no answer and the directive is refused rather
+    /// than mis-spelled.
+    ///
+    /// A count and not a single register, because the directives differ in how
+    /// many they need and the difference is the whole of what a narrow file
+    /// costs. A staged binary step needs one; a doubled-width sum needs two,
+    /// because it holds both halves of its answer while it still has to read
+    /// the operands one of them may be written over; a widening multiply needs
+    /// four, because its upper half is built out of four partial products and
+    /// the carries between them. Stating the number per directive is what lets
+    /// a guest file of eight take the first two and be refused only the third.
     #[inline]
-    const fn scratch(&self) -> Option<u8> {
-        if self.registers < FRAME_POINTER.to_usize() {
-            Some(FRAME_POINTER - 1)
+    const fn scratch(&self, index: u8) -> Option<u8> {
+        let Some(top) = FRAME_POINTER.checked_sub(1) else {
+            return None;
+        };
+        let Some(register) = top.checked_sub(index) else {
+            return None;
+        };
+        if self.registers <= register.to_usize() {
+            Some(register)
         } else {
             None
         }
@@ -892,7 +992,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
             if commutes(operation) {
                 left
             } else {
-                let Some(scratch) = self.scratch() else {
+                let Some(scratch) = self.scratch(FIRST_SCRATCH) else {
                     bail!(
                         Unsupported,
                         "{opcode:?} writes its own right operand and eBPF \
@@ -929,6 +1029,382 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// eBPF's arithmetic is two-operand here as well, so the destination is
     /// staged first where it is not already the left operand. Nothing is
     /// declined: the capability set already said this machine folds.
+    /// Writes one two-operand arithmetic step between two registers.
+    fn combined(
+        &mut self,
+        class: u8,
+        operation: u8,
+        into: u8,
+        from: u8,
+    ) -> Result<()> {
+        self.put(Insn::new(
+            class | operation | SOURCE_REGISTER,
+            into,
+            from,
+            0,
+            0,
+        ))?;
+        Ok(())
+    }
+
+    /// Writes one register shifted by a constant number of bits.
+    fn shifted(
+        &mut self,
+        register: u8,
+        operation: u8,
+        bits: i32,
+    ) -> Result<()> {
+        self.put(Insn::new(
+            ALU64 | operation | SOURCE_IMMEDIATE,
+            register,
+            0,
+            0,
+            bits,
+        ))?;
+        Ok(())
+    }
+
+    /// Places the lower half of one register into another.
+    ///
+    /// Two logical shifts and not a mask. eBPF carries its immediate in a
+    /// signed word, so the mask that keeps the low half is spelled minus one
+    /// and is sign-extended over every bit, which masks nothing at all.
+    /// Shifting up and back down says the same thing with no immediate wider
+    /// than the field, which is why a widening multiply here is shifts and not
+    /// masks.
+    fn lower_half(&mut self, into: u8, from: u8) -> Result<()> {
+        self.stage(into, from)?;
+        self.shifted(into, OP_LSH, HALF_WORD_BITS)?;
+        self.shifted(into, OP_RSH, HALF_WORD_BITS)
+    }
+
+    /// Places the upper half of one register into another.
+    fn upper_half(&mut self, into: u8, from: u8) -> Result<()> {
+        self.stage(into, from)?;
+        self.shifted(into, OP_RSH, HALF_WORD_BITS)
+    }
+
+    /// Writes a conditional move as the jump over the answer not taken.
+    ///
+    /// eBPF's baseline instruction set has no conditional move and does have a
+    /// conditional jump, so the side that is not taken is the side that is
+    /// jumped over. Three instructions and no arithmetic, against the eight a
+    /// branchless mask would cost here (a negate, an or, a shift, a negate and
+    /// three more to fold the two values through the result), and a jump of one
+    /// is a shape the verifier walks without difficulty.
+    ///
+    /// Which side is written first is decided by where the answer lands, and it
+    /// has to be. Writing the taken side first destroys the other side wherever
+    /// the destination *is* the other side, and that is the ordinary shape:
+    /// `r1 = c ? r2 : r1` is how a loop keeps a running minimum. So the untaken
+    /// side is written first where it can be, and the sense of the jump is
+    /// turned over where it cannot.
+    ///
+    /// A step whose two sides are one register answers that register whatever
+    /// the condition holds, and is written as the move it is.
+    pub fn selected(
+        &mut self,
+        operation: u32,
+        into: u8,
+        condition: u8,
+        when_true: u8,
+        when_false: u8,
+    ) -> Result<()> {
+        let opcode = named(operation)?;
+        integral(opcode)?;
+        let Some(class) = selecting(opcode) else {
+            bail!(
+                Unsupported,
+                "{opcode:?} is not a conditional move eBPF spells"
+            )
+        };
+        let into = self.holds(into)?;
+        let condition = self.holds(condition)?;
+        let when_true = self.holds(when_true)?;
+        let when_false = self.holds(when_false)?;
+        if when_true == when_false {
+            return self.stage(into, when_true);
+        }
+        let (first, skipped, transfer) = if into == when_false {
+            (when_false, when_true, OP_JEQ)
+        } else {
+            (when_true, when_false, OP_JNE)
+        };
+        self.stage(into, first)?;
+        self.put(Insn::new(
+            class | transfer | SOURCE_IMMEDIATE,
+            condition,
+            0,
+            SKIPS_ONE,
+            0,
+        ))?;
+        self.put(Insn::new(
+            ALU64 | OP_MOV | SOURCE_REGISTER,
+            into,
+            skipped,
+            0,
+            0,
+        ))?;
+        Ok(())
+    }
+
+    /// Writes a multiply and the add that accumulates it.
+    ///
+    /// The directive exists because the register written may be the one
+    /// accumulated into, and on a two-operand machine that is exactly what a
+    /// multiply directive followed by an add directive cannot express: the
+    /// product would land on the addend before the add read it. So the product
+    /// is built in a register of this machine's own and the addend is read
+    /// afterwards, whichever of the four the step named twice.
+    ///
+    /// Where the destination is neither the addend nor the right operand,
+    /// nothing has to be staged and the step is three instructions instead of
+    /// four. That is not economy for its own sake: it is the case a guest file
+    /// wide enough to leave no scratch register can still be given, and a
+    /// machine that always staged would refuse it.
+    pub fn multiply_add(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        addend: u8,
+    ) -> Result<()> {
+        let opcode = named(operation)?;
+        integral(opcode)?;
+        let Some(class) = accumulating(opcode) else {
+            bail!(
+                Unsupported,
+                "{opcode:?} is not a multiply and an add eBPF spells"
+            )
+        };
+        let into = self.holds(into)?;
+        let left = self.holds(left)?;
+        let right = self.holds(right)?;
+        let addend = self.holds(addend)?;
+        if into != addend && into != right {
+            self.stage(into, left)?;
+            self.combined(class, OP_MUL, into, right)?;
+            return self.combined(class, OP_ADD, into, addend);
+        }
+        let Some(product) = self.scratch(FIRST_SCRATCH) else {
+            bail!(
+                Unsupported,
+                "{opcode:?} writes a register it also reads, and the guest \
+                 file leaves eBPF no register to build the product in"
+            )
+        };
+        self.stage(product, left)?;
+        self.combined(class, OP_MUL, product, right)?;
+        self.stage(into, addend)?;
+        self.combined(class, OP_ADD, into, product)
+    }
+
+    /// Writes a sum or a difference twice as wide as a register.
+    ///
+    /// eBPF has no carry flag and no add-with-carry, so the carry is a jump: a
+    /// sum wrapped exactly where it came out below the operand it was added to,
+    /// and a difference borrowed exactly where the left operand stood below the
+    /// right. `JGE` over an increment of the high half is that, and the
+    /// difference between the two is only *when* the comparison is made, before
+    /// the subtraction rather than after the addition.
+    ///
+    /// Both halves are built in registers of this machine's own and written
+    /// into the guest file last. That is not caution. The step names six
+    /// registers and any of the four it reads may be one of the two it writes,
+    /// which is what a running hundred-and-twenty-eight-bit accumulator is, so
+    /// a lowering that wrote either half before it had read every operand would
+    /// build the other half out of a register it had already overwritten.
+    pub fn add_wide(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left_low: u8,
+        left_high: u8,
+        right_low: u8,
+        right_high: u8,
+    ) -> Result<()> {
+        let opcode = named(operation)?;
+        integral(opcode)?;
+        let Some(subtracts) = doubling(opcode) else {
+            bail!(
+                Unsupported,
+                "{opcode:?} is not a doubled-width sum eBPF spells"
+            )
+        };
+        let low = self.holds(low)?;
+        let high = self.holds(high)?;
+        let left_low = self.holds(left_low)?;
+        let left_high = self.holds(left_high)?;
+        let right_low = self.holds(right_low)?;
+        let right_high = self.holds(right_high)?;
+        if low == high {
+            bail!(
+                InvalidInput,
+                "{opcode:?} answers in two registers and was directed at \
+                 register {low} twice, which keeps half of the answer"
+            )
+        }
+        let (Some(staged_low), Some(staged_high)) =
+            (self.scratch(FIRST_SCRATCH), self.scratch(SECOND_SCRATCH))
+        else {
+            bail!(
+                Unsupported,
+                "{opcode:?} holds both halves of its answer while it still \
+                 reads operands either half may be written over, and the guest \
+                 file leaves eBPF fewer than two registers to hold them in"
+            )
+        };
+        let operation = if subtracts { OP_SUB } else { OP_ADD };
+        self.stage(staged_low, left_low)?;
+        self.stage(staged_high, left_high)?;
+        self.combined(ALU64, operation, staged_high, right_high)?;
+        if !subtracts {
+            self.combined(ALU64, OP_ADD, staged_low, right_low)?;
+        }
+        self.put(Insn::new(
+            JMP | OP_JGE | SOURCE_REGISTER,
+            staged_low,
+            right_low,
+            SKIPS_ONE,
+            0,
+        ))?;
+        self.put(Insn::new(
+            ALU64 | operation | SOURCE_IMMEDIATE,
+            staged_high,
+            0,
+            0,
+            CARRY,
+        ))?;
+        if subtracts {
+            self.combined(ALU64, OP_SUB, staged_low, right_low)?;
+        }
+        self.stage(high, staged_high)?;
+        self.stage(low, staged_low)
+    }
+
+    /// Writes a product twice as wide as either operand.
+    ///
+    /// eBPF multiplies sixty-four bits into sixty-four and has no high
+    /// multiply, so the upper half is built out of the four partial products
+    /// of the operands' halves. Each factor is below two to the thirty-second,
+    /// so each partial product is exact in a register, and what is left is
+    /// bookkeeping: the middle column is accumulated whole and what it carries
+    /// past thirty-two bits is added to the top column at the end. That
+    /// accumulation is the part a shorter spelling gets wrong, because two
+    /// middle products can carry together where neither carries alone.
+    ///
+    /// The signed product is the unsigned one corrected. An operand read as
+    /// unsigned is two to the sixty-fourth too large exactly where it is
+    /// negative, so the product is too large by that much times the other
+    /// operand, which is what the two masked subtractions remove. One lowering
+    /// and not two, so the signed and the unsigned spelling cannot come to
+    /// disagree about the low half or about the carries.
+    ///
+    /// Six registers are live at once and four of them are this machine's own:
+    /// the two operands, which are read four times each, and the two column
+    /// accumulators. The other two are the step's own destinations, which are
+    /// free the moment both operands have been copied and are used as
+    /// temporaries until the halves are written into them at the end. Where
+    /// the guest file leaves fewer than four spare, the step is refused and
+    /// what is missing is said.
+    pub fn multiply_wide(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()> {
+        let opcode = named(operation)?;
+        integral(opcode)?;
+        let Some(signed) = widening_product(opcode) else {
+            bail!(
+                Unsupported,
+                "{opcode:?} is not a widening multiply eBPF spells"
+            )
+        };
+        let low = self.holds(low)?;
+        let high = self.holds(high)?;
+        let left = self.holds(left)?;
+        let right = self.holds(right)?;
+        if low == high {
+            bail!(
+                InvalidInput,
+                "{opcode:?} answers in two registers and was directed at \
+                 register {low} twice, which keeps half of the answer"
+            )
+        }
+        let (Some(held_left), Some(held_right), Some(middle), Some(upper)) = (
+            self.scratch(FIRST_SCRATCH),
+            self.scratch(SECOND_SCRATCH),
+            self.scratch(THIRD_SCRATCH),
+            self.scratch(FOURTH_SCRATCH),
+        ) else {
+            bail!(
+                Unsupported,
+                "{opcode:?} is built out of four partial products and the \
+                 carries between them, and the guest file leaves eBPF fewer \
+                 than four registers to build it in"
+            )
+        };
+        self.stage(held_left, left)?;
+        self.stage(held_right, right)?;
+
+        self.lower_half(low, held_left)?;
+        self.lower_half(high, held_right)?;
+        self.combined(ALU64, OP_MUL, low, high)?;
+        self.stage(middle, low)?;
+        self.shifted(middle, OP_RSH, HALF_WORD_BITS)?;
+        self.put(Insn::new(
+            ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+            upper,
+            0,
+            0,
+            0,
+        ))?;
+
+        for upper_left in [true, false] {
+            self.stage(low, held_left)?;
+            if upper_left {
+                self.shifted(low, OP_RSH, HALF_WORD_BITS)?;
+                self.lower_half(high, held_right)?;
+            } else {
+                self.shifted(low, OP_LSH, HALF_WORD_BITS)?;
+                self.shifted(low, OP_RSH, HALF_WORD_BITS)?;
+                self.upper_half(high, held_right)?;
+            }
+            self.combined(ALU64, OP_MUL, low, high)?;
+            self.lower_half(high, low)?;
+            self.combined(ALU64, OP_ADD, middle, high)?;
+            self.shifted(low, OP_RSH, HALF_WORD_BITS)?;
+            self.combined(ALU64, OP_ADD, upper, low)?;
+        }
+
+        self.upper_half(low, held_left)?;
+        self.upper_half(high, held_right)?;
+        self.combined(ALU64, OP_MUL, low, high)?;
+        self.combined(ALU64, OP_ADD, upper, low)?;
+        self.shifted(middle, OP_RSH, HALF_WORD_BITS)?;
+        self.combined(ALU64, OP_ADD, upper, middle)?;
+
+        if signed {
+            for (sign, other) in
+                [(held_left, held_right), (held_right, held_left)]
+            {
+                self.stage(low, sign)?;
+                self.shifted(low, OP_ARSH, SIGN_SHIFT)?;
+                self.combined(ALU64, OP_AND, low, other)?;
+                self.combined(ALU64, OP_SUB, upper, low)?;
+            }
+        }
+
+        self.stage(low, held_left)?;
+        self.combined(ALU64, OP_MUL, low, held_right)?;
+        self.stage(high, upper)
+    }
+
     pub fn binary_constant(
         &mut self,
         operation: u32,
@@ -1221,6 +1697,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         operation: u32,
         into: u8,
         base: u8,
+        offset: i64,
         operand: u8,
     ) -> Result<()> {
         let opcode = named(operation)?;
@@ -1271,11 +1748,17 @@ impl<'a, S: Sink> Assembler<'a, S> {
             }
             immediate |= ATOMIC_FETCH;
         }
+        let Ok(displacement) = i16::try_from(offset) else {
+            bail!(
+                InvalidInput,
+                "an eBPF atomic carries a sixteen-bit displacement and is                  given {offset}"
+            )
+        };
         self.put(Insn::new(
             STX | MODE_ATOMIC | SIZE_DW,
             base,
             operand,
-            0,
+            displacement,
             immediate,
         ))?;
         Ok(())
@@ -1325,8 +1808,21 @@ impl<'a, S: Sink> Assembler<'a, S> {
         let opcode = selected.opcode()?;
         let operation = selected.operation;
         let registers = selected.registers;
-        let (Some(first), Some(second), Some(third)) =
-            (registers.first(), registers.get(1), registers.get(2))
+        let (
+            Some(first),
+            Some(second),
+            Some(third),
+            Some(fourth),
+            Some(fifth),
+            Some(sixth),
+        ) = (
+            registers.first(),
+            registers.get(1),
+            registers.get(2),
+            registers.get(3),
+            registers.get(4),
+            registers.get(5),
+        )
         else {
             bail!(
                 InvalidData,
@@ -1341,9 +1837,13 @@ impl<'a, S: Sink> Assembler<'a, S> {
                 Direction::Write => {
                     self.store(operation, *first, *second, selected.immediate)
                 }
-                Direction::ReadModifyWrite => {
-                    self.atomic(operation, *first, *second, *third)
-                }
+                Direction::ReadModifyWrite => self.atomic(
+                    operation,
+                    *first,
+                    *second,
+                    selected.immediate,
+                    *third,
+                ),
             };
         }
         if branches(opcode) {
@@ -1421,7 +1921,13 @@ impl<'a, S: Sink> Assembler<'a, S> {
             | Opcode::Bswap32
             | Opcode::Bswap64 => self.unary(operation, *first, *second),
             _ if matches!(opcode.operand_layout(), OperandLayout::Atomic) => {
-                self.atomic(operation, *first, *second, *third)
+                self.atomic(
+                    operation,
+                    *first,
+                    *second,
+                    selected.immediate,
+                    *third,
+                )
             }
             _ => match opcode.operand_layout() {
                 OperandLayout::PackedRegisters
@@ -1435,6 +1941,27 @@ impl<'a, S: Sink> Assembler<'a, S> {
                     *first,
                     *second,
                     folded(selected, opcode)?,
+                ),
+                OperandLayout::FourRegisters => match opcode {
+                    Opcode::XSelect32 | Opcode::XSelect64 => self.selected(
+                        operation, *first, *second, *third, *fourth,
+                    ),
+                    Opcode::Xmadd32 | Opcode::Xmadd64 => self.multiply_add(
+                        operation, *first, *second, *third, *fourth,
+                    ),
+                    Opcode::Xwidemul64S | Opcode::Xwidemul64U => self
+                        .multiply_wide(
+                            operation, *first, *second, *third, *fourth,
+                        ),
+                    _ => bail!(
+                        Unsupported,
+                        "{opcode:?} names four registers and is none of the \
+                         four-register steps eBPF spells"
+                    ),
+                },
+                OperandLayout::SixRegisters => self.add_wide(
+                    operation, *first, *second, *third, *fourth, *fifth,
+                    *sixth,
                 ),
                 layout => bail!(
                     Unsupported,

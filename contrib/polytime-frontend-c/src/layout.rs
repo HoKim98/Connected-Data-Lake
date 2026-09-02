@@ -104,7 +104,7 @@ impl Scalar {
         matches!(self, Self::Single | Self::Double)
     }
 
-    /// Answers whether a value of this kind already satisfies the register
+    /// Answers whether a value of this kind satisfies the register
     /// invariant whatever bits an operation left above its width.
     ///
     /// Only a full-width value does, which is why every narrower result is
@@ -153,7 +153,7 @@ impl Shape {
 /// Answers what one clang type is.
 ///
 /// A reference is answered as a pointer, which is the whole of how C++
-/// references are carried through this frontend: clang has already decided
+/// references are carried through this frontend: clang decides
 /// where one is bound and where it is read, and what is left is an address
 /// that is dereferenced on every use.
 ///
@@ -283,8 +283,8 @@ pub fn is_record(unit: &Unit, ty: Type) -> bool {
 ///
 /// Refused rather than defaulted when clang has no size: an incomplete type
 /// reports a negative size, and treating that as zero would lay out a struct
-/// whose fields all share an offset. The type is named in the error because at
-/// this point the source site is no longer available.
+/// whose fields all share an offset. The type is named in the error because
+/// the source site is not available at this point.
 fn width(unit: &Unit, ty: Type) -> Result<u32> {
     let bytes = unit.size_of(ty);
     match u32::try_from(bytes) {

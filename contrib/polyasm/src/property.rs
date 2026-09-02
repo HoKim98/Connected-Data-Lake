@@ -782,7 +782,7 @@ const fn compare_schedules(
 ///
 /// Answers one rather than zero when both inputs are zero, because the only
 /// caller divides by the result: a zero divisor would fault during const
-/// evaluation, and zero over any denominator is already the zero delta that
+/// evaluation, and zero over any denominator is the zero delta that
 /// caller wants.
 const fn greatest_common_divisor(mut lhs: u128, mut rhs: u128) -> u128 {
     while rhs != 0 {

@@ -59,7 +59,7 @@ impl ResultRegister {
 
     /// Reads this result out of the register file the call left behind.
     ///
-    /// A `Result` even though [`ResultRegister::of`] already refused every
+    /// A `Result` even though [`ResultRegister::of`] refuses every
     /// width that has no register to be read from: the bank arrives as a
     /// const-generic array whose length this function does not fix, so a
     /// caller with no result register at all is a case the signature has to
@@ -165,7 +165,7 @@ pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
 ///
 /// Answers nothing for the 128-bit widths, which name no single register and so
 /// have no canonical form here. That is absence, because
-/// every caller is already refusing those widths for a reason of its own (an
+/// every caller refuses those widths for a reason of its own (an
 /// unsupported signature, an invalid module), and each is better placed than
 /// this function to say which.
 #[inline]

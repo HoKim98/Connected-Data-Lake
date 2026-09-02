@@ -127,8 +127,8 @@ pub(crate) const LICM_PROMOTION_CAP: u32 = 250;
 
 /// Casts and displacements one folded address can be built from.
 ///
-/// A constant expression is a short chain in practice; this bounds the walk so
-/// a cycle LLVM should never build cannot become a hang.
+/// A constant expression is a short chain; this bounds the walk so a cycle
+/// LLVM should never build cannot become a hang.
 pub(crate) const LINK_DEPTH: usize = 16;
 
 /// Whether the pipeline may interleave a loop.
@@ -279,7 +279,7 @@ pub(crate) const VERIFY_EACH: bool = false;
 /// Bytes between the two halves of a wide integer.
 ///
 /// A wide integer is two machine words, little end first, which is the shape
-/// `Xadd128` already takes its operands in.
+/// `Xadd128` takes its operands in.
 pub(crate) const WIDE_HALF_BYTES: i32 = 8;
 
 /// Bits one half of a wide integer holds.
@@ -314,6 +314,19 @@ pub(crate) const WIDE_TURN_MASK: i8 = 127;
 /// carried in the integer bank at that width rather than widened, because
 /// widening it would change the bits the softfloat body reading it expects.
 pub(crate) const NARROW_FLOAT_BITS: u32 = 16;
+
+/// The largest thirty-two bit number a signed reading answers.
+///
+/// A saturating signed operation answers one of the two ends of the range,
+/// and which end is the sign of the operand it started from. Both ends come
+/// out of this one number: spreading that sign across every bit and taking
+/// the exclusive or with it answers this where the sign is clear and the
+/// other end where it is set, so the pair never has to be named separately
+/// and a lowering cannot reach for one where it meant the other.
+pub(crate) const NARROW_SIGNED_LIMIT: i32 = 0x7fff_ffff;
+
+/// The sixty-four bit counterpart of [`NARROW_SIGNED_LIMIT`].
+pub(crate) const WIDE_SIGNED_LIMIT: i64 = 0x7fff_ffff_ffff_ffff;
 
 /// Every bit of a narrow float but its sign.
 ///

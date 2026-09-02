@@ -1373,7 +1373,14 @@ impl<'a> HttpRoutePattern<'a> {
 #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
 #[derive(Clone)]
 pub struct HttpRoutePatternOwned {
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(all(feature = "runtime", feature = "std")),
+        expect(
+            dead_code,
+            reason = "the worker loop rebuilds the borrowed pattern from \
+                      this, and that loop is gated to a runtime build"
+        )
+    )]
     #[cfg_attr(feature = "serde", serde(default))]
     path: String,
     #[cfg_attr(feature = "serde", serde(default))]
@@ -1875,7 +1882,15 @@ struct HttpHandleGuard<R> {
 impl<R> HttpHandleGuard<R> {
     #[inline]
     fn new(pool: &HttpConnectionPool<R>, state: Box<HttpState>) -> Self {
-        #[allow(clippy::redundant_field_names)]
+        #[cfg_attr(
+            not(feature = "runtime"),
+            expect(
+                clippy::redundant_field_names,
+                reason = "the `pool` arm below yields the binding \
+itself once `runtime` stays out, and the field name carries the same \
+spelling on both arms"
+            )
+        )]
         Self {
             handle: HttpHandle(Box::leak(state)),
             pool: cfg_select! {

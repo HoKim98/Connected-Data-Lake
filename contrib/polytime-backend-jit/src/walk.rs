@@ -108,7 +108,7 @@ pub enum Shape {
     ///
     /// The two opcodes are the register-operand multiply and add this widens
     /// into, because no machine is asked for a fused step it may not have:
-    /// what a walk hands over is the pair every machine already answers, and
+    /// what a walk hands over is the pair every machine answers, and
     /// one that has a single instruction for both is free to fold them back.
     MultiplyAdd(Opcode, Opcode),
     /// Two operands answer a product, added into the register written.
@@ -126,13 +126,28 @@ pub enum Shape {
     /// two halves are one instruction's answer wherever the silicon has one
     /// and the pair would compute the product twice.
     MultiplyWide,
+    /// Two operands twice as wide as a register answer a third.
+    ///
+    /// One directive and not a sum beside a carry step, because the carry out
+    /// of the low half is a flag on most silicon and a register on the rest,
+    /// and a walk spelling the pair would have to name somewhere to keep it
+    /// that no format field holds. It is the shape [`Self::MultiplyWide`] is,
+    /// read from the other end: there the answer fills two registers, here
+    /// both operands do as well.
+    AddWide,
     /// Every write before this one is finished before any write after it.
     ///
-    /// The one atomic step a walk directs, because it is the one that names
-    /// no address. Every other atomic carries a displacement beside its base
-    /// register, and [`Emitter::emit_atomic`] has nowhere to hold one, so
-    /// shaping those would hand a machine an address that lost its offset.
+    /// Named apart from [`Self::Atomic`] because it is the one atomic step
+    /// that reaches no memory: it carries no base, no displacement and no
+    /// operand, so the three registers the directive takes are all zero and
+    /// none of them is read.
     Fence,
+    /// One indivisible access of the guest's memory.
+    ///
+    /// The address is a base register and a signed displacement, and both
+    /// halves go to the machine, so a machine that spells no such step
+    /// refuses it for its own reach and not for the directive's.
+    Atomic,
     /// Two whole vectors answer a third.
     ///
     /// Read off the registry and not off a list here: a step whose three
@@ -140,10 +155,24 @@ pub enum Shape {
     /// computes, and which of them a machine has an instruction for is that
     /// machine's answer to give.
     Vector,
+    /// Two whole vectors answer a third, lane by lane, as a constant names.
+    ///
+    /// Apart from [`Self::Vector`] because the constant is what the step does
+    /// and no vector directive carries one. It is read out of the mask arena
+    /// beside the step, the way a jump table's arms are, because a wide
+    /// immediate is the one operand a step cannot hold by value.
+    Shuffle,
     /// A comparison names the next fetch.
     Branch,
-    /// Another record is entered.
-    Call,
+    /// Another record is entered, after the registers it names are placed.
+    ///
+    /// The number is how many registers the call carries, which the operand
+    /// schema answers: PolyASM's plain `Call` names none because its caller
+    /// already placed them, and `Call1` through `Call4` name one to four and
+    /// *are* the moves as well as the entry. Directing all five as one shape
+    /// that dropped the registers entered every callee with whatever its
+    /// argument registers last held.
+    Call(u8),
     /// Whatever record a register names is entered.
     CallIndirect,
     /// A host operation is entered.
@@ -245,7 +274,18 @@ const fn combines_constant(opcode: Opcode) -> bool {
 /// leaves in the third register slot. Reading `immediate` for one of those
 /// answers zero and turns every shift into a shift by nothing, so those
 /// opcodes are named here too and read from where their amount really is.
-fn immediate_of(step: &Step) -> i64 {
+///
+/// Every other shape answers the step's own immediate, which is where the
+/// decoder puts a one-byte operand whether it is signed or not. A reader that
+/// looked in the auxiliary word for those answers zero, because nothing ever
+/// wrote it, and every `U8` and `I8` step becomes a step by nothing.
+///
+/// Public because this is the one statement of where an arithmetic step's
+/// constant lives, and it is read twice: once here, on the way to a machine,
+/// and once by `polytime-backend-interpret`, on the way to being performed. A
+/// second copy of it stood in the interpreter and disagreed with this one at
+/// two shapes, which no round trip through the decoder could tell apart.
+pub fn immediate_of(step: &Step) -> i64 {
     match step.opcode {
         Opcode::Xband32S32
         | Opcode::Xband64S32
@@ -443,26 +483,28 @@ const fn writes_first(opcode: Opcode) -> bool {
 
 /// Answers whether one step reads two whole vectors and writes a third.
 ///
-/// The registry answers it. Three named slots that are all the vector file is
-/// what a vector step is, and listing the opcodes here would be this
-/// crate's second copy of a table `polyasm-format` already keeps. A step that
-/// mixes files is not one of these and falls through to whatever shape names
-/// it: a packed shift takes its amount from the integer file, so its three
-/// slots are not three vectors.
+/// The registry answers it. A step that writes the vector file out of a vector
+/// is one of these, and listing the opcodes here would be this crate's second
+/// copy of a table `polyasm-format` keeps.
 ///
-/// A packed shift stays refused for a second reason beyond its files, and it
-/// is worth writing down because refusing is the answer and not a gap waiting
-/// to be filled: this host's narrowest packed shift moves sixteen-bit lanes,
-/// so spelling an eight-bit lane shift with it would carry each lane's bits
-/// into its neighbour. A machine whose shift names byte lanes would answer
-/// it, and none here does.
+/// The third slot's file is deliberately not asked about. A packed shift
+/// takes its amount from the integer file and is a vector step all the same,
+/// and which file each slot names is read off the opcode by whatever answers
+/// it: the tag is what says the bank, so a machine that read the count out of
+/// the vector bank would be ignoring the registry rather than being misled by
+/// this.
+///
+/// Refusing them stood here once, with the reason written down: this host's
+/// narrowest packed shift moves sixteen-bit lanes, so spelling an eight-bit
+/// lane shift with it carries each lane's bits into its neighbour. That is
+/// still true of the shift *alone*, and it is why the machine spells the mask
+/// that clears exactly those bits rather than the bare shift.
 ///
 /// The schema is asked as well as the files. This shape hands a machine three
 /// registers and nothing else, and a byte shuffle names three vectors *and* a
-/// sixteen-byte mask, which is a value the directive has nowhere to carry.
-/// Reading the files alone swept it in and dropped the mask, and a shuffle by
-/// whatever a register happened to hold is an answer the guest never asked
-/// for.
+/// sixteen-byte mask, which is a value this directive has nowhere to carry;
+/// that one is [`Shape::Shuffle`], and it is told apart by its operand schema
+/// and never by its files.
 fn vectorial(opcode: Opcode) -> bool {
     let banks = opcode.banks();
     matches!(opcode.operand_layout(), OperandLayout::ThreeRegisters)
@@ -470,7 +512,7 @@ fn vectorial(opcode: Opcode) -> bool {
         && banks
             .slots()
             .iter()
-            .take(VECTOR_OPERANDS)
+            .take(VECTOR_OPERANDS - 1)
             .all(|slot| matches!(slot, Some(Bank::Vector)))
 }
 
@@ -566,8 +608,8 @@ const fn combines(opcode: Opcode) -> bool {
 ///
 /// `Xpcadd` is one of these and not a transfer. What it names is an address in
 /// the linked image (a record's entry or a datum, and which of the two is the
-/// reader's question and not the decoder's), so by the time a walk sees it the
-/// linker has already written the number down. Directing it as anything else
+/// reader's question and not the decoder's), so the number is written down by
+/// the time a walk sees it. Directing it as anything else
 /// would make a walk resolve a relocation that is resolved.
 const fn constant(opcode: Opcode) -> bool {
     matches!(
@@ -751,7 +793,15 @@ where
             Shape::Table(step.table_len)
         }
         Opcode::AtomicFence => Shape::Fence,
+        opcode
+            if matches!(opcode.operand_layout(), OperandLayout::Atomic)
+                && ::polyasm_format::access::access(opcode)
+                    .is_some_and(|shape| shape.atomic.is_some()) =>
+        {
+            Shape::Atomic
+        }
         Opcode::Xwidemul64S | Opcode::Xwidemul64U => Shape::MultiplyWide,
+        Opcode::Xadd128 | Opcode::Xsub128 => Shape::AddWide,
         Opcode::Xmadd32 | Opcode::Xmadd64 => {
             if step.regs[0] == step.regs[3] {
                 Shape::MultiplyAccumulate
@@ -761,11 +811,18 @@ where
                 Shape::MultiplyAdd(Opcode::XMul64, Opcode::Xadd64)
             }
         }
-        Opcode::Call
-        | Opcode::Call1
-        | Opcode::Call2
-        | Opcode::Call3
-        | Opcode::Call4 => Shape::Call,
+        opcode if ::polyasm_format::transfer::calls_direct(opcode) => {
+            match opcode.operand_layout() {
+                OperandLayout::Target => Shape::Call(0),
+                OperandLayout::RegistersTarget(named) => Shape::Call(named),
+                _ => bail!(
+                    Unsupported,
+                    "a direct call is spelled {} and carries no schema a walk \
+                     reads its arguments from",
+                    opcode.tag()
+                ),
+            }
+        }
         Opcode::CallIndirect => Shape::CallIndirect,
         Opcode::CallIndirectHost => Shape::HostCall,
         Opcode::Ret => Shape::Return,
@@ -776,6 +833,14 @@ where
         | Opcode::XSelect64
         | Opcode::FSelect32
         | Opcode::FSelect64 => Shape::Select,
+        opcode
+            if matches!(
+                opcode.operand_layout(),
+                OperandLayout::ThreeRegistersU128
+            ) =>
+        {
+            Shape::Shuffle
+        }
         opcode if vectorial(opcode) => Shape::Vector,
         opcode if writes_first(opcode) => Shape::Unary,
         opcode if combines(opcode) => Shape::Binary,
@@ -868,6 +933,16 @@ where
         Ok(*ordinal)
     };
 
+    let mut arriving = Vec::new();
+    let mut leaving = Vec::new();
+    self::liveness(
+        bodies,
+        scratch,
+        M::REGISTERS,
+        &mut arriving,
+        &mut leaving,
+    )?;
+
     machine.open(body.record)?;
     let mut directives = 0_u32;
     for (position, (index, shape)) in scratch.iter().enumerate() {
@@ -879,9 +954,14 @@ where
             let Some((_, ordinal)) = ordinals.get(position).copied() else {
                 bail!(InvalidData, "a landing is planned with no ordinal")
             };
+            machine.live(
+                arriving.get(position).copied().unwrap_or(EVERY_REGISTER),
+            );
             machine.emit_label(ordinal)?;
             directives += 1;
         }
+        machine
+            .live(leaving.get(position).copied().unwrap_or(EVERY_REGISTER));
         let operation = u32::from(step.opcode.tag());
         match shape {
             Shape::Folded => {}
@@ -917,6 +997,13 @@ where
                 step.regs[0],
                 step.regs[1],
                 step.regs[2],
+            )?,
+            Shape::Shuffle => machine.emit_shuffle(
+                operation,
+                step.regs[0],
+                step.regs[1],
+                step.regs[2],
+                bodies.mask_of(step),
             )?,
             Shape::Binary => machine.emit_binary(
                 operation,
@@ -979,7 +1066,16 @@ where
                 machine.emit_jump(named(*last)?)?;
             }
             Shape::Fence => {
-                machine.emit_atomic(operation, 0, 0, 0)?;
+                machine.emit_atomic(operation, 0, 0, 0, 0)?;
+            }
+            Shape::Atomic => {
+                machine.emit_atomic(
+                    operation,
+                    step.regs[0],
+                    step.regs[1],
+                    step.immediate,
+                    step.regs[2],
+                )?;
             }
             Shape::MultiplyWide => machine.emit_multiply_wide(
                 operation,
@@ -987,6 +1083,15 @@ where
                 step.regs[1],
                 step.regs[2],
                 step.regs[3],
+            )?,
+            Shape::AddWide => machine.emit_add_wide(
+                operation,
+                step.regs[0],
+                step.regs[1],
+                step.regs[2],
+                step.regs[3],
+                step.regs[4],
+                step.regs[5],
             )?,
             Shape::MultiplyAccumulate => machine.emit_multiply_add(
                 operation,
@@ -1016,8 +1121,15 @@ where
                 branch_immediate_of(step),
                 named(step.target)?,
             )?,
-            Shape::Call => {
+            Shape::Call(carried) => {
                 let record = entered(bodies, step)?;
+                let Some(arguments) = step.regs.get(..usize::from(*carried))
+                else {
+                    bail!(
+                        InvalidData,
+                        "a call names more registers than a step holds"
+                    )
+                };
                 match placed.get(record.to_usize()) {
                     Some(&elsewhere @ Placed::Machine(there))
                         if there != here =>
@@ -1026,7 +1138,7 @@ where
                     }
                     Some(&Placed::Interpreted) => machine
                         .emit_call_foreign(record, Placed::Interpreted)?,
-                    _ => machine.emit_call(record)?,
+                    _ => machine.emit_call(record, arguments)?,
                 }
             }
             Shape::CallIndirect => {
@@ -1043,6 +1155,234 @@ where
     }
     machine.close()?;
     Ok(directives)
+}
+
+/// Every guest register at once, which is what this walk answers where it
+/// surrenders.
+const EVERY_REGISTER: u32 = u32::MAX;
+
+/// How many rounds the liveness fixpoint is given before it surrenders.
+///
+/// The equations are monotone over a lattice of one bit per guest register, so
+/// a walk backwards over the plan settles in a handful of rounds for every
+/// body a compiler emits. A body that has not settled by here is answered with
+/// every register live rather than with whatever the last round held: a set
+/// that is still growing is a set that is too small, and too small is the one
+/// direction this analysis may never err in.
+const LIVENESS_ROUNDS: usize = 64;
+
+/// Whether one shape hands the register file to a reader this walk cannot see.
+///
+/// A shape named here is answered with every register read and none written,
+/// so nothing before it is ever called dead. Over-approximating costs one
+/// write-back the emission keeps and costs correctness nothing, which is why
+/// the list is allowed to be longer than it has to be. What
+/// each entry is waiting on, for whoever narrows it:
+///
+/// * [`Shape::Return`] and [`Shape::Trap`] hand the file to the caller. The
+///   machine's own trap says the caller inspects the file afterwards to see
+///   what the guest had reached, so both write every register back. Narrowing
+///   these two is worth the most and needs the answer to one question: which
+///   registers a stopped body's caller is entitled to read.
+/// * [`Shape::Refused`] ends a body the same way a trap does.
+/// * [`Shape::Call`], [`Shape::CallIndirect`] and [`Shape::HostCall`] leave
+///   the body. What the entered side reads is its own business and no part of
+///   this plan, so the file is current before every one of them.
+/// * [`Shape::FrameOpen`] and [`Shape::FrameClose`] move the callee-saved
+///   bank between the file and the frame. The set they move is carried as a
+///   bit set the machine expands, so naming it here would be a second
+///   statement of a layout only the machine holds.
+/// * [`Shape::Table`] transfers to arms this walk would have to resolve one
+///   by one. Every other transfer is resolved below; a table is left out
+///   because nothing measured yet reaches one.
+/// * [`Shape::Atomic`], [`Shape::Fence`], [`Shape::MultiplyWide`] and
+///   [`Shape::AddWide`] name registers in slots whose direction this walk has
+///   no separate statement of. Each is one reading of `banks` away from being
+///   named exactly.
+const fn surrenders(shape: &Shape) -> bool {
+    matches!(
+        shape,
+        Shape::AddWide
+            | Shape::Atomic
+            | Shape::Call(_)
+            | Shape::CallIndirect
+            | Shape::Fence
+            | Shape::FrameClose(_, _)
+            | Shape::FrameOpen(_, _)
+            | Shape::HostCall
+            | Shape::MultiplyWide
+            | Shape::Refused
+            | Shape::Return
+            | Shape::Table(_)
+            | Shape::Trap
+    )
+}
+
+/// Answers the bit one of a step's slots names, where that slot is an integer.
+///
+/// A slot naming another bank answers nothing, because the register cache this
+/// feeds holds the integer file alone. A slot past the end of the step, or a
+/// register past the end of the file, answers nothing as well: `held` refuses
+/// such a step, and answering zero here keeps the shift inside the width
+/// whatever order the two run in.
+#[inline]
+fn integer_bit(step: &Step, slot: usize, width: usize) -> u32 {
+    let banks: Banks = step.opcode.banks();
+    let named = banks.slots().get(slot).copied().flatten();
+    let Some(register) = step.regs.get(slot).copied() else {
+        return 0;
+    };
+    match named {
+        Some(Bank::Integer) if usize::from(register) < width => {
+            1_u32 << u32::from(register)
+        }
+        _ => 0,
+    }
+}
+
+/// Answers the integer registers one step reads and the ones it writes.
+///
+/// The directions are the ones the emission below acts on, read off the same
+/// shapes: whatever slot a shape hands a machine as the register it writes is
+/// the slot named as written here. A shape [`surrenders`] answers for is never
+/// asked.
+fn traffic(shape: &Shape, step: &Step, width: usize) -> (u32, u32) {
+    let bit = |slot: usize| integer_bit(step, slot, width);
+    match shape {
+        Shape::Folded | Shape::Jump => (0, 0),
+        Shape::Constant | Shape::FramePointer => (0, bit(0)),
+        Shape::Move
+        | Shape::Unary
+        | Shape::BinaryConstant
+        | Shape::BinaryMaterialised(_)
+        | Shape::Load => (bit(1), bit(0)),
+        Shape::Binary | Shape::Vector | Shape::Shuffle => {
+            (bit(1) | bit(2), bit(0))
+        }
+        Shape::Select => (bit(1) | bit(2) | bit(3), bit(0)),
+        Shape::MultiplyAdd(_, _) => (bit(1) | bit(2) | bit(3), bit(0)),
+        Shape::MultiplyAccumulate => {
+            (bit(0) | bit(1) | bit(2) | bit(3), bit(0))
+        }
+        Shape::Store => (bit(0) | bit(1), 0),
+        Shape::Branch => (bit(0) | bit(1), 0),
+        _ => (EVERY_REGISTER, 0),
+    }
+}
+
+/// Answers which registers a later step may still read, position by position.
+///
+/// `into` answers what is live where a step is arrived at, which is what a
+/// landing's write-back owes its predecessors. `out` answers what is live
+/// after it, which is what a transfer's write-back owes the edge it leaves on.
+///
+/// The equations are the ordinary ones, `into = read | (out & !written)` and
+/// `out = union of into over the successors`, run backwards until nothing
+/// moves. A single sweep answers this wrongly wherever a register is written
+/// and read inside one turn of a loop: the read is reached again through the
+/// back edge, and only the write that kills it before that read says so.
+fn liveness(
+    bodies: &Bodies,
+    plan: &[(u32, Shape)],
+    width: usize,
+    into: &mut Vec<u32>,
+    out: &mut Vec<u32>,
+) -> Result<()> {
+    let steps = plan.len();
+    into.clear();
+    out.clear();
+    into.resize(steps, EVERY_REGISTER);
+    out.resize(steps, EVERY_REGISTER);
+    if width > u32::BITS.to_usize() {
+        return Ok(());
+    }
+
+    let mut indices = Vec::with_capacity(steps);
+    let mut read = Vec::with_capacity(steps);
+    let mut written = Vec::with_capacity(steps);
+    for (index, shape) in plan {
+        indices.push(*index);
+        let Some(step) = bodies.steps().get(index.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        let (reads, writes) = match surrenders(shape) {
+            true => (EVERY_REGISTER, 0),
+            false => self::traffic(shape, step, width),
+        };
+        read.push(reads);
+        written.push(writes);
+    }
+
+    let at = |target: Option<u32>| -> Option<usize> {
+        let resolved = bodies.live_at(target)?;
+        indices.binary_search(&resolved).ok()
+    };
+
+    for slot in into.iter_mut() {
+        *slot = 0;
+    }
+    for slot in out.iter_mut() {
+        *slot = 0;
+    }
+    for round in 0..LIVENESS_ROUNDS {
+        let mut moved = false;
+        for position in (0..steps).rev() {
+            let Some((index, shape)) = plan.get(position) else {
+                bail!(InvalidData, "a planned position names no step")
+            };
+            let Some(step) = bodies.steps().get(index.to_usize()) else {
+                bail!(InvalidData, "a planned step names nothing in the arena")
+            };
+            let leaving = match (surrenders(shape), shape) {
+                (true, _) => EVERY_REGISTER,
+                (false, Shape::Jump) => match at(step.target) {
+                    Some(there) => into.get(there).copied().unwrap_or_default(),
+                    None => EVERY_REGISTER,
+                },
+                (false, Shape::Branch) => {
+                    let taken = match at(step.target) {
+                        Some(there) => {
+                            into.get(there).copied().unwrap_or_default()
+                        }
+                        None => EVERY_REGISTER,
+                    };
+                    let next = match into.get(position + 1) {
+                        Some(next) => *next,
+                        None => EVERY_REGISTER,
+                    };
+                    taken | next
+                }
+                (false, _) => match into.get(position + 1) {
+                    Some(next) => *next,
+                    None => EVERY_REGISTER,
+                },
+            };
+            let reads = read.get(position).copied().unwrap_or(EVERY_REGISTER);
+            let writes = written.get(position).copied().unwrap_or_default();
+            let arriving = reads | (leaving & !writes);
+            let Some(before) = out.get_mut(position) else {
+                bail!(InvalidData, "a planned position holds no leaving set")
+            };
+            moved |= *before != leaving;
+            *before = leaving;
+            let Some(after) = into.get_mut(position) else {
+                bail!(InvalidData, "a planned position holds no arriving set")
+            };
+            moved |= *after != arriving;
+            *after = arriving;
+        }
+        if !moved {
+            let _ = round;
+            return Ok(());
+        }
+    }
+    for slot in into.iter_mut() {
+        *slot = EVERY_REGISTER;
+    }
+    for slot in out.iter_mut() {
+        *slot = EVERY_REGISTER;
+    }
+    Ok(())
 }
 
 /// Answers the record one call enters.
@@ -1440,7 +1780,7 @@ impl Emitter for Counting {
     }
 
     #[inline]
-    fn emit_call(&mut self, _record: u32) -> Result<()> {
+    fn emit_call(&mut self, _record: u32, _arguments: &[u8]) -> Result<()> {
         self.one()
     }
 
@@ -1515,7 +1855,34 @@ impl Emitter for Counting {
         _operation: u32,
         _into: u8,
         _base: u8,
+        _offset: i64,
         _operand: u8,
+    ) -> Result<()> {
+        self.one()
+    }
+
+    #[inline]
+    fn emit_add_wide(
+        &mut self,
+        _operation: u32,
+        _low: u8,
+        _high: u8,
+        _left_low: u8,
+        _left_high: u8,
+        _right_low: u8,
+        _right_high: u8,
+    ) -> Result<()> {
+        self.one()
+    }
+
+    #[inline]
+    fn emit_shuffle(
+        &mut self,
+        _operation: u32,
+        _into: u8,
+        _left: u8,
+        _right: u8,
+        _mask: u128,
     ) -> Result<()> {
         self.one()
     }

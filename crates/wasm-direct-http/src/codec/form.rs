@@ -417,7 +417,10 @@ mod tests {
         }
 
         #[derive(Debug, Deserialize)]
-        #[allow(dead_code)]
+        #[expect(
+            dead_code,
+            reason = "the decoder writes these fields and the test asserts the shape parses"
+        )]
         struct One {
             value: String,
         }
@@ -461,7 +464,10 @@ mod tests {
 
     #[derive(Debug, Deserialize)]
     #[serde(rename_all = "kebab-case")]
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "the decoder writes these fields and the test asserts the shape parses"
+    )]
     struct BucketGetQuery {
         #[serde(default)]
         delimiter: Delimiter,
@@ -483,7 +489,10 @@ mod tests {
 
     #[derive(Debug, Deserialize)]
     #[serde(rename_all = "kebab-case")]
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "the decoder writes these fields and the test asserts the shape parses"
+    )]
     struct UploadsQuery {
         #[serde(default)]
         uploads: Option<EmptyRequest>,
@@ -491,7 +500,10 @@ mod tests {
 
     #[derive(Debug, Deserialize)]
     #[serde(rename_all = "kebab-case")]
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "the decoder writes these fields and the test asserts the shape parses"
+    )]
     struct DeleteQuery {
         #[serde(default)]
         delete: Option<EmptyRequest>,

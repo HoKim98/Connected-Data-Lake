@@ -104,7 +104,7 @@ where
             return Some(value);
         }
 
-        // Drop if the corresponding element is already initialized
+        // Drop if the corresponding element is initialized
         let byte = &mut self.bitmap[index >> 3];
         let bit_index = 1 << (index & 0b111);
         if *byte & bit_index != 0 {

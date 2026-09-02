@@ -130,16 +130,86 @@ fn agrees(declarations: &str, ty: &str, body: &str, arguments: &[u64]) {
     );
 }
 
+/// Asserts the same of one source at every argument list it is given.
+///
+/// One operator asked at one pair of numbers agrees with a compiler for
+/// reasons that have nothing to do with the operator: seven plus five and
+/// seven times five differ, but seven plus zero and seven minus zero do not.
+/// Asking each one where the sign changes, where a narrow width overflows and
+/// where an operand is zero is what makes an agreement mean the operator.
+fn agrees_at(declarations: &str, ty: &str, body: &str, cases: &[&[u64]]) {
+    for arguments in cases {
+        agrees(declarations, ty, body, arguments);
+    }
+}
+
+/// Argument pairs every two-operand arithmetic operator is asked at.
+///
+/// Zero on each side, two positives, and both signs, because a lowering that
+/// zero extended where C sign extends answers alike on every non-negative
+/// pair and differs on the rest.
+const SIGNED_PAIRS: &[&[u64]] = &[
+    &[0, 0],
+    &[7, 5],
+    &[5, 7],
+    &[7_u64.wrapping_neg(), 5],
+    &[7, 5_u64.wrapping_neg()],
+    &[7_u64.wrapping_neg(), 5_u64.wrapping_neg()],
+];
+
+/// Argument pairs a division or a remainder is asked at.
+///
+/// The same spread with no zero divisor, because C leaves a division by zero
+/// undefined and two evaluators owe each other no agreement about it.
+const DIVIDING_PAIRS: &[&[u64]] = &[
+    &[0, 3],
+    &[7, 2],
+    &[7_u64.wrapping_neg(), 2],
+    &[7, 2_u64.wrapping_neg()],
+    &[7_u64.wrapping_neg(), 2_u64.wrapping_neg()],
+    &[2147483647, 3],
+];
+
+/// Argument pairs a shift is asked at.
+///
+/// Every count stays under the width of an `int`, because a count that
+/// reaches it is undefined in C and answers whatever a machine happens to do.
+const SHIFTING_PAIRS: &[&[u64]] = &[
+    &[1, 0],
+    &[1, 10],
+    &[1, 31],
+    &[7_u64.wrapping_neg(), 3],
+    &[2147483647, 1],
+];
+
 /// The operators this crate lowers mean what a C compiler means by them.
 #[test]
 fn the_operators_this_crate_lowers_mean_what_a_c_compiler_means() {
-    agrees("", "int", "int a, int b) { return a + b; }", &[7, 5]);
-    agrees("", "int", "int a, int b) { return a - b; }", &[5, 7]);
-    agrees("", "int", "int a, int b) { return a * b; }", &[6, 7]);
-    agrees("", "int", "int a, int b) { return a / b; }", &[7, 2]);
-    agrees("", "int", "int a, int b) { return a % b; }", &[7, 2]);
-    agrees("", "int", "int a, int b) { return a << b; }", &[1, 10]);
-    agrees("", "int", "int a, int b) { return a > b; }", &[7, 5]);
+    agrees_at("", "int", "int a, int b) { return a + b; }", SIGNED_PAIRS);
+    agrees_at("", "int", "int a, int b) { return a - b; }", SIGNED_PAIRS);
+    agrees_at("", "int", "int a, int b) { return a * b; }", SIGNED_PAIRS);
+    agrees_at("", "int", "int a, int b) { return a & b; }", SIGNED_PAIRS);
+    agrees_at("", "int", "int a, int b) { return a | b; }", SIGNED_PAIRS);
+    agrees_at("", "int", "int a, int b) { return a ^ b; }", SIGNED_PAIRS);
+    agrees_at("", "int", "int a, int b) { return a / b; }", DIVIDING_PAIRS);
+    agrees_at("", "int", "int a, int b) { return a % b; }", DIVIDING_PAIRS);
+    agrees_at(
+        "",
+        "int",
+        "int a, int b) { return a << b; }",
+        SHIFTING_PAIRS,
+    );
+    agrees_at(
+        "",
+        "int",
+        "int a, int b) { return a >> b; }",
+        SHIFTING_PAIRS,
+    );
+    agrees_at("", "int", "int a, int b) { return a > b; }", SIGNED_PAIRS);
+    agrees_at("", "int", "int a, int b) { return a < b; }", SIGNED_PAIRS);
+    agrees_at("", "int", "int a, int b) { return a == b; }", SIGNED_PAIRS);
+    agrees_at("", "int", "int a, int b) { return a != b; }", SIGNED_PAIRS);
+    agrees_at("", "int", "int a, int b) { return a >= b; }", SIGNED_PAIRS);
 }
 
 /// A division that reaches below zero truncates the way C truncates.
@@ -149,8 +219,18 @@ fn the_operators_this_crate_lowers_mean_what_a_c_compiler_means() {
 /// toward zero, so a negative quotient rounds up rather than down.
 #[test]
 fn a_division_below_zero_truncates_the_way_c_truncates() {
-    agrees("", "int", "int a, int b) { return a / b; }", &[7_u64.wrapping_neg(), 2]);
-    agrees("", "int", "int a, int b) { return a % b; }", &[7_u64.wrapping_neg(), 2]);
+    agrees(
+        "",
+        "int",
+        "int a, int b) { return a / b; }",
+        &[7_u64.wrapping_neg(), 2],
+    );
+    agrees(
+        "",
+        "int",
+        "int a, int b) { return a % b; }",
+        &[7_u64.wrapping_neg(), 2],
+    );
 }
 
 /// A narrowing conversion keeps what C keeps.

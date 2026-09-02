@@ -116,7 +116,7 @@ impl Work {
         cx: &mut Context<'_>,
         blocking: bool,
     ) -> WorkState {
-        // Do nothing if the work is already completed.
+        // Do nothing if the work is complete.
         if self.with_bar(|bar| bar.is_terminated()) {
             return WorkState::Ready;
         }

@@ -105,6 +105,16 @@ pub(crate) const ASCII_DIGIT_ZERO: u8 = b'0';
 /// window rather than owning one.
 pub(crate) const BASE: &str = "%base";
 
+/// The register a bit pattern narrower than the integer file passes through.
+///
+/// Thirty-two bits, and it exists because two steps need exactly that width
+/// and the files this machine declares hold sixty-four or thirty-two and
+/// nothing in between. A `f32` bitcast moves bits between a `.f32` and the
+/// integer file, and `mov.b32` refuses a destination that is not thirty-two
+/// wide; and a select reads its condition at thirty-two bits, which is the
+/// format's rule rather than this machine's.
+pub(crate) const BITS: &str = "%bits";
+
 /// How deep one instruction inside a body is indented.
 ///
 /// One level: a PTX function's body is one brace deep and nothing inside it
@@ -124,10 +134,27 @@ pub(crate) const DECIMAL_RADIX: u64 = 10;
 /// heap.
 pub(crate) const DIGITS: usize = 20;
 
+/// How many register slots the widest floating-point step names.
+///
+/// Four, which is `FSelect32`: a destination, an integer condition and the
+/// two values chosen between. Every other float row names fewer and leaves
+/// the rest unread. It is stated here rather than taken from
+/// `polyasm-format`'s [`::polyasm_format::consts::STEP_REGISTERS`] because it
+/// is the width of *this* emitter's argument and not the width of a step: a
+/// six-slot array would carry two slots no float row can name.
+pub(crate) const FLOAT_SLOTS: usize = 4;
+
 /// The name a record's function gives its per-thread frame array.
 ///
 /// Function-scoped for the same reason [`ANSWER`] is.
 pub(crate) const FRAME: &str = "frame";
+
+/// The base one bit pattern the sink spells is spelled in.
+///
+/// Sixteen, because PTX takes a floating constant as the exact bit pattern in
+/// hexadecimal and takes it in no other form: there is no decimal spelling of
+/// a `f32` that PTX reads back as the same bits.
+pub(crate) const HEXADECIMAL: u64 = 16;
 
 /// The name a record's function gives its memory-window parameter.
 ///
@@ -147,3 +174,28 @@ pub(crate) const NARROW: &str = "%shift";
 /// is what a guest reads wherever it takes the address of one of its own
 /// locals.
 pub(crate) const POINTER: &str = "%sp";
+
+/// The plugins this machine's emission stands on.
+///
+/// Two, and each is a hole in what the emitted PTX can say about itself.
+///
+/// **Bounds**, because nothing here checks an access. Every access this
+/// machine writes is `%addr = %base + guest` followed by an `ld.global` or an
+/// `st.global`, and a PTX access checks nothing: an address past the window a
+/// launch handed in reads whatever else that context has mapped. The one
+/// bound the format carries in an instruction is the guarded family, and
+/// [`crate::emit::access`] refuses it, because no PTX instruction checks a
+/// limit while it addresses. So there is no place in the emission where a
+/// bound could be spelled, and the check has to be established above it.
+///
+/// **Loops**, because a launch cannot be taken back. A kernel that is running
+/// cannot be interrupted from the host, [`crate::machine::GpuMachine`] refuses
+/// every host call for that reason, and no directive can end a launch early
+/// on somebody else's decision. A record that does not end holds the device
+/// until the driver resets it, which is the whole context and not this
+/// record. The same reasoning kernel eBPF's verifier applies, applied here,
+/// which is why it names the same plugin.
+pub const REQUIRES: &[::polyasm_format::plugin::Role] = &[
+    ::polyasm_format::plugin::Role::Bounds,
+    ::polyasm_format::plugin::Role::Loops,
+];

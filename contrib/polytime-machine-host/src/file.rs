@@ -1,13 +1,13 @@
 //! What the guest register file is, and which host register is which.
 //!
-//! Two questions is answered by bare integers, and both went wrong in
+//! Two questions is answered by bare integers, and both go wrong in
 //! the same way. A number naming a register said nothing about *which file* it
 //! indexed, so a cell holding a floating register's number is read against
 //! the integer file and the guest is handed a value from a register it never
 //! wrote. A number naming a region of the file said nothing about where the
-//! region beside it ended, so the host's dispatch pointer is given the slot
-//! floating register zero already occupied and a guest that wrote its first
-//! float overwrote the address its next host call went through.
+//! region beside it ends, so the host's dispatch pointer is given the slot
+//! floating register zero occupies and a guest that writes its first
+//! float overwrites the address its following host call goes through.
 //!
 //! Neither is caught by a test that read the emitter's own account of what it
 //! wrote, because the account agreed with the emitter. What catches them is
@@ -125,19 +125,16 @@ pub enum Region {
     Floating = 1,
     /// The guest's vector registers, each two words wide.
     Vector = 2,
-    /// The address a host operation is reached through.
-    HostDispatch = 3,
     /// The address a computed call is translated through.
-    IndirectDispatch = 4,
+    IndirectDispatch = 3,
 }
 
 impl Region {
     /// Every region, in the order the file lays them out.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 4] = [
         Self::Integer,
         Self::Floating,
         Self::Vector,
-        Self::HostDispatch,
         Self::IndirectDispatch,
     ];
 
@@ -149,7 +146,7 @@ impl Region {
         match self {
             Self::Integer | Self::Floating => registers * word,
             Self::Vector => registers * (VECTOR_BYTES as usize),
-            Self::HostDispatch | Self::IndirectDispatch => word,
+            Self::IndirectDispatch => word,
         }
     }
 
@@ -170,15 +167,14 @@ impl Region {
             Self::Integer => 0,
             Self::Floating => Self::Integer.end(),
             Self::Vector => Self::Floating.end(),
-            Self::HostDispatch => Self::Vector.end(),
-            Self::IndirectDispatch => Self::HostDispatch.end(),
+            Self::IndirectDispatch => Self::Vector.end(),
         }
     }
 
     /// Which eight-byte slot of the file this region begins at.
     ///
-    /// The two dispatch pointers are named to a machine by a slot rather than
-    /// by a byte offset, because that is what the instruction reaching them
+    /// The dispatch pointer is named to a machine by a slot rather than by a
+    /// byte offset, because that is what the instruction reaching it
     /// carries.
     #[inline]
     pub const fn slot(self) -> u32 {
@@ -231,7 +227,7 @@ mod tests {
     fn every_bank_the_guest_writes_lies_below_every_pointer_the_host_installs()
     {
         for bank in [Region::Integer, Region::Floating, Region::Vector] {
-            for installed in [Region::HostDispatch, Region::IndirectDispatch] {
+            for installed in [Region::IndirectDispatch] {
                 assert!(
                     bank.end() <= installed.offset(),
                     "{bank:?} reaches past {installed:?}, so a caller that \

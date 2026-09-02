@@ -50,6 +50,7 @@ extern crate std;
 
 pub mod consts;
 pub mod emit;
+pub mod float;
 mod global;
 pub mod machine;
 pub mod options;

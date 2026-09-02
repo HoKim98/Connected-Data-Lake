@@ -34,7 +34,7 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
-    consts::{HOST_CALL_WIDTH, STATUS},
+    consts::{HOST_CALL_WIDTH, MACHINE_REGISTERS, STATUS},
     options::UbpfMachineOptions,
     run::{Shape, operate, shape, swapped, taken},
 };
@@ -70,7 +70,7 @@ pub struct UbpfMachine<
     linear: &'a mut [u8],
     options: UbpfMachineOptions,
     pointer: u64,
-    registers: [u64; REGISTERS],
+    registers: [u64; MACHINE_REGISTERS],
     retired: u64,
     returns: [Return; DEPTH],
 }
@@ -86,7 +86,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             linear,
             options,
             pointer,
-            registers: [0; REGISTERS],
+            registers: [0; MACHINE_REGISTERS],
             retired: 0,
             returns: [Return {
                 pointer: 0,
@@ -124,7 +124,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     pub fn forget(&mut self) {
         self.bpf.forget();
         self.pointer = u64::from_usize(self.linear.len());
-        self.registers = [0; REGISTERS];
+        self.registers = [0; MACHINE_REGISTERS];
         self.retired = 0;
     }
 
@@ -312,6 +312,17 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
     /// With them stated, this machine and `polytime-machine-ebpf` differ in
     /// nothing but what each answers here, no reader of a placement branches on
     /// which of the two it holds.
+    ///
+    /// # What may take a body away
+    ///
+    /// [`::polytime_core::capability::Context::None`], inherited from
+    /// [`Capabilities::BPF`], and the same answer the kernel machine gives.
+    /// [`Self::enter`] runs a record to its `exit` in this process and there
+    /// is no point at which it hands the target over: the register file, the
+    /// frame pointer and the return stack are this machine's own fields and
+    /// could be described to a scheduler, but nothing here suspends and
+    /// nothing above it resumes. Answering [`Context::Cooperative`] would name
+    /// a yield this runtime does not have.
     fn capabilities(&self) -> Capabilities {
         let mut instructions =
             Instructions::FUSED_BRANCH.union(Instructions::FOLD_IMMEDIATE);
@@ -348,9 +359,23 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
         self.linear
     }
 
+    /// Answers the guest file, which is the front of the eBPF file.
+    ///
+    /// Not the whole array. This runtime holds all eleven eBPF registers
+    /// because the words it runs name them: a conditional move, a
+    /// doubled-width sum and a widening multiply are all written with
+    /// registers between the guest file and the frame pointer. Those are the
+    /// emitter's and not the guest's, so what is answered here stops where
+    /// the guest file does, and a caller reading a register back reads one
+    /// the guest can name.
     #[inline]
     fn registers(&mut self) -> &mut [u64] {
-        &mut self.registers
+        let guest = if REGISTERS < MACHINE_REGISTERS {
+            REGISTERS
+        } else {
+            MACHINE_REGISTERS
+        };
+        self.registers.get_mut(..guest).unwrap_or_default()
     }
 
     /// Runs one emitted record in this process and answers its status.
@@ -606,6 +631,94 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.bpf.emit_move(operation, into, from)
     }
 
+    /// Refuses a byte shuffle, for the reason the kernel machine refuses it.
+    ///
+    /// Delegated rather than defaulted, so the pair answers with one voice: a
+    /// userspace run shares an instruction set with the kernel and therefore
+    /// shares its refusals, and a machine that declined here with a different
+    /// message would make the two look like different targets.
+    #[inline]
+    fn emit_shuffle(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        mask: u128,
+    ) -> Result<()> {
+        self.bpf.emit_shuffle(operation, into, left, right, mask)
+    }
+
+    /// Refuses a call into a record placed on another machine.
+    ///
+    /// Delegated for the same reason, and the reason holds here too even
+    /// though this runtime is the one in this crate. An eBPF `call` is a
+    /// displacement inside one program, so a boundary crossing has to arrive
+    /// as a host call, and a host call names a syscall the format declares
+    /// rather than a record and a machine. That is the one directive here
+    /// that already means "leave this machine", and it is not this one.
+    #[inline]
+    fn emit_call_foreign(
+        &mut self,
+        record: u32,
+        machine: ::polytime_core::placement::Placed,
+    ) -> Result<()> {
+        self.bpf.emit_call_foreign(record, machine)
+    }
+
+    #[inline]
+    fn emit_select(
+        &mut self,
+        operation: u32,
+        into: u8,
+        condition: u8,
+        when_true: u8,
+        when_false: u8,
+    ) -> Result<()> {
+        self.bpf
+            .emit_select(operation, into, condition, when_true, when_false)
+    }
+
+    #[inline]
+    fn emit_multiply_add(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        addend: u8,
+    ) -> Result<()> {
+        self.bpf.emit_multiply_add(operation, into, left, right, addend)
+    }
+
+    #[inline]
+    fn emit_multiply_wide(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()> {
+        self.bpf.emit_multiply_wide(operation, low, high, left, right)
+    }
+
+    #[inline]
+    fn emit_add_wide(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left_low: u8,
+        left_high: u8,
+        right_low: u8,
+        right_high: u8,
+    ) -> Result<()> {
+        self.bpf.emit_add_wide(
+            operation, low, high, left_low, left_high, right_low, right_high,
+        )
+    }
+
     #[inline]
     fn emit_binary(
         &mut self,
@@ -680,8 +793,16 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     }
 
     #[inline]
-    fn emit_call(&mut self, record: u32) -> Result<()> {
-        self.bpf.emit_call(record)
+    fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()> {
+        if !arguments.is_empty() {
+            bail!(
+                Unsupported,
+                "this machine places no call argument, and dropping the ones \
+                 a call carries enters the callee with whatever its argument \
+                 registers last held"
+            )
+        }
+        self.bpf.emit_call(record, arguments)
     }
 
     #[inline]
@@ -749,9 +870,10 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operation: u32,
         into: u8,
         base: u8,
+        offset: i64,
         operand: u8,
     ) -> Result<()> {
-        self.bpf.emit_atomic(operation, into, base, operand)
+        self.bpf.emit_atomic(operation, into, base, offset, operand)
     }
 
     #[inline]

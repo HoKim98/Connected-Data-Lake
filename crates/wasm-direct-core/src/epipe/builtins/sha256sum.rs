@@ -104,7 +104,7 @@ impl StaticElement for Sha256Sum {
                 // complete
                 // SAFETY: The only case where the `encode_to_slice` function
                 // returns an error is when the buffer size is insufficient.
-                // The buffer size is pre-validated already, so there is no
+                // The buffer size is pre-validated, so there is no
                 // encounter this error.
                 let digest = old_context.finish();
                 unsafe {

@@ -325,8 +325,18 @@ fn the_round_trip_keeps_the_bits_a_float_constant_was_given() {
 /// point of the assertion below, and a table filled in from the registry
 /// would agree with the registry whatever either of them said.
 const INTENDED: [(Opcode, Option<Bank>, usize, Option<Immediate>); 6] = [
-    (Opcode::Xconst64, Some(Bank::Integer), 1, Some(Immediate::Signed)),
-    (Opcode::FConst64, Some(Bank::Float), 1, Some(Immediate::Unsigned)),
+    (
+        Opcode::Xconst64,
+        Some(Bank::Integer),
+        1,
+        Some(Immediate::Signed),
+    ),
+    (
+        Opcode::FConst64,
+        Some(Bank::Float),
+        1,
+        Some(Immediate::Unsigned),
+    ),
     (Opcode::Xmov, Some(Bank::Integer), 2, None),
     (Opcode::Fmov, Some(Bank::Float), 2, None),
     (Opcode::Xadd64, Some(Bank::Integer), 3, None),
@@ -413,8 +423,7 @@ fn a_slot_the_registry_names_no_register_in_carries_none() {
         {
             if declared.is_none() {
                 assert_eq!(
-                    *held,
-                    0,
+                    *held, 0,
                     "{:?} leaves slot {at} naming no register and the file \
                      carries {held} there, which a reader that trusted the \
                      slot count would read as a register",

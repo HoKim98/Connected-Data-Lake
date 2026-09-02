@@ -1,7 +1,7 @@
 extern crate alloc;
 
 use alloc::{vec, vec::Vec};
-use core::ops::Range;
+use core::{ops::Range, panic::Location};
 
 use ::wasm_direct_core::primitive::BigPrimitive;
 
@@ -10,12 +10,14 @@ use polyasm_format::{
     executable::{
         self, AbiParam, Image, Relocation, RelocationKind, RelocationTarget,
     },
-    syscall::{self, Id},
+    options::{HEAP_BASE_SYMBOL, HEAP_END_SYMBOL},
+    syscall::{self, Id, PointerWidth},
     work::{self, Table},
 };
 
 pub use crate::consts::{
-    GUEST_LAYOUT_ALIGN, GUEST_LAYOUT_BYTES, PROTECT_ALIGNMENT,
+    GUEST_LAYOUT_FIELDS, PROTECT_ALIGNMENT, guest_layout_align,
+    guest_layout_bytes, guest_layout_field_bytes,
 };
 use crate::{
     consts::{NULL_BYTE, NULL_DATA_BYTES},
@@ -52,6 +54,13 @@ pub struct LinkedImage {
     pub functions: Vec<RawFunction>,
     pub imports: Vec<Id>,
     pub lifecycle: Option<Table>,
+    /// The width every guest address of this image is spelled at.
+    ///
+    /// Settled once here, where the image that states it still stands, so no
+    /// later pass re-derives it from bytes this one reads. A pass that spells
+    /// a guest word at its own width reads the guest's second half as the
+    /// next field.
+    pub pointer_width: PointerWidth,
     pub read_only: Vec<Range<usize>>,
 }
 
@@ -68,25 +77,24 @@ pub fn link(sections: &[Section], header: Header) -> Result<LinkedImage> {
             set_once(&mut executable_section, section)?;
         }
     }
-    let section = executable_section
-        .ok_or_else(|| Error::in_module(ErrorKind::InvalidModule))?;
+    let section =
+        executable_section.ok_or_else(|| module(ErrorKind::InvalidModule))?;
     let executable = executable::decode(section)
-        .map_err(|_| Error::in_module(ErrorKind::InvalidModule))?;
+        .map_err(|_| module(ErrorKind::InvalidModule))?;
     let image = &executable;
     let function_count = u32::try_from(image.functions().len())
-        .map_err(|_| Error::in_module(ErrorKind::InvalidModule))?;
+        .map_err(|_| module(ErrorKind::InvalidModule))?;
     if image.entry() != header.entry()
         || function_count != header.function_count()
     {
-        return Err(Error::in_module(ErrorKind::InvalidModule));
+        return Err(module(ErrorKind::InvalidModule));
     }
     let lifecycle = work::decode_for_module(sections, function_count)
-        .map_err(|_| Error::in_module(ErrorKind::InvalidModule))?;
+        .map_err(|_| module(ErrorKind::InvalidModule))?;
     if let Some(table) = &lifecycle {
         verify_work_abi(image, table)?;
     }
-    let mut linked =
-        link_image(image, lifecycle.is_some(), header.memory_bytes())?;
+    let mut linked = link_image(image, lifecycle.is_some())?;
     linked.lifecycle = lifecycle;
     Ok(linked)
 }
@@ -96,7 +104,7 @@ fn set_once<'a>(
     section: &'a Section,
 ) -> Result<()> {
     if slot.replace(section).is_some() {
-        return Err(Error::in_module(ErrorKind::InvalidModule));
+        return Err(module(ErrorKind::InvalidModule));
     }
     Ok(())
 }
@@ -114,11 +122,10 @@ fn set_once<'a>(
 /// non-writable object and the padding between and around them. The padding
 /// belongs to no object, so naming it non-writable refuses nothing the guest
 /// can reach, and it is pushed onto the read-only ranges whole.
-fn link_image(
-    image: &Image,
-    allow_absent_entry: bool,
-    capacity_bytes: u64,
-) -> Result<LinkedImage> {
+fn link_image(image: &Image, allow_absent_entry: bool) -> Result<LinkedImage> {
+    let pointer_width = image
+        .pointer_width()
+        .ok_or_else(|| module(ErrorKind::InvalidModule))?;
     let mut function_starts = vec![None; image.functions().len()];
     let mut code_len = 0_u32;
     for (record, function) in image.functions().iter().enumerate() {
@@ -135,11 +142,10 @@ fn link_image(
             .ok_or_else(|| overflow(record))?;
     }
 
-    let _ = capacity_bytes;
     let plain = place(image, false)?;
     let grouped = place(image, true)?;
     let Placement {
-        data_starts,
+        mut data_starts,
         data_len,
         protected,
     } = if grouped.protected.is_some() && grouped.data_len <= plain.data_len {
@@ -147,13 +153,14 @@ fn link_image(
     } else {
         plain
     };
+    let boundaries = place_heap_boundaries(image, &mut data_starts, data_len)?;
 
     let mut addressed = Vec::new();
     let mut pointers = Vec::new();
     let mut functions = Vec::new();
     functions
         .try_reserve_exact(image.functions().len())
-        .map_err(|_| Error::in_module(ErrorKind::InvalidModule))?;
+        .map_err(|_| module(ErrorKind::InvalidModule))?;
     for (record, function) in image.functions().iter().enumerate() {
         let Some(start) = function_starts.get(record).copied().flatten() else {
             continue;
@@ -185,12 +192,15 @@ fn link_image(
 
     let mut data = Vec::new();
     let data_bytes = usize::try_from(data_len)
-        .map_err(|_| Error::in_module(ErrorKind::NumericOverflow))?;
+        .map_err(|_| module(ErrorKind::NumericOverflow))?;
     data.try_reserve_exact(data_bytes)
-        .map_err(|_| Error::in_module(ErrorKind::InvalidModule))?;
+        .map_err(|_| module(ErrorKind::InvalidModule))?;
     data.resize(data_bytes, NULL_BYTE);
     let mut read_only = Vec::new();
     for (record, object) in image.data().iter().enumerate() {
+        if boundaries.contains(&record) {
+            continue;
+        }
         let start = data_starts
             .get(record)
             .copied()
@@ -226,7 +236,7 @@ fn link_image(
 
     let entry = match image.entry() {
         None if allow_absent_entry => None,
-        None => return Err(Error::in_module(ErrorKind::InvalidModule)),
+        None => return Err(module(ErrorKind::InvalidModule)),
         Some(record) => Some(
             usize::try_from(record)
                 .ok()
@@ -260,41 +270,73 @@ fn link_image(
         functions,
         imports,
         lifecycle: None,
+        pointer_width,
         read_only,
     })
 }
 
+/// Answers whether every entry the work table names carries the ABI the host
+/// enters it through.
+///
+/// Each of these seven entries takes and answers guest addresses and the
+/// lengths that go with them, so what a slot is spelled as is the guest's own
+/// pointer width and never a width written here. A thirty-two-bit guest
+/// spells all seven with `I32` and a sixty-four-bit one spells them with
+/// `I64`, and a table fixed at either would refuse the other guest whole,
+/// naming its allocator as the record at fault when the disagreement is this
+/// pass's.
+///
+/// The poll answer is the exception, and stays one byte at every width: it is
+/// a state and not an address, so nothing about it moves with the target.
 fn verify_work_abi(image: &Image, table: &Table) -> Result<()> {
     use polyasm_format::{
         executable::{AbiParam, Extension, Purpose, ScalarType},
         work::Role,
     };
 
-    let i32 = AbiParam::normal(ScalarType::I32);
+    let address = image
+        .pointer_width()
+        .ok_or_else(|| module(ErrorKind::InvalidModule))?
+        .address();
     let guest_poll = AbiParam::new(
         ScalarType::I8,
         Extension::Unsigned,
         Purpose::Normal,
         None,
     );
-    verify_signature(image, table.heap_alloc(), &[i32, i32], &[i32])?;
-    verify_signature(image, table.heap_dealloc(), &[i32, i32, i32], &[])?;
+    verify_signature(
+        image,
+        table.heap_alloc(),
+        &[address, address],
+        &[address],
+    )?;
+    verify_signature(
+        image,
+        table.heap_dealloc(),
+        &[address, address, address],
+        &[],
+    )?;
     for work in table.works() {
-        verify_signature(image, work.function(Role::Alloc), &[i32], &[i32])?;
+        verify_signature(
+            image,
+            work.function(Role::Alloc),
+            &[address],
+            &[address],
+        )?;
         verify_signature(
             image,
             work.function(Role::Start),
-            &[i32],
+            &[address],
             &[guest_poll],
         )?;
         verify_signature(
             image,
             work.function(Role::Poll),
-            &[i32],
+            &[address],
             &[guest_poll],
         )?;
-        verify_signature(image, work.function(Role::Drop), &[i32], &[])?;
-        verify_signature(image, work.function(Role::Dealloc), &[i32], &[])?;
+        verify_signature(image, work.function(Role::Drop), &[address], &[])?;
+        verify_signature(image, work.function(Role::Dealloc), &[address], &[])?;
     }
     Ok(())
 }
@@ -493,7 +535,7 @@ struct Placement {
 /// declaration order the objects leave a gap wherever a stricter alignment
 /// follows a looser one, and a gap inside the extent is a byte the host
 /// refuses that no object owns. Placing the strictest first leaves every
-/// later start already aligned, so the extent is one unbroken run of object
+/// later start aligned, so the extent is one unbroken run of object
 /// bytes and the only padding is the tail that reaches the page. It begins at
 /// byte zero, because the null reservation belongs to no object and a page is
 /// the smallest thing a host can refuse, so the reservation shares the
@@ -512,7 +554,7 @@ fn place(image: &Image, group: bool) -> Result<Placement> {
     let mut data_starts = Vec::new();
     data_starts
         .try_reserve_exact(image.data().len())
-        .map_err(|_| Error::in_module(ErrorKind::InvalidModule))?;
+        .map_err(|_| module(ErrorKind::InvalidModule))?;
     data_starts.resize(image.data().len(), 0);
     let mut data_len = if image.data().is_empty() {
         0
@@ -577,7 +619,7 @@ fn place(image: &Image, group: bool) -> Result<Placement> {
         let (Ok(start), Ok(end)) =
             (usize::try_from(start), usize::try_from(data_len))
         else {
-            return Err(Error::in_module(ErrorKind::NumericOverflow));
+            return Err(module(ErrorKind::NumericOverflow));
         };
         protected = Some(start..end);
     }
@@ -607,7 +649,7 @@ fn place(image: &Image, group: bool) -> Result<Placement> {
 ///
 /// Only a match is followed by the byte comparison that decides, so this
 /// needs no more than to make a mismatch cheap: a full comparison against
-/// every constant already placed is what it exists to avoid on an image whose
+/// every placed constant is what it exists to avoid on an image whose
 /// non-writable objects number in the thousands.
 fn fingerprint(bytes: &[u8], alignment: u32) -> u64 {
     let mut digest = 0xcbf2_9ce4_8422_2325_u64;
@@ -621,14 +663,83 @@ fn fingerprint(bytes: &[u8], alignment: u32) -> u64 {
     digest.wrapping_mul(0x0000_0100_0000_01b3)
 }
 
+/// Gives the two heap boundary symbols the addresses the linker fixes them at,
+/// and answers which records they are.
+///
+/// [`HEAP_BASE_SYMBOL`] and [`HEAP_END_SYMBOL`] name an address and never an
+/// object. An allocator reads them to learn the one extent it is given, and
+/// only a linker knows that extent, because the heap begins past the last
+/// initialized byte and ends where the memory the loader lends ends. So the
+/// two arrive as records carrying no bytes, and this is where they stop being
+/// placed like data and become the two numbers they stand for.
+///
+/// A record that carries bytes under either name is refused rather than
+/// placed. Two answers to where the heap starts is one heap the allocator and
+/// the loader disagree about, and the disagreement shows as a guest writing
+/// past the end of the memory it holds, which nothing here would otherwise
+/// catch.
+///
+/// The end is the top of the linear extent this host lends, and never a figure
+/// the image carries. A `.poly` is read at zero trust, so a size stated inside
+/// one would be the image fixing how much memory every thread that runs it
+/// reserves; the host maps the extent and therefore the host says where it
+/// stops. [`PORTABLE_STACK_BASE`] is that stop: the private execution stack
+/// begins there, the loader's reservation covers the stack as well, and a heap
+/// that ended anywhere higher would hand the allocator bytes the guest's own
+/// stack stands on.
+///
+/// The answer names which records this takes, so the placement loop can pass
+/// over them: their start is an address in the guest's heap and the byte
+/// buffer it fills reaches only to the end of the initialized data.
+fn place_heap_boundaries(
+    image: &Image,
+    data_starts: &mut [u32],
+    data_len: u32,
+) -> Result<Vec<usize>> {
+    let mut taken = Vec::new();
+    let names = image
+        .data()
+        .iter()
+        .any(|object| is_heap_boundary(object.name()));
+    if !names {
+        return Ok(taken);
+    }
+    let heap_base = data_len.max(1);
+    let heap_end = u32::try_from(crate::consts::PORTABLE_STACK_BASE)
+        .map_err(|_| module(ErrorKind::NumericOverflow))?;
+    if heap_end < heap_base {
+        return Err(module(ErrorKind::InvalidModule));
+    }
+    for (record, object) in image.data().iter().enumerate() {
+        let address = match object.name() {
+            HEAP_BASE_SYMBOL => heap_base,
+            HEAP_END_SYMBOL => heap_end,
+            _ => continue,
+        };
+        if !object.bytes().is_empty() {
+            return Err(invalid(record));
+        }
+        let slot =
+            data_starts.get_mut(record).ok_or_else(|| invalid(record))?;
+        *slot = address;
+        taken.push(record);
+    }
+    Ok(taken)
+}
+
+/// Whether one data record names a boundary of the heap the linker fixes.
+fn is_heap_boundary(name: &str) -> bool {
+    name == HEAP_BASE_SYMBOL || name == HEAP_END_SYMBOL
+}
+
 fn align(value: u32, alignment: u32) -> Result<u32> {
     let mask = alignment
         .checked_sub(1)
-        .ok_or_else(|| Error::in_module(ErrorKind::InvalidModule))?;
+        .ok_or_else(|| module(ErrorKind::InvalidModule))?;
     value
         .checked_add(mask)
         .map(|value| value & !mask)
-        .ok_or_else(|| Error::in_module(ErrorKind::NumericOverflow))
+        .ok_or_else(|| module(ErrorKind::NumericOverflow))
 }
 
 /// Writes one relocated value into the place the relocation named.
@@ -650,20 +761,56 @@ fn place_bytes(
     Ok(())
 }
 
+/// Refuses the module, and records which of this pass's refusals answered.
+///
+/// The sibling of [`invalid`] for the failures that belong to no record: a
+/// header that disagrees with the image under it, a section that is absent, a
+/// reservation the allocator declines. Each answers one category and names
+/// nothing else, so fifteen of them read alike until the caller's coordinate
+/// separates them.
 #[inline]
+#[track_caller]
+fn module(kind: ErrorKind) -> Error {
+    Error::in_module(kind).from_origin(Location::caller())
+}
+
+/// Refuses one record, and records which of this pass's refusals answered.
+///
+/// This pass refuses in seventeen places and every one of them names a record
+/// and the same category, so the value a caller reads names the guest's half
+/// of the failure and none of this pass's own. The caller's coordinate is what
+/// separates them, and it is taken here rather than spelled at each branch
+/// because a branch that spelled its own could spell a neighbour's.
+///
+/// A record is a function ordinal at some of those places and a data ordinal
+/// at others. Which one this is is the coordinate's answer, so the value stays
+/// one number and the reader stops having to guess which numbering it belongs
+/// to.
+#[inline]
+#[track_caller]
 fn invalid(record: impl TryInto<u32>) -> Error {
+    let origin = Location::caller();
     match record.try_into() {
         Ok(record) => Error::in_function(ErrorKind::InvalidModule, record),
         Err(_) => Error::in_module(ErrorKind::InvalidModule),
     }
+    .from_origin(origin)
 }
 
+/// Refuses one record for a number that will not fit, and records which of
+/// this pass's refusals answered.
+///
+/// The companion of [`invalid`], and it carries the caller's coordinate for
+/// the same reason.
 #[inline]
+#[track_caller]
 fn overflow(record: impl TryInto<u32>) -> Error {
+    let origin = Location::caller();
     match record.try_into() {
         Ok(record) => Error::in_function(ErrorKind::NumericOverflow, record),
         Err(_) => Error::in_module(ErrorKind::NumericOverflow),
     }
+    .from_origin(origin)
 }
 
 #[cfg(test)]

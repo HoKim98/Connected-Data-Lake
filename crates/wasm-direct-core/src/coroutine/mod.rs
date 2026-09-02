@@ -109,7 +109,7 @@ impl FusedFuture for Coroutine {
 impl WorkHandle for Coroutine {
     #[inline]
     fn terminate(&mut self) -> Poll<()> {
-        // Do nothing if the work has already been terminated.
+        // Do nothing if the work is terminated.
         if self.is_terminated() {
             return Poll::Ready(());
         }

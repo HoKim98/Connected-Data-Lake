@@ -12,8 +12,12 @@ pub trait WorkModule: WorkHandle {
     /// is failed to start.
     #[inline]
     fn start(&mut self, id: WorkId) -> Result<()> {
-        #[allow(clippy::let_underscore_future)]
-        let _ = id; // no-op
+        #[expect(
+            clippy::let_underscore_future,
+            reason = "a `WorkId` is a future, and dropping it unawaited is \
+                      what a module that starts nothing does"
+        )]
+        let _ = id;
         Ok(())
     }
 }

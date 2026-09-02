@@ -548,12 +548,12 @@ fn one_directive_stream_reaches_both_machines_and_both_answer_for_it() {
             "{name}"
         );
         assert_eq!(
-            Emitter::emit_atomic(&mut host, 0, 1, 2, 3).is_err(),
+            Emitter::emit_atomic(&mut host, 0, 1, 2, 0, 3).is_err(),
             refused,
             "{name}"
         );
         assert_eq!(
-            Emitter::emit_atomic(&mut design, 0, 1, 2, 3).is_err(),
+            Emitter::emit_atomic(&mut design, 0, 1, 2, 0, 3).is_err(),
             refused,
             "{name}"
         );
@@ -569,11 +569,11 @@ fn one_directive_stream_reaches_both_machines_and_both_answer_for_it() {
         "the design declines an expansion, as its capabilities say"
     );
     assert!(
-        Emitter::emit_call(&mut host, record).is_ok(),
+        Emitter::emit_call(&mut host, record, &[]).is_ok(),
         "a machine with a step table can call a record"
     );
     assert!(
-        Emitter::emit_call(&mut design, record).is_err(),
+        Emitter::emit_call(&mut design, record, &[]).is_err(),
         "a design of one module per record has no stack to return through"
     );
 
@@ -1143,11 +1143,17 @@ const SELECTION_BYTES: usize = 1 << 14;
 const ONE_EMPTY_BODY: &[[u32; 3]] = &[[0, 0, 0]];
 
 /// Answers what `iverilog` said about one emitted design.
-fn elaborated(text: &str) -> std::process::Output {
+///
+/// `named` is what keeps two assertions running at once out of each other's
+/// file. This took a fixed path until the mutation runs on the machine beside
+/// this one showed what that costs: a shared path means one test elaborating
+/// the text another test just overwrote, and the failure names a test whose
+/// own design was fine. One caller reaches this today, which is exactly when
+/// a shared path is cheapest to remove and hardest to notice.
+fn elaborated(text: &str, named: &str) -> std::process::Output {
     use std::process::Command;
 
-    let path = std::env::temp_dir().join("polytime-selection.v");
-    std::fs::write(&path, text).expect("the design reaches a file");
+    let path = written(text, named);
     Command::new(ELABORATOR)
         .arg("-g2012")
         .arg("-t")
@@ -1275,7 +1281,7 @@ fn one_design() -> String {
 #[test]
 fn a_selection_becomes_a_design_iverilog_elaborates() {
     let module = one_design();
-    let answer = elaborated(&module);
+    let answer = elaborated(&module, "elaborated");
     assert!(
         answer.status.success(),
         "iverilog refused this design:\n{module}\n{}",
@@ -1533,5 +1539,134 @@ fn the_synthesiser_refuses_a_design_naming_a_register_nothing_declared() {
                 .contains("implicitly declared"),
         "{SYNTHESISER} refused for some reason other than the missing \
          declaration"
+    );
+}
+
+/// What this design demands of a chain is what its emission cannot state.
+///
+/// One role and not two, and the second is the finding. `bounds` is required
+/// because the memory port checks nothing: an address wider than the port is
+/// truncated by the wire onto a real location, and the guarded family, which
+/// is the one bound the format spells inside an instruction, is refused at
+/// decode. `loops` is *not* required, and the reason is in the emitted text:
+/// this module declares a reset port, so a design that does not end is one a
+/// host resets rather than one a host has lost. A GPU launch and a data-path
+/// thread have no such port, which is why those two machines require the
+/// proof and this one does not.
+#[test]
+fn what_this_design_demands_of_a_chain_is_what_its_emission_cannot_state() {
+    use polyasm_format::plugin::Role;
+    use polytime_core::capability::Context;
+
+    let program = program();
+    let mut linear = vec![0; program.linear_bytes()];
+    let mut object = vec![0; OBJECT_BYTES];
+    let mut machine = VerilogMachine::<REGISTERS>::new(
+        program.code(),
+        program.bodies(),
+        &mut linear,
+        &mut object,
+        options(),
+    )
+    .expect("the design takes the image");
+    let capabilities = machine.capabilities();
+
+    assert!(
+        capabilities.requires.contains(&Role::Bounds),
+        "the memory port checks nothing and the guarded family is refused, \
+         so a chain with no bounds plugin drives a truncated address onto a \
+         real location"
+    );
+    assert!(
+        !capabilities.requires.contains(&Role::Loops),
+        "this module declares a reset port, so a body that does not end is a \
+         design a host resets; demanding the proof would ask a chain for what \
+         the hardware already answers"
+    );
+    assert_eq!(
+        capabilities.context,
+        Context::None,
+        "nothing above this design takes a body away from it"
+    );
+
+    let record = program.record("constant-return").expect("it is there");
+    Emitter::open(&mut machine, record).expect("the record opens");
+    Emitter::close(&mut machine).expect("the record closes");
+    let design =
+        String::from_utf8(machine.emitted().to_vec()).expect("it is text");
+    assert!(
+        design.contains("rst"),
+        "the reason `loops` is not required is a port in the emitted module, \
+         and the module names none: {design}"
+    );
+}
+
+/// The registry rows this machine writes are counted, so a loss is visible.
+///
+/// A count of `bail!(Unsupported, ...)` sites in the source measures nothing:
+/// splitting one refusal that covered a whole register file into a precise
+/// one per row *raises* it while the machine writes strictly more. What can
+/// only go one way is how many of the registry's rows survive selection and
+/// then emission, so that is what is counted here, and the floor is asserted
+/// rather than the exact number: a row added to `polyasm-format` must not
+/// have to be spelled here before this test passes again.
+///
+/// The two counts differ and the difference is the point. Selection weighs
+/// the opcode alone, so an access whose operands this machine cannot form
+/// passes it; emission weighs the operands, and that is where it is refused.
+#[test]
+fn the_registry_rows_this_design_writes_are_counted_so_a_loss_is_visible() {
+    /// The rows that survived both selection and emission when this floor was
+    /// last measured.
+    ///
+    /// Written down rather than computed, because a floor computed from the
+    /// design is a tautology. It moves only when somebody moves it.
+    const WRITES_AT_LEAST: usize = 155;
+
+    let program = program();
+    let mut linear = vec![0; program.linear_bytes()];
+    let mut object = vec![0; OBJECT_BYTES];
+    let machine = VerilogMachine::<REGISTERS>::new(
+        program.code(),
+        program.bodies(),
+        &mut linear,
+        &mut object,
+        options(),
+    )
+    .expect("the design takes the image");
+
+    let mut rows = 0_usize;
+    let mut selects = 0_usize;
+    let mut writes = 0_usize;
+    for tag in 0..=u16::MAX {
+        let Some(opcode) = Opcode::from_tag(tag) else {
+            continue;
+        };
+        rows += 1;
+        let asked = Step {
+            opcode,
+            registers: ::polyasm_format::register::named([1, 2, 3, 4, 1, 2]),
+            immediate: 8,
+            auxiliary: 8,
+            target: Some(0),
+            callee: None,
+            pc: 0,
+        };
+        let mut emits = [Selected::default(); 8];
+        let Ok(taken) = Emitter::select(&machine, asked, &mut emits) else {
+            continue;
+        };
+        selects += 1;
+        let mut bytes = vec![0_u8; SELECTION_BYTES];
+        if Emitter::finish(&machine, &emits[..taken], &mut bytes).is_ok() {
+            writes += 1;
+        }
+    }
+
+    assert!(
+        writes >= WRITES_AT_LEAST,
+        "this design writes {writes} of the registry's {rows} rows and \
+         {selects} pass selection; the floor is {WRITES_AT_LEAST}, so \
+         something that used to be spelled is now refused"
     );
 }

@@ -10,12 +10,13 @@
 
 #![feature(const_trait_impl)]
 
+use ::polyasm_format::{decode_container, decode_sections, ir::Program};
 use ::polytime_backend_interpret::{
     Environment, InterpretBackend, Reach, Result,
 };
 use ::polytime_core::{
     capability::{Capabilities, Windows},
-    portable::abi::REGISTER_SET_WIDTH,
+    portable::{abi::REGISTER_SET_WIDTH, link::link},
 };
 use ::polytime_frontend_llvm::{
     Frontend, LlvmFrontend, options::LlvmFrontendOptions,
@@ -25,6 +26,12 @@ use ::wasm_direct_core::primitive::Primitive as _;
 /// A narrow unsigned multiplication and the overflow flag beside it.
 const NARROW_UNSIGNED_MULTIPLY: &str =
     include_str!("fixtures/narrow-unsigned-multiply.ll");
+
+/// A struct holding a struct, built and taken apart a field at a time.
+const NESTED_AGGREGATE: &str = include_str!("fixtures/nested-aggregate.ll");
+
+/// A constant this guest reads out of its own image.
+const DATA_STRUCT: &str = include_str!("fixtures/data-struct.ll");
 
 /// Bytes of linear memory a run is lent.
 const LINEAR_WIDTH: u64 = 4096;
@@ -122,6 +129,26 @@ impl Environment for Lent {
     }
 }
 
+/// Answers the bytes a loader places in guest memory before a run.
+///
+/// A body reading a constant reads it out of guest memory, and the memory a
+/// run is lent begins blank, so a fixture naming a constant answers zero
+/// wherever the loader would have put its bytes. The real path places them:
+/// `polytime` hands `LinkedImage::data` to `Memory::new` before a guest takes
+/// a step. This walks the same path so a run here is lent what a run there is
+/// lent.
+fn linked_data<P: Program>(program: &P) -> Vec<u8> {
+    let bytes = Program::encoded(program)
+        .expect("the program carries its own encoding")
+        .to_vec();
+    let view = decode_container(&bytes).expect("the container decodes");
+    let sections =
+        decode_sections(view.payload()).expect("the section table decodes");
+    link(&sections, view.header())
+        .expect("the image links")
+        .data
+}
+
 /// Lowers one scenario, enters the named record, and answers register zero.
 fn answered(source: &str, entry: &str, arguments: &[u64]) -> u64 {
     let mut options = LlvmFrontendOptions::default();
@@ -132,6 +159,15 @@ fn answered(source: &str, entry: &str, arguments: &[u64]) -> u64 {
         .translate(source.as_bytes())
         .expect("the scenario lowers");
     let mut lent = Lent::default();
+    let placed = linked_data(&program);
+    assert!(
+        placed.len() <= STACK_BASE.try_to_usize().unwrap_or(0),
+        "a fixture's constants reach the stack this run lends"
+    );
+    match lent.linear.get_mut(..placed.len()) {
+        Some(window) => window.copy_from_slice(&placed),
+        None => panic!("a fixture's constants outgrow the lent memory"),
+    }
     for (index, held) in arguments.iter().enumerate() {
         lent.registers[index] = *held;
     }
@@ -185,4 +221,61 @@ fn a_narrow_unsigned_multiply_says_it_overflowed_exactly_when_it_did() {
             expected == 1
         );
     }
+}
+
+#[test]
+fn a_nested_field_is_the_one_the_index_path_names() {
+    for (a, b, c) in [
+        (0_u64, 0_u64, 0_u64),
+        (1, 2, 3),
+        (0x1111_1111, 0x2222_2222, 0x3333_3333_4444_4444),
+    ] {
+        assert_eq!(
+            answered(NESTED_AGGREGATE, "tail", &[a, b, c]),
+            c,
+            "the outer field sits after the inner struct, not inside it"
+        );
+        assert_eq!(
+            answered(NESTED_AGGREGATE, "deep", &[a, b, c]) & NARROW_MASK,
+            b,
+            "the path `0, 1` names the inner struct's second field"
+        );
+        assert_eq!(
+            answered(NESTED_AGGREGATE, "whole", &[a, b, c]) & NARROW_MASK,
+            b,
+            "selecting the inner struct and then its field reaches the same \
+             register the path does"
+        );
+    }
+}
+
+#[test]
+fn a_nested_field_is_replaced_where_the_index_path_names() {
+    for (a, b, c) in [
+        (0_u64, 0_u64, 0_u64),
+        (1, 2, 3),
+        (0x1111_1111, 0x2222_2222, 0x3333_3333_4444_4444),
+    ] {
+        assert_eq!(
+            answered(NESTED_AGGREGATE, "replaced", &[a, b, c]) & NARROW_MASK,
+            a,
+            "an insertion at `0, 1` overwrites the field that path names"
+        );
+    }
+}
+
+/// A constant the image carries is the constant the guest reads.
+///
+/// `second` reads the second field of a constant struct out of its own image,
+/// so the number it answers is decided by what the loader placed in guest
+/// memory and by the displacement the lowering gave the load. A run lent blank
+/// memory answers zero here whatever the lowering did, which is what kept this
+/// whole class of bodies out of every judgement in this crate.
+#[test]
+fn a_constant_the_image_carries_is_the_one_the_guest_reads() {
+    assert_eq!(
+        answered(DATA_STRUCT, "second", &[]) & NARROW_MASK,
+        66051,
+        "the second field of `@pair` is the number the fixture wrote down"
+    );
 }

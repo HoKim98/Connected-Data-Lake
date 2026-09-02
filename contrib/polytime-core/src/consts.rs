@@ -10,6 +10,8 @@
 //! format's numbers and the guest address space's, so they keep the values
 //! and the reasons they are given there.
 
+use ::polyasm_format::syscall::PointerWidth;
+
 /// How many opcodes one ordinary access block holds.
 ///
 /// Ten: six loads then four stores, and every addressing mode repeats the
@@ -57,27 +59,52 @@ pub const DEFAULT_MACHINE: u16 = 0;
 /// names its mode and its position together.
 pub const FIRST_ACCESS: u32 = 128;
 
+/// Fields the guest-work layout descriptor block carries.
+///
+/// Six: three layouts (the future, its parameters and its result), a size and
+/// an alignment each. The count belongs to the descriptor and never to a
+/// target, so it stands alone while the field width follows the guest.
+pub const GUEST_LAYOUT_FIELDS: usize = 6;
+
+/// The bytes one field of the guest-work layout descriptor block occupies.
+///
+/// One guest pointer, whichever width the guest addresses memory at. A block
+/// written at one width and read at another hands the host every second half
+/// of the guest's words, which passes the size of one field off as the
+/// alignment of the next and leaves an alignment of zero where the guest
+/// wrote a whole number.
+pub const fn guest_layout_field_bytes(width: PointerWidth) -> usize {
+    match width {
+        PointerWidth::Bits32 => ::core::mem::size_of::<u32>(),
+        PointerWidth::Bits64 => ::core::mem::size_of::<u64>(),
+    }
+}
+
 /// The alignment the guest-work layout descriptor block is allocated at.
 ///
-/// Four, because every field of the block is a `u32`. It is named apart from
-/// [`GUEST_LAYOUT_BYTES`] because the two are handed to the guest's own
+/// One field, because the block is a run of them. It is named apart from
+/// [`guest_layout_bytes`] because the two are handed to the guest's own
 /// allocator as separate arguments (`heap_alloc` takes a size and an
 /// alignment), and the ABI that pairing has to match is verified in
 /// [`crate::portable::link`].
-pub const GUEST_LAYOUT_ALIGN: usize = 4;
+pub const fn guest_layout_align(width: PointerWidth) -> usize {
+    self::guest_layout_field_bytes(width)
+}
 
 /// The bytes the guest-work layout descriptor block occupies.
 ///
 /// A guest reports three `Layout`s (its future, its parameters and its return)
-/// as six `u32` fields, a size and an alignment each, so the block is six words
-/// wide. It is written as a multiple of the field width, and never as
-/// twenty-four so the block cannot be sized apart from the fields it holds.
+/// as [`GUEST_LAYOUT_FIELDS`] words, a size and an alignment each. It is a
+/// product of the count and the width so the block stays sized by the fields
+/// it holds, and never by a number a reader has to trust.
 ///
 /// Both the compiled lane and the switch loop allocate this block through the
 /// guest's own `heap_alloc` and read it back, so the two have to agree on its
 /// size exactly; that is why it lives in the crate they both depend on rather
 /// than in either of them.
-pub const GUEST_LAYOUT_BYTES: usize = 6 * ::core::mem::size_of::<u32>();
+pub const fn guest_layout_bytes(width: PointerWidth) -> usize {
+    self::GUEST_LAYOUT_FIELDS * self::guest_layout_field_bytes(width)
+}
 
 /// The bits of a register one two-byte ABI argument occupies.
 ///
@@ -115,41 +142,6 @@ pub const NULL_DATA_BYTES: u32 = 1;
 /// sixty-three, which is one bit wider than a register number. It is an
 /// encoding fact of the operand layout.
 pub const PACKED_SHIFT_AMOUNT_MASK: u16 = 0x3f;
-
-/// Virtual base used only for the private PolyASM execution stack.
-///
-/// The stack is placed at the top of the guest's thirty-two-bit space rather
-/// than inside the linear extent, so guest code cannot reach it with an
-/// ordinary linear address and a runaway stack cannot corrupt guest data. The
-/// base is [`PORTABLE_STACK_BYTES`] below [`PORTABLE_STACK_TOP`], and it is a
-/// multiple of the widest atomic width, which is what lets an address alone
-/// decide an atomic's alignment.
-pub const PORTABLE_STACK_BASE: u64 = 0xff7f_0000;
-
-/// Fixed byte length of the private PolyASM execution stack.
-///
-/// Eight mebibytes, matching the default thread stack a Linux host gives, so
-/// a guest that recurses about as deep as native code would gets about as
-/// far. It is fixed rather than grown because the stack sits at a fixed
-/// virtual base ([`PORTABLE_STACK_BASE`]) directly above the linear extent:
-/// growing it would move the boundary that [`PORTABLE_MAX_MEMORY_PAGES`] is
-/// derived from.
-pub const PORTABLE_STACK_BYTES: usize = 8 * 1024 * 1024;
-
-/// Alignment the guest's non-writable data is grouped and padded to.
-///
-/// Non-writable data is a property of each data object, and the objects are
-/// interleaved with writable ones in the order the image declares them. A
-/// page cannot be made non-writable while it still holds a writable object,
-/// so the objects are placed rather than taken in order: every non-writable
-/// one first, in one extent that begins and ends on this boundary, and every
-/// other one after it. That extent is what the host makes non-writable, and
-/// it is why the compiled lane emits no read-only test at all.
-///
-/// The value is the smallest page a supported host uses. A host with larger
-/// pages refuses the protection and the instance is answered on the lane that
-/// tests in software.
-pub const PROTECT_ALIGNMENT: u32 = 4_096;
 
 /// The bits of a register one four-byte ABI argument occupies.
 ///

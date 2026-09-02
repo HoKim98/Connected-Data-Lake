@@ -35,7 +35,7 @@
 use ::polyasm_format::{
     executable::Opcode,
     ir::{STEP_REGISTERS, Step},
-    register::{Register, named},
+    register::Register,
 };
 use ::polytime_core::{
     capability::{Arch, Ground, Instructions},
@@ -431,7 +431,7 @@ fn writes_a_host_call_as_a_helper_number_and_a_record_call_as_a_pseudo_call() {
     let mut machine = narrow();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
     Emitter::emit_host_call(&mut machine, 6).expect("a host call is refused");
-    Emitter::emit_call(&mut machine, 2).expect("a call is refused");
+    Emitter::emit_call(&mut machine, 2, &[]).expect("a call is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
 
     let written = machine.instructions();
@@ -1102,5 +1102,210 @@ fn the_verifier_refuses_a_frame_reached_past_the_stack_it_was_lent() {
     assert!(
         said.contains("invalid write to stack"),
         "the verifier refused for some reason other than the frame:\n{said}"
+    );
+}
+
+/// A step naming a file this instruction set has not got is refused, not
+/// written as an integer one.
+///
+/// The refusal is the assertion. A walk classifies `FConst64` and `Xconst64`
+/// as the same kind of directive and hands both to `emit_const`, which for a
+/// long time read only the register number: the bits of a double went into an
+/// integer register, the word that carried them was a well-formed `mov`, an
+/// eBPF disassembler read it back, and the kernel verifier took the program.
+/// Nothing downstream of the emission can catch that, which is why the check
+/// stands at the emission and reads
+/// [`polyasm_format::bank::banks`] rather than the opcode's name.
+///
+/// Four opcodes are asked for, and they are not four spellings of one case.
+/// `FConst64` names the float file in the slot it writes; `Vmov` names the
+/// vector file in both of its slots; `X64FromF64SSat` names the *integer*
+/// file in the slot it writes and the float file in the slot it reads, so a
+/// check that looked only at a step's destination would have admitted it; and
+/// `Xconst64` beside them is what keeps the refusal from being a machine that
+/// declines every constant.
+#[test]
+fn a_step_naming_a_file_ebpf_has_not_got_is_refused_before_a_word_is_written()
+{
+    let mut machine = narrow();
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+
+    let float = Emitter::emit_const(
+        &mut machine,
+        tag(Opcode::FConst64),
+        1,
+        u128::from(3.5_f64.to_bits()),
+    );
+    let vector = Emitter::emit_move(&mut machine, tag(Opcode::Vmov), 1, 2);
+    let reads_float =
+        Emitter::emit_unary(&mut machine, tag(Opcode::X64FromF64SSat), 1, 2);
+    let integer =
+        Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 1, 1);
+
+    assert!(
+        float.is_err(),
+        "`FConst64` writes the float file, which eBPF has not got; writing \
+         its bits into integer register one is a wrong answer nothing \
+         downstream reports"
+    );
+    assert!(
+        vector.is_err(),
+        "`Vmov` names the vector file in both slots, and moving integer \
+         register two into integer register one is not what it asked for"
+    );
+    assert!(
+        reads_float.is_err(),
+        "`X64FromF64SSat` writes the integer file and reads the float one, \
+         so a machine that asked only what a step writes would have taken it"
+    );
+    assert!(
+        integer.is_ok(),
+        "`Xconst64` names the integer file in the slot it writes, which is \
+         the file this machine has"
+    );
+
+    assert_eq!(
+        machine.instructions().len(),
+        1,
+        "exactly the one integer constant reached the arena, so nothing was \
+         written for the three refusals"
+    );
+}
+
+/// The words a conditional move, a fused multiply-add, a doubled-width sum
+/// and a widening multiply become are words the kernel verifier admits.
+///
+/// Four directives that had no lowering at all until now, so this is the first
+/// time the verifier has been asked about any of them, and each asks it
+/// something the others do not. The conditional move is a jump of one, which
+/// the verifier has to walk both arms of. The doubled-width sum is a jump over
+/// an increment, so the register the high half lands in holds a different
+/// value on each arm and the verifier has to join them. The widening multiply
+/// is forty-odd instructions of shifts and multiplies with no branch at all,
+/// which is where a program runs into the verifier's complexity budget rather
+/// than its reasoning.
+///
+/// All four write registers between the guest file and the frame pointer,
+/// which is the part a disassembler would report as well-formed either way: an
+/// eBPF program may not read a register nothing has written, and the verifier
+/// is the only thing in this tree that says so.
+#[test]
+fn the_words_a_wide_step_becomes_are_words_the_kernel_verifier_admits() {
+    let mut machine = Box::new(BpfMachine::<6, 256>::new(
+        BpfMachineOptions::default(),
+    ));
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    for register in 1..5 {
+        Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), register, 7)
+            .expect("a constant is refused");
+    }
+    Emitter::emit_select(&mut machine, tag(Opcode::XSelect64), 1, 2, 3, 4)
+        .expect("a conditional move is refused");
+    Emitter::emit_multiply_add(&mut machine, tag(Opcode::Xmadd64), 1, 2, 3, 1)
+        .expect("an accumulating multiply is refused");
+    Emitter::emit_add_wide(
+        &mut machine,
+        tag(Opcode::Xadd128),
+        1,
+        2,
+        1,
+        2,
+        3,
+        4,
+    )
+    .expect("a doubled-width sum is refused");
+    Emitter::emit_multiply_wide(
+        &mut machine,
+        tag(Opcode::Xwidemul64S),
+        3,
+        4,
+        1,
+        2,
+    )
+    .expect("a widening multiply is refused");
+    Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 0, 0)
+        .expect("a constant is refused");
+    Emitter::emit_return(&mut machine).expect("a return is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
+
+    let answer = verified(machine.instructions(), "wide");
+    assert!(
+        answer.status.success(),
+        "the kernel verifier refused the words four wide steps became:\n{}",
+        String::from_utf8_lossy(&answer.stderr)
+    );
+}
+
+/// Every directive the trait leaves to a default is answered here in this
+/// target's own words.
+///
+/// Two are refusals and neither is the trait's generic one. A shuffle permutes
+/// sixteen byte lanes and eBPF has no vector unit, so there is nothing to
+/// permute; a foreign call would have to be a helper meaning "enter a record
+/// on another machine", and the helper table is the running kernel's, so no
+/// such number exists to write. The other four are written, and the fixture
+/// asks for all six together because the claim is about the *set*: a machine
+/// that answered four of them and left two at a default would look, from the
+/// signature, exactly like a machine that had been finished.
+#[test]
+fn every_directive_the_trait_defaults_is_answered_in_this_targets_own_words() {
+    let mut machine = Box::new(BpfMachine::<6, 256>::new(
+        BpfMachineOptions::default(),
+    ));
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+
+    let shuffle = Emitter::emit_shuffle(
+        &mut machine,
+        tag(Opcode::VectorShuffle8X128),
+        1,
+        2,
+        3,
+        0,
+    );
+    let foreign = Emitter::emit_call_foreign(
+        &mut machine,
+        1,
+        ::polytime_core::placement::Placed::Interpreted,
+    );
+    let select =
+        Emitter::emit_select(&mut machine, tag(Opcode::XSelect64), 1, 2, 3, 4);
+    let accumulate =
+        Emitter::emit_multiply_add(&mut machine, tag(Opcode::Xmadd64), 1, 2, 3, 1);
+    let sum = Emitter::emit_add_wide(
+        &mut machine,
+        tag(Opcode::Xadd128),
+        1,
+        2,
+        1,
+        2,
+        3,
+        4,
+    );
+    let product = Emitter::emit_multiply_wide(
+        &mut machine,
+        tag(Opcode::Xwidemul64U),
+        3,
+        4,
+        1,
+        2,
+    );
+
+    assert!(
+        shuffle.is_err(),
+        "eBPF holds one file of sixty-four-bit integers and no vector unit, \
+         so there are no byte lanes to permute"
+    );
+    assert!(
+        foreign.is_err(),
+        "an eBPF `call` is a displacement inside one program, and the helper \
+         table it reaches out through belongs to the running kernel"
+    );
+    assert!(select.is_ok(), "a conditional move is a jump over one answer");
+    assert!(accumulate.is_ok(), "an accumulating multiply is written");
+    assert!(sum.is_ok(), "a doubled-width sum is a jump over its carry");
+    assert!(
+        product.is_ok(),
+        "a widening multiply is four partial products and the carries \
+         between them"
     );
 }

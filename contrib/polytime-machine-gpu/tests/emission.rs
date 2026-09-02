@@ -49,6 +49,14 @@ const RECORDS: usize = 4;
 /// How much room the emitted image is given.
 const OBJECT_BYTES: usize = 1 << 20;
 
+/// The displacement the fixture's atomic adds to its base register.
+///
+/// Not zero, because zero reads the same in the text whether the emitter
+/// carried the displacement or dropped it, and an atomic that reached its
+/// base rather than the address the guest named is a wrong answer no run
+/// reports.
+const ATOMIC_OFFSET: i64 = 64;
+
 /// Answers the wire tag one opcode carries.
 fn tag(opcode: Opcode) -> u32 {
     u32::from(opcode.tag())
@@ -351,6 +359,7 @@ fn the_same_record_is_emitted_the_same_way_twice() {
             tag(Opcode::AtomicAddI64Little),
             4,
             1,
+            ATOMIC_OFFSET,
             2,
         )
         .expect("an atomic");
@@ -367,6 +376,11 @@ fn the_same_record_is_emitted_the_same_way_twice() {
     assert!(text.contains("sub.s64 %sp, %sp, 64;"));
     assert!(text.contains("mov.u64 %r1, %sp;"));
     assert!(text.contains("and.b64 %r3, %r2, 255;"));
+    assert!(
+        text.contains(&format!("add.s64 %addr, %addr, {ATOMIC_OFFSET};")),
+        "an atomic reached its base register rather than the address the \
+         guest named"
+    );
     assert!(
         text.contains("atom.gpu.global.add.u64 %r4, [%addr], %r2;"),
         "an atomic names a scope the program never asked for"
@@ -390,10 +404,15 @@ const SELECTION_BYTES: usize = 1 << 14;
 ///
 /// Assembled to nothing, so the assertion is exactly "this is PTX the
 /// assembler accepts for this architecture" and never "this links".
-fn assembled(text: &str, target: &str) -> std::process::Output {
+///
+/// `named` is what the module's own file is called, and it is a parameter
+/// because the test harness runs these in parallel: one path shared by every
+/// caller meant one test overwriting the module another was assembling, and
+/// the failure that produced named a test whose own text was fine.
+fn assembled(text: &str, target: &str, named: &str) -> std::process::Output {
     use std::process::Command;
 
-    let path = std::env::temp_dir().join(format!("{target}-selection.ptx"));
+    let path = std::env::temp_dir().join(format!("{named}-{target}.ptx"));
     std::fs::write(&path, text).expect("the module reaches a file");
     Command::new(ASSEMBLER)
         .arg(format!("-arch={target}"))
@@ -521,7 +540,7 @@ fn one_module() -> String {
 #[test]
 fn a_selection_becomes_ptx_the_assembler_accepts_inside_a_record() {
     let module = one_module();
-    let answer = assembled(&module, &options().target);
+    let answer = assembled(&module, &options().target, "one-module");
     assert!(
         answer.status.success(),
         "the PTX assembler refused this module:\n{module}\n{}",
@@ -529,14 +548,290 @@ fn a_selection_becomes_ptx_the_assembler_accepts_inside_a_record() {
     );
 }
 
-#[test]
-fn refuses_a_floating_point_step_rather_than_writing_it_to_the_general_file() {
+/// Every scalar floating-point row this machine writes.
+///
+/// Listed here rather than derived, because the point of the list is to be a
+/// second statement of the set: a row dropped from `float::shape` and from
+/// this list at once is a row nothing notices, and a row dropped from one of
+/// them fails here.
+const FLOAT_ROWS: &[(Opcode, [u8; STEP_REGISTERS])] = &[
+    (Opcode::Fadd32, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Fadd64, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Fsub32, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Fsub64, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Fmul32, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Fmul64, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Fdiv32, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Fdiv64, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Fmaximum32, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Fmaximum64, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Fminimum32, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Fminimum64, [1, 2, 3, 0, 0, 0]),
+    (Opcode::FCopySign32, [1, 2, 3, 0, 0, 0]),
+    (Opcode::FCopySign64, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Fneg32, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fneg64, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fabs32, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fabs64, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fsqrt32, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fsqrt64, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Ftrunc32, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Ftrunc64, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Ffloor32, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Ffloor64, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fceil32, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fceil64, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fnearest32, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fnearest64, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Feq32, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Feq64, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Fneq32, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Fneq64, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Flt32, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Flt64, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Flteq32, [1, 2, 3, 0, 0, 0]),
+    (Opcode::Flteq64, [1, 2, 3, 0, 0, 0]),
+    (Opcode::FSelect32, [1, 2, 3, 4, 0, 0]),
+    (Opcode::FSelect64, [1, 2, 3, 4, 0, 0]),
+    (Opcode::Fmov, [1, 2, 0, 0, 0, 0]),
+    (Opcode::F32FromF64, [1, 2, 0, 0, 0, 0]),
+    (Opcode::F64FromF32, [1, 2, 0, 0, 0, 0]),
+    (Opcode::F32FromX32S, [1, 2, 0, 0, 0, 0]),
+    (Opcode::F32FromX32U, [1, 2, 0, 0, 0, 0]),
+    (Opcode::F32FromX64S, [1, 2, 0, 0, 0, 0]),
+    (Opcode::F32FromX64U, [1, 2, 0, 0, 0, 0]),
+    (Opcode::F64FromX32S, [1, 2, 0, 0, 0, 0]),
+    (Opcode::F64FromX32U, [1, 2, 0, 0, 0, 0]),
+    (Opcode::F64FromX64S, [1, 2, 0, 0, 0, 0]),
+    (Opcode::F64FromX64U, [1, 2, 0, 0, 0, 0]),
+    (Opcode::X32FromF32SSat, [1, 2, 0, 0, 0, 0]),
+    (Opcode::X32FromF32USat, [1, 2, 0, 0, 0, 0]),
+    (Opcode::X32FromF64SSat, [1, 2, 0, 0, 0, 0]),
+    (Opcode::X32FromF64USat, [1, 2, 0, 0, 0, 0]),
+    (Opcode::X64FromF32SSat, [1, 2, 0, 0, 0, 0]),
+    (Opcode::X64FromF32USat, [1, 2, 0, 0, 0, 0]),
+    (Opcode::X64FromF64SSat, [1, 2, 0, 0, 0, 0]),
+    (Opcode::X64FromF64USat, [1, 2, 0, 0, 0, 0]),
+    (Opcode::BitcastIntFromFloat32, [1, 2, 0, 0, 0, 0]),
+    (Opcode::BitcastIntFromFloat64, [1, 2, 0, 0, 0, 0]),
+    (Opcode::BitcastFloatFromInt32, [1, 2, 0, 0, 0, 0]),
+    (Opcode::BitcastFloatFromInt64, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fload32LeO32, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fload64LeO32, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fstore32LeO32, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fstore64LeO32, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fload32LeZ, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fload64LeZ, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fstore32LeZ, [1, 2, 0, 0, 0, 0]),
+    (Opcode::Fstore64LeZ, [1, 2, 0, 0, 0, 0]),
+];
+
+/// The bit pattern of the `f32` nearest to pi.
+///
+/// A constant whose decimal spelling and whose bit pattern share no digits,
+/// which is what makes it able to tell a machine that placed the pattern from
+/// one that placed a number.
+const PI_SINGLE: u32 = 0x4049_0FDB;
+
+/// The bit pattern of the `f64` nearest to pi.
+const PI_DOUBLE: i64 = 0x4009_21FB_5444_2D18;
+
+/// Answers the body one run of steps is written as.
+fn body(steps: &[Step]) -> String {
     let mut object = vec![0_u8; OBJECT_BYTES];
     let machine = GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
         .expect("the machine takes the buffer");
-    let mut emits = [Selected::default(); 1];
+    let emits = selected(&machine, steps);
+    assert_eq!(emits.len(), steps.len(), "one emit names one step");
+    let mut bytes = vec![0_u8; SELECTION_BYTES];
+    let written = Emitter::finish(&machine, &emits, &mut bytes)
+        .expect("the selection is written");
+    bytes.truncate(written);
+    String::from_utf8(bytes).expect("it is text")
+}
 
-    for opcode in [Opcode::FConst64, Opcode::Fmov, Opcode::Vconst128] {
+/// Wraps one body in the head and tail of a record, so it is a whole module.
+fn module_around(body: &str) -> String {
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let mut machine =
+        GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
+            .expect("the machine takes the buffer");
+    Emitter::open(&mut machine, 0).expect("the record opens");
+    let opened = machine.emitted().len();
+    Emitter::close(&mut machine).expect("the record closes");
+    machine.emit_entry().expect("the entry is written");
+    let emitted =
+        String::from_utf8(machine.emitted().to_vec()).expect("it is text");
+    let (head, tail) = emitted.split_at(opened);
+    format!("{head}{body}{tail}")
+}
+
+/// Every float row this machine claims becomes PTX the assembler accepts.
+///
+/// The capability [`Instructions::FLOATING`] is a promise about this set, and
+/// before this test the crate made that promise while refusing every row in
+/// it. What is asserted is not that the text looks like PTX but that `ptxas`
+/// takes it for the architecture the machine names: two rows in the first
+/// draft of the table spelled `cvt.f64.s32`, which is exactly correct by the
+/// rule that a conversion which cannot round names no rounding mode, and
+/// which `ptxas` refuses.
+#[test]
+fn every_float_row_this_machine_claims_becomes_ptx_the_assembler_accepts() {
+    let steps: Vec<Step> = FLOAT_ROWS
+        .iter()
+        .enumerate()
+        .map(|(at, (opcode, registers))| {
+            let pc = u32::try_from(at).expect("a fixture is short");
+            step(*opcode, *registers, pc)
+        })
+        .collect();
+    let module = module_around(&body(&steps));
+    let answer = assembled(&module, &options().target, "every-float-row");
+    assert!(
+        answer.status.success(),
+        "the PTX assembler refused a module holding every float row:\n\
+         {module}\n{}",
+        String::from_utf8_lossy(&answer.stderr)
+    );
+}
+
+/// A float constant is placed as the bit pattern, not as a decimal number.
+///
+/// The failure this guards is the one this tree has already had: a machine
+/// that emitted `FConst32` as `mov.u64` with the bit pattern read as an
+/// integer, and a test that compared bytes against a constant and passed. PTX
+/// spells a float literal as `0f` and the exact pattern, so the assertion is
+/// on the spelling and on the file, and pi is used because its decimal
+/// spelling and its bit pattern share no digits.
+#[test]
+fn a_float_constant_is_the_bit_pattern_in_the_float_file_and_not_a_number() {
+    let single = Step {
+        opcode: Opcode::FConst32,
+        registers: ::polyasm_format::register::named([1, 0, 0, 0, 0, 0]),
+        immediate: 0,
+        auxiliary: PI_SINGLE,
+        target: None,
+        callee: None,
+        pc: 0,
+    };
+    let double = Step {
+        opcode: Opcode::FConst64,
+        registers: ::polyasm_format::register::named([2, 0, 0, 0, 0, 0]),
+        immediate: PI_DOUBLE,
+        auxiliary: 0,
+        target: None,
+        callee: None,
+        pc: 1,
+    };
+    let text = body(&[single, double]);
+
+    assert!(
+        text.contains("mov.f32 %f1, 0f40490FDB;"),
+        "a single-width float constant is the bit pattern in the `.f32` \
+         file: {text}"
+    );
+    assert!(
+        text.contains("mov.f64 %fd2, 0d400921FB54442D18;"),
+        "a double-width float constant is the bit pattern in the `.f64` \
+         file: {text}"
+    );
+    assert!(
+        !text.contains("mov.u64"),
+        "a float constant reached the integer file, which is the silence \
+         this machine used to answer with: {text}"
+    );
+    assert!(
+        !text.contains("1078530011"),
+        "a float constant was spelled as the decimal reading of its own bit \
+         pattern: {text}"
+    );
+
+    let module = module_around(&text);
+    let answer = assembled(&module, &options().target, "float-constant");
+    assert!(
+        answer.status.success(),
+        "the assembler refused these constants:\n{module}\n{}",
+        String::from_utf8_lossy(&answer.stderr)
+    );
+}
+
+/// Not-equal is the unordered form, because a NaN is not equal to itself.
+///
+/// PTX has both, they differ only on NaN, and the wrong one assembles. This
+/// is the assertion no external tool can make for this machine: `ptxas`
+/// accepts `setp.ne.f32` and `setp.neu.f32` alike, and only the format says
+/// which one `Fneq32` is. Equal is asserted beside it so the test fails if
+/// the two are swapped rather than only if one is dropped.
+#[test]
+fn not_equal_is_the_unordered_comparison_and_equal_is_the_ordered_one() {
+    let text = body(&[
+        step(Opcode::Fneq32, [1, 2, 3, 0, 0, 0], 0),
+        step(Opcode::Fneq64, [1, 2, 3, 0, 0, 0], 1),
+        step(Opcode::Feq32, [1, 2, 3, 0, 0, 0], 2),
+        step(Opcode::Feq64, [1, 2, 3, 0, 0, 0], 3),
+    ]);
+
+    assert!(
+        text.contains("setp.neu.f32") && text.contains("setp.neu.f64"),
+        "`Fneq` answers true for a NaN and PTX's ordered `setp.ne` answers \
+         false, so the unordered form is the only one that is this \
+         opcode: {text}"
+    );
+    assert!(
+        !text.contains("setp.ne.f32") && !text.contains("setp.ne.f64"),
+        "the ordered not-equal is a different instruction and this machine \
+         writes none of it: {text}"
+    );
+    assert!(
+        text.contains("setp.eq.f32") && text.contains("setp.eq.f64"),
+        "`Feq` is the ordered equal, which answers false for a NaN: {text}"
+    );
+}
+
+/// A comparison writes the integer file and reads the float files.
+///
+/// The registry says so slot by slot (`three(Integer, Float, Float)`), and a
+/// machine that read the destination out of the float file would emit text
+/// the assembler takes and that answers into a register nothing else reads.
+#[test]
+fn a_float_comparison_writes_the_integer_file_and_reads_the_float_one() {
+    let text = body(&[step(Opcode::Flt32, [1, 2, 3, 0, 0, 0], 0)]);
+    assert!(
+        text.contains("setp.lt.f32 %p0, %f2, %f3;"),
+        "both sources of a float comparison are the float file: {text}"
+    );
+    assert!(
+        text.contains("selp.u64 %r1, 1, 0, %p0;"),
+        "the answer of a float comparison lands in the integer file: {text}"
+    );
+}
+
+/// The conversions that end a record are refused, not spelled as clamping.
+///
+/// PTX float-to-integer conversions clamp to the destination range. The
+/// registry's non-`Sat` rows are `i32.trunc_f32_s` and its family, which the
+/// format defines as ending the record when the value does not fit. The first
+/// draft of this crate's table wrote both families as `cvt`, `ptxas` accepted
+/// every line of it, and the whole float suite passed: an assembler cannot
+/// tell a clamping conversion asked for from a clamping conversion
+/// substituted. This assertion is what does.
+#[test]
+fn a_conversion_that_ends_the_record_is_refused_and_its_clamping_twin_is_not() {
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let machine = GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
+        .expect("the machine takes the buffer");
+    let mut emits = [Selected::default(); 4];
+
+    for opcode in [
+        Opcode::X32FromF32S,
+        Opcode::X32FromF32U,
+        Opcode::X32FromF64S,
+        Opcode::X32FromF64U,
+        Opcode::X64FromF32S,
+        Opcode::X64FromF32U,
+        Opcode::X64FromF64S,
+        Opcode::X64FromF64U,
+    ] {
         let refusal = Emitter::select(
             &machine,
             step(opcode, [1, 2, 0, 0, 0, 0], 0),
@@ -544,15 +839,71 @@ fn refuses_a_floating_point_step_rather_than_writing_it_to_the_general_file() {
         );
         assert!(
             refusal.is_err(),
-            "{opcode:?} names a register file this machine writes none of, \
-             and a machine that selected it would spell it as mov.u64"
+            "{opcode:?} ends the record when the value does not fit and \
+             `cvt.rzi` answers the largest representable integer, so \
+             writing it as `cvt.rzi` answers a number where the format ends \
+             the body"
+        );
+    }
+
+    for opcode in [
+        Opcode::X32FromF32SSat,
+        Opcode::X64FromF64USat,
+        Opcode::X32FromF64USat,
+    ] {
+        Emitter::select(
+            &machine,
+            step(opcode, [1, 2, 0, 0, 0, 0], 0),
+            &mut emits,
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "{opcode:?} is the clamping row `cvt.rzi.sat` exactly is, \
+                 and it was refused: {error:?}"
+            )
+        });
+    }
+}
+
+/// A vector step is still refused, and now by its own name.
+///
+/// Floating point arriving does not make this machine wide within a lane.
+/// The refusal that used to cover the whole float bank now covers exactly the
+/// packed rows, and the test asserts the boundary rather than the refusal:
+/// a float row is selected and a vector row is not.
+#[test]
+fn a_vector_step_is_refused_while_the_scalar_float_beside_it_is_selected() {
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let machine = GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
+        .expect("the machine takes the buffer");
+    let mut emits = [Selected::default(); 1];
+
+    for opcode in [Opcode::Vconst128, Opcode::VAddF32x4, Opcode::Vmov] {
+        let refusal = Emitter::select(
+            &machine,
+            step(opcode, [1, 2, 3, 0, 0, 0], 0),
+            &mut emits,
+        );
+        assert!(
+            refusal.is_err(),
+            "{opcode:?} asks one lane to do several things at once, which \
+             this machine has no file for"
         );
         assert_eq!(
             emits[0],
             Selected::default(),
-            "{opcode:?} is refused and a directive is still written into \
-             the selection, which is the mov.u64 this test is named for"
+            "{opcode:?} is refused and a directive is still written"
         );
+    }
+
+    for (opcode, registers) in FLOAT_ROWS {
+        Emitter::select(&machine, step(*opcode, *registers, 0), &mut emits)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "{opcode:?} is a scalar float row this machine claims \
+                     and it was refused: {error:?}"
+                )
+            });
     }
 }
 
@@ -602,12 +953,13 @@ const EMPTY_KERNEL_INSTRUCTIONS: usize = 8;
 ///
 /// The module is taken to a cubin for the target this machine names and then
 /// disassembled. Both tools are required: a missing one fails the assertion
-/// rather than skipping it.
-fn machine_code(text: &str, target: &str) -> String {
+/// rather than skipping it. `named` separates one caller's files from
+/// another's, for the reason [`assembled`] takes the same parameter.
+fn machine_code(text: &str, target: &str, named: &str) -> String {
     use std::process::Command;
 
-    let source = std::env::temp_dir().join(format!("polytime-{target}.ptx"));
-    let binary = std::env::temp_dir().join(format!("polytime-{target}.cubin"));
+    let source = std::env::temp_dir().join(format!("{named}-{target}.ptx"));
+    let binary = std::env::temp_dir().join(format!("{named}-{target}.cubin"));
     std::fs::write(&source, text).expect("the module reaches a file");
     let built = Command::new(COMPILER)
         .arg(format!("-arch={target}"))
@@ -678,7 +1030,7 @@ fn instructions(sass: &str) -> usize {
 /// the one thing in this body a host could observe.
 #[test]
 fn a_module_this_machine_emits_compiles_to_code_that_holds_the_body() {
-    let sass = machine_code(&one_module(), &options().target);
+    let sass = machine_code(&one_module(), &options().target, "integer-body");
 
     assert!(
         sass.contains(ENTRY),
@@ -701,5 +1053,214 @@ fn a_module_this_machine_emits_compiles_to_code_that_holds_the_body() {
         "this module compiled to {held} instructions and one holding no body \
          compiles to {EMPTY_KERNEL_INSTRUCTIONS}, so nothing here is the \
          body:\n{sass}"
+    );
+}
+
+/// A float body compiles to machine code holding floating-point instructions.
+///
+/// This is the assertion neither `ptxas` nor any comparison against a string
+/// can make. `ptxas` accepting `add.f32` says the text is PTX; it does not
+/// say the hardware adds floats, and a machine that had written the whole
+/// body into the integer file would have produced text an assembler takes
+/// just as readily. What is read here is the SASS the device actually runs,
+/// and what is asserted is that the single-width add, the double-width add
+/// and the widening between them are each in it under their own names.
+///
+/// The body is built so that nothing in it can be folded away: both operands
+/// are loaded from the window a launch hands in, and the result reaches
+/// register zero, which is what `Ret` answers and what the entry stores out
+/// to memory a host can read.
+#[test]
+fn a_float_body_compiles_to_machine_code_that_adds_floats_and_not_integers() {
+    let steps = [
+        Step {
+            opcode: Opcode::Fload32LeO32,
+            registers: ::polyasm_format::register::named([1, 5, 0, 0, 0, 0]),
+            immediate: 0,
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 0,
+        },
+        Step {
+            opcode: Opcode::Fload32LeO32,
+            registers: ::polyasm_format::register::named([2, 5, 0, 0, 0, 0]),
+            immediate: 4,
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 1,
+        },
+        step(Opcode::Fadd32, [3, 1, 2, 0, 0, 0], 2),
+        step(Opcode::Fmul32, [4, 3, 3, 0, 0, 0], 3),
+        step(Opcode::F64FromF32, [6, 4, 0, 0, 0, 0], 4),
+        step(Opcode::Fadd64, [7, 6, 6, 0, 0, 0], 5),
+        step(Opcode::X64FromF64SSat, [0, 7, 0, 0, 0, 0], 6),
+        step(Opcode::Ret, [0; STEP_REGISTERS], 7),
+    ];
+    let sass =
+        machine_code(&module_around(&body(&steps)), &options().target, "float-body");
+
+    for held in ["FADD", "FMUL", "DADD"] {
+        assert!(
+            sass.contains(held),
+            "this body spells a float add, a float multiply and a \
+             double-width add, and {held} is not in the machine code, so \
+             what the device runs is not the arithmetic the record \
+             asked for:\n{sass}"
+        );
+    }
+    assert!(
+        sass.contains("LDG"),
+        "both operands are loaded from the window and the load is not in \
+         the machine code, so this body is folded away:\n{sass}"
+    );
+    assert!(
+        sass.contains("STG"),
+        "the answer is stored out and the store is not in the machine \
+         code:\n{sass}"
+    );
+}
+
+/// A width-less float move copies both files, because it names neither.
+///
+/// [`Opcode::Fmov`] is the one floating-point row in the registry that does
+/// not say what width it moves, and PTX has no register that is both a `.f32`
+/// and a `.f64`. Copying one file and guessing is the failure with no
+/// symptom: the guest's value survives whenever the guess was right and
+/// vanishes silently whenever it was not, and every external tool accepts
+/// both spellings. So both are written, and this is the assertion that says
+/// so, because nothing else in this suite noticed when one was dropped.
+#[test]
+fn a_width_less_float_move_copies_both_files_because_it_names_neither() {
+    let text = body(&[step(Opcode::Fmov, [1, 2, 0, 0, 0, 0], 0)]);
+    assert!(
+        text.contains("mov.f32 %f1, %f2;"),
+        "a move that names no width has to carry the single file: {text}"
+    );
+    assert!(
+        text.contains("mov.f64 %fd1, %fd2;"),
+        "a move that names no width has to carry the double file too, and \
+         copying one and guessing is a value that vanishes with no \
+         diagnostic anywhere: {text}"
+    );
+}
+
+/// What this machine demands of a chain is what its emission cannot state.
+///
+/// Both roles are read off the emitted text and not off an intention.
+/// `bounds`, because every access this machine writes is an add and an
+/// `ld.global`, and the guarded family (the one bound the format spells
+/// inside an instruction) is refused; `loops`, because a launch cannot be
+/// taken back and every host call is refused, so nothing outside a body can
+/// end it. The context is `None` for the second of those reasons: a body with
+/// no point at which it hands the device over cannot be handed over at one.
+#[test]
+fn what_this_machine_demands_of_a_chain_is_what_its_emission_cannot_state() {
+    use polyasm_format::plugin::Role;
+    use polytime_core::capability::Context;
+
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let machine = GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
+        .expect("the machine takes the buffer");
+    let capabilities = machine.capabilities();
+
+    assert!(
+        capabilities.requires.contains(&Role::Bounds),
+        "no access this machine writes is checked and the guarded family is \
+         refused, so a chain with no bounds plugin places records here that \
+         address whatever a launch has mapped"
+    );
+    assert!(
+        capabilities.requires.contains(&Role::Loops),
+        "a launch cannot be interrupted and every host call is refused, so a \
+         record that does not end holds the device"
+    );
+    assert_eq!(
+        capabilities.context,
+        Context::None,
+        "a body here names no point at which it hands the device over, so \
+         there is none to switch at"
+    );
+
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let mut machine =
+        GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
+            .expect("the machine takes the buffer");
+    Emitter::open(&mut machine, 0).expect("the record opens");
+    assert!(
+        Emitter::emit_host_call(&mut machine, 0).is_err(),
+        "the refusal `loops` is required for has to still be a refusal, or \
+         the demand above is a demand for nothing"
+    );
+    assert!(
+        Emitter::emit_load(&mut machine, tag(Opcode::XLoad32LeG32), 1, 2, 0)
+            .is_err(),
+        "the guarded access `bounds` is required for has to still be \
+         refused, or the bound is spelled after all and the demand is a \
+         demand for nothing"
+    );
+}
+
+/// The registry rows this machine writes are counted, so a loss is visible.
+///
+/// A count of `bail!(Unsupported, ...)` sites in the source measures nothing:
+/// splitting one refusal that covered a whole register file into a precise
+/// one per row *raises* it while the machine writes strictly more. What can
+/// only go one way is how many of the registry's rows survive selection and
+/// then emission, so that is what is counted here, and the floor is asserted
+/// rather than the exact number: a row added to `polyasm-format` must not
+/// have to be spelled here before this test passes again.
+///
+/// The two counts differ and the difference is the point. Selection weighs
+/// the opcode alone, so a guarded access passes it; emission weighs the
+/// operands, and that is where the bound this machine has no instruction for
+/// is refused.
+#[test]
+fn the_registry_rows_this_machine_writes_are_counted_so_a_loss_is_visible() {
+    /// The rows that survived both selection and emission when this floor was
+    /// last measured.
+    ///
+    /// Written down rather than computed, because a floor computed from the
+    /// machine is a tautology. It moves only when somebody moves it.
+    const WRITES_AT_LEAST: usize = 282;
+
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let machine = GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
+        .expect("the machine takes the buffer");
+
+    let mut rows = 0_usize;
+    let mut selects = 0_usize;
+    let mut writes = 0_usize;
+    for tag in 0..=u16::MAX {
+        let Some(opcode) = Opcode::from_tag(tag) else {
+            continue;
+        };
+        rows += 1;
+        let asked = Step {
+            opcode,
+            registers: ::polyasm_format::register::named([1, 2, 3, 4, 1, 2]),
+            immediate: 8,
+            auxiliary: 8,
+            target: Some(0),
+            callee: None,
+            pc: 0,
+        };
+        let mut emits = [Selected::default(); 4];
+        let Ok(taken) = Emitter::select(&machine, asked, &mut emits) else {
+            continue;
+        };
+        selects += 1;
+        let mut bytes = vec![0_u8; SELECTION_BYTES];
+        if Emitter::finish(&machine, &emits[..taken], &mut bytes).is_ok() {
+            writes += 1;
+        }
+    }
+
+    assert!(
+        writes >= WRITES_AT_LEAST,
+        "this machine writes {writes} of the registry's {rows} rows and \
+         {selects} pass selection; the floor is {WRITES_AT_LEAST}, so \
+         something that used to be spelled is now refused"
     );
 }

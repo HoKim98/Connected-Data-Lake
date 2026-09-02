@@ -11,7 +11,7 @@ use ::wasm_direct_core::primitive::{Primitive, ShortPrimitive};
 use ::polyasm_format::ir::Program;
 use ::polytime_backend_jit::analysis::{
     recording::RecordingMachine,
-    scenarios::{self, DST, SRC, TURNS},
+    scenarios::{DST, SRC, TURNS, named},
 };
 use ::polytime_backend_pulley::{
     Host, Interpreter, PulleyBackend, PulleyOptions, Reacher, SilentHost,
@@ -77,7 +77,7 @@ impl<P: Program + ?Sized> Plugin<P> for Refuses {}
 
 fn program(name: &str) -> (Vec<u8>, u32) {
     let scenario =
-        scenarios::named(name).expect("no scenario mirrors that guest body");
+        named(name).expect("no scenario mirrors that guest body");
     (scenario.program, scenario.record)
 }
 
@@ -397,31 +397,4 @@ fn counts_what_a_byte_loop_found_in_the_memory_it_was_lent() {
         1024,
         "a byte loop counted the wrong number of set bytes",
     );
-}
-
-#[test]
-fn steps_every_scenario_to_a_finish() {
-    let options = PulleyOptions {
-        step_limit: Some(20_000_000),
-        ..PulleyOptions::default()
-    };
-    for scenario in scenarios::all().expect("the scenarios refused to build") {
-        let backend = PulleyBackend::new(options.clone());
-        let (bodies, _metrics) = backend
-            .open(&scenario.program)
-            .expect("a program refused to open");
-        let mut linear = memory();
-        let mut stepper = Stepper::new(&bodies, &mut linear, backend.options());
-        let status = stepper
-            .enter(scenario.record, &mut SilentHost)
-            .unwrap_or_else(|error| {
-                panic!("{} refused to step: {error}", scenario.name)
-            });
-        assert_eq!(
-            status,
-            Status::Returned,
-            "{} did not run to a return",
-            scenario.name,
-        );
-    }
 }

@@ -28,19 +28,19 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
+        Arc, Mutex,
         atomic::{
             AtomicBool, AtomicI32, AtomicU64, Ordering as AtomicOrdering,
         },
-        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use dynstat::{
-    clock_resolution_ns, embedded_source_bytes as linked_dynstat_source_bytes,
-    TrialTimer, TrialTiming, CLOCK_ID as DYNSTAT_CLOCK_ID,
-    TRIAL_SCHEMA as DYNSTAT_TRIAL_SCHEMA,
+    CLOCK_ID as DYNSTAT_CLOCK_ID, TRIAL_SCHEMA as DYNSTAT_TRIAL_SCHEMA,
+    TrialTimer, TrialTiming, clock_resolution_ns,
+    embedded_source_bytes as linked_dynstat_source_bytes,
 };
 
 mod primary_cli_schema;
@@ -2799,11 +2799,7 @@ fn student_t_cdf(t: f64, degrees: f64) -> f64 {
     }
     let x = degrees / (degrees + t * t);
     let tail = 0.5 * regularized_beta(x, degrees / 2.0, 0.5);
-    if t > 0.0 {
-        1.0 - tail
-    } else {
-        tail
-    }
+    if t > 0.0 { 1.0 - tail } else { tail }
 }
 
 fn student_t_quantile(probability: f64, degrees: usize) -> AppResult<f64> {
@@ -9312,11 +9308,7 @@ fn derive_run_tag(config: &Config, input: &InputDigest, label: &str) -> u64 {
     let digest = sha256_bytes(material.as_bytes());
     let tag = u64::from_str_radix(&digest[..16], 16)
         .expect("SHA-256 hex prefix is a u64");
-    if tag == 0 {
-        1
-    } else {
-        tag
-    }
+    if tag == 0 { 1 } else { tag }
 }
 
 fn run_campaign(config: Config) -> AppResult<bool> {
@@ -9757,19 +9749,25 @@ mod tests {
         .collect();
         validate_final_placement(&config, "adjacent,fabric", &rows).unwrap();
         config.placement = "fabric".to_owned();
-        assert!(validate_final_placement(&config, "adjacent,fabric", &rows)
-            .is_err());
+        assert!(
+            validate_final_placement(&config, "adjacent,fabric", &rows)
+                .is_err()
+        );
         config.cpus = "10,22".to_owned();
         config.cpu_ids = vec![10, 22];
         config.consumer_cpu_ids = vec![22];
         validate_final_placement(&config, "adjacent,fabric", &rows).unwrap();
         config.placement = "remote".to_owned();
-        assert!(validate_final_placement(&config, "adjacent,fabric", &rows)
-            .is_err());
+        assert!(
+            validate_final_placement(&config, "adjacent,fabric", &rows)
+                .is_err()
+        );
         config.placement = "fabric".to_owned();
         config.consumer_cpu_ids = vec![23];
-        assert!(validate_final_placement(&config, "adjacent,fabric", &rows)
-            .is_err());
+        assert!(
+            validate_final_placement(&config, "adjacent,fabric", &rows)
+                .is_err()
+        );
     }
 
     #[test]
@@ -9809,12 +9807,14 @@ mod tests {
         assert!(validate_unique_provenance_keys(&path).is_err());
         let version = root.join("version.txt");
         fs::write(&version, "version\n").unwrap();
-        assert!(write_provenance_file_sha256(
-            &mut Vec::new(),
-            "rustc_vV_sha256",
-            &version,
-        )
-        .is_err());
+        assert!(
+            write_provenance_file_sha256(
+                &mut Vec::new(),
+                "rustc_vV_sha256",
+                &version,
+            )
+            .is_err()
+        );
         let mut output = BufWriter::new(File::create(&path).unwrap());
         write_provenance_file_sha256(
             &mut output,
@@ -9847,19 +9847,23 @@ mod tests {
         let expected = sha256_file(&tool_path).unwrap();
         let tool =
             PinnedTool::capture("test-tool", &tool_path, &expected).unwrap();
-        assert!(Command::new(&tool.executable_path)
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            Command::new(&tool.executable_path)
+                .status()
+                .unwrap()
+                .success()
+        );
         fs::rename(&tool_path, root.join("tool.original")).unwrap();
         fs::copy("/usr/bin/false", &tool_path).unwrap();
         fs::set_permissions(&tool_path, fs::Permissions::from_mode(0o755))
             .unwrap();
         assert!(tool.validate().is_err());
-        assert!(Command::new(&tool.executable_path)
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            Command::new(&tool.executable_path)
+                .status()
+                .unwrap()
+                .success()
+        );
         drop(tool);
         fs::remove_dir_all(root).unwrap();
     }
@@ -9877,8 +9881,10 @@ mod tests {
             config.rustc_program(),
             config.git_program(),
         ] {
-            assert!(program
-                .starts_with(format!("/proc/{}/fd", ::std::process::id())));
+            assert!(
+                program
+                    .starts_with(format!("/proc/{}/fd", ::std::process::id()))
+            );
         }
         tools.validate().unwrap();
         let output = Command::new(config.rustc_program())
@@ -9939,24 +9945,28 @@ mod tests {
             version_field(b"release: a\nrelease: b\n", "tool", "release")
                 .is_err()
         );
-        assert!(toolchain_contract_differences(
-            "x86_64-unknown-linux-gnu",
-            "1.98.0-nightly",
-            "bd08c9e71874a81670fe3938dbf85148e42c2b96",
-            "1.98.0-nightly",
-            "a595d0da21f228b7fdae64d3d5c0e527ea66bb59",
-        )
-        .unwrap()
-        .is_empty());
-        assert!(!toolchain_contract_differences(
-            "x86_64-unknown-linux-gnu",
-            "0.0.0",
-            "bd08c9e71874a81670fe3938dbf85148e42c2b96",
-            "1.98.0-nightly",
-            "a595d0da21f228b7fdae64d3d5c0e527ea66bb59",
-        )
-        .unwrap()
-        .is_empty());
+        assert!(
+            toolchain_contract_differences(
+                "x86_64-unknown-linux-gnu",
+                "1.98.0-nightly",
+                "bd08c9e71874a81670fe3938dbf85148e42c2b96",
+                "1.98.0-nightly",
+                "a595d0da21f228b7fdae64d3d5c0e527ea66bb59",
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            !toolchain_contract_differences(
+                "x86_64-unknown-linux-gnu",
+                "0.0.0",
+                "bd08c9e71874a81670fe3938dbf85148e42c2b96",
+                "1.98.0-nightly",
+                "a595d0da21f228b7fdae64d3d5c0e527ea66bb59",
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]
@@ -10392,10 +10402,12 @@ mod tests {
         fs::write(&source, "fn original() {}\n").unwrap();
         let entries = vec![(PathBuf::from("source.rs"), source.clone())];
         let directories = BTreeSet::from([root.clone()]);
-        assert!(!SourceIdentityGuard::start(&entries, &directories)
-            .unwrap()
-            .finish()
-            .unwrap());
+        assert!(
+            !SourceIdentityGuard::start(&entries, &directories)
+                .unwrap()
+                .finish()
+                .unwrap()
+        );
         let watch = SourceIdentityGuard::start(&entries, &directories).unwrap();
         fs::write(&source, "fn changed() {}\n").unwrap();
         fs::write(&source, "fn original() {}\n").unwrap();
@@ -10518,54 +10530,62 @@ mod tests {
         .unwrap();
         assert_eq!(evidence.observed_run_tag, 77);
 
-        assert!(validate_terminal_records(
-            &valid[..1],
-            &config,
-            Arm::Guest,
-            None,
-            Fold::Fnv,
-            123,
-        )
-        .is_err());
+        assert!(
+            validate_terminal_records(
+                &valid[..1],
+                &config,
+                Arm::Guest,
+                None,
+                Fold::Fnv,
+                123,
+            )
+            .is_err()
+        );
         let mut duplicate = valid.clone();
         duplicate[1] = duplicate[0].clone();
-        assert!(validate_terminal_records(
-            &duplicate,
-            &config,
-            Arm::Guest,
-            None,
-            Fold::Fnv,
-            123,
-        )
-        .is_err());
+        assert!(
+            validate_terminal_records(
+                &duplicate,
+                &config,
+                Arm::Guest,
+                None,
+                Fold::Fnv,
+                123,
+            )
+            .is_err()
+        );
         let wrong_tag = consumer.replace("run_tag=77", "run_tag=78");
         let mismatched = vec![
             observed("producer", &producer),
             observed("consumer", &wrong_tag),
         ];
-        assert!(validate_terminal_records(
-            &mismatched,
-            &config,
-            Arm::Guest,
-            None,
-            Fold::Fnv,
-            123,
-        )
-        .is_err());
+        assert!(
+            validate_terminal_records(
+                &mismatched,
+                &config,
+                Arm::Guest,
+                None,
+                Fold::Fnv,
+                123,
+            )
+            .is_err()
+        );
         let short = consumer.replace(
             &format!("observed_bytes={}", config.stream_bytes),
             "observed_bytes=1",
         );
         let truncated = vec![valid[0].clone(), observed("consumer", &short)];
-        assert!(validate_terminal_records(
-            &truncated,
-            &config,
-            Arm::Guest,
-            None,
-            Fold::Fnv,
-            123,
-        )
-        .is_err());
+        assert!(
+            validate_terminal_records(
+                &truncated,
+                &config,
+                Arm::Guest,
+                None,
+                Fold::Fnv,
+                123,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -10577,14 +10597,20 @@ mod tests {
             parse_terminal_line(&base.replace("run_tag=7", "run_tag=07"))
                 .is_err()
         );
-        assert!(parse_terminal_line(&base.replace(" terminal=success", ""))
-            .is_err());
+        assert!(
+            parse_terminal_line(&base.replace(" terminal=success", ""))
+                .is_err()
+        );
         assert!(parse_terminal_line(&format!("{base} ")).is_err());
-        assert!(parse_terminal_text("producer", &format!("prefix {base}\n"))
-            .is_err());
-        assert!(parse_terminal_text("producer", "success\n")
-            .unwrap()
-            .is_empty());
+        assert!(
+            parse_terminal_text("producer", &format!("prefix {base}\n"))
+                .is_err()
+        );
+        assert!(
+            parse_terminal_text("producer", "success\n")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -10612,37 +10638,43 @@ mod tests {
             make("accept", "verify", "accept", "send", true, true),
             make("accept", "verify", "accept", "receive", true, true),
         ];
-        assert!(validate_terminal_records(
-            &valid,
-            &config,
-            Arm::Tcp,
-            Some(91),
-            Fold::Crc32c,
-            456,
-        )
-        .is_ok());
+        assert!(
+            validate_terminal_records(
+                &valid,
+                &config,
+                Arm::Tcp,
+                Some(91),
+                Fold::Crc32c,
+                456,
+            )
+            .is_ok()
+        );
         let mut fallback = valid.clone();
         fallback[2] = make("accept", "verify", "accept", "send", false, true);
-        assert!(validate_terminal_records(
-            &fallback,
-            &config,
-            Arm::Tcp,
-            Some(91),
-            Fold::Crc32c,
-            456,
-        )
-        .is_err());
+        assert!(
+            validate_terminal_records(
+                &fallback,
+                &config,
+                Arm::Tcp,
+                Some(91),
+                Fold::Crc32c,
+                456,
+            )
+            .is_err()
+        );
         let mut nagle = valid;
         nagle[3] = make("accept", "verify", "accept", "receive", true, false);
-        assert!(validate_terminal_records(
-            &nagle,
-            &config,
-            Arm::Tcp,
-            Some(91),
-            Fold::Crc32c,
-            456,
-        )
-        .is_err());
+        assert!(
+            validate_terminal_records(
+                &nagle,
+                &config,
+                Arm::Tcp,
+                Some(91),
+                Fold::Crc32c,
+                456,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -10674,7 +10706,11 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::zombie_processes)]
+    #[expect(
+        clippy::zombie_processes,
+        reason = "the helper leaves the tree standing so the parent can \
+                  observe it, and the test reaps it through the marker"
+    )]
     fn process_tree_helper() {
         let Some(marker) = env::var_os("EPIPE_PRIMARY_TREE_HELPER") else {
             return;
@@ -11444,53 +11480,63 @@ mod tests {
         let paths = CampaignPaths::new(&root);
         let mut analysis = passing_confirmatory_analysis();
         let mut config = test_config();
-        assert!(write_eligibility_sentinel(
-            &paths,
-            &[],
-            &[],
-            &analysis,
-            false,
-            &config,
-            true
-        )
-        .is_err());
+        assert!(
+            write_eligibility_sentinel(
+                &paths,
+                &[],
+                &[],
+                &analysis,
+                false,
+                &config,
+                true
+            )
+            .is_err()
+        );
         assert!(!paths.eligible.exists());
         apply_embedded_final_contract(&mut config);
         config.build_artifacts = false;
-        assert!(write_eligibility_sentinel(
-            &paths,
-            &[],
-            &[],
-            &analysis,
-            true,
-            &config,
-            true
-        )
-        .is_err());
+        assert!(
+            write_eligibility_sentinel(
+                &paths,
+                &[],
+                &[],
+                &analysis,
+                true,
+                &config,
+                true
+            )
+            .is_err()
+        );
         assert!(!paths.eligible.exists());
         config.build_artifacts = true;
-        assert!(write_eligibility_sentinel(
-            &paths,
-            &[],
-            &[],
-            &analysis,
-            true,
-            &config,
-            false
-        )
-        .is_err());
+        assert!(
+            write_eligibility_sentinel(
+                &paths,
+                &[],
+                &[],
+                &analysis,
+                true,
+                &config,
+                false
+            )
+            .is_err()
+        );
         assert!(!paths.eligible.exists());
         let (schedule, trials, replayed_analysis) =
             write_synthetic_semantic_evidence(&paths, &config, true);
         analysis = replayed_analysis;
-        assert!(write_eligibility_sentinel(
-            &paths, &schedule, &trials, &analysis, true, &config, true
-        )
-        .is_ok());
+        assert!(
+            write_eligibility_sentinel(
+                &paths, &schedule, &trials, &analysis, true, &config, true
+            )
+            .is_ok()
+        );
         let final_sentinel = fs::read_to_string(&paths.eligible).unwrap();
         assert!(final_sentinel.contains("EPIPE_PRIMARY_ELIGIBLE_V3"));
-        assert!(final_sentinel
-            .contains("evidence_scope=fresh-build-transport-confirmatory"));
+        assert!(
+            final_sentinel
+                .contains("evidence_scope=fresh-build-transport-confirmatory")
+        );
         assert!(final_sentinel.contains("criterion=transport-confirmatory"));
         assert!(final_sentinel.contains("artifact_mode=build"));
         assert!(final_sentinel.contains("contract_sha256="));
@@ -11508,18 +11554,22 @@ mod tests {
             .lower = 1.0;
         config.criterion = EvidenceCriterion::TransportConfirmatory;
         config.build_artifacts = true;
-        assert!(write_eligibility_sentinel(
-            &paths, &schedule, &trials, &analysis, true, &config, true
-        )
-        .is_err());
+        assert!(
+            write_eligibility_sentinel(
+                &paths, &schedule, &trials, &analysis, true, &config, true
+            )
+            .is_err()
+        );
         config.criterion = EvidenceCriterion::IntegrityOnly;
         config.build_artifacts = false;
         let (schedule, trials, analysis) =
             write_synthetic_semantic_evidence(&paths, &config, false);
-        assert!(write_eligibility_sentinel(
-            &paths, &schedule, &trials, &analysis, true, &config, false
-        )
-        .is_ok());
+        assert!(
+            write_eligibility_sentinel(
+                &paths, &schedule, &trials, &analysis, true, &config, false
+            )
+            .is_ok()
+        );
         assert_eq!(
             fs::read_to_string(&paths.eligible).unwrap(),
             final_sentinel
@@ -11555,20 +11605,24 @@ mod tests {
         timing.elapsed_ns += 1;
         fs::write(&paths.trials, canonical_trial_csv(&altered_trials).unwrap())
             .unwrap();
-        assert!(verify_semantic_closure(
-            &config, &paths, &schedule, &trials, &analysis
-        )
-        .is_err());
+        assert!(
+            verify_semantic_closure(
+                &config, &paths, &schedule, &trials, &analysis
+            )
+            .is_err()
+        );
         fs::write(&paths.trials, canonical_trial_csv(&trials).unwrap())
             .unwrap();
 
         let mut summary = fs::read(&paths.summary).unwrap();
         summary.extend_from_slice(b"forged\n");
         fs::write(&paths.summary, summary).unwrap();
-        assert!(verify_semantic_closure(
-            &config, &paths, &schedule, &trials, &analysis
-        )
-        .is_err());
+        assert!(
+            verify_semantic_closure(
+                &config, &paths, &schedule, &trials, &analysis
+            )
+            .is_err()
+        );
         write_analysis(&paths, &analysis).unwrap();
 
         let provenance =
@@ -11577,10 +11631,12 @@ mod tests {
                 "tcp_readiness=forged",
             );
         fs::write(&paths.provenance, provenance).unwrap();
-        assert!(validate_final_provenance_semantics(
-            &config, &paths, &analysis, &outputs, true, false,
-        )
-        .is_err());
+        assert!(
+            validate_final_provenance_semantics(
+                &config, &paths, &analysis, &outputs, true, false,
+            )
+            .is_err()
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

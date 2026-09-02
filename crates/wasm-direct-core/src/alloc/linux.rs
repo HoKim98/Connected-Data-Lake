@@ -199,8 +199,8 @@ unsafe impl GlobalAlloc for LinuxAllocator {
         if pointer.is_null() {
             return;
         }
-        // SAFETY: `pointer` is returned by this allocator and has not already
-        // been deallocated.
+        // SAFETY: `pointer` is returned by this allocator and carries no
+        // deallocation.
         let header = unsafe { read_header(pointer) };
         if header.class == LARGE_CLASS {
             // SAFETY: The header retains the exact mmap base and length.

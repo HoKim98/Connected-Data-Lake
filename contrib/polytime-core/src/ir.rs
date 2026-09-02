@@ -2,7 +2,7 @@
 //!
 //! # Why it is shared
 //!
-//! A frontend that already produces a container is the common case, not a
+//! A frontend that produces a container is the common case, not a
 //! special one: selection lays out the frame, allocates the register set and
 //! emits through `polyasm-format`'s own encoders, so by the time a translation
 //! finishes the bytes exist. The design names exactly that case (such a
@@ -11,9 +11,9 @@
 //! because a second copy would be a second reading of the container format, and
 //! the two would drift.
 //!
-//! This crate is where it costs nothing to put: it already depends on
+//! This crate is where it costs nothing to put: it depends on
 //! `polyasm-format` for the container and on this crate's own `portable` for
-//! the loader, and every frontend already depends on this crate, so no frontend
+//! the loader, and every frontend depends on this crate, so no frontend
 //! takes a new dependency to reach it.
 //!
 //! # Why it links
@@ -32,14 +32,14 @@
 //! # Why it also holds the decoded form
 //!
 //! A plugin reads steps and a placement reads records, and neither should pay
-//! to decode a container that is decoded once already. So the bytes are kept
+//! to decode a container the image build decodes once. So the bytes are kept
 //! for the identity path and the linked, decoded form is kept beside them for
 //! everyone else. Decoding happens once, when the image is built, rather than
 //! on every query.
 //!
 //! # Why it refuses to be rewritten
 //!
-//! The steps here are a reading of bytes that are already laid out: a record's
+//! The steps here are a reading of bytes that are laid out: a record's
 //! program counters, its `code_size` and every relocation in it are settled
 //! when the container is encoded. Inserting a step would invalidate all three,
 //! and this type has no way to re-encode. The design provides for that (a

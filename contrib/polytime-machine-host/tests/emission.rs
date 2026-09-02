@@ -14,9 +14,9 @@ use ::polyasm_format::executable::Opcode;
 use ::polytime_core::{capability::Capabilities, machine::Emitter};
 use ::polytime_machine_host::{
     NativeMachine,
-    encode::{Entry, HELD, Kind},
+    encode::{Entry, FILE, HELD, Kind, MEMORY},
     native::SAVES_NOTHING,
-    native::{Pending, Placed},
+    native::{Entered, Pending, Placed, shuffle_masks},
     options::NativeMachineOptions,
 };
 use ::wasm_direct_core::primitive::{Primitive, ShortPrimitive};
@@ -48,7 +48,8 @@ impl Room {
     ) -> NativeMachine<'_, REGISTERS> {
         NativeMachine::new(
             NativeMachineOptions {
-                host_dispatch_slot: 64,
+                hold_across_branch: true,
+                live_write_back: true,
                 indirect_dispatch_slot: 65,
                 status_returned: 0,
                 status_trapped: 1,
@@ -548,13 +549,13 @@ fn step_of(
 /// Two facts, and neither is a count of bytes. The frame this machine opens is
 /// the *guest's*: it is fetched out of the register file, stood up, and the
 /// reservation is arithmetic on that same register. The host stack is not moved
-/// at all, which is why one prologue instruction stands where a host frame took
-/// two, the second one moved a stack this frame no longer comes from. And the
-/// order is fetch, stand, cut: a body that reserved before it stood would be
-/// addressing a frame that is not yet its own.
+/// at all, which is why one prologue instruction stands where a host frame
+/// takes two, the second one moving a stack this frame never comes from. And
+/// the order is fetch, stand, cut: a body that reserves before it stands
+/// addresses a frame that is not yet its own.
 ///
 /// The registers are read from the bytes. `Entry::names` is what the caller
-/// told `close` it is writing, so comparing it against the same constant the
+/// tells `close` it is writing, so comparing it against the same constant the
 /// machine is built from compares two constants and passes whatever the
 /// emitted instruction addresses.
 #[test]
@@ -700,7 +701,7 @@ fn one_body_enters_another_with_one_direct_call() {
     let mut machine = room.machine(Capabilities::NATIVE);
 
     machine.open(7).expect("a record that will not open");
-    machine.emit_call(9).expect("a call");
+    machine.emit_call(9, &[]).expect("a call");
     machine.emit_return().expect("a return");
     machine.close().expect("a record that will not close");
 
@@ -735,7 +736,7 @@ fn entering_a_record_nothing_was_emitted_for_is_refused() {
     let mut machine = room.machine(Capabilities::NATIVE);
 
     machine.open(7).expect("a record that will not open");
-    machine.emit_call(9).expect("a call");
+    machine.emit_call(9, &[]).expect("a call");
     machine.emit_return().expect("a return");
     machine.close().expect("a record that will not close");
 
@@ -904,12 +905,84 @@ fn every_exit_of_a_framed_body_takes_the_frame_back_down() {
     );
 }
 
-/// The ordinal is read from the bytes. It is what tells one host operation
-/// from another and it is carried by an immediate, so an assertion over the
-/// instruction map's `names` compares two constants and stays green while the
-/// emitted call asks the host for a different operation than the guest named.
+/// A branch compares at the width its own opcode names.
+///
+/// The narrow spellings are not a subset of the wide ones. A guest loads a
+/// thirty-two-bit cell zero-extended and this host sign-extends the immediate
+/// a comparison rides with, so the two halves of a wide comparison disagree
+/// about what `0xffff_ffff` is: the register holds
+/// `0x0000_0000_ffff_ffff` and the instruction asks about
+/// `0xffff_ffff_ffff_ffff`. That is the niche of an `Option<Vec<u8>>` on a
+/// thirty-two-bit guest, so every `None` compared unequal, was dropped as a
+/// `Some`, and freed a null pointer with a length of `u32::MAX`.
+///
+/// The prefix byte is read rather than the map's `kind`, because the width
+/// rides in the prefix and the kind is an argument `close` was handed.
 #[test]
-fn a_host_call_is_reached_through_the_slot_it_was_given() {
+fn a_branch_compares_at_the_width_its_opcode_names() {
+    for (opcode, wide) in [
+        (Opcode::BrIfXeq32I32, false),
+        (Opcode::BrIfXeq64I32, true),
+        (Opcode::BrIfXslt32I8, false),
+        (Opcode::BrIfXslt64I8, true),
+    ] {
+        let mut room = Room::new();
+        let mut machine = room.machine(Capabilities::NATIVE);
+
+        machine.open(0).expect("a record that will not open");
+        machine
+            .emit_branch(tag(opcode), 1, 0, -1, 1)
+            .expect("a branch");
+        machine.emit_label(1).expect("a landing");
+        machine.emit_return().expect("a return");
+        machine.close().expect("a record that will not close");
+
+        let compared = machine
+            .instructions(0)
+            .expect("no such record")
+            .iter()
+            .find(|entry| entry.kind == Kind::Compare)
+            .copied()
+            .expect("a branch that compared nothing");
+        let first = bytes_of(&machine, &compared)
+            .first()
+            .copied()
+            .expect("an instruction of no bytes");
+        assert_eq!(
+            first & REX_WIDE == REX_WIDE,
+            wide,
+            "{opcode:?} compares at the other width, so a value the guest \
+             zero-extended is read against an immediate this host \
+             sign-extended",
+        );
+    }
+}
+
+/// The prefix bit that says an instruction means the whole register.
+///
+/// `0x48`: the prefix's own high nibble and its wide bit together, which is
+/// what tells a wide prefix from a narrow one that names an upper register.
+const REX_WIDE: u8 = 0x48;
+
+/// A host call is one direct call between the two registers it saves, and
+/// what it enters is in the table.
+///
+/// What tells one host operation from another used to be a number placed in a
+/// register, and it is the symbol the call is bound to now, so there is
+/// nothing in the instruction to read it out of. The table of open call sites
+/// is where it stands, and that is what is read here; the instruction itself
+/// is read from the bytes, because the map's `kind` is an argument `close` was
+/// handed and would agree with itself whatever was written.
+///
+/// The saves are asserted here and not left to read as an optimisation
+/// detail. A host operation is an ordinary function of this host's C
+/// convention, which owns the two argument registers the file and the guest
+/// memory arrive in, and it left a host stack address in both every time.
+/// Without the saves the body that made the call went on reading the host's
+/// own stack as the guest's register file and writing it as the guest's
+/// memory, which is a fault at the first store and silence before it.
+#[test]
+fn a_host_call_is_one_direct_call_between_the_registers_it_saves() {
     let mut room = Room::new();
     let mut machine = room.machine(Capabilities::NATIVE);
 
@@ -918,51 +991,150 @@ fn a_host_call_is_reached_through_the_slot_it_was_given() {
     machine.emit_return().expect("a return");
     machine.close().expect("a record that will not close");
 
-    assert_eq!(occurrences(&machine, 0, Kind::IndirectCall), 1);
-    assert_eq!(occurrences(&machine, 0, Kind::DirectCall), 0);
+    assert_eq!(occurrences(&machine, 0, Kind::DirectCall), 1);
+    assert_eq!(
+        occurrences(&machine, 0, Kind::IndirectCall),
+        0,
+        "a host call still goes through a register it has to fetch first",
+    );
 
     let raised = step_of(&machine, 0, 0);
-    assert_eq!(raised.len(), 3, "a host call is three instructions");
+    let shape: Vec<Kind> = raised.iter().map(|entry| entry.kind).collect();
+    assert_eq!(
+        shape,
+        [
+            Kind::Preserved,
+            Kind::Preserved,
+            Kind::DirectCall,
+            Kind::Recovered,
+            Kind::Recovered,
+            Kind::Compare,
+            Kind::Branch,
+            Kind::Constant,
+            Kind::Return,
+        ],
+        "a host call does not save the two registers its callee owns and \
+         read the status it answered",
+    );
+    let saved: Vec<u8> = raised
+        .iter()
+        .take(5)
+        .filter_map(|entry| bytes_of(&machine, entry).first().copied())
+        .collect();
+    assert_eq!(
+        saved,
+        [
+            0x50 | (FILE & 7),
+            0x50 | (MEMORY & 7),
+            0xe8,
+            0x58 | (MEMORY & 7),
+            0x58 | (FILE & 7),
+        ],
+        "a host call is not entered by a direct call between a matched push \
+         and pop of the file and the guest memory",
+    );
 
-    let ordinal = decode(bytes_of(&machine, &raised[0]))
-        .expect("an instruction that names registers");
+    let open: Vec<Entered> =
+        machine.pending().iter().map(|site| site.entered).collect();
     assert_eq!(
-        ordinal.base,
-        ::polytime_machine_host::encode::HOST_CALL_ORDINAL,
-        "the ordinal is placed in the register the dispatcher reads it from",
+        open,
+        [Entered::Host(3)],
+        "the one open call site does not name the operation the guest asked \
+         for, so the linker binds it to some other host operation",
     );
-    assert_eq!(
-        immediate_of(bytes_of(&machine, &raised[0])),
-        3,
-        "and the number placed there is the one the guest named",
-    );
+}
 
-    let dispatcher = decode(bytes_of(&machine, &raised[1]))
-        .expect("an instruction that names registers");
-    assert_eq!(
-        dispatcher.opcode, 0x8b,
-        "the dispatch pointer is read out of the file",
-    );
-    assert_eq!(
-        file_slot(&dispatcher),
-        Some(64),
-        "the dispatcher came from another slot",
-    );
-    assert_eq!(
-        dispatcher.register,
-        ::polytime_machine_host::encode::SCRATCH,
-        "and it is read into the register the call goes through",
-    );
+/// Every entry a body writes reads back the status its callee answered.
+///
+/// The three kinds of entry are asserted together because the silence they
+/// shared was one silence. A record this machine refused to spell answers the
+/// trapped status and returns, a computed call whose counter no body is
+/// emitted for answers the same, and a host operation the process serves no
+/// symbol for answers it too; all three were dropped where they landed. The
+/// guest carried on holding the answer register the call before them had
+/// filled, which is how a guest that asked to sleep came to wait on an eDMA
+/// identity it had read out of a previous call while the host span in its
+/// poll loop.
+///
+/// The comparison is read as well as counted, because a wide one would ask
+/// about the whole of a register a host operation answers a `u32` in.
+#[test]
+fn every_entry_reads_back_the_status_its_callee_answered() {
+    for entered in 0..3 {
+        let mut room = Room::new();
+        let mut machine = room.machine(Capabilities::NATIVE);
 
-    let entered = decode(bytes_of(&machine, &raised[2]))
-        .expect("an instruction that names registers");
-    assert_eq!(entered.opcode, 0xff, "the body enters through a register");
-    assert_eq!(entered.register, 2, "and the entry is a call, not a jump");
-    assert_eq!(
-        entered.base,
-        ::polytime_machine_host::encode::SCRATCH,
-        "through the register the dispatch pointer is just read into",
-    );
+        machine.open(0).expect("a record that will not open");
+        match entered {
+            0 => machine.emit_call(7, &[]).expect("a record entry"),
+            1 => machine.emit_call_indirect(1).expect("a computed entry"),
+            _ => machine.emit_host_call(3).expect("a host operation"),
+        }
+        machine.emit_return().expect("a return");
+        machine.close().expect("a record that will not close");
+
+        let shape: Vec<Kind> = step_of(&machine, 0, 0)
+            .iter()
+            .map(|entry| entry.kind)
+            .skip_while(|kind| {
+                !matches!(kind, Kind::DirectCall | Kind::IndirectCall)
+            })
+            .collect();
+        assert_eq!(
+            shape.get(shape.len().saturating_sub(4)..),
+            Some(
+                [Kind::Compare, Kind::Branch, Kind::Constant, Kind::Return]
+                    .as_slice()
+            ),
+            "entry {entered} drops the status its callee answered, so a \
+             callee that refused is indistinguishable from one that ran",
+        );
+        let compared = step_of(&machine, 0, 0)
+            .into_iter()
+            .find(|entry| entry.kind == Kind::Compare)
+            .expect("an entry that compared nothing");
+        assert_eq!(
+            bytes_of(&machine, &compared).first().copied(),
+            Some(0x81),
+            "entry {entered} reads the status behind a prefix, so it asks \
+             about the whole of a register the callee answered a `u32` in",
+        );
+    }
+}
+
+/// A number the closed table registers nothing under is refused where it is
+/// written.
+///
+/// It would otherwise become a relocation naming a symbol no process defines,
+/// and the failure would arrive as a library that opens nowhere rather than as
+/// a body this machine says it cannot spell.
+#[test]
+fn a_host_call_no_operation_is_registered_under_is_refused() {
+    let mut room = Room::new();
+    let mut machine = room.machine(Capabilities::NATIVE);
+
+    machine.open(0).expect("a record that will not open");
+    assert!(machine.emit_host_call(200).is_err());
+    assert!(machine.emit_host_call(1 << 16).is_err());
+}
+
+/// Nothing binds a host call inside one buffer, because nothing there can.
+///
+/// The other answer to an open call site is a byte distance, and a host
+/// operation stands outside the image entirely: a caller that kept the whole
+/// image in memory and wrote distances would have written one to an address it
+/// never had. It is refused rather than written wrong.
+#[test]
+fn linking_in_one_buffer_refuses_a_host_call() {
+    let mut room = Room::new();
+    let mut machine = room.machine(Capabilities::NATIVE);
+
+    machine.open(0).expect("a record that will not open");
+    machine.emit_host_call(3).expect("a host call");
+    machine.emit_return().expect("a return");
+    machine.close().expect("a record that will not close");
+
+    assert!(machine.link().is_err());
 }
 
 #[test]
@@ -1013,7 +1185,7 @@ fn a_step_this_machine_cannot_spell_is_refused_rather_than_dropped() {
     machine.open(0).expect("a record that will not open");
 
     assert!(machine.emit_vector(0, 1, 2, 3).is_err());
-    assert!(machine.emit_atomic(0, 1, 2, 3).is_err());
+    assert!(machine.emit_atomic(0, 1, 2, 0, 3).is_err());
     assert!(machine.emit_memory(0, 1, 2, 3).is_err());
     assert!(machine.emit_binary(0, 1, 2, 3).is_err());
     assert!(machine.emit_load(0, 1, 2, 0).is_err());
@@ -1051,7 +1223,8 @@ fn a_buffer_shorter_than_the_body_is_refused() {
     let mut linear = [];
     let mut machine = NativeMachine::<REGISTERS>::new(
         NativeMachineOptions {
-            host_dispatch_slot: 64,
+            hold_across_branch: true,
+            live_write_back: true,
             indirect_dispatch_slot: 65,
             status_returned: 0,
             status_trapped: 1,
@@ -1122,7 +1295,7 @@ const CHOICE: u32 = 3;
 ///
 /// `into` is a parameter because the whole of what a select has to be careful
 /// about is whether the register it writes is one of the ones it reads: a
-/// destination that already holds the value taken cannot be copied over
+/// destination that holds the value taken cannot be copied over
 /// before the move reads it.
 fn selecting(
     machine: &mut NativeMachine<'_, REGISTERS>,
@@ -1275,12 +1448,12 @@ fn a_select_that_answers_into_the_value_it_takes_copies_nothing_over_it() {
 
     assert_eq!(
         apart, 2,
-        "a select writing a register it reads neither of took other than a \
+        "a select writing a register it reads neither of takes other than a \
          copy and a move that answers a condition",
     );
     assert_eq!(
         together, 1,
-        "a select whose destination already held the value taken copied the \
+        "a select whose destination holds the value taken copies the \
          other one over it, destroying the operand the move is to read",
     );
 }
@@ -1466,14 +1639,14 @@ fn a_select_takes_the_value_named_when_its_condition_holds() {
     assert_eq!(
         spelling_of(4),
         Some(0x45),
-        "a select writing a third register moved its answer in when the \
+        "a select writing a third register moves its answer in when the \
          condition is zero, which is the value the format says is false",
     );
     assert_eq!(
         spelling_of(1),
         Some(0x44),
-        "a select already holding the value taken moved the other one in \
-         when the condition held, which is when it must keep what it has",
+        "a select holding the value taken moves the other one in \
+         when the condition holds, which is when it must keep what it has",
     );
 }
 
@@ -1601,19 +1774,115 @@ fn a_packed_step_carries_the_prefix_that_makes_it_touch_the_whole_vector() {
     );
 }
 
+/// Answers the packed instructions one directed step wrote, by their opcode
+/// bytes after the prefix.
+///
+/// Only the ones carrying the prefix that makes an instruction touch the
+/// whole vector *and* naming no wide operand after it, so neither the
+/// integer step that prepares a count nor the move that carries that count
+/// into a vector register is read as one of them: both of those carry a REX
+/// prefix between the two bytes this reads.
+fn packed_tails(
+    machine: &NativeMachine<'_, REGISTERS>,
+    step: u32,
+) -> Vec<Vec<u8>> {
+    at_step(machine, 0, step)
+        .iter()
+        .map(|entry| spelling(machine, entry))
+        .filter(|bytes| bytes.get(..2) == Some(&[0x66, 0x0f][..]))
+        .filter_map(|bytes| bytes.get(1..3).map(<[u8]>::to_vec))
+        .collect()
+}
+
 #[test]
-fn a_packed_step_this_host_has_no_instruction_for_is_refused() {
+fn a_packed_shift_of_byte_lanes_clears_what_the_wider_shift_carried_across() {
     let mut room = Room::new();
     let mut machine = room.machine(Capabilities::NATIVE);
     machine.open(0).expect("a record that will not open");
 
-    assert!(
+    machine
+        .emit_vector(tag(Opcode::VectorShiftRightUnsigned8X128), 4, 2, 3)
+        .expect("a shift of byte lanes");
+    machine.emit_return().expect("a return");
+    machine.close().expect("a record that will not close");
+
+    assert_eq!(
+        packed_tails(&machine, 0),
+        [
+            vec![0x0f, 0xd1],
+            vec![0x0f, 0x74],
+            vec![0x0f, 0xd1],
+            vec![0x0f, 0x67],
+            vec![0x0f, 0xdb],
+        ],
+        "a shift of byte lanes is spelled by the packed shift this host has \
+         and nothing else; that shift moves sixteen-bit lanes, so each \
+         lane's bits reach its neighbour and the mask that clears them is \
+         what makes the answer the one the format names",
+    );
+    let read: Vec<(Option<u8>, Option<Vec<u8>>)> = at_step(&machine, 0, 0)
+        .iter()
+        .filter(|entry| entry.kind == Kind::FileLoad)
+        .map(|entry| {
+            let bytes = spelling(&machine, entry);
+            (entry.names, bytes.get(..2).map(<[u8]>::to_vec))
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (Some(2), Some(vec![0x0f, 0x10])),
+            (Some(3), Some(vec![0x48, 0x8b])),
+        ],
+        "a byte-lane shift reads its source out of the vector bank and its \
+         amount out of the integer file, in that order; the two are told \
+         apart by the instruction and not by the entry, because the entry \
+         calls both of them a file read and a count fetched from the vector \
+         bank would shift by whatever a vector register happened to hold",
+    );
+}
+
+#[test]
+fn each_direction_of_a_byte_lane_shift_fills_in_what_its_own_opcode_says() {
+    let tails = |opcode: Opcode| -> Vec<Vec<u8>> {
+        let mut room = Room::new();
+        let mut machine = room.machine(Capabilities::NATIVE);
+        machine.open(0).expect("a record that will not open");
         machine
-            .emit_vector(tag(Opcode::VectorShiftLeft8X128), 4, 2, 3)
-            .is_err(),
-        "a shift of byte lanes is spelled by the packed shift this host \
-         has, which moves sixteen-bit lanes and carries each lane's bits \
-         into its neighbour",
+            .emit_vector(tag(opcode), 4, 2, 3)
+            .expect("a shift of byte lanes");
+        machine.emit_return().expect("a return");
+        machine.close().expect("a record that will not close");
+        packed_tails(&machine, 0)
+    };
+
+    assert_eq!(
+        tails(Opcode::VectorShiftLeft8X128),
+        [
+            vec![0x0f, 0xf1],
+            vec![0x0f, 0x74],
+            vec![0x0f, 0xd1],
+            vec![0x0f, 0x67],
+            vec![0x0f, 0xdf],
+        ],
+        "a left shift keeps the bits its mask names rather than removing \
+         them, so every bit the wider shift carried out of a lane's low end \
+         stays in the lane above it",
+    );
+    assert_eq!(
+        tails(Opcode::VectorShiftRightSigned8X128),
+        [
+            vec![0x0f, 0x6f],
+            vec![0x0f, 0x60],
+            vec![0x0f, 0xe1],
+            vec![0x0f, 0x6f],
+            vec![0x0f, 0x68],
+            vec![0x0f, 0xe1],
+            vec![0x0f, 0x63],
+        ],
+        "an arithmetic shift is spelled by masking, and no one mask carries \
+         sixteen different signs; widening each lane to a word that holds it \
+         twice is what puts the sign above the bits being shifted",
     );
 }
 
@@ -1747,21 +2016,14 @@ fn a_widening_multiply_writes_both_halves_of_its_product_back() {
 }
 
 #[test]
-fn an_atomic_that_names_an_address_is_refused_until_it_carries_all_of_it() {
+fn a_fence_orders_a_store_against_the_load_after_it() {
     let mut room = Room::new();
     let mut machine = room.machine(Capabilities::NATIVE);
     machine.open(0).expect("a record that will not open");
 
     machine
-        .emit_atomic(tag(Opcode::AtomicFence), 0, 0, 0)
+        .emit_atomic(tag(Opcode::AtomicFence), 0, 0, 0, 0)
         .expect("a fence names no address");
-    assert!(
-        machine
-            .emit_atomic(tag(Opcode::AtomicAddI32Little), 3, 1, 2)
-            .is_err(),
-        "an atomic add is emitted from a base register alone, so it reached \
-         the guest's memory at an address the guest never named",
-    );
     machine.emit_return().expect("a return");
     machine.close().expect("a record that will not close");
 
@@ -1775,6 +2037,418 @@ fn an_atomic_that_names_an_address_is_refused_until_it_carries_all_of_it() {
         [0x0f, 0xae, 0xf0],
         "the instruction emitted for a fence is not the one that orders a \
          store against the load after it",
+    );
+}
+
+/// Answers the bytes of the one indivisible instruction one directed step
+/// emitted.
+fn indivisible_at(
+    machine: &NativeMachine<'_, REGISTERS>,
+    step: u32,
+) -> Vec<u8> {
+    at_step(machine, 0, step)
+        .into_iter()
+        .filter(|entry| entry.kind == Kind::MemoryAtomic)
+        .map(|entry| spelling(machine, &entry))
+        .next()
+        .expect("a step that emitted no indivisible instruction")
+}
+
+#[test]
+fn an_atomic_reaches_the_address_the_guest_named_and_not_its_base() {
+    const OFFSET: i64 = 0x40;
+
+    let mut room = Room::new();
+    let mut machine = room.machine(Capabilities::NATIVE);
+    machine.open(0).expect("a record that will not open");
+
+    machine
+        .emit_atomic(tag(Opcode::AtomicAddI32Little), 3, 1, OFFSET, 2)
+        .expect("an atomic add");
+    machine.emit_return().expect("a return");
+    machine.close().expect("a record that will not close");
+
+    let spelled = indivisible_at(&machine, 0);
+    assert_eq!(
+        spelled.first().copied(),
+        Some(0xf0),
+        "an atomic add is written without the prefix that holds the bus, so \
+         two threads observe it half done",
+    );
+    assert_eq!(
+        spelled.get(1..3),
+        Some(&[0x0f, 0xc1][..]),
+        "an atomic add is spelled as something other than the exchanging add",
+    );
+    let displacement = spelled
+        .len()
+        .checked_sub(4)
+        .and_then(|at| spelled.get(at..))
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(i32::from_le_bytes)
+        .expect("an atomic that wrote no displacement");
+    assert_eq!(
+        i64::from(displacement),
+        OFFSET,
+        "an atomic reached its base register rather than the address the \
+         guest named, which under concurrency is a wrong answer no run \
+         reports",
+    );
+}
+
+#[test]
+fn an_atomic_store_is_the_exchange_and_never_a_plain_write() {
+    let mut room = Room::new();
+    let mut machine = room.machine(Capabilities::NATIVE);
+    machine.open(0).expect("a record that will not open");
+
+    machine
+        .emit_atomic(tag(Opcode::AtomicStoreI64Little), 0, 1, 0, 2)
+        .expect("an atomic store");
+    machine.emit_return().expect("a return");
+    machine.close().expect("a record that will not close");
+
+    let spelled = indivisible_at(&machine, 0);
+    assert!(
+        spelled.contains(&0x87),
+        "an atomic store is spelled as something other than the exchange, so \
+         nothing orders it against the load after it",
+    );
+    assert_eq!(
+        occurrences(&machine, 0, Kind::MemoryStore),
+        0,
+        "an atomic store emitted a plain write, which another thread may \
+         observe before every write this one made before it",
+    );
+}
+
+#[test]
+fn a_compare_and_swap_reads_its_expectation_out_of_the_accumulator() {
+    let mut room = Room::new();
+    let mut machine = room.machine(Capabilities::NATIVE);
+    machine.open(0).expect("a record that will not open");
+
+    machine
+        .emit_atomic(tag(Opcode::AtomicCompareAndSwapI32Little), 3, 1, 0, 2)
+        .expect("a compare and swap");
+    machine.emit_return().expect("a return");
+    machine.close().expect("a record that will not close");
+
+    let loaded: Vec<Option<u8>> = at_step(&machine, 0, 0)
+        .iter()
+        .filter(|entry| entry.kind == Kind::FileLoad)
+        .map(|entry| entry.names)
+        .collect();
+    assert_eq!(
+        loaded,
+        [Some(1), Some(3), Some(2)],
+        "a compare and swap read something other than the address, the \
+         register it answers into and the value it offers, in that order; \
+         the expectation is the destination's own value and the encoding \
+         names no register but the accumulator for it",
+    );
+    let spelled = indivisible_at(&machine, 0);
+    assert_eq!(
+        spelled.get(1..3),
+        Some(&[0x0f, 0xb1][..]),
+        "a compare and swap is spelled as something other than the compare \
+         and exchange",
+    );
+    let stored: Vec<Option<u8>> = at_step(&machine, 0, 0)
+        .iter()
+        .filter(|entry| entry.kind == Kind::FileStore)
+        .map(|entry| entry.names)
+        .collect();
+    assert_eq!(
+        stored,
+        [Some(3)],
+        "a compare and swap answered somewhere other than the one register \
+         the format says it observes into",
+    );
+}
+
+#[test]
+fn an_atomic_this_silicon_has_no_instruction_for_repeats_until_it_takes() {
+    let mut room = Room::new();
+    let mut machine = room.machine(Capabilities::NATIVE);
+    machine.open(0).expect("a record that will not open");
+
+    machine
+        .emit_atomic(tag(Opcode::AtomicOrI64Little), 3, 1, 0, 2)
+        .expect("an atomic or");
+    machine.emit_return().expect("a return");
+    machine.close().expect("a record that will not close");
+
+    let entries = at_step(&machine, 0, 0);
+    let branch = entries
+        .iter()
+        .find(|entry| entry.kind == Kind::Branch)
+        .expect("a fold that never repeats, so a lost race answers a value \
+                 no thread ever stored");
+    let distance = branch
+        .distance()
+        .expect("a branch inside one directive that was left unresolved");
+    assert!(
+        distance < 0,
+        "the fold's branch reaches forwards, so a compare and swap that did \
+         not take is never attempted again",
+    );
+    let landing = i64::from(branch.offset)
+        + i64::from(branch.length)
+        + i64::from(distance);
+    let exchanged = entries
+        .iter()
+        .find(|entry| entry.kind == Kind::MemoryAtomic)
+        .expect("a fold that exchanges nothing");
+    assert!(
+        landing < i64::from(exchanged.offset)
+            && landing > i64::from(exchanged.offset) - i64::from(u8::MAX),
+        "the fold repeats from somewhere other than just above the exchange, \
+         so either the value it offers or the value it observed is fetched \
+         again after the race was lost",
+    );
+}
+
+/// The mask the shuffle fixtures below are given.
+///
+/// Every even lane reads the second source and every odd lane the first, and
+/// the last lane names neither. Alternating is what makes the two spelled
+/// masks each other's complement, so a lowering that used one mask for both
+/// shuffles, or the same mask twice, answers a different vector; and the lane
+/// naming neither is what says an index outside both sources is zeroed rather
+/// than wrapped into one of them.
+const SHUFFLE_MASK: [u8; 16] = [
+    16, 1, 18, 3, 20, 5, 22, 7, 24, 9, 26, 11, 28, 13, 30, 200,
+];
+
+#[test]
+fn a_call_places_every_argument_it_carries_before_it_writes_any_of_them() {
+    let mut room = Room::new();
+    let mut machine = room.machine(Capabilities::NATIVE);
+    machine.open(0).expect("a record that will not open");
+
+    machine.emit_call(1, &[5, 0]).expect("a call carrying two");
+    machine.emit_return().expect("a return");
+    machine.close().expect("a record that will not close");
+
+    let touched: Vec<(Kind, Option<u8>)> = at_step(&machine, 0, 0)
+        .iter()
+        .filter(|entry| {
+            matches!(entry.kind, Kind::FileLoad | Kind::FileStore)
+        })
+        .map(|entry| (entry.kind, entry.names))
+        .collect();
+    assert_eq!(
+        touched,
+        [
+            (Kind::FileLoad, Some(5)),
+            (Kind::FileLoad, Some(0)),
+            (Kind::FileStore, Some(0)),
+            (Kind::FileStore, Some(1)),
+        ],
+        "a call that carries its arguments fetched one and stored it before \
+         fetching the next; the second argument here names register zero, \
+         which is the first argument's destination, so storing as it went \
+         passes the first argument twice and the callee never sees the \
+         second",
+    );
+}
+
+#[test]
+fn a_shuffle_splits_its_mask_so_no_output_lane_is_written_twice() {
+    let (first, second) = shuffle_masks(u128::from_le_bytes(SHUFFLE_MASK))
+        .expect("a mask this machine spells");
+    assert_eq!(
+        first.to_le_bytes(),
+        [0x80, 1, 0x80, 3, 0x80, 5, 0x80, 7, 0x80, 9, 0x80, 11, 0x80, 13,
+         0x80, 0x80],
+        "the mask the first source is shuffled by selects a lane the second \
+         source supplies, so their union writes that lane twice and answers \
+         the two ored together rather than the one the guest named",
+    );
+    assert_eq!(
+        second.to_le_bytes(),
+        [0, 0x80, 2, 0x80, 4, 0x80, 6, 0x80, 8, 0x80, 10, 0x80, 12, 0x80, 14,
+         0x80],
+        "the mask the second source is shuffled by does not rebase its \
+         indices onto that source, so every lane it supplies is read from \
+         sixteen lanes below the one the guest named",
+    );
+    for (lane, (left, right)) in
+        first.to_le_bytes().iter().zip(second.to_le_bytes()).enumerate()
+    {
+        assert!(
+            *left == 0x80 || right == 0x80,
+            "lane {lane} is selected by both masks, so the union writes it \
+             twice",
+        );
+    }
+}
+
+#[test]
+fn a_shuffle_reads_both_sources_and_ors_what_each_supplied() {
+    let mut room = Room::new();
+    let mut machine = room.machine(Capabilities::NATIVE);
+    machine.open(0).expect("a record that will not open");
+
+    machine
+        .emit_shuffle(
+            tag(Opcode::VectorShuffle8X128),
+            3,
+            1,
+            2,
+            u128::from_le_bytes(SHUFFLE_MASK),
+        )
+        .expect("a byte shuffle");
+    machine.emit_return().expect("a return");
+    machine.close().expect("a record that will not close");
+
+    let entries = at_step(&machine, 0, 0);
+    let packed: Vec<Vec<u8>> = entries
+        .iter()
+        .filter(|entry| entry.kind == Kind::Arithmetic)
+        .map(|entry| spelling(&machine, entry))
+        .collect();
+    assert_eq!(
+        packed
+            .iter()
+            .map(|bytes| bytes.get(1..4).map(<[u8]>::to_vec))
+            .collect::<Vec<_>>(),
+        [
+            Some(vec![0x0f, 0x38, 0x00]),
+            Some(vec![0x0f, 0x38, 0x00]),
+            Some(vec![0x0f, 0xeb, 0xc1]),
+        ],
+        "a byte shuffle is not one shuffle of each source followed by their \
+         union, so one of the two sources reaches the answer unshuffled or \
+         not at all",
+    );
+    for bytes in &packed {
+        assert_eq!(
+            bytes.first().copied(),
+            Some(0x66),
+            "a packed step is written without the prefix that makes it touch \
+             the whole vector, so it moves eight of the sixteen bytes and \
+             leaves the rest as it found them",
+        );
+    }
+    let touched: Vec<Option<u8>> = entries
+        .iter()
+        .filter(|entry| {
+            matches!(entry.kind, Kind::FileLoad | Kind::FileStore)
+        })
+        .map(|entry| entry.names)
+        .collect();
+    assert_eq!(
+        touched,
+        [Some(1), Some(2), Some(3)],
+        "a byte shuffle read something other than its two sources or \
+         answered somewhere other than the register the step names",
+    );
+}
+
+#[test]
+fn a_doubled_width_sum_reads_all_four_halves_before_it_writes_either() {
+    let mut room = Room::new();
+    let mut machine = room.machine(Capabilities::NATIVE);
+    machine.open(0).expect("a record that will not open");
+
+    machine
+        .emit_add_wide(tag(Opcode::Xadd128), 5, 6, 1, 2, 3, 4)
+        .expect("a doubled-width sum");
+    machine.emit_return().expect("a return");
+    machine.close().expect("a record that will not close");
+
+    let entries = at_step(&machine, 0, 0);
+    let loaded: Vec<Option<u8>> = entries
+        .iter()
+        .filter(|entry| entry.kind == Kind::FileLoad)
+        .map(|entry| entry.names)
+        .collect();
+    assert_eq!(
+        loaded,
+        [Some(1), Some(3), Some(2), Some(4)],
+        "a doubled-width sum fetched something other than both halves of \
+         both operands, or fetched them somewhere other than before the low \
+         sum; a fetch between the halves clears the carry the high half \
+         reads, and a fetch after the low answer is stored reads a register \
+         the answer has already been written over",
+    );
+    let stored: Vec<Option<u8>> = entries
+        .iter()
+        .filter(|entry| entry.kind == Kind::FileStore)
+        .map(|entry| entry.names)
+        .collect();
+    assert_eq!(
+        stored,
+        [Some(5), Some(6)],
+        "a sum twice as wide as a register answered into other than the two \
+         registers the step names, so half of it is dropped",
+    );
+    let arithmetic: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.kind == Kind::Arithmetic)
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(
+        arithmetic.len(),
+        2,
+        "a doubled-width sum is not two instructions, so one of its halves \
+         is computed by something other than the carry chain",
+    );
+    let adjacent = arithmetic
+        .first()
+        .copied()
+        .zip(arithmetic.get(1).copied())
+        .is_some_and(|(low, high)| high == low + 1);
+    assert!(
+        adjacent,
+        "an instruction stands between the low sum and the high one, and \
+         every instruction that writes a flag clears the carry the high half \
+         is reading",
+    );
+}
+
+#[test]
+fn a_doubled_width_difference_borrows_where_the_sum_carries() {
+    let spelled = |opcode: Opcode| -> Vec<Vec<u8>> {
+        let mut room = Room::new();
+        let mut machine = room.machine(Capabilities::NATIVE);
+        machine.open(0).expect("a record that will not open");
+        machine
+            .emit_add_wide(tag(opcode), 5, 6, 1, 2, 3, 4)
+            .expect("a doubled-width step");
+        machine.emit_return().expect("a return");
+        machine.close().expect("a record that will not close");
+        at_step(&machine, 0, 0)
+            .into_iter()
+            .filter(|entry| entry.kind == Kind::Arithmetic)
+            .map(|entry| spelling(&machine, &entry))
+            .collect()
+    };
+
+    let sum = spelled(Opcode::Xadd128);
+    let difference = spelled(Opcode::Xsub128);
+    assert_ne!(
+        sum, difference,
+        "a doubled-width difference is spelled as the sum, so a guest \
+         subtracting one wide value from another is answered their sum",
+    );
+    assert_eq!(
+        sum.iter().map(|bytes| bytes.get(1).copied()).collect::<Vec<_>>(),
+        [Some(0x01), Some(0x11)],
+        "a doubled-width sum's halves are not the plain add and the add that \
+         reads the carry",
+    );
+    assert_eq!(
+        difference
+            .iter()
+            .map(|bytes| bytes.get(1).copied())
+            .collect::<Vec<_>>(),
+        [Some(0x29), Some(0x19)],
+        "a doubled-width difference's halves are not the plain subtract and \
+         the subtract that reads the borrow",
     );
 }
 

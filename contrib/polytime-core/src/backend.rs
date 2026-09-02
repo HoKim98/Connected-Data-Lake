@@ -1,7 +1,7 @@
 //! What a compilation asks of an execution environment.
 //!
-//! A [`Backend`] takes PolyASM bytecode and nothing else (whatever produced it,
-//! a [`crate::frontend::Frontend`] already did), and abstracts the environment
+//! A [`Backend`] takes PolyASM bytecode and nothing else (a
+//! [`crate::frontend::Frontend`] produces it), and abstracts the environment
 //! that will run it: ahead-of-time, just-in-time, an interpreter, a virtual
 //! machine. It is **hardware-neutral**, and so is every crate that implements
 //! it: a backend walks PolyASM and directs the lowering, and never spells an
@@ -71,7 +71,7 @@ pub struct Extent {
 /// A backend abstracts the environment a body runs in, and most of what it
 /// says about that environment has nothing to do with which program is being
 /// compiled: what the strategy is called, what one walk would ask of a
-/// machine, how a body already encoded is made runnable, and what one
+/// machine, how an encoded body is made runnable, and what one
 /// compilation answers. Only [`Backend::compile`], [`Backend::extent_ir`] and
 /// [`Backend::reach_ir`] read an [`Program`], and those three live on
 /// [`Backend`] with the two associated types written against it.
@@ -102,9 +102,8 @@ pub trait Reacher {
     ///
     /// The plugin is named over the IR a frontend produced rather than over
     /// any concrete representation, and it is taken by a type parameter so
-    /// the boundary costs no vtable. Whatever the plugin stage rewrote, it
-    /// rewrote before this is called: what reaches here is already the
-    /// transformed program.
+    /// the boundary costs no vtable. The plugin stage rewrites before this
+    /// is called: what reaches here is the transformed program.
     fn extent<G>(
         &self,
         program: &[u8],
@@ -235,9 +234,9 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
 ///
 /// Stands where a backend has not been turned on, so nothing above needs a
 /// `cfg` to ask whether one exists. The unit type is that backend: it is
-/// already the empty program, the identity of plugin chaining, and the
+/// the empty program, the identity of plugin chaining, and the
 /// placement that moves nothing, so naming a `NoopBackend` beside them would
-/// be inventing a second spelling for what `()` already means.
+/// be inventing a second spelling for what `()` means.
 impl Reacher for () {
     /// Nothing, because nothing is compiled.
     type Artifact = ();

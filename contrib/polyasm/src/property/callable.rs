@@ -91,7 +91,7 @@ impl<F, Arch, const CYCLES: u64> StaticCallable<F, Arch, CYCLES>
 where
     Arch: StaticClockArchitecture,
 {
-    /// Builds a callable from evidence the compiler already issued.
+    /// Builds a callable from evidence the compiler issued.
     ///
     /// `pub(super)` and not public: the only legitimate caller is the binding
     /// path that holds a `CompilerStaticClockEvidence` obligation, and a public
@@ -299,7 +299,7 @@ where
 
 /// Invokes only the faster compiler-proven static function or closure.
 ///
-/// This form cannot fail: its [`StaticCallable`] inputs already carry
+/// This form cannot fail: its [`StaticCallable`] inputs carry
 /// compiler-validated, non-zero clock schedules, so the `const` comparison
 /// below is total. That block only fixes the answer; the elimination itself
 /// belongs to the compiler, which recognizes this diagnostic item before

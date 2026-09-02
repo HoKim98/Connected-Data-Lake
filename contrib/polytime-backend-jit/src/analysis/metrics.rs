@@ -21,13 +21,13 @@ pub struct Metrics {
     pub frame_steps_removed: u32,
     /// How many transfers are retargeted past a transfer.
     pub jumps_threaded: u32,
-    /// How many jumps becomes the step that already followed them.
+    /// How many jumps become the step after them.
     pub jumps_removed: u32,
     /// How many calls are retargeted past a trampoline.
     pub calls_threaded: u32,
     /// How many calls entered a body that only returned.
     pub calls_removed: u32,
-    /// How many loads are answered by a value already in a register.
+    /// How many loads are answered by a value in a register.
     pub loads_forwarded: u32,
     /// How many stores are overwritten before anything read them.
     pub stores_removed: u32,

@@ -201,7 +201,7 @@ where
             GuestPoll::Pending => Poll::Pending,
             GuestPoll::Ready => {
                 // SAFETY: The work is completed.
-                // SAFETY: The `Results` type is already checked.
+                // SAFETY: The `Results` type is checked.
                 // SAFETY: The `Results` type implements `Copy`, so it can be
                 // read more than once.
                 let output = unsafe {
@@ -230,7 +230,7 @@ where
         mut self,
         args: Params,
     ) -> Self::CallOnceFuture {
-        // SAFETY: The `Parameters` type is already checked.
+        // SAFETY: The `Parameters` type is checked.
         unsafe { self.handle.params().cast::<Params>().write(args) };
 
         // Start
@@ -261,7 +261,7 @@ where
         &mut self,
         args: Params,
     ) -> Self::CallRefFuture<'_> {
-        // SAFETY: The `Parameters` type is already checked.
+        // SAFETY: The `Parameters` type is checked.
         unsafe { self.handle.params().cast::<Params>().write(args) };
 
         // Start

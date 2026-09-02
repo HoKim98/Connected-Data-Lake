@@ -39,28 +39,6 @@ use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
 const BATCH_ROWS: usize = 65_536;
 
-/// The fixed guest heap this build declares, in bytes.
-///
-/// The compiler links `__polyasm_heap_bytes` when an image defines it and its
-/// 16 MiB default when none does, so this number is this guest's alone. It is
-/// read from one 459,938,935-byte `lineitem` file of the measured set: six row
-/// groups of about two million rows each, whose four Q6 columns are 16,162,092
-/// bytes compressed and 21,820,653 uncompressed at the largest group, with a
-/// single column chunk reaching 10,621,341 compressed and 16,281,280
-/// uncompressed.
-///
-/// `read_ranges` collects one `NeedsData` set whole before pushing it, so the
-/// compressed side of one row group, 15.4 MiB, is resident by itself, over
-/// 16 MiB once the metadata and one decoded batch are added. `push_ranges`
-/// then hands those buffers to the decoder, which decompresses into a
-/// `BATCH_ROWS`-row batch of one `Date32` and three `Decimal128` columns, 52
-/// bytes a row and 3.25 MiB a batch, over page buffers drawn from the 20.8 MiB
-/// uncompressed side. 64 MiB covers that peak with the allocator headroom a
-/// fixed heap has no other way to obtain.
-#[allow(non_upper_case_globals)]
-#[unsafe(no_mangle)]
-pub static __polyasm_heap_bytes: u64 = 64 * 1024 * 1024;
-
 const Q6_START_DAY: i32 = 8_766;
 const Q6_END_DAY: i32 = 9_131;
 const OUTPUT_SCALE: i8 = 4;

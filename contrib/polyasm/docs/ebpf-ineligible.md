@@ -7,14 +7,14 @@ the property.
 
 This tutorial makes a proof fail on purpose, takes the compiler's output apart
 line by line, explains why the same property can fail in three different
-shapes, and then repairs four ineligible functions using bodies that already
-compile in this repository.
+shapes, and then repairs four ineligible functions using bodies that compile
+in this repository.
 
 ## 1. Make one fail on purpose
 
 eBPF admits no floating-point instruction, so this can never be proved. It is
 the exact source compiled by the `cargo_recovery` regression
-[`endian_diagnostics.rs`](../../polytime-cli/tests/cargo_recovery/endian_diagnostics.rs),
+[`endian_diagnostics.rs`](../../legacy/polytime-cli/tests/cargo_recovery/endian_diagnostics.rs),
 in `polyasm_target_reports_dedicated_always_diagnostic`:
 
 ```rust
@@ -333,7 +333,7 @@ Each pair is real code, and each names its file.
 ### Floating point to integer
 
 From
-[`contrib/polyasm-cargo-example/src/lib.rs`](../../polyasm-cargo-example/src/lib.rs).
+[`contrib/legacy/polyasm-cargo-example/src/lib.rs`](../../legacy/polyasm-cargo-example/src/lib.rs).
 `wasm_only` can only ever be a portable function; its result type alone
 disproves `EBPF`:
 
@@ -503,12 +503,21 @@ available at region granularity:
 ./target/debug/polytime emit path/to/module.poly --target ebpf
 ```
 
+The `polytime` binary comes from `contrib/legacy/polytime-cli`, which the
+workspace holds outside its members: the manifest inherits a
+`polytime-compiler` dependency that the root workspace defines nowhere, so
+`cargo` refuses to parse it and the binary comes from a checkout that carries
+that crate. The section below quotes what the lane emits; the emitter of
+record for every other section of this tutorial sits in
+[`contrib/polyasm/src/property.rs`](../src/property.rs), and both carry the
+same `note:`.
+
 `plan` lists each derived scope with its proofs and every rejected
 capability/reason/block/instruction plus the debug source location. `emit
 --target ebpf` writes `path/to/module.bpf` unless `-o` says otherwise, and it
 is strict: it requires `EBPF` and then `LinuxSafe` for the module's *entry*
 function, and fails closed with its own dedicated block
-([`contrib/polytime-cli/src/diagnostic.rs`](../../polytime-cli/src/diagnostic.rs)):
+([`contrib/legacy/polytime-cli/src/diagnostic.rs`](../../legacy/polytime-cli/src/diagnostic.rs)):
 
 ```text
 polytime: error[E0277]: PolyASM cannot prove `Always<EBPF, arch::Ebpf>` for `<symbol>`
@@ -516,7 +525,7 @@ polytime: error[E0277]: PolyASM cannot prove `Always<EBPF, arch::Ebpf>` for `<sy
   = owner: function
   = scope: statement at block <b>, instruction <i>
   = reason: <rejection reason>
-  = note: the compiler derives `Always` for every function, closure, and normalized statement; isolate or repair the rejected operation instead of adding a manual implementation
+  = note: the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection, and repair the operation it names
 ```
 
 Everything in angle brackets is filled in from the module: a v0-mangled symbol,
@@ -540,8 +549,8 @@ matrix from `polyasm_entry` and asserts `require_not_always::<EBPF, arch::Ebpf,
 _>` for that entry on purpose, so the same command on
 `polyasm_cargo_example.poly` stops with the block above (`reason: an instruction
 has no lowering for this target`, anchored in
-`contrib/polyasm-cargo-example/src/lib.rs`), and writes nothing, even though the
-module is full of functions that do prove `EBPF`.
+`contrib/legacy/polyasm-cargo-example/src/lib.rs`), and writes nothing, even
+though the module is full of functions that do prove `EBPF`.
 
 The bytecode reasons are a smaller, coarser set than the source reasons,
 because by then the source shape is gone. There are thirteen of them: `Call`,

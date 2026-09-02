@@ -1059,17 +1059,19 @@ pub fn capture_admission(
         );
         validate_ledger_file(
             &ledger,
-            start_utc,
-            end_utc,
-            start,
-            end,
-            coding,
-            experiment,
-            handoff,
-            round
-                .pointer("/result_access_deferred")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            &LedgerExpectation {
+                start_utc,
+                end_utc,
+                start,
+                end,
+                coding,
+                experiment,
+                handoff,
+                deferred: round
+                    .pointer("/result_access_deferred")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            },
         )?;
     }
     eq_str(value, "/resource_isolation/namespace", spec.namespace)?;
@@ -1320,9 +1322,8 @@ pub fn capture_round_coverage(
     let declared = capture
         .rounds
         .iter()
-        .filter_map(|(id, round)| {
-            (round.phase == "measurement").then(|| id.clone())
-        })
+        .filter(|(_, round)| round.phase == "measurement")
+        .map(|(id, _)| id.clone())
         .collect::<BTreeSet<_>>();
     ensure!(
         &declared == used_round_ids,
@@ -1331,17 +1332,50 @@ pub fn capture_round_coverage(
     Ok(())
 }
 
+/// What a capture round declares about one of its rounds.
+///
+/// The ledger on disk is checked against these, so every field names the
+/// capture's claim and the ledger answers whether it holds.
+struct LedgerExpectation<'a> {
+    /// The UTC instant the round opens at.
+    start_utc: &'a str,
+    /// The UTC instant the round closes at.
+    end_utc: &'a str,
+    /// The monotonic reading the round opens at.
+    start: f64,
+    /// The monotonic reading the round closes at.
+    end: f64,
+    /// Seconds charged to coding.
+    coding: f64,
+    /// Seconds of exempt experiment runtime.
+    experiment: f64,
+    /// Whether the background workload is handed off.
+    handoff: bool,
+    /// Whether result access is deferred to a later round.
+    deferred: bool,
+}
+
 fn validate_ledger_file(
     path: &Path,
-    start_utc: &str,
-    end_utc: &str,
-    start: f64,
-    end: f64,
-    coding: f64,
-    experiment: f64,
-    handoff: bool,
-    deferred: bool,
+    expected: &LedgerExpectation<'_>,
 ) -> Result<()> {
+    /// The seconds a single round may charge to coding.
+    ///
+    /// The upper bound is one hour, which is the length a round is scheduled
+    /// for, so a ledger charging more has counted something outside its own
+    /// round.
+    const CODING_SECONDS: ::core::ops::RangeInclusive<f64> = 0.0..=3600.0;
+
+    let &LedgerExpectation {
+        start_utc,
+        end_utc,
+        start,
+        end,
+        coding,
+        experiment,
+        handoff,
+        deferred,
+    } = expected;
     let text = fs::read_to_string(path)
         .with_context(|| format!("read ledger {}", path.display()))?;
     ensure!(
@@ -1386,8 +1420,7 @@ fn validate_ledger_file(
     ensure!(
         observed_coding.is_finite()
             && observed_experiment.is_finite()
-            && observed_coding >= 0.0
-            && observed_coding <= 3600.0
+            && CODING_SECONDS.contains(&observed_coding)
             && observed_experiment >= 0.0
             && (observed_coding - coding).abs() <= 1e-6
             && (observed_experiment - experiment).abs() <= 1e-6,
@@ -1570,9 +1603,8 @@ fn invocation_round_filenames(capture: &CaptureInfo) -> BTreeSet<String> {
     capture
         .rounds
         .iter()
-        .filter_map(|(id, round)| {
-            (round.phase == "measurement").then(|| format!("{id}.json"))
-        })
+        .filter(|(_, round)| round.phase == "measurement")
+        .map(|(id, _)| format!("{id}.json"))
         .collect()
 }
 
@@ -1596,16 +1628,33 @@ fn json_filenames(dir: &Path) -> Result<BTreeSet<String>> {
     Ok(names)
 }
 
+/// The values the first admitted record fixes for the whole run.
+///
+/// Each field stays empty until a record supplies it, and from then on a
+/// record carrying a different value is refused. Holding the five together
+/// is what keeps them advancing as one: a record admitted against four of
+/// them and refused by the fifth would leave those four fixed by a record
+/// the run goes on to reject.
+#[derive(Debug, Default)]
+pub struct FixedValues {
+    /// The query plan every record repeats.
+    pub plan: Option<Value>,
+    /// The `bc` operation contract every record repeats.
+    pub bc_operation: Option<Value>,
+    /// The common operation contract every record repeats.
+    pub common_operation: Option<Value>,
+    /// The canonical scaled integer every record answers.
+    pub scalar: Option<String>,
+    /// The network route every record takes.
+    pub route: Option<Value>,
+}
+
 pub fn record_and_warmup(
     row: &RunRow,
     raw: &Value,
     warmup: &Value,
     evidence_root: &Path,
-    fixed_plan: &mut Option<Value>,
-    fixed_bc_operation: &mut Option<Value>,
-    fixed_common_operation: &mut Option<Value>,
-    fixed_scalar: &mut Option<String>,
-    fixed_route: &mut Option<Value>,
+    fixed: &mut FixedValues,
     capture: &CaptureInfo,
     frozen: &FrozenOracle,
 ) -> Result<AdmittedRecord> {
@@ -1637,7 +1686,7 @@ pub fn record_and_warmup(
             "round_ledger_opened",
         ],
     )?;
-    placement_and_network(raw, fixed_route, frozen)?;
+    placement_and_network(raw, &mut fixed.route, frozen)?;
     ensure!(
         value_at(raw, "/engine")? == &frozen.engine,
         "raw engine controls differ from frozen oracle"
@@ -1645,9 +1694,9 @@ pub fn record_and_warmup(
     let plan = plan_and_operation(
         row,
         raw,
-        fixed_plan,
-        fixed_bc_operation,
-        fixed_common_operation,
+        &mut fixed.plan,
+        &mut fixed.bc_operation,
+        &mut fixed.common_operation,
     )?;
     ensure!(plan == frozen.plan, "raw plan differs from frozen oracle");
     let scalar = req_str(raw, "/result/canonical_scaled_integer")?.to_owned();
@@ -1662,14 +1711,14 @@ pub fn record_and_warmup(
             && req_i64(raw, "/result/canonical_scalar/scale")? == 4,
         "canonical scalar typed representation differs"
     );
-    if let Some(expected) = fixed_scalar {
+    if let Some(expected) = &fixed.scalar {
         ensure!(*expected == scalar, "canonical scalars differ");
     } else {
-        *fixed_scalar = Some(scalar.clone());
+        fixed.scalar = Some(scalar.clone());
     }
     ensure!(scalar == frozen.scalar, "scalar differs from frozen oracle");
     ensure!(
-        fixed_common_operation.as_ref() == Some(&frozen.common_operation),
+        fixed.common_operation.as_ref() == Some(&frozen.common_operation),
         "raw operation differs from frozen oracle"
     );
     is_true(raw, "/result/matches_expected")?;
@@ -2475,7 +2524,11 @@ fn validate_flow_evidence(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each parameter names one field of the flow record under \
+validation, and the evidence schema fixes that field list"
+)]
 fn validate_one_flow(
     value: &Value,
     row: &RunRow,
@@ -2958,7 +3011,8 @@ mod tests {
         sha256_hex, validate_capture_admission_checks,
         validate_capture_typed_scalars, validate_exempt_experiment_timing,
         validate_experiment_invocation_start,
-        validate_invocation_round_boundaries, validate_ledger_file,
+        LedgerExpectation, validate_invocation_round_boundaries,
+        validate_ledger_file,
         validate_one_flow, validate_positive_sorted_kind_breakdown,
         validate_prefreeze_oracle_binding, validate_round_interval,
     };
@@ -3641,14 +3695,16 @@ mod tests {
         fs::write(&path, text).unwrap();
         validate_ledger_file(
             &path,
-            "2026-07-24T20:00:00Z",
-            "2026-07-24T20:01:00Z",
-            100.0,
-            101.0,
-            1.0,
-            2.0,
-            true,
-            true,
+            &LedgerExpectation {
+                start_utc: "2026-07-24T20:00:00Z",
+                end_utc: "2026-07-24T20:01:00Z",
+                start: 100.0,
+                end: 101.0,
+                coding: 1.0,
+                experiment: 2.0,
+                handoff: true,
+                deferred: true,
+            },
         )
     }
 

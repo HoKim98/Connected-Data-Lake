@@ -18,8 +18,8 @@ use ::polyasm_format::{
 use ::polytime_core::{
     Result,
     capability::{
-        Capabilities, Design as VerilogDesign, Instructions as Available,
-        Timing,
+        Capabilities, Context, Design as VerilogDesign,
+        Instructions as Available, Timing,
     },
     environment::Environment,
     machine::{Emitter, Machine},
@@ -573,6 +573,8 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
         let memory =
             scalar.saturating_add(cycles_of(self.options.memory_cycles));
         Capabilities {
+            context: Context::None,
+            requires: crate::consts::REQUIRES,
             design: Some(VerilogDesign {
                 address_bits: self.options.address_bits,
                 data_bits: self.options.register_bits,
@@ -1046,7 +1048,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     /// stack to come back through, so a design that answered this would be
     /// answering something it cannot run.
     #[inline]
-    fn emit_call(&mut self, _record: u32) -> Result<()> {
+    fn emit_call(&mut self, _record: u32, _arguments: &[u8]) -> Result<()> {
         bail!(Unsupported, "this design has no call stack")
     }
 
@@ -1142,6 +1144,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         _operation: u32,
         _into: u8,
         _base: u8,
+        _offset: i64,
         _operand: u8,
     ) -> Result<()> {
         bail!(Unsupported, "this design has no atomic lane")

@@ -24,6 +24,22 @@ pub fn find(name: &str) -> Option<&'static Scenario> {
     SCENARIOS.iter().find(|scenario| scenario.name == name)
 }
 
+/// Answers the fixture one name reaches, or refuses naming what it looked
+/// for.
+///
+/// A caller wanting one particular shape goes through this rather than
+/// through a position, so a fixture renamed or removed fails where it is
+/// named instead of silently handing over whichever entry now sits at that
+/// position.
+///
+/// # Panics
+///
+/// Panics when no fixture carries `name`, which is the whole of what it
+/// answers: every caller here names a fixture this file defines.
+pub fn expect(name: &str) -> &'static Scenario {
+    find(name).unwrap_or_else(|| panic!("no fixture is named `{name}`"))
+}
+
 /// A guest body that reads one cell twice, so a test may insist on one read.
 ///
 /// Unlike the entries of [`SCENARIOS`], this body mirrors no guest export: it
@@ -376,13 +392,19 @@ end
 
 /// Every source unit these tests translate.
 ///
-/// The order matters and is not alphabetical: it is the declaration order of
-/// the guest's exports, so a scenario's position in this array is the record
-/// number the guest gives the body it mirrors. A test that compares this
-/// frontend's output against the guest's can therefore pair them by index.
-/// The length is written into the type so adding a scenario without
-/// adjusting it fails to compile rather than silently truncating.
-pub const SCENARIOS: [Scenario; 31] = [
+/// Each entry names a shape a frontend has to lower, and every entry is
+/// reached by its own name through [`find`]. A position in this slice names
+/// nothing: it carries no record number, no guest export and no ordering any
+/// caller may rely on, so an entry added anywhere in it changes no other
+/// entry's meaning.
+///
+/// The shapes carry names of their own, and a guest export name stays the
+/// guest's. What `contrib/demo-guest-yield` declares is a workload set of its
+/// own (`copy-8`, `malloc-64-uninit-1000x`, `regex-stage-1`), which this slice
+/// shares no name with, so nothing here may claim to mirror a guest record.
+/// `every_fixture_names_a_record_its_own_source_defines` is what holds each
+/// entry to its own source instead.
+pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "constant-return",
         record: "constant-return",

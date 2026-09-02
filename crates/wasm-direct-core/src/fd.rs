@@ -9,7 +9,24 @@ use crate::{
 };
 
 /// Validates the given [`RawFd`].
-#[allow(dead_code)]
+#[cfg_attr(
+    not(all(
+        feature = "edma-blocking",
+        unix,
+        any(
+            feature = "builtins-fs",
+            feature = "builtins-pipe",
+            feature = "builtins-socket",
+        ),
+    )),
+    expect(
+        dead_code,
+        reason = "every call site sits in the blocking eDMA rings for \
+files, pipes and sockets, so a build that leaves out `edma-blocking`, or \
+leaves out all three of those builtins, compiles this guard for the \
+descriptor types alone"
+    )
+)]
 #[inline]
 pub(crate) fn validate(fd: RawFd) -> Result<RawFd> {
     unsafe { Ok(Fd::from_raw_fd(fd)?.into_raw_fd()) }
@@ -110,8 +127,15 @@ const impl IntoRawFd for u32 {
     }
 }
 
+/// One open file descriptor.
+///
+/// `#[repr(transparent)]` because callers reinterpret a `Return<OwnedFd>` as a
+/// `Return<RawFd>`, and `OwnedFd` is transparent over this. Without it here
+/// the chain has a link the type says nothing about, and the reinterpretation
+/// rests on a layout that happens to match rather than one that is promised.
 #[derive(Copy, Debug, KnownLayout, Immutable, FromBytes, IntoBytes)]
 #[derive_const(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(transparent)]
 pub struct Fd(RawFd);
 
 const impl AsRawFd for Fd {

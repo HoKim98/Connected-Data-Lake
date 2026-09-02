@@ -349,6 +349,61 @@ pub const NO_FRAME_BYTES: u32 = 0;
 /// zero.
 pub const SKIPS_ONE: i16 = 1;
 
+/// How many bits one half of a register holds.
+///
+/// Thirty-two. A widening multiply builds its upper half out of the four
+/// partial products of its operands' halves, and this is the shift that
+/// separates them. A property of the register width and not of any
+/// instruction, which is why it is one name rather than a number at each of
+/// the sites that shift by it.
+pub const HALF_WORD_BITS: i32 = 32;
+
+/// The shift that spreads a register's sign bit over the whole of it.
+///
+/// Sixty-three, one below the register width, so an arithmetic shift by it
+/// answers every bit set for a negative value and none for any other. That is
+/// the mask a signed widening multiply subtracts the other operand under.
+pub const SIGN_SHIFT: i32 = 63;
+
+/// What a doubled-width step carries out of its low half.
+///
+/// One, and it is the carry itself and not a count: a sum of two registers
+/// wraps at most once, so what crosses into the high half is either this or
+/// nothing. Named so the increment reads as the carry rather than as an
+/// immediate that happens to be one.
+pub const CARRY: i32 = 1;
+
+/// The first register a directive claims when it needs one of its own.
+///
+/// Zero, counting down from the register below the frame pointer. It is named
+/// so that a directive asking for one register and a directive asking for four
+/// index the same run from the same end, and so no site spells a bare ordinal
+/// into [`crate::select::Assembler`]'s scratch run.
+pub const FIRST_SCRATCH: u8 = 0;
+
+/// The second register such a directive claims.
+///
+/// A doubled-width sum holds both halves of its answer while it still has to
+/// read operands that either half may be written over, so it claims two.
+pub const SECOND_SCRATCH: u8 = 1;
+
+/// The third register such a directive claims.
+pub const THIRD_SCRATCH: u8 = 2;
+
+/// The fourth register such a directive claims.
+///
+/// A widening multiply claims all four: two for the operands it reads eight
+/// times between them, and two for the halves of the product it builds.
+pub const FOURTH_SCRATCH: u8 = 3;
+
+/// How many instructions a run jumps over when it skips two.
+///
+/// A conditional value is written as a jump over the write that would have
+/// answered the other way, and where that write is two instructions the jump
+/// counts two.
+pub const SKIPS_TWO: i16 = 2;
+
+
 /// How many bits one eBPF register holds.
 ///
 /// Sixty-four. A sign extension is spelled as a shift up and back down, and

@@ -26,11 +26,11 @@ pub trait PortableHost {
     /// Returns whether this provider implements `id`.
     fn supports(&self, id: Id) -> bool;
 
-    /// Executes one operation the caller has already admitted.
+    /// Executes one operation the caller admits.
     ///
     /// The default forwards to [`Self::call`], which checks everything
     /// itself. An implementor overrides this to drop a check the caller
-    /// already made, which saves the second look on a dispatch that takes
+    /// makes, which saves the second look on a dispatch that takes
     /// one per host call.
     ///
     /// The default forwarding is sound on its own; the obligation belongs to

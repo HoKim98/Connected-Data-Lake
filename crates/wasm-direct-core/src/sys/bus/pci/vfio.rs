@@ -23,7 +23,11 @@ const VFIO_BASE: u32 = 100;
 const VFIO_API_VERSION: i32 = 0;
 const VFIO_TYPE1_IOMMU: i32 = 1;
 
-#[allow(clippy::identity_op)]
+#[expect(
+    clippy::identity_op,
+    reason = "the zero is the ordinal the specification names, so \
+              folding it away hides which request this is"
+)]
 const VFIO_GET_API_VERSION: blocking::ioctl::Ioctl =
     ::libc::_IO(VFIO_TYPE, VFIO_BASE + 0);
 const VFIO_CHECK_EXTENSION: blocking::ioctl::Ioctl =
@@ -89,7 +93,10 @@ const impl Default for VfioGroupStatus {
     }
 }
 
-#[allow(clippy::upper_case_acronyms, dead_code)]
+#[expect(
+    clippy::upper_case_acronyms,
+    reason = "the name is the acronym the specification spells"
+)]
 #[derive(Debug)]
 #[repr(u32)]
 pub enum VfioRegionIndex {
@@ -178,7 +185,12 @@ impl VfioIommuType1DmaMap {
 pub(super) struct VfioDevice {
     // NOTE: ordered
     device: fd::OwnedFd,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "the descriptor is held open for its `Drop`, which \
+                  keeps the group bound to the container, and no code \
+                  reads it"
+    )]
     group: fd::OwnedFd,
     container: fd::OwnedFd,
 

@@ -589,12 +589,12 @@ impl<'a, 'u> Body<'a, 'u> {
         self.emit(opcode, Self::pack(registers), 0, 0, None)
     }
 
-    /// Overwrites one already-emitted step.
+    /// Overwrites one emitted step.
     ///
     /// This is how a forward branch gets its destination: the step is emitted
     /// with a placeholder and rewritten once the target is known. It goes
     /// through `replace_step`, which cannot change the step count, so every
-    /// index already handed out stays valid, staging an insertion here would
+    /// index handed out stays valid, staging an insertion here would
     /// invalidate the very indices being repaired.
     fn rewrite(
         &mut self,
@@ -620,7 +620,7 @@ impl<'a, 'u> Body<'a, 'u> {
         Ok(())
     }
 
-    /// Points one already-emitted transfer at a step.
+    /// Points one emitted transfer at a step.
     ///
     /// # Errors
     ///
@@ -633,7 +633,7 @@ impl<'a, 'u> Body<'a, 'u> {
         Ok(())
     }
 
-    /// Points one already-emitted transfer at whatever comes next.
+    /// Points one emitted transfer at whatever comes next.
     ///
     /// # Errors
     ///

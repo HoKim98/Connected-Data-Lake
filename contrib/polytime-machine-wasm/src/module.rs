@@ -31,16 +31,18 @@ use crate::{
         EXPORT_FUNC, EXPORT_GLOBAL, EXPORT_MEMORY, EXPORT_MEMORY_NAME,
         EXPORT_RECORD_PREFIX, IMPORT_FOREIGN, IMPORT_FUNC, IMPORT_HOST,
         IMPORT_MODULE, IMPORT_TRAP, IMPORTED_FUNCTIONS, INITIAL_REGISTER,
-        LIMITS_MIN, LIMITS_MIN_64, LOCAL_GROUPS, MUTABLE, OP_END, OP_I32_CONST,
-        OP_I64_CONST, OP_UNREACHABLE, ORDINAL_DIGITS, PADDED_LEB_BYTES,
-        REGISTER_BANKS, SECTION_CODE, SECTION_ELEMENT, SECTION_EXPORT,
-        SECTION_FUNCTION, SECTION_GLOBAL, SECTION_IMPORT, SECTION_MEMORY,
-        SECTION_TABLE, SECTION_TYPE, SIGNATURE_FOREIGN, SIGNATURE_HOST,
-        SIGNATURE_RECORD, STACK_POINTER_GLOBALS, TABLE_FUNCREF, TYPE_FUNCTION,
-        TYPE_I32, TYPE_I64, WASM_MAGIC, WASM_VERSION,
+        INITIAL_VECTOR, LIMITS_MIN, LIMITS_MIN_64, LOCAL_GROUPS, MUTABLE,
+        OP_END, OP_I32_CONST, OP_I64_CONST, OP_PREFIX_VECTOR, OP_UNREACHABLE,
+        ORDINAL_DIGITS, PADDED_LEB_BYTES, REGISTER_BANKS, SCRATCH_LOCALS,
+        SECTION_CODE, SECTION_ELEMENT, SECTION_EXPORT, SECTION_FUNCTION,
+        SECTION_GLOBAL, SECTION_IMPORT, SECTION_MEMORY, SECTION_TABLE,
+        SECTION_TYPE, SIGNATURE_FOREIGN, SIGNATURE_HOST, SIGNATURE_RECORD,
+        STACK_POINTER_GLOBALS, TABLE_FUNCREF, TYPE_FUNCTION, TYPE_I32,
+        TYPE_I64, TYPE_V128, VECTOR_CONST, WASM_MAGIC, WASM_VERSION,
     },
     emit::WasmMachine,
     leb,
+    options::WasmMachineOptions,
 };
 
 impl<
@@ -191,30 +193,45 @@ impl<
 
     /// Declares the register file and the stack pointer.
     ///
-    /// Twice the guest file and one more: the integer bank, the float bank
-    /// above it, and the stack pointer above both. Every one is mutable and
-    /// every one is `i64`, because a float register holds bits until an
-    /// instruction reads them.
+    /// The guest file once per bank and the stack pointer above all of them:
+    /// the integer bank, the float bank, the vector bank where the module has
+    /// one, and the pointer last. Every one is mutable.
+    ///
+    /// Two of the banks are `i64` and one is not. A float register holds bits
+    /// until an instruction reads them, so it is an `i64` global and only its
+    /// position tells it from an integer one; a vector register holds a
+    /// `v128`, which is a different value type and a different constant to
+    /// initialise it with. That is also why the vector bank is declared only
+    /// where the module has one: an engine without the simd proposal refuses a
+    /// module carrying a `v128` global *whole*, so declaring one unasked would
+    /// take every record down with it.
     fn globals(&self, into: &mut [u8], at: usize) -> Result<usize> {
         let (mut at, length) = self.section(into, at, SECTION_GLOBAL)?;
-        let count = register_globals::<REGISTERS>()?;
+        let count = register_globals::<REGISTERS>(self.options())?;
+        let width = register_width::<REGISTERS>()?;
         at = leb::unsigned(into, at, count)?;
         let top = self
             .options()
             .stack_base
             .saturating_add(self.options().stack_bytes);
         for index in 0..count {
+            let pointer = index + 1 == count;
+            if !pointer && index >= width * REGISTER_BANKS {
+                at = leb::byte(into, at, TYPE_V128)?;
+                at = leb::byte(into, at, MUTABLE)?;
+                at = leb::byte(into, at, OP_PREFIX_VECTOR)?;
+                at = leb::unsigned(into, at, u64::from(VECTOR_CONST))?;
+                at = leb::bytes(into, at, &INITIAL_VECTOR)?;
+                at = leb::byte(into, at, OP_END)?;
+                continue;
+            }
             at = leb::byte(into, at, TYPE_I64)?;
             at = leb::byte(into, at, MUTABLE)?;
             at = leb::byte(into, at, OP_I64_CONST)?;
             at = leb::signed(
                 into,
                 at,
-                if index + 1 == count {
-                    top.cast_signed()
-                } else {
-                    INITIAL_REGISTER
-                },
+                if pointer { top.cast_signed() } else { INITIAL_REGISTER },
             )?;
             at = leb::byte(into, at, OP_END)?;
         }
@@ -296,7 +313,7 @@ impl<
             at = leb::unsigned(into, at, u64::from(LOCAL_GROUPS))?;
             at = leb::unsigned(into, at, 1)?;
             at = leb::byte(into, at, TYPE_I32)?;
-            at = leb::unsigned(into, at, 1)?;
+            at = leb::unsigned(into, at, SCRATCH_LOCALS)?;
             at = leb::byte(into, at, TYPE_I64)?;
             at = match self.record(record) {
                 Some(body) => leb::bytes(into, at, body)?,
@@ -352,14 +369,17 @@ const fn lowest_decimal_digit(value: u32) -> u8 {
 
 /// Answers how many globals a module of this register width declares.
 ///
-/// Twice the guest file (the integer bank and the float bank), and one more for
-/// the stack pointer. It refuses rather than wrapping: a count that wrapped
-/// would declare fewer globals than the body indexes into.
+/// The guest file once per bank the module has, and one more for the stack
+/// pointer. How many banks that is is the policy's answer and not a constant
+/// here, because a module without the simd proposal declares no vector bank at
+/// all. It refuses rather than wrapping: a count that wrapped would declare
+/// fewer globals than the body indexes into.
 #[inline]
-fn register_globals<const REGISTERS: usize>() -> Result<u64> {
-    u64::try_from(REGISTERS)
-        .ok()
-        .and_then(|registers| registers.checked_mul(REGISTER_BANKS))
+fn register_globals<const REGISTERS: usize>(
+    options: &WasmMachineOptions,
+) -> Result<u64> {
+    register_width::<REGISTERS>()?
+        .checked_mul(options.banks())
         .and_then(|globals| globals.checked_add(STACK_POINTER_GLOBALS))
         .ok_or_else(|| {
             error!(
@@ -367,4 +387,15 @@ fn register_globals<const REGISTERS: usize>() -> Result<u64> {
                 "a register file wider than a module can declare globals for"
             )
         })
+}
+
+/// Answers the guest register file as a count a global index is measured in.
+#[inline]
+fn register_width<const REGISTERS: usize>() -> Result<u64> {
+    u64::try_from(REGISTERS).map_err(|_| {
+        error!(
+            OutOfMemory,
+            "a register file wider than a module can declare globals for"
+        )
+    })
 }

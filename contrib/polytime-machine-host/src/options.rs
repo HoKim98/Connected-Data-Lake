@@ -62,34 +62,26 @@ impl HostMachineOptions {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
 #[command(next_help_heading = "Polytime native machine")]
 pub struct NativeMachineOptions {
-    /// Which slot of the guest register file carries the host dispatcher.
-    ///
-    /// A host operation is the one entry whose address is not known when the
-    /// body is emitted, so the body fetches it from the file it is entered
-    /// with rather than carrying a constant that would have to be relocated.
-    ///
-    /// The default is read off [`crate::file::Region`], which is the one
-    /// place the file's layout is written: the slot after every bank the
-    /// guest writes. Thirty-two stood here once and is floating register
-    /// zero, so a guest that wrote its first float overwrote the address its
-    /// next host call is to be reached through; sixty-four stood here after
-    /// that and is vector register zero. Reading the map instead of naming a
-    /// number is what stops the third of those.
-    #[arg(
-        long = "machine-native-host-dispatch-slot",
-        env = "POLYTIME_MACHINE_NATIVE_HOST_DISPATCH_SLOT",
-        default_value_t = crate::file::Region::HostDispatch.slot(),
-    )]
-    pub host_dispatch_slot: u32,
-
     /// Which slot of the guest register file carries the indirect dispatcher.
     ///
     /// A call the guest computed names a program counter of the guest's own
     /// image, and a body's address on this host is not that. The translation
     /// is a table the emitter writes beside the bodies, and the shim that
-    /// searches it is reached exactly as a host operation is (through the
-    /// file), because its address is not known when the body is emitted
-    /// either.
+    /// searches it is fetched from the file because its address is not known
+    /// when the body is emitted.
+    ///
+    /// It is the only such pointer. A host operation stood beside it once and
+    /// was reached the same way, and it is entered by its own symbol now: the
+    /// operation is decided when the body is written, so nothing about it has
+    /// to be carried in a register the guest could reach.
+    ///
+    /// The default is read off [`crate::file::Region`], which is the one place
+    /// the file's layout is written: the slot after every bank the guest
+    /// writes. Thirty-two stood here once and is floating register zero, so a
+    /// guest that wrote its first float overwrote the address its next
+    /// computed call is to be reached through; sixty-four stood here after
+    /// that and is vector register zero. Reading the map instead of naming a
+    /// number is what stops the third of those.
     #[arg(
         long = "machine-native-indirect-dispatch-slot",
         env = "POLYTIME_MACHINE_NATIVE_INDIRECT_DISPATCH_SLOT",
@@ -112,6 +104,55 @@ pub struct NativeMachineOptions {
         default_value_t = 1
     )]
     pub status_trapped: u32,
+
+    /// Whether a held guest register survives the branch it is written back at.
+    ///
+    /// A conditional transfer leaves on one edge and falls through on the
+    /// other. The register file is what the leaving edge reads, so every held
+    /// register is written back before the transfer either way. What this
+    /// decides is the edge that falls through: reachable from that one
+    /// transfer alone, so a host register still stands for the guest register
+    /// it held, and the run that follows reads it instead of loading the cell
+    /// the write-back just filled.
+    ///
+    /// Turning it off empties the cache at the branch, which is what a landing
+    /// does, and every read after one costs a load. The two answers differ in
+    /// the emitted body and in nothing else, so one build measures both.
+    #[arg(
+        long = "machine-native-hold-across-branch",
+        env = "POLYTIME_MACHINE_NATIVE_HOLD_ACROSS_BRANCH",
+        default_value_t = true,
+        action = ::clap::ArgAction::Set
+    )]
+    pub hold_across_branch: bool,
+
+    /// Whether a write-back is narrowed to the registers a reader exists for.
+    ///
+    /// A walk that reaches this machine answers, at every point control can
+    /// leave, which guest registers a later step may still read. A held
+    /// register outside that answer is written back for nobody, so turning
+    /// this on drops the store and turning it off writes every held register
+    /// back whatever the walk said.
+    ///
+    /// The two answers differ in the emitted body and in nothing else, so one
+    /// build measures both. A walk that says nothing leaves every register
+    /// named, which makes the two answers identical rather than one of them
+    /// wrong.
+    ///
+    /// The default is off because turning it on miscompiles. `epipe-stage-1`
+    /// of `demo-guest-yield` answers zero under `run` and dies of an illegal
+    /// instruction under `bench` with this on, and answers zero under both
+    /// with it off, every other flag held. So the walk this reads calls a
+    /// register dead that something still reads, and the set it answers is
+    /// wrong somewhere this measurement leaves open. It stays behind the flag
+    /// until a measurement names that somewhere.
+    #[arg(
+        long = "machine-native-live-write-back",
+        env = "POLYTIME_MACHINE_NATIVE_LIVE_WRITE_BACK",
+        default_value_t = false,
+        action = ::clap::ArgAction::Set
+    )]
+    pub live_write_back: bool,
 }
 
 impl Default for NativeMachineOptions {

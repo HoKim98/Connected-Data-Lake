@@ -38,8 +38,8 @@ pub struct Placed {
 /// It carries where the value is defined as well as what it is, because two
 /// values read the same number of times have to be separated somehow and the
 /// only other thing to hand is the address LLVM happened to allocate them at.
-/// An address is a different number on every run, so ordering by one makes a
-/// body that lowers today refuse tomorrow.
+/// An address is a different number on every run, so ordering by one makes one
+/// run lower a body the run beside it refuses.
 struct Candidate {
     /// Whether it lives in the floating bank.
     float: bool,
@@ -113,7 +113,7 @@ impl Registers {
         self.free.pop()
     }
 
-    /// Hands one register back, ignoring a register already free.
+    /// Hands one register back, ignoring a free register.
     #[inline]
     fn release(&mut self, register: u8) {
         if !self.free.contains(&register) {
@@ -657,8 +657,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// The plan cannot see every working value a selection will need, so a
     /// body that runs out is not a body that cannot be compiled. Something
-    /// already holding a register is written to the frame and read back at
-    /// its next use, which is what an allocator does when it runs out.
+    /// holding a register is written to the frame and read back at its
+    /// following use, which is what an allocator does when it runs out.
     #[inline]
     fn take(&mut self) -> Result<u8> {
         match self.registers.take() {
@@ -669,7 +669,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Writes one held value to the frame and answers its register.
     ///
-    /// A value an edge has already read is passed over however cold it is:
+    /// A value an edge reads is passed over however cold it is:
     /// its register is a source the edge is still owed, and handing that
     /// register to something else would leave the move reading whatever
     /// replaced it.
@@ -1425,7 +1425,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
     }
 
-    /// Adds one signed byte displacement to an address already in hand.
+    /// Adds one signed byte displacement to an address in hand.
     fn displace(
         &mut self,
         destination: u8,
@@ -1645,26 +1645,83 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(predicate) = instruction.get_fcmp_predicate() else {
             bail!(Unsupported, "a comparison names no predicate");
         };
-        let (opcode, swap) = match (predicate, wide) {
-            (FloatPredicate::OEQ, false) => (Opcode::Feq32, false),
-            (FloatPredicate::OEQ, true) => (Opcode::Feq64, false),
-            (FloatPredicate::UNE, false) => (Opcode::Fneq32, false),
-            (FloatPredicate::UNE, true) => (Opcode::Fneq64, false),
-            (FloatPredicate::OLT, false) => (Opcode::Flt32, false),
-            (FloatPredicate::OLT, true) => (Opcode::Flt64, false),
-            (FloatPredicate::OLE, false) => (Opcode::Flteq32, false),
-            (FloatPredicate::OLE, true) => (Opcode::Flteq64, false),
-            (FloatPredicate::OGT, false) => (Opcode::Flt32, true),
-            (FloatPredicate::OGT, true) => (Opcode::Flt64, true),
-            (FloatPredicate::OGE, false) => (Opcode::Flteq32, true),
-            (FloatPredicate::OGE, true) => (Opcode::Flteq64, true),
-            (other, _) => {
+        let equal = if wide { Opcode::Feq64 } else { Opcode::Feq32 };
+        let unequal = if wide { Opcode::Fneq64 } else { Opcode::Fneq32 };
+        let below = if wide { Opcode::Flt64 } else { Opcode::Flt32 };
+        let at_or_below =
+            if wide { Opcode::Flteq64 } else { Opcode::Flteq32 };
+        let plan = match predicate {
+            FloatPredicate::OEQ => plan_of(Some((equal, false)), false, false),
+            FloatPredicate::UNE => {
+                plan_of(Some((unequal, false)), false, false)
+            }
+            FloatPredicate::OLT => plan_of(Some((below, false)), false, false),
+            FloatPredicate::OLE => {
+                plan_of(Some((at_or_below, false)), false, false)
+            }
+            FloatPredicate::OGT => plan_of(Some((below, true)), false, false),
+            FloatPredicate::OGE => {
+                plan_of(Some((at_or_below, true)), false, false)
+            }
+            FloatPredicate::UGT => {
+                plan_of(Some((at_or_below, false)), false, true)
+            }
+            FloatPredicate::UGE => plan_of(Some((below, false)), false, true),
+            FloatPredicate::ULT => {
+                plan_of(Some((at_or_below, true)), false, true)
+            }
+            FloatPredicate::ULE => plan_of(Some((below, true)), false, true),
+            FloatPredicate::UEQ => plan_of(Some((equal, false)), true, false),
+            FloatPredicate::ONE => plan_of(Some((equal, false)), true, true),
+            FloatPredicate::UNO => plan_of(None, true, false),
+            FloatPredicate::ORD => plan_of(None, true, true),
+            other => {
                 bail!(Unsupported, "no PolyASM answers {other:?}")
             }
         };
+        let unordered = if plan.unordered {
+            let held = self.take()?;
+            let other = self.take()?;
+            self.body.ternary(unequal, held, left, left)?;
+            self.body.ternary(unequal, other, right, right)?;
+            self.body.packed(Opcode::XBor32, held, held, other)?;
+            self.registers.release(other);
+            Some(held)
+        } else {
+            None
+        };
         let destination = self.define(instruction, order)?;
-        let (left, right) = if swap { (right, left) } else { (left, right) };
-        self.body.ternary(opcode, destination, left, right)?;
+        match (plan.ordered, unordered) {
+            (Some((opcode, swap)), None) => {
+                let (first, second) =
+                    if swap { (right, left) } else { (left, right) };
+                self.body.ternary(opcode, destination, first, second)?;
+            }
+            (Some((opcode, swap)), Some(held)) => {
+                let (first, second) =
+                    if swap { (right, left) } else { (left, right) };
+                self.body.ternary(opcode, destination, first, second)?;
+                self.body
+                    .packed(Opcode::XBor32, destination, destination, held)?;
+            }
+            (None, Some(held)) => {
+                self.body.binary(Opcode::Xmov, destination, held)?;
+            }
+            (None, None) => {
+                bail!(Unsupported, "no PolyASM answers {predicate:?}")
+            }
+        }
+        if let Some(held) = unordered {
+            self.registers.release(held);
+        }
+        if plan.negated {
+            self.body.binary_immediate(
+                Opcode::Xbxor32S32,
+                destination,
+                destination,
+                1,
+            )?;
+        }
         self.discard(temporary);
         self.expire(instruction, order);
         Ok(())
@@ -1750,7 +1807,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects one arithmetic instruction over a pair of halves.
     ///
-    /// Addition and subtraction are one instruction because the ISA already
+    /// Addition and subtraction are one instruction because the ISA
     /// carries the carry between halves. The bitwise operations are two, one
     /// per half. Everything else would have to be synthesised, and none of it
     /// is built until a guest is measured needing it.
@@ -1763,8 +1820,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// Every partial lands in a register of its own and the answer is moved in
     /// at the end, because the answer's halves are not known to be distinct
-    /// from the operands' and a sequence that wrote them early would read what
-    /// it had already replaced.
+    /// from the operands' and a sequence that writes them early reads what
+    /// it replaces.
     fn wide_arithmetic(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -1917,8 +1974,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.body.constant32(aux, 0)?;
         self.body.packed(Opcode::Xeq64, aux, held, aux)?;
         self.body.constant32(shifted, 0)?;
-        self.body
-            .quaternary(Opcode::XSelect64, carry, shifted, carry, aux)?;
+        self.choose(Opcode::XSelect64, carry, aux, shifted, carry)?;
         self.body.packed(Opcode::Xshl64, shifted, low, held)?;
         self.body.packed(Opcode::Xshl64, raised, high, held)?;
         self.body.packed(Opcode::XBor64, raised, raised, carry)?;
@@ -1927,20 +1983,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .binary_signed_byte(Opcode::Xband64S8, held, places, 64)?;
         self.body.constant32(carry, 0)?;
         self.body.packed(Opcode::Xneq64, held, held, carry)?;
-        self.body.quaternary(
-            Opcode::XSelect64,
-            answer_high,
-            shifted,
-            raised,
-            held,
-        )?;
-        self.body.quaternary(
-            Opcode::XSelect64,
-            answer_low,
-            carry,
-            shifted,
-            held,
-        )?;
+        self.choose(Opcode::XSelect64, answer_high, held, shifted, raised)?;
+        self.choose(Opcode::XSelect64, answer_low, held, carry, shifted)?;
 
         self.registers.release(raised);
         self.registers.release(shifted);
@@ -1987,8 +2031,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.body.constant32(held, 0)?;
         self.body.packed(Opcode::Xeq64, held, within, held)?;
         self.body.constant32(shifted, 0)?;
-        self.body
-            .quaternary(Opcode::XSelect64, carry, shifted, carry, held)?;
+        self.choose(Opcode::XSelect64, carry, held, shifted, carry)?;
         self.body.packed(
             if arithmetic {
                 Opcode::Xshr64S
@@ -2016,20 +2059,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         } else {
             self.body.constant32(carry, 0)?;
         }
-        self.body.quaternary(
-            Opcode::XSelect64,
-            answer_low,
-            shifted,
-            lowered,
-            held,
-        )?;
-        self.body.quaternary(
-            Opcode::XSelect64,
-            answer_high,
-            carry,
-            shifted,
-            held,
-        )?;
+        self.choose(Opcode::XSelect64, answer_low, held, shifted, lowered)?;
+        self.choose(Opcode::XSelect64, answer_high, held, carry, shifted)?;
 
         self.registers.release(lowered);
         self.registers.release(shifted);
@@ -2282,6 +2313,32 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
+    /// Emits one choice between two values.
+    ///
+    /// PolyASM spells a choice `select into, condition, when_true,
+    /// when_false`: the condition is the first source and the two values
+    /// follow it. That is what
+    /// [`::polyasm_format::executable::Opcode::banks`] declares by giving
+    /// `FSelect32` an integer slot between three floating ones, and it is
+    /// what every machine in this tree reads.
+    ///
+    /// It is written once, here, because it is not the order LLVM names the
+    /// three in. A lowering that passed them the way `select i1 %c, %a, %b`
+    /// reads still lowers, still links and still runs; it tests the taken
+    /// value and answers the condition wherever the two differ, which is a
+    /// wrong answer and never a refusal.
+    fn choose(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        condition: u8,
+        when_true: u8,
+        when_false: u8,
+    ) -> Result<()> {
+        self.body
+            .quaternary(opcode, into, condition, when_true, when_false)
+    }
+
     /// Selects one conditional choice, field by field for an aggregate.
     ///
     /// A pair is chosen a half at a time, the same way an aggregate is. The
@@ -2320,19 +2377,19 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             else {
                 bail!(Unsupported, "a wide value is not two halves");
             };
-            self.body.quaternary(
+            self.choose(
                 Opcode::XSelect64,
                 answer_low,
+                condition,
                 taken_low,
                 other_low,
-                condition,
             )?;
-            self.body.quaternary(
+            self.choose(
                 Opcode::XSelect64,
                 answer_high,
+                condition,
                 taken_high,
                 other_high,
-                condition,
             )?;
             self.discard(temporary);
             self.expire(instruction, order);
@@ -2370,13 +2427,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ) else {
                     bail!(Unsupported, "an aggregate carries no field {index}");
                 };
-                self.body.quaternary(
-                    opcode,
-                    destination,
-                    one,
-                    two,
-                    condition,
-                )?;
+                self.choose(opcode, destination, condition, one, two)?;
             }
             self.discard(temporary);
             self.expire(instruction, order);
@@ -2393,8 +2444,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             (false, false) => Opcode::XSelect32,
         };
         let destination = self.define(instruction, order)?;
-        self.body
-            .quaternary(opcode, destination, taken, other, condition)?;
+        self.choose(opcode, destination, condition, taken, other)?;
         self.discard(temporary);
         self.expire(instruction, order);
         Ok(())
@@ -2499,7 +2549,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Answers each flattened field's width, bank and byte offset.
     ///
     /// A wide integer is two sixty-four bit halves at zero and eight, little
-    /// end first, which is the shape `Xadd128` already takes its operands in.
+    /// end first, which is the shape `Xadd128` takes its operands in.
     /// Keeping it in the integer bank rather than the vector one means no
     /// value ever crosses banks and the allocator stays one file.
     fn placed_fields(
@@ -2631,16 +2681,58 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(held)
     }
 
+    /// Answers where one `extractvalue` index path lands in a flattened value.
+    ///
+    /// [`Self::placed_fields`] flattens a nested aggregate into one list of
+    /// registers, so an index path is not a register number: an index names a
+    /// field of a field, and the register it reaches is wherever every earlier
+    /// field's own flattening left it. Reading the first index as a register
+    /// number is what a struct of scalars happens to make look right and what
+    /// every struct holding a struct makes silently wrong, which is why this
+    /// walks the path instead.
+    ///
+    /// The answer is the first register the selected element occupies and how
+    /// many it occupies, because a path may stop at an aggregate and that is
+    /// several registers rather than one.
+    ///
+    /// Nothing is answered for a type [`Self::placed_fields`] does not place,
+    /// and for an array, which PolyASM holds in no register at all. Both are
+    /// refused by the caller, which is where the site the refusal names is.
+    fn field_path(
+        &self,
+        ty: BasicTypeEnum<'ctx>,
+        indices: &[u32],
+    ) -> Option<(usize, usize)> {
+        let Some((first, rest)) = indices.split_first() else {
+            return Some((0, self.placed_fields(ty)?.len()));
+        };
+        let BasicTypeEnum::StructType(structure) = ty else {
+            return None;
+        };
+        let mut start = 0_usize;
+        for earlier in 0..*first {
+            let field = structure.get_field_type_at_index(earlier)?;
+            start = start.checked_add(self.placed_fields(field)?.len())?;
+        }
+        let field = structure.get_field_type_at_index(*first)?;
+        let (inner, count) = self.field_path(field, rest)?;
+        Some((start.checked_add(inner)?, count))
+    }
+
     /// Selects one aggregate built by replacing a field of another.
+    ///
+    /// The index path is walked by [`Self::field_path`], so an insertion
+    /// reaches a nested field and an inserted value may itself be an aggregate
+    /// occupying several registers. The refusal that is left names a value
+    /// whose register count is not the count its place holds, which is a
+    /// disagreement between two readings of the same type and so a guard: a
+    /// module LLVM's verifier passed cannot carry one.
     fn insert(
         &mut self,
         instruction: InstructionValue<'ctx>,
         order: usize,
     ) -> Result<()> {
         let indices = instruction.get_indices();
-        let [field] = indices[..] else {
-            bail!(Unsupported, "no PolyASM register holds a nested field");
-        };
         let Some(source) = instruction
             .get_operand(0)
             .and_then(|operand| operand.value())
@@ -2653,21 +2745,37 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         else {
             bail!(Unsupported, "a field insertion names no value");
         };
+        let Some((start, count)) = self.field_path(source.get_type(), &indices)
+        else {
+            bail!(Unsupported, "no PolyASM register holds this field path");
+        };
         let mut temporary = Vec::new();
         let base = self.spread_value(source, &mut temporary)?;
         let held = self.spread_value(inserted, &mut temporary)?;
-        let [held] = held[..] else {
-            bail!(Unsupported, "no PolyASM field holds an aggregate");
-        };
+        if held.len() != count {
+            bail!(
+                Unsupported,
+                "a field insertion writes {} registers where its place \
+                 holds {count}",
+                held.len()
+            );
+        }
         let built = self.define_spread(instruction, base.len())?;
         for (index, register) in base.iter().enumerate() {
             let Some(destination) = built.get(index).copied() else {
                 bail!(Unsupported, "an aggregate carries no field {index}");
             };
-            let source = if index == field.to_usize() {
-                held
-            } else {
-                *register
+            let source = match index.checked_sub(start) {
+                Some(inner) if inner < count => {
+                    match held.get(inner).copied() {
+                        Some(register) => register,
+                        None => bail!(
+                            Unsupported,
+                            "an inserted field carries no register {inner}"
+                        ),
+                    }
+                }
+                _ => *register,
             };
             self.body.binary(Opcode::Xmov, destination, source)?;
         }
@@ -2677,28 +2785,61 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     }
 
     /// Selects one field of a value PolyASM holds in more than one register.
+    ///
+    /// The index path is walked by [`Self::field_path`] rather than read as a
+    /// register number, so a path of any depth is spelled and a struct holding
+    /// a struct selects the register it actually names. A path that stops at
+    /// an aggregate answers several registers, which is a spread and not a
+    /// move.
+    ///
+    /// What still refuses is a path through an array, because
+    /// [`Self::placed_fields`] places no array in registers at all: that is
+    /// the placement's hole and not this selection's, and closing it is
+    /// deciding how many registers an array of `n` is, which is a plan and not
+    /// a table row.
     fn extract(
         &mut self,
         instruction: InstructionValue<'ctx>,
         order: usize,
     ) -> Result<()> {
         let indices = instruction.get_indices();
-        let [field] = indices[..] else {
-            bail!(Unsupported, "no PolyASM register holds a nested field");
-        };
         let Some(source) = instruction
             .get_operand(0)
             .and_then(|operand| operand.value())
         else {
             bail!(Unsupported, "a field selection names no aggregate");
         };
+        let Some((start, count)) = self.field_path(source.get_type(), &indices)
+        else {
+            bail!(Unsupported, "no PolyASM register holds this field path");
+        };
+        let Some(end) = start.checked_add(count) else {
+            bail!(Unsupported, "a field selection reaches past its aggregate");
+        };
         let mut temporary = Vec::new();
         let fields = self.spread_value(source, &mut temporary)?;
-        let Some(register) = fields.get(field.to_usize()).copied() else {
-            bail!(Unsupported, "an aggregate carries no field {field}");
+        let Some(taken) = fields.get(start..end).map(<[u8]>::to_vec) else {
+            bail!(Unsupported, "an aggregate carries no field at {start}");
         };
-        let destination = self.define(instruction, order)?;
-        self.body.binary(Opcode::Xmov, destination, register)?;
+        match taken[..] {
+            [] => bail!(Unsupported, "a field selection names no register"),
+            [only] => {
+                let destination = self.define(instruction, order)?;
+                self.body.binary(Opcode::Xmov, destination, only)?;
+            }
+            _ => {
+                let built = self.define_spread(instruction, taken.len())?;
+                for (index, register) in taken.iter().enumerate() {
+                    let Some(destination) = built.get(index).copied() else {
+                        bail!(
+                            Unsupported,
+                            "an aggregate carries no field {index}"
+                        );
+                    };
+                    self.body.binary(Opcode::Xmov, destination, *register)?;
+                }
+            }
+        }
         self.discard(temporary);
         self.expire(instruction, order);
         Ok(())
@@ -3026,12 +3167,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     counted_second,
                     half,
                 )?;
-                self.body.quaternary(
+                self.choose(
                     Opcode::XSelect64,
                     answer_low,
+                    flag,
                     reached,
                     counted_first,
-                    flag,
                 )?;
                 self.body.constant32(answer_high, 0)?;
                 self.registers.release(reached);
@@ -3063,7 +3204,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// The answer's halves are claimed before anything else is held, and the
     /// second amount is made only for the shift that reads it, because this
-    /// runs inside bodies whose own values already fill most of the file.
+    /// runs inside bodies whose own values fill most of the file.
     ///
     /// A turn of nothing answers whichever end the shift is reading towards,
     /// which is the leading value going left and the trailing one going right.
@@ -3160,23 +3301,118 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         } else {
             (trail_low, trail_high)
         };
-        self.body.quaternary(
+        self.choose(
             Opcode::XSelect64,
             answer_low,
+            held_low,
             still_low,
             answer_low,
-            held_low,
         )?;
-        self.body.quaternary(
+        self.choose(
             Opcode::XSelect64,
             answer_high,
+            held_low,
             still_high,
             answer_high,
-            held_low,
         )?;
 
         self.registers.release(held_low);
         self.registers.release(taken);
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(true)
+    }
+
+    /// Selects one signed addition or subtraction that stops at its range.
+    ///
+    /// The overflow test is the one [`Self::overflowing`] makes, because it
+    /// is the same question: a signed sum leaves the range when the operands
+    /// share a sign the answer does not, and a signed difference leaves it
+    /// when the operands differ in sign and the answer takes the right
+    /// operand's. What is added here is which end it stopped at, and that is
+    /// the sign of the left operand in both cases: an addition that overflows
+    /// had two operands of that sign, and a subtraction that overflows
+    /// answers past the end the left operand is nearest. Spreading that sign
+    /// across every bit and taking the exclusive or with
+    /// [`crate::consts::NARROW_SIGNED_LIMIT`] answers the high end where the
+    /// sign is clear and the low end where it is set, so no branch and no
+    /// second constant is named.
+    ///
+    /// A saturating multiplication is not answered here. It stops at an end
+    /// too, but which end is the sign of a product this has not formed, and
+    /// answering it from the same shape would answer the wrong end wherever
+    /// the operands differ in sign.
+    fn signed_saturating(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+        stem: &str,
+    ) -> Result<bool> {
+        let operand = instruction
+            .get_operand(0)
+            .and_then(|held| held.value())
+            .map(|held| held.get_type());
+        let span = self.width(operand)?;
+        let wide = span > 32;
+        let adding = stem == "sadd";
+        let (arithmetic, exclusive, conjunction, select) = if wide {
+            (
+                if adding { Opcode::Xadd64 } else { Opcode::Xsub64 },
+                Opcode::XBxor64,
+                Opcode::XBand64,
+                Opcode::XSelect64,
+            )
+        } else {
+            (
+                if adding { Opcode::Xadd32 } else { Opcode::Xsub32 },
+                Opcode::XBxor32,
+                Opcode::XBand32,
+                Opcode::XSelect32,
+            )
+        };
+        let (unsigned_shift, signed_shift, sign_shift) = if wide {
+            (
+                Opcode::Xshr64UU6,
+                Opcode::Xshr64SU6,
+                crate::consts::WIDE_SIGN_SHIFT,
+            )
+        } else {
+            (
+                Opcode::Xshr32UU6,
+                Opcode::Xshr32SU6,
+                crate::consts::NARROW_SIGN_SHIFT,
+            )
+        };
+        let mut temporary = Vec::new();
+        let left = self.operand(instruction, 0, &mut temporary)?;
+        let right = self.operand(instruction, 1, &mut temporary)?;
+        let raw = self.take()?;
+        let flag = self.take()?;
+        let held = self.take()?;
+        let bound = self.take()?;
+        self.body.packed(arithmetic, raw, left, right)?;
+        let (first, second) =
+            if adding { (right, raw) } else { (right, left) };
+        self.body.packed(exclusive, held, left, raw)?;
+        self.body.packed(exclusive, bound, first, second)?;
+        self.body.packed(conjunction, held, held, bound)?;
+        self.body.packed_shift(unsigned_shift, flag, held, sign_shift)?;
+        self.body
+            .packed_shift(signed_shift, bound, left, sign_shift)?;
+        if wide {
+            self.body
+                .constant64(held, crate::consts::WIDE_SIGNED_LIMIT)?;
+        } else {
+            self.body
+                .constant32(held, crate::consts::NARROW_SIGNED_LIMIT)?;
+        }
+        self.body.packed(exclusive, bound, bound, held)?;
+        let destination = self.define(instruction, order)?;
+        self.choose(select, destination, flag, bound, raw)?;
+        self.registers.release(bound);
+        self.registers.release(held);
+        self.registers.release(flag);
+        self.registers.release(raw);
         self.discard(temporary);
         self.expire(instruction, order);
         Ok(true)
@@ -3336,6 +3572,35 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.packed(Opcode::Xneq64, flag, widened, other)?;
                 self.registers.release(other);
                 self.registers.release(widened);
+            }
+            "umul" | "smul" => {
+                let signed = stem == "smul";
+                let high = self.take()?;
+                let other = self.take()?;
+                self.body.quaternary(
+                    if signed {
+                        Opcode::Xwidemul64S
+                    } else {
+                        Opcode::Xwidemul64U
+                    },
+                    value,
+                    high,
+                    left,
+                    right,
+                )?;
+                if signed {
+                    self.body.packed_shift(
+                        Opcode::Xshr64SU6,
+                        other,
+                        value,
+                        crate::consts::WIDE_SIGN_SHIFT,
+                    )?;
+                } else {
+                    self.body.constant32(other, 0)?;
+                }
+                self.body.packed(Opcode::Xneq64, flag, high, other)?;
+                self.registers.release(other);
+                self.registers.release(high);
             }
             _ => {
                 self.registers.release(flag);
@@ -3558,15 +3823,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             "umin" | "umax" | "smin" | "smax" => {
                 let wide =
                     self.width(instruction.get_type().try_into().ok())? > 32;
-                let compare = match (stem, wide) {
-                    ("umin", false) => Opcode::Xult32,
-                    ("umin", true) => Opcode::Xult64,
-                    ("umax", false) => Opcode::Xult32,
-                    ("umax", true) => Opcode::Xult64,
-                    ("smin", false) => Opcode::Xslt32,
-                    ("smin", true) => Opcode::Xslt64,
-                    (_, false) => Opcode::Xslt32,
-                    (_, true) => Opcode::Xslt64,
+                let signed = matches!(stem, "smin" | "smax");
+                let compare = match (signed, wide) {
+                    (false, false) => Opcode::Xult32,
+                    (false, true) => Opcode::Xult64,
+                    (true, false) => Opcode::Xslt32,
+                    (true, true) => Opcode::Xslt64,
                 };
                 let select = if wide {
                     Opcode::XSelect64
@@ -3577,20 +3839,20 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let left = self.operand(instruction, 0, &mut temporary)?;
                 let right = self.operand(instruction, 1, &mut temporary)?;
                 let answer = self.take()?;
+                self.body.packed(compare, answer, left, right)?;
                 let smaller = matches!(stem, "umin" | "smin");
-                let (first, second) = if smaller {
+                let (when_true, when_false) = if smaller {
                     (left, right)
                 } else {
                     (right, left)
                 };
-                self.body.packed(compare, answer, first, second)?;
                 let destination = self.define(instruction, order)?;
-                self.body.quaternary(
+                self.choose(
                     select,
                     destination,
-                    first,
-                    second,
                     answer,
+                    when_true,
+                    when_false,
                 )?;
                 self.registers.release(answer);
                 self.discard(temporary);
@@ -3602,13 +3864,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
             "umul" => self.overflowing(instruction, order, stem),
             "sadd" | "ssub" | "smul" => {
-                let overflowing = head
-                    .strip_prefix(stem)
-                    .is_some_and(|rest| rest.starts_with(".with.overflow"));
-                if !overflowing {
-                    return Ok(false);
+                let tail = head.strip_prefix(stem);
+                if tail.is_some_and(|rest| rest.starts_with(".with.overflow"))
+                {
+                    return self.overflowing(instruction, order, stem);
                 }
-                self.overflowing(instruction, order, stem)
+                if stem != "smul"
+                    && tail.is_some_and(|rest| rest.starts_with(".sat"))
+                {
+                    return self.signed_saturating(instruction, order, stem);
+                }
+                Ok(false)
             }
             "usub" | "uadd" => {
                 let saturating = head.starts_with("usub.sat")
@@ -3652,18 +3918,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let limit = if subtracting { 0 } else { -1 };
                 self.body.constant64(bound, limit)?;
                 let destination = self.define(instruction, order)?;
-                let (taken, untaken) = if subtracting {
-                    (bound, raw)
-                } else {
-                    (bound, raw)
-                };
-                self.body.quaternary(
-                    select,
-                    destination,
-                    taken,
-                    untaken,
-                    flag,
-                )?;
+                self.choose(select, destination, flag, bound, raw)?;
                 self.registers.release(bound);
                 self.registers.release(flag);
                 self.registers.release(raw);
@@ -3758,13 +4013,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.packed(compare, flag, source, zero)?;
                 self.body.packed(subtract, negated, zero, source)?;
                 let destination = self.define(instruction, order)?;
-                self.body.quaternary(
-                    select,
-                    destination,
-                    negated,
-                    source,
-                    flag,
-                )?;
+                self.choose(select, destination, flag, negated, source)?;
                 self.registers.release(negated);
                 self.registers.release(flag);
                 self.registers.release(zero);
@@ -3875,13 +4124,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.packed(equal, flag, amount, width)?;
                 let settled = if stem == "fshl" { high } else { low };
                 let destination = self.define(instruction, order)?;
-                self.body.quaternary(
-                    select,
-                    destination,
-                    settled,
-                    joined,
-                    flag,
-                )?;
+                self.choose(select, destination, flag, settled, joined)?;
                 self.registers.release(flag);
                 self.registers.release(joined);
                 self.registers.release(width);
@@ -3914,7 +4157,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Selects one freeze, which is a copy.
     ///
     /// `freeze` answers its operand unless that operand is poison or undef,
-    /// in which case it answers some one fixed value. This selection already
+    /// in which case it answers some one fixed value. This selection
     /// refines poison to zero wherever it reads one, so by the time a value
     /// reaches here it is an ordinary value and freezing it is copying it.
     /// The copy is real, and never an aliasing of the operand's registers,
@@ -4151,11 +4394,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 bail!(Unsupported, "a return names no operand");
             };
             let held = self.spread_value(operand, &mut temporary)?;
+            let classes = match self.spread_fields(operand.get_type()) {
+                None => Vec::new(),
+                Some(fields) => {
+                    fields.into_iter().map(|(_, held)| held).collect()
+                }
+            };
             for (index, value) in held.iter().enumerate() {
                 let slot = u8::from_usize_or_max(index);
-                if *value != slot {
-                    self.body.binary(Opcode::Xmov, slot, *value)?;
-                }
+                let float = classes.get(index).copied().unwrap_or(false);
+                self.shift(slot, *value, float)?;
             }
             self.discard(temporary);
         }
@@ -4616,7 +4864,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// A single-precision constant is narrowed with `as` because Rust spells
     /// a double-to-single conversion no other way: it is a rounding, not a
     /// cast between integer widths, so none of the three conversion spellings
-    /// this tree otherwise converts through applies. LLVM already holds the
+    /// this tree otherwise converts through applies. LLVM holds the
     /// value at single precision; this only asks for it back.
     ///
     /// A float with no register of its own is carried as the bits it is, so
@@ -4886,6 +5134,44 @@ fn transparent(instruction: InstructionValue<'_>) -> bool {
 }
 
 /// Answers the identity one instruction's result is tracked by.
+/// How one LLVM floating comparison is built out of the ordered ones.
+///
+/// PolyASM spells four ordered comparisons and one unordered inequality, and
+/// LLVM names sixteen predicates. The other eleven are these three parts in
+/// combination, so they are described here and emitted once rather than
+/// spelled out eleven times.
+struct FloatPlan {
+    /// The ordered comparison underneath, and whether its operands are taken
+    /// the other way round. Absent where the predicate asks only about
+    /// whether the pair is ordered at all.
+    ordered: Option<(Opcode, bool)>,
+    /// Whether a pair that is not ordered also answers true.
+    ///
+    /// A value is not a number exactly when it differs from itself, which is
+    /// what the unordered inequality answers, so this needs no predicate of
+    /// its own.
+    unordered: bool,
+    /// Whether the whole answer is flipped.
+    ///
+    /// Every `U`-prefixed comparison but `UEQ` and `UNE` is the negation of
+    /// an ordered one: a pair carrying a NaN answers false to every ordered
+    /// question, so flipping one answers true, which is what unordered means.
+    negated: bool,
+}
+
+/// Names one comparison plan.
+const fn plan_of(
+    ordered: Option<(Opcode, bool)>,
+    unordered: bool,
+    negated: bool,
+) -> FloatPlan {
+    FloatPlan {
+        ordered,
+        unordered,
+        negated,
+    }
+}
+
 fn key_value(instruction: InstructionValue<'_>) -> usize {
     instruction.as_value_ref().addr()
 }
@@ -5291,7 +5577,7 @@ fn floating(value: BasicValueEnum<'_>) -> bool {
 /// stands for it.
 ///
 /// LLVM answers every floating constant as an `f64` whatever its type says,
-/// so a `float` constant reaches this crate already widened and has to be
+/// so a `float` constant reaches this crate widened and has to be
 /// rounded back before it is written down. The rounding is LLVM's own reading
 /// of the constant and not a decision this frontend makes, and it is isolated
 /// in one named function so the two places that write a single-precision
@@ -5332,6 +5618,14 @@ pub(crate) fn split(count: usize, window: usize) -> (usize, usize) {
 }
 
 /// Answers the floating load one width is carried by.
+///
+/// Sixteen never arrives, though [`Lowering::measure`] answers it for a half
+/// and a brain float. A narrow float has no floating register, so
+/// [`is_float`] answers `false` for one and every caller reaches
+/// [`load_opcode`] with it instead; the sixteen bits are then an integer load
+/// of sixteen bits, which is exactly the bit pattern the softfloat bodies
+/// read. The arm below is therefore a guard on a pairing no well-formed type
+/// makes, not a table row waiting to be written.
 fn float_load_opcode(width: u32) -> Result<Opcode> {
     match width {
         32 => Ok(Opcode::Fload32LeO32),
@@ -5341,6 +5635,9 @@ fn float_load_opcode(width: u32) -> Result<Opcode> {
 }
 
 /// Answers the floating store one width is carried by.
+///
+/// Sixteen never arrives here either, for the reason
+/// [`float_load_opcode`] gives.
 fn float_store_opcode(width: u32) -> Result<Opcode> {
     match width {
         32 => Ok(Opcode::Fstore32LeO32),
@@ -5462,8 +5759,8 @@ fn wide_constant(
 /// `LLVMConstIntGetZExtValue` truncates to sixty-four bits and the C API
 /// offers no second word, so the value is read from the one place LLVM does
 /// state it in full: its own printed form. Rust has a native hundred and
-/// twenty-eight bit integer to parse it into, so nothing here does arithmetic
-/// LLVM has not already done.
+/// twenty-eight bit integer to parse it into, so every arithmetic here is one
+/// LLVM does.
 fn printed_halves(
     integer: ::inkwell::values::IntValue<'_>,
 ) -> Option<(i64, i64)> {
@@ -5477,8 +5774,8 @@ fn printed_halves(
 ///
 /// LLVM states a constant in full in its printed form and nowhere else the C
 /// API reaches, so this is where the second word comes from. Rust has a native
-/// hundred and twenty-eight bit integer to parse it into, so nothing here does
-/// arithmetic LLVM has not already done.
+/// hundred and twenty-eight bit integer to parse it into, so every arithmetic
+/// here is one LLVM does.
 ///
 /// The sign stays with the digits rather than being taken off and applied
 /// afterwards: the most negative value has no magnitude that fits, so parsing
@@ -5527,7 +5824,7 @@ fn narrow_float_constant(
 /// The C API hands back a `double` and nothing wider, so the bits are reached
 /// the way LLVM itself reaches them: the constant is read as the integer of
 /// the same width, which LLVM folds where it stands, and the wide integer path
-/// already knows how to take that apart. Nothing here parses a printed float,
+/// knows how to take that apart. Nothing here parses a printed float,
 /// whose hexadecimal form states its two words in an order this would have to
 /// assume rather than check.
 fn wide_float_constant(
@@ -5558,7 +5855,7 @@ fn wide_float_constant(
 ///
 /// An empty template is a barrier: it exists so
 /// that the optimizer cannot move work across it, and by the time a selection
-/// runs the pipeline that respected it has already finished. `black_box` is
+/// runs the pipeline that respects it stands finished. `black_box` is
 /// spelled this way, so every measurement loop in a guest goes through one.
 /// A non-empty template is real assembly and is refused rather than dropped.
 fn inline_assembly(pointer: PointerValue<'_>) -> Option<String> {

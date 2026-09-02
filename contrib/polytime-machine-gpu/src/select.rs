@@ -40,7 +40,9 @@ use ::wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive, SignedPrimitive},
 };
 
-use crate::{emit, options::GpuMachineOptions, sink::Sink};
+use crate::{
+    consts::FLOAT_SLOTS, emit, float, options::GpuMachineOptions, sink::Sink,
+};
 
 /// One instruction this machine has decided to write.
 ///
@@ -113,22 +115,31 @@ impl Selected {
 /// none of.
 ///
 /// The one refusal that has to be made from the opcode alone, and the reason
-/// [`::polytime_core::machine::Emitter::select`] weighs anything at all. The
-/// hardware has floating-point and vector units; this machine writes neither,
-/// which is what its capabilities say when they answer `floating: false` and
-/// `vector128: false`. Read off [`Opcode::banks`], which is where the registry
-/// declares it: a machine reading the file off the opcode's *name* is reading
-/// a name and not a declaration, and one that skipped the question would
-/// write `FConst32` as `mov.u64` and answer that it had emitted the step.
+/// [`::polytime_core::machine::Emitter::select`] weighs anything at all. Read
+/// off [`Opcode::banks`], which is where the registry declares which file
+/// each slot indexes: a machine reading the file off the opcode's *name* is
+/// reading a name and not a declaration, and one that skipped the question
+/// would write `FConst32` as `mov.u64` and answer that it had emitted the
+/// step.
+///
+/// The two files are answered differently, and the difference is what this
+/// crate's capabilities say. The floating-point file is written, so a float
+/// row goes to [`crate::float`] and only a row that module has no spelling
+/// for is refused; this machine declares
+/// [`::polytime_core::capability::Instructions::FLOATING`] and the refusal
+/// used to cover every row it claimed, which is a capability contradicting
+/// the emission behind it. The vector file is written by nothing here, and
+/// the capability agrees: `VECTOR128` is absent, because a PolyASM vector
+/// step asks one lane to do four things at once and this machine is wide
+/// across lanes rather than within one.
 pub fn banked(opcode: Opcode) -> Result<()> {
     for bank in opcode.banks().slots().iter().flatten() {
         match bank {
-            Bank::Float => bail!(
-                Unsupported,
-                "{opcode:?} names the floating-point file, and this machine \
-                 writes none, which is why its capabilities answer that it \
-                 has none"
-            ),
+            Bank::Float => {
+                if !float::spells(opcode) {
+                    float::refuse(opcode)?;
+                }
+            }
             Bank::Integer => {}
             Bank::Vector => bail!(
                 Unsupported,
@@ -211,6 +222,7 @@ fn constant_of(selected: &Selected, opcode: Opcode) -> u64 {
     match opcode {
         Opcode::Xzero => 0,
         Opcode::Xone => 1,
+        Opcode::FConst32 => u64::from(selected.auxiliary),
         _ => selected.immediate.to_unsigned(),
     }
 }
@@ -318,10 +330,26 @@ pub fn lower(
         )
     };
     if let Some(shape) = access(opcode) {
+        if float::accessed(opcode).is_some() {
+            let memory = emit::float_accessed(operation)?;
+            return emit::float_transfer(
+                sink,
+                memory,
+                *first,
+                *second,
+                selected.immediate,
+            );
+        }
         return match shape.direction {
-            Direction::ReadModifyWrite => {
-                emit::atomic(sink, options, operation, *first, *second, *third)
-            }
+            Direction::ReadModifyWrite => emit::atomic(
+                sink,
+                options,
+                operation,
+                *first,
+                *second,
+                selected.immediate,
+                *third,
+            ),
             Direction::Read => {
                 let memory = emit::access(operation)?;
                 emit::load(sink, memory, *first, *second, selected.immediate)
@@ -357,6 +385,21 @@ pub fn lower(
             "{opcode:?} is a call, and `reached` names why this machine \
              spells none of them from a selection"
         )
+    }
+    if let Some(shape) = float::shape(opcode) {
+        let Some(fourth) = held.get(3) else {
+            bail!(
+                InvalidData,
+                "a selection carries fewer registers than a float step names"
+            )
+        };
+        let slots: [u8; FLOAT_SLOTS] = [*first, *second, *third, *fourth];
+        return emit::floating(
+            sink,
+            shape,
+            slots,
+            constant_of(selected, opcode),
+        );
     }
     match opcode {
         Opcode::Nop => Ok(()),
@@ -403,7 +446,15 @@ pub fn lower(
         | Opcode::Xclz32
         | Opcode::Xclz64 => emit::unary(sink, operation, *first, *second),
         _ if matches!(opcode.operand_layout(), OperandLayout::Atomic) => {
-            emit::atomic(sink, options, operation, *first, *second, *third)
+            emit::atomic(
+                sink,
+                options,
+                operation,
+                *first,
+                *second,
+                selected.immediate,
+                *third,
+            )
         }
         _ => {
             let shape = emit::operation(operation)?;

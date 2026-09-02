@@ -1,17 +1,19 @@
 //! Turning optimized Cranelift IR into PolyASM instruction records.
 //!
-//! Nothing here decides what to keep. The mid-end already did, so this module
-//! places what survived into registers and frames it. Two consequences are
-//! what the tests read: a record takes no frame, because every local reached
-//! this point as an SSA value; and a call stays one instruction, because a
+//! Nothing here decides what to keep. The mid-end decides that, so this
+//! module places what survives into registers and frames it. Two consequences
+//! are what the tests read: a record takes no frame, because every local
+//! arrives here as an SSA value; and a call stays one instruction, because a
 //! record-to-record reference is a relocated target, resolved without
 //! materializing an address into a register and jumping through it.
 
 use ::alloc::{collections::BTreeMap, vec, vec::Vec};
 use ::cranelift_codegen::ir::{
     Block, Function, InstructionData, Opcode as ClifOpcode, Value,
-    condcodes::IntCC, types,
+    condcodes::{FloatCC, IntCC},
+    types,
 };
+use ::polyasm_format::bank::Bank;
 use ::polyasm_format::executable::{
     InstructionRecord, InstructionStream, Opcode, PACKED_REGISTER_BITS,
     PACKED_REGISTER_MASK, Relocation, RelocationKind, RelocationTarget,
@@ -157,6 +159,60 @@ fn ranges(function: &Function) -> Result<(LiveRanges, LoopSpans)> {
     Ok((live, loops))
 }
 
+/// How many argument registers the calls of one function claim.
+///
+/// The record's own arguments claim the same registers, counted beside this
+/// where the allocation reads both: a body reads its arguments out of
+/// registers zero upward before it writes anything, so a value the allocation
+/// put there would be overwritten by the homing that runs first.
+///
+/// A PolyASM call names its arguments in registers zero upward, so those
+/// registers belong to every call in the body and to no value the allocation
+/// would otherwise put there. Reserving the widest call's worth, and only
+/// that, leaves a body with no call and a body with a one-argument call the
+/// whole file beneath the scratch pair.
+fn call_width(function: &Function) -> usize {
+    let mut widest = 0;
+    for block in function.layout.blocks() {
+        for instruction in function.layout.block_insts(block) {
+            if let InstructionData::Call { args, .. } =
+                function.dfg.insts[instruction]
+            {
+                let arity = args.len(&function.dfg.value_lists);
+                widest = widest.max(arity);
+            }
+        }
+    }
+    widest
+}
+
+/// Which PolyASM register file one Cranelift type lives in.
+///
+/// PolyASM keeps integers and floats in separate files addressed by the same
+/// operand byte, and the opcode is what says which file a number means. A
+/// number therefore stands for two registers at once, one per file, so the
+/// allocation below walks two arrays and a float and an integer may hold the
+/// same number without either seeing the other.
+///
+/// Nothing is answered for a vector or a wide integer. PolyASM carries a
+/// vector file, so refusing one is a lowering this crate has yet to write and
+/// not a shape the format lacks; the refusal that reads this stands at the
+/// allocation, where the value that asked is nameable.
+///
+/// That the two files are two is the one claim in this module no test in this
+/// tree reddens for. An allocation keeping a single array answers correctly
+/// and only hands out fewer registers, which no count of instructions and no
+/// registry row can see, and the run that would see it needs an evaluator
+/// that steps a floating instruction. `polytime-backend-interpret` steps
+/// none.
+fn bank_of(ty: types::Type) -> Option<Bank> {
+    match ty {
+        types::I8 | types::I16 | types::I32 | types::I64 => Some(Bank::Integer),
+        types::F32 | types::F64 => Some(Bank::Float),
+        _ => None,
+    }
+}
+
 fn allocate<const REGISTERS: usize>(
     function: &Function,
     options: &Options,
@@ -175,21 +231,32 @@ fn allocate<const REGISTERS: usize>(
     let mut ordered: Vec<(Value, (usize, usize))> =
         live.iter().map(|(value, range)| (*value, *range)).collect();
     ordered.sort_by_key(|(value, range)| (range.0, range.1, *value));
+    let entered = match function.layout.entry_block() {
+        Some(entry) => function.dfg.block_params(entry).len(),
+        None => 0,
+    };
+    let reserved = call_width(function).max(entered);
     let mut taken = [None; REGISTERS];
+    let mut floating = [None; REGISTERS];
     let mut assignment = BTreeMap::new();
     for (value, range) in ordered {
-        match function.dfg.value_type(value) {
-            types::I8 | types::I16 | types::I32 | types::I64 => {}
-            _ => bail!(
+        let Some(bank) = bank_of(function.dfg.value_type(value)) else {
+            bail!(
                 Unsupported,
                 "a value carries a type PolyASM has no register for"
-            ),
-        }
+            )
+        };
+        let file = match bank {
+            Bank::Float => &mut floating,
+            _ => &mut taken,
+        };
         let mut chosen = None;
         for (register, held) in
-            taken.iter_mut().enumerate().take(REGISTERS - scratch)
+            file.iter_mut().enumerate().take(REGISTERS - scratch)
         {
-            if register == usize::from(options.result_register) {
+            if register == usize::from(options.result_register)
+                || register < reserved
+            {
                 continue;
             }
             let free = match held {
@@ -307,12 +374,34 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
         }
     }
 
-    fn moves(&mut self, pairs: &[(u8, u8)]) -> Result<()> {
-        let mut pending: Vec<(u8, u8)> = pairs
-            .iter()
-            .copied()
-            .filter(|(destination, source)| destination != source)
-            .collect();
+    /// Settles every parallel move an edge or an answer asks for.
+    ///
+    /// A pair carries the file it moves in, because a float register three and
+    /// an integer register three are two registers and a cycle between them is
+    /// no cycle at all. The two files are settled one after the other so that
+    /// the cycle search compares numbers that name the same thing.
+    fn moves(&mut self, pairs: &[(u8, u8, Bank)]) -> Result<()> {
+        for bank in [Bank::Integer, Bank::Float] {
+            let selected: Vec<(u8, u8)> = pairs
+                .iter()
+                .copied()
+                .filter(|(destination, source, held)| {
+                    *held == bank && destination != source
+                })
+                .map(|(destination, source, _)| (destination, source))
+                .collect();
+            self.moves_within(&selected, bank)?;
+        }
+        Ok(())
+    }
+
+    /// Settles the parallel moves of one file.
+    fn moves_within(&mut self, pairs: &[(u8, u8)], bank: Bank) -> Result<()> {
+        let spelling = match bank {
+            Bank::Float => Opcode::Fmov,
+            _ => Opcode::Xmov,
+        };
+        let mut pending: Vec<(u8, u8)> = pairs.to_vec();
         while !pending.is_empty() {
             let ready = pending.iter().position(|(destination, _)| {
                 !pending.iter().any(|(_, source)| source == destination)
@@ -320,7 +409,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
             match ready {
                 Some(index) => {
                     let (destination, source) = pending.remove(index);
-                    self.push(Opcode::Xmov, vec![destination, source])
+                    self.push(spelling, vec![destination, source])
                 }
                 None => {
                     if self.options.scratch_registers == 0 {
@@ -334,7 +423,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     else {
                         bail!(InvalidData, "a cycle of edge moves is empty")
                     };
-                    self.push(Opcode::Xmov, vec![scratch, source]);
+                    self.push(spelling, vec![scratch, source]);
                     for entry in pending.iter_mut() {
                         if entry.1 == source {
                             entry.1 = scratch;
@@ -362,7 +451,15 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 Some(value) => {
                     let into = self.register(*parameter)?;
                     let from = self.register(value)?;
-                    pairs.push((into, from))
+                    let Some(bank) =
+                        bank_of(self.function.dfg.value_type(*parameter))
+                    else {
+                        bail!(
+                            Unsupported,
+                            "an edge carries a type PolyASM has no file for"
+                        )
+                    };
+                    pairs.push((into, from, bank))
                 }
                 None => bail!(
                     Unsupported,
@@ -372,6 +469,45 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
         }
         self.moves(&pairs)?;
         Ok(destination.as_u32().to_usize())
+    }
+
+    /// Answers the floating comparison one condition becomes, and whether the
+    /// operands are handed over in the other order.
+    ///
+    /// PolyASM spells the four Wasm comparisons and no more, so a greater-than
+    /// is a less-than with its operands swapped, which is the same answer for
+    /// every pair including the ones holding a NaN: both orderings answer
+    /// false there.
+    ///
+    /// What is refused is every condition naming ordering itself. `ordered`
+    /// and `unordered` ask whether a NaN is present rather than how two
+    /// numbers compare, and the ordered-or-unordered pairings of the other
+    /// four differ from them only when one is a NaN. PolyASM spells none of
+    /// those. Expanding one is a second comparison and a combination, which
+    /// is a lowering this crate has yet to write, and the format carries
+    /// every step such a lowering would be written from.
+    fn float_compare(
+        &mut self,
+        condition: FloatCC,
+        wide: bool,
+    ) -> Result<(Opcode, bool)> {
+        let (narrow, broad, swap) = match condition {
+            FloatCC::Equal => (Opcode::Feq32, Opcode::Feq64, false),
+            FloatCC::NotEqual => (Opcode::Fneq32, Opcode::Fneq64, false),
+            FloatCC::LessThan => (Opcode::Flt32, Opcode::Flt64, false),
+            FloatCC::GreaterThan => (Opcode::Flt32, Opcode::Flt64, true),
+            FloatCC::LessThanOrEqual => {
+                (Opcode::Flteq32, Opcode::Flteq64, false)
+            }
+            FloatCC::GreaterThanOrEqual => {
+                (Opcode::Flteq32, Opcode::Flteq64, true)
+            }
+            _ => bail!(
+                Unsupported,
+                "a floating comparison has no PolyASM spelling"
+            ),
+        };
+        Ok((if wide { broad } else { narrow }, swap))
     }
 
     fn compare(
@@ -404,23 +540,70 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
         Ok((if wide { broad } else { narrow }, swap))
     }
 
+    /// Selects one two-operand step, in the width and the file its type names.
+    ///
+    /// The width comes from the type, and sixty-four is one answer among
+    /// them. A value Cranelift types `i32` arrives through `ireduce`, which
+    /// is a move that keeps whatever stands above bit thirty-one, so a
+    /// sixty-four bit shift of it answers the bits of a value the type never
+    /// names. The thirty-two bit spelling reads thirty-two bits and means
+    /// what the type says.
+    ///
+    /// `i8` and `i16` are refused for the shifts alone, and admitted for
+    /// everything else: an addition, a multiplication or a bitwise step
+    /// answers the same low byte whatever sits above it, while a right shift
+    /// moves those bits down into the answer. PolyASM spells no eight or
+    /// sixteen bit shift, so the narrowing that would make one correct is a
+    /// step this crate has yet to write.
     fn binary(
         &mut self,
         opcode: ClifOpcode,
+        ty: types::Type,
         destination: u8,
         left: u8,
         right: u8,
     ) -> Result<()> {
+        let wide = ty == types::I64;
+        let narrow = ty == types::I8 || ty == types::I16;
         let lowered = match opcode {
-            ClifOpcode::Iadd => Opcode::Xadd64,
-            ClifOpcode::Isub => Opcode::Xsub64,
-            ClifOpcode::Imul => Opcode::XMul64,
-            ClifOpcode::Band => Opcode::XBand64,
-            ClifOpcode::Bor => Opcode::XBor64,
-            ClifOpcode::Bxor => Opcode::XBxor64,
-            ClifOpcode::Ishl => Opcode::Xshl64,
-            ClifOpcode::Ushr => Opcode::Xshr64U,
-            ClifOpcode::Sshr => Opcode::Xshr64S,
+            ClifOpcode::Iadd if wide => Opcode::Xadd64,
+            ClifOpcode::Iadd => Opcode::Xadd32,
+            ClifOpcode::Isub if wide => Opcode::Xsub64,
+            ClifOpcode::Isub => Opcode::Xsub32,
+            ClifOpcode::Imul if wide => Opcode::XMul64,
+            ClifOpcode::Imul => Opcode::XMul32,
+            ClifOpcode::Band if wide => Opcode::XBand64,
+            ClifOpcode::Band => Opcode::XBand32,
+            ClifOpcode::Bor if wide => Opcode::XBor64,
+            ClifOpcode::Bor => Opcode::XBor32,
+            ClifOpcode::Bxor if wide => Opcode::XBxor64,
+            ClifOpcode::Bxor => Opcode::XBxor32,
+            ClifOpcode::Ishl if wide => Opcode::Xshl64,
+            ClifOpcode::Ishl if narrow => bail!(
+                Unsupported,
+                "PolyASM spells no shift narrower than thirty-two bits"
+            ),
+            ClifOpcode::Ishl => Opcode::Xshl32,
+            ClifOpcode::Ushr if wide => Opcode::Xshr64U,
+            ClifOpcode::Ushr if narrow => bail!(
+                Unsupported,
+                "PolyASM spells no shift narrower than thirty-two bits"
+            ),
+            ClifOpcode::Ushr => Opcode::Xshr32U,
+            ClifOpcode::Sshr if wide => Opcode::Xshr64S,
+            ClifOpcode::Sshr if narrow => bail!(
+                Unsupported,
+                "PolyASM spells no shift narrower than thirty-two bits"
+            ),
+            ClifOpcode::Sshr => Opcode::Xshr32S,
+            ClifOpcode::Fadd if ty == types::F32 => Opcode::Fadd32,
+            ClifOpcode::Fadd if ty == types::F64 => Opcode::Fadd64,
+            ClifOpcode::Fsub if ty == types::F32 => Opcode::Fsub32,
+            ClifOpcode::Fsub if ty == types::F64 => Opcode::Fsub64,
+            ClifOpcode::Fmul if ty == types::F32 => Opcode::Fmul32,
+            ClifOpcode::Fmul if ty == types::F64 => Opcode::Fmul64,
+            ClifOpcode::Fdiv if ty == types::F32 => Opcode::Fdiv32,
+            ClifOpcode::Fdiv if ty == types::F64 => Opcode::Fdiv64,
             _ => bail!(
                 Unsupported,
                 "a binary instruction has no PolyASM spelling"
@@ -431,7 +614,33 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
         Ok(())
     }
 
-    fn access(&mut self, opcode: ClifOpcode, wide: bool) -> Result<Opcode> {
+    /// Answers the access one directive and one width becomes.
+    ///
+    /// A float load and a float store name the floating file, so the type of
+    /// what is read or written decides the spelling and not only its width.
+    fn access(
+        &mut self,
+        opcode: ClifOpcode,
+        wide: bool,
+        bank: Bank,
+    ) -> Result<Opcode> {
+        match (opcode, bank, wide) {
+            (ClifOpcode::Load, Bank::Float, true) => Ok(Opcode::Fload64LeO32),
+            (ClifOpcode::Load, Bank::Float, false) => Ok(Opcode::Fload32LeO32),
+            (ClifOpcode::Store, Bank::Float, true) => Ok(Opcode::Fstore64LeO32),
+            (ClifOpcode::Store, Bank::Float, false) => {
+                Ok(Opcode::Fstore32LeO32)
+            }
+            _ => self.integer_access(opcode, wide),
+        }
+    }
+
+    /// Answers the integer access one directive and one width becomes.
+    fn integer_access(
+        &mut self,
+        opcode: ClifOpcode,
+        wide: bool,
+    ) -> Result<Opcode> {
         match (opcode, wide) {
             (ClifOpcode::Load, true) => Ok(Opcode::XLoad64LeO32),
             (ClifOpcode::Load, false) => Ok(Opcode::XLoad32LeO32),
@@ -451,21 +660,119 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
         }
     }
 
+    /// Selects one one-operand step, which is every step naming two registers.
+    ///
+    /// A conversion reads both types and never one: a widening and a
+    /// narrowing between the same pair of files are two different
+    /// instructions, and the operand's type alone names neither. The answer's
+    /// type is therefore a parameter rather than something derived here.
+    ///
+    /// Every spelling below names two registers, which is what lets one
+    /// `push` serve a sign extension, a rounding and a file crossing alike.
     fn extend(
         &mut self,
         opcode: ClifOpcode,
         source: types::Type,
+        answer: types::Type,
         destination: u8,
         from: u8,
     ) -> Result<()> {
-        let lowered = match (opcode, source) {
-            (ClifOpcode::Uextend, types::I8) => Opcode::Zext8,
-            (ClifOpcode::Uextend, types::I16) => Opcode::Zext16,
-            (ClifOpcode::Uextend, types::I32) => Opcode::Zext32,
-            (ClifOpcode::Sextend, types::I8) => Opcode::Sext8,
-            (ClifOpcode::Sextend, types::I16) => Opcode::Sext16,
-            (ClifOpcode::Sextend, types::I32) => Opcode::Sext32,
-            (ClifOpcode::Ireduce, _) => Opcode::Xmov,
+        let lowered = match (opcode, source, answer) {
+            (ClifOpcode::Uextend, types::I8, _) => Opcode::Zext8,
+            (ClifOpcode::Uextend, types::I16, _) => Opcode::Zext16,
+            (ClifOpcode::Uextend, types::I32, _) => Opcode::Zext32,
+            (ClifOpcode::Sextend, types::I8, _) => Opcode::Sext8,
+            (ClifOpcode::Sextend, types::I16, _) => Opcode::Sext16,
+            (ClifOpcode::Sextend, types::I32, _) => Opcode::Sext32,
+            (ClifOpcode::Ireduce, _, _) => Opcode::Xmov,
+            (ClifOpcode::Fpromote, _, _) => Opcode::F64FromF32,
+            (ClifOpcode::Fdemote, _, _) => Opcode::F32FromF64,
+            (ClifOpcode::Fneg, _, types::F32) => Opcode::Fneg32,
+            (ClifOpcode::Fneg, _, types::F64) => Opcode::Fneg64,
+            (ClifOpcode::Fabs, _, types::F32) => Opcode::Fabs32,
+            (ClifOpcode::Fabs, _, types::F64) => Opcode::Fabs64,
+            (ClifOpcode::Sqrt, _, types::F32) => Opcode::Fsqrt32,
+            (ClifOpcode::Sqrt, _, types::F64) => Opcode::Fsqrt64,
+            (ClifOpcode::Ceil, _, types::F32) => Opcode::Fceil32,
+            (ClifOpcode::Ceil, _, types::F64) => Opcode::Fceil64,
+            (ClifOpcode::Floor, _, types::F32) => Opcode::Ffloor32,
+            (ClifOpcode::Floor, _, types::F64) => Opcode::Ffloor64,
+            (ClifOpcode::Trunc, _, types::F32) => Opcode::Ftrunc32,
+            (ClifOpcode::Trunc, _, types::F64) => Opcode::Ftrunc64,
+            (ClifOpcode::Nearest, _, types::F32) => Opcode::Fnearest32,
+            (ClifOpcode::Nearest, _, types::F64) => Opcode::Fnearest64,
+            (ClifOpcode::FcvtFromSint, types::I32, types::F32) => {
+                Opcode::F32FromX32S
+            }
+            (ClifOpcode::FcvtFromSint, types::I64, types::F32) => {
+                Opcode::F32FromX64S
+            }
+            (ClifOpcode::FcvtFromSint, types::I32, types::F64) => {
+                Opcode::F64FromX32S
+            }
+            (ClifOpcode::FcvtFromSint, types::I64, types::F64) => {
+                Opcode::F64FromX64S
+            }
+            (ClifOpcode::FcvtFromUint, types::I32, types::F32) => {
+                Opcode::F32FromX32U
+            }
+            (ClifOpcode::FcvtFromUint, types::I64, types::F32) => {
+                Opcode::F32FromX64U
+            }
+            (ClifOpcode::FcvtFromUint, types::I32, types::F64) => {
+                Opcode::F64FromX32U
+            }
+            (ClifOpcode::FcvtFromUint, types::I64, types::F64) => {
+                Opcode::F64FromX64U
+            }
+            (ClifOpcode::FcvtToSintSat, types::F32, types::I32) => {
+                Opcode::X32FromF32SSat
+            }
+            (ClifOpcode::FcvtToSintSat, types::F64, types::I32) => {
+                Opcode::X32FromF64SSat
+            }
+            (ClifOpcode::FcvtToSintSat, types::F32, types::I64) => {
+                Opcode::X64FromF32SSat
+            }
+            (ClifOpcode::FcvtToSintSat, types::F64, types::I64) => {
+                Opcode::X64FromF64SSat
+            }
+            (ClifOpcode::FcvtToUintSat, types::F32, types::I32) => {
+                Opcode::X32FromF32USat
+            }
+            (ClifOpcode::FcvtToUintSat, types::F64, types::I32) => {
+                Opcode::X32FromF64USat
+            }
+            (ClifOpcode::FcvtToUintSat, types::F32, types::I64) => {
+                Opcode::X64FromF32USat
+            }
+            (ClifOpcode::FcvtToUintSat, types::F64, types::I64) => {
+                Opcode::X64FromF64USat
+            }
+            (ClifOpcode::FcvtToSint, types::F32, types::I32) => {
+                Opcode::X32FromF32S
+            }
+            (ClifOpcode::FcvtToSint, types::F64, types::I32) => {
+                Opcode::X32FromF64S
+            }
+            (ClifOpcode::FcvtToSint, types::F32, types::I64) => {
+                Opcode::X64FromF32S
+            }
+            (ClifOpcode::FcvtToSint, types::F64, types::I64) => {
+                Opcode::X64FromF64S
+            }
+            (ClifOpcode::FcvtToUint, types::F32, types::I32) => {
+                Opcode::X32FromF32U
+            }
+            (ClifOpcode::FcvtToUint, types::F64, types::I32) => {
+                Opcode::X32FromF64U
+            }
+            (ClifOpcode::FcvtToUint, types::F32, types::I64) => {
+                Opcode::X64FromF32U
+            }
+            (ClifOpcode::FcvtToUint, types::F64, types::I64) => {
+                Opcode::X64FromF64U
+            }
             _ => bail!(Unsupported, "an extension has no PolyASM spelling"),
         };
         self.push(lowered, vec![destination, from]);
@@ -504,18 +811,50 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 self.constant(destination, imm.bits());
                 Ok(())
             }
-            InstructionData::Unary { opcode, arg } => {
+            InstructionData::UnaryIeee32 { imm, .. } => {
                 let destination = self.register(answered()?)?;
+                let mut operands = vec![destination];
+                operands.extend_from_slice(&imm.bits().to_le_bytes());
+                self.push(Opcode::FConst32, operands);
+                Ok(())
+            }
+            InstructionData::UnaryIeee64 { imm, .. } => {
+                let destination = self.register(answered()?)?;
+                let mut operands = vec![destination];
+                operands.extend_from_slice(&imm.bits().to_le_bytes());
+                self.push(Opcode::FConst64, operands);
+                Ok(())
+            }
+            InstructionData::FloatCompare { args, cond, .. } => {
+                let destination = self.register(answered()?)?;
+                let [first, second] = args;
+                let wide = self.function.dfg.value_type(first) == types::F64;
+                let (opcode, swap) = self.float_compare(cond, wide)?;
+                let (left_value, right_value) = if swap {
+                    (second, first)
+                } else {
+                    (first, second)
+                };
+                let left = self.register(left_value)?;
+                let right = self.register(right_value)?;
+                self.push(opcode, vec![destination, left, right]);
+                Ok(())
+            }
+            InstructionData::Unary { opcode, arg } => {
+                let result = answered()?;
+                let destination = self.register(result)?;
                 let from = self.register(arg)?;
                 let source = self.function.dfg.value_type(arg);
-                self.extend(opcode, source, destination, from)
+                let answer = self.function.dfg.value_type(result);
+                self.extend(opcode, source, answer, destination, from)
             }
             InstructionData::Binary { opcode, args } => {
                 let destination = self.register(answered()?)?;
                 let [left_value, right_value] = args;
+                let ty = self.function.dfg.value_type(left_value);
                 let left = self.register(left_value)?;
                 let right = self.register(right_value)?;
-                self.binary(opcode, destination, left, right)
+                self.binary(opcode, ty, destination, left, right)
             }
             InstructionData::BinaryImm64 { opcode, arg, imm } => {
                 let destination = self.register(answered()?)?;
@@ -533,7 +872,8 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     ClifOpcode::SshrImm => ClifOpcode::Sshr,
                     other => other,
                 };
-                self.binary(opcode, destination, left, scratch)
+                let ty = self.function.dfg.value_type(arg);
+                self.binary(opcode, ty, destination, left, scratch)
             }
             InstructionData::IntCompare { args, cond, .. } => {
                 let destination = self.register(answered()?)?;
@@ -575,8 +915,15 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
             } => {
                 let answer = answered()?;
                 let destination = self.register(answer)?;
-                let wide = self.function.dfg.value_type(answer) == types::I64;
-                let lowered = self.access(opcode, wide)?;
+                let held = self.function.dfg.value_type(answer);
+                let wide = held == types::I64 || held == types::F64;
+                let Some(bank) = bank_of(held) else {
+                    bail!(
+                        Unsupported,
+                        "a load answers a type PolyASM has no file for"
+                    )
+                };
+                let lowered = self.access(opcode, wide, bank)?;
                 let address = self.register(arg)?;
                 let mut operands = vec![destination, address];
                 let displacement: i32 = offset.into();
@@ -591,9 +938,15 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 ..
             } => {
                 let [source_value, address_value] = args;
-                let wide =
-                    self.function.dfg.value_type(source_value) == types::I64;
-                let lowered = self.access(opcode, wide)?;
+                let held = self.function.dfg.value_type(source_value);
+                let wide = held == types::I64 || held == types::F64;
+                let Some(bank) = bank_of(held) else {
+                    bail!(
+                        Unsupported,
+                        "a store carries a type PolyASM has no file for"
+                    )
+                };
+                let lowered = self.access(opcode, wide, bank)?;
                 let source = self.register(source_value)?;
                 let address = self.register(address_value)?;
                 let mut operands = vec![address];
@@ -621,23 +974,50 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     ),
                 };
                 let arguments = args.as_slice(&self.function.dfg.value_lists);
-                if arguments.len() != 1 {
-                    bail!(
+                let spelling = match arguments.len() {
+                    1 => Opcode::Call1,
+                    2 => Opcode::Call2,
+                    3 => Opcode::Call3,
+                    _ => bail!(
                         Unsupported,
                         "a call carries an arity PolyASM has no spelling for"
-                    )
-                }
-                let Some(first) = arguments.first().copied() else {
-                    bail!(Unsupported, "a call carries no argument")
+                    ),
                 };
-                let argument = self.register(first)?;
-                let answer = self.options.result_register;
-                let mut operands = vec![argument];
+                let mut pairs = Vec::with_capacity(arguments.len());
+                let mut operands = Vec::with_capacity(arguments.len());
+                for (index, value) in arguments.iter().enumerate() {
+                    let Some(into) = u8::try_from_usize(index) else {
+                        bail!(
+                            InvalidData,
+                            "a call names an argument past a register number"
+                        )
+                    };
+                    match bank_of(self.function.dfg.value_type(*value)) {
+                        Some(Bank::Integer) => {}
+                        _ => bail!(
+                            Unsupported,
+                            "a call names an argument outside the integer file"
+                        ),
+                    }
+                    pairs.push((into, self.register(*value)?, Bank::Integer));
+                    operands.push(into);
+                }
+                self.moves(&pairs)?;
+                let field = operands.len();
                 operands.extend_from_slice(&0_i32.to_le_bytes());
-                self.push_call(Opcode::Call1, operands, record, 1);
+                self.push_call(spelling, operands, record, field);
                 if let Some(result) = results.first() {
+                    let answer = self.options.result_register;
                     let destination = self.register(*result)?;
-                    self.moves(&[(destination, answer)])?;
+                    let Some(bank) =
+                        bank_of(self.function.dfg.value_type(*result))
+                    else {
+                        bail!(
+                            Unsupported,
+                            "a call answers a type PolyASM has no file for"
+                        )
+                    };
+                    self.moves(&[(destination, answer, bank)])?;
                 }
                 Ok(())
             }
@@ -687,7 +1067,15 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 let answer = self.options.result_register;
                 if let Some(value) = arguments.first() {
                     let source = self.register(*value)?;
-                    self.moves(&[(answer, source)])?;
+                    let Some(bank) =
+                        bank_of(self.function.dfg.value_type(*value))
+                    else {
+                        bail!(
+                            Unsupported,
+                            "a record answers a type PolyASM has no file for"
+                        )
+                    };
+                    self.moves(&[(answer, source, bank)])?;
                 }
                 self.push(Opcode::Ret, Vec::new());
                 Ok(())
@@ -734,11 +1122,30 @@ pub fn lower<const REGISTERS: usize>(
         options,
     };
 
-    if let Some(entry) = function.layout.entry_block()
-        && let Some(parameter) = function.dfg.block_params(entry).first()
-    {
-        let into = emitter.register(*parameter)?;
-        emitter.moves(&[(into, options.result_register)])?;
+    if let Some(entry) = function.layout.entry_block() {
+        let parameters = function.dfg.block_params(entry);
+        let mut homed = Vec::with_capacity(parameters.len());
+        for (index, parameter) in parameters.iter().enumerate() {
+            let from = match index {
+                0 => options.result_register,
+                _ => match u8::try_from_usize(index) {
+                    Some(register) => register,
+                    None => bail!(
+                        InvalidData,
+                        "a record takes an argument past a register number"
+                    ),
+                },
+            };
+            let Some(bank) = bank_of(function.dfg.value_type(*parameter))
+            else {
+                bail!(
+                    Unsupported,
+                    "a record takes a type PolyASM has no file for"
+                )
+            };
+            homed.push((emitter.register(*parameter)?, from, bank));
+        }
+        emitter.moves(&homed)?;
     }
 
     for block in function.layout.blocks() {

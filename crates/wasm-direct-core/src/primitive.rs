@@ -13,7 +13,7 @@ mod sealed {
 /// what lets a specification's constant be narrowed where it is used instead
 /// of being restated at the width the use needs.
 ///
-/// No method here is named for something [`Ord`] already names. A trait
+/// No method here is named for something [`Ord`] names. A trait
 /// method that shares a name with an inherent one is ambiguous at every call
 /// site that has the trait in scope, so importing the trait would break calls
 /// that are written before it arrived. Saturation is spelled `_or_max`,
@@ -684,7 +684,7 @@ mod names {
     };
 
     /// Holds every name in this module clear of the ones a widely imported
-    /// trait already gives a primitive.
+    /// trait gives a primitive.
     ///
     /// A primitive has no inherent `max`, `min`, `clamp` or `cmp`, so those
     /// four reach a primitive only through [`Ord`], which the prelude

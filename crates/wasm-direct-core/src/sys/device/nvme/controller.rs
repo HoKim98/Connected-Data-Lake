@@ -26,7 +26,10 @@ where
     unsafe { *ptr }
 }
 
-#[allow(clippy::upper_case_acronyms)]
+#[expect(
+    clippy::upper_case_acronyms,
+    reason = "the name is the acronym the specification spells"
+)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(usize)]
 pub enum NvmeRegister {
@@ -56,7 +59,11 @@ const impl From<NvmeRegister> for usize {
     }
 }
 
-#[allow(non_snake_case)]
+#[expect(
+    non_snake_case,
+    reason = "the names are the register names the specification \
+              spells"
+)]
 impl NvmeRegister {
     /// Submission Queue y Tail Doorbell
     #[inline]
@@ -122,7 +129,11 @@ impl fmt::UpperHex for NvmeCapability {
     }
 }
 
-#[allow(non_snake_case)]
+#[expect(
+    non_snake_case,
+    reason = "the names are the register names the specification \
+              spells"
+)]
 impl NvmeCapability {
     /// Doorbell Stride
     #[inline]
@@ -196,10 +207,18 @@ pub enum NvmeControllerShutdownStatus {
     Reserved = 0b11,
 }
 
-#[allow(non_snake_case)]
+#[expect(
+    non_snake_case,
+    reason = "the names are the register names the specification \
+              spells"
+)]
 impl NvmeControllerStatus {
     /// Returns the Ready (RDY).
-    #[allow(clippy::identity_op)]
+    #[expect(
+        clippy::identity_op,
+        reason = "the zero is the offset the specification names, so \
+                  folding it away hides which field this is"
+    )]
     #[inline]
     pub const fn RDY(&self) -> bool {
         (self.0 >> 0) & 0b1 == 0b1

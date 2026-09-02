@@ -442,6 +442,35 @@ struct HttpHeader<T = usize> {
     value: HttpBufSlice<T>,
 }
 
+/// One of the header names a parse acts on.
+///
+/// A field name is compared without regard to case, because HTTP field names
+/// are case-insensitive and a peer spells them whichever way it likes. The
+/// bytes in the buffer are left as the peer sent them, so a reader that walks
+/// [`HttpHeaderMap`] sees the name it was given.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum CoreHeader {
+    ContentLength,
+    Host,
+    TransferEncoding,
+}
+
+impl CoreHeader {
+    /// Answers which core header `name` spells, and `None` where it spells
+    /// none of them.
+    fn of(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("content-length") {
+            Some(Self::ContentLength)
+        } else if name.eq_ignore_ascii_case("host") {
+            Some(Self::Host)
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            Some(Self::TransferEncoding)
+        } else {
+            None
+        }
+    }
+}
+
 impl HttpHeader {
     #[inline]
     const fn cast<U>(self) -> HttpHeader<U>
@@ -1166,10 +1195,7 @@ where
                         T::from_usize_or_max(request.headers.len());
 
                     // collect the headers
-                    for (index, header) in
-                        request.headers.iter_mut().enumerate()
-                    {
-                        // store the position
+                    for (index, header) in request.headers.iter().enumerate() {
                         headers[index] = HttpHeader {
                             name: HttpBufSlice {
                                 ptr: T::from_usize_or_max(abs_to_rel(
@@ -1185,38 +1211,31 @@ where
                             },
                         };
 
-                        // convert the name to its lower case
-                        // SAFETY: in-place operation
-                        #[allow(mutable_transmutes)]
-                        let name = unsafe {
-                            mem::transmute::<&str, &mut str>(header.name)
-                        };
-                        name.make_ascii_lowercase();
-
-                        // parse
-                        match &*name {
-                            "content-length"
+                        match CoreHeader::of(header.name) {
+                            Some(CoreHeader::ContentLength) => {
                                 if let Ok(value) =
-                                    u64::from_ascii_bytes(header.value) =>
-                            {
-                                *content_length = value
-                            }
-                            "host"
-                                if let Ok(value) =
-                                    str::from_utf8(header.value) =>
-                            {
-                                *host = HttpBufSlice {
-                                    ptr: T::from_usize_or_max(abs_to_rel(
-                                        value.as_ptr().expose_provenance(),
-                                    )),
-                                    len: T::from_usize_or_max(value.len()),
+                                    u64::from_ascii_bytes(header.value)
+                                {
+                                    *content_length = value;
                                 }
                             }
-                            "transfer-encoding" => match header.value {
-                                b"chunked" => chunk_mode.chunked = true,
-                                _ => continue,
-                            },
-                            _ => continue, // ignore
+                            Some(CoreHeader::Host) => {
+                                if let Ok(value) = str::from_utf8(header.value)
+                                {
+                                    *host = HttpBufSlice {
+                                        ptr: T::from_usize_or_max(abs_to_rel(
+                                            value.as_ptr().expose_provenance(),
+                                        )),
+                                        len: T::from_usize_or_max(value.len()),
+                                    };
+                                }
+                            }
+                            Some(CoreHeader::TransferEncoding) => {
+                                if matches!(header.value, b"chunked") {
+                                    chunk_mode.chunked = true;
+                                }
+                            }
+                            None => {}
                         }
                     }
 
@@ -1333,10 +1352,7 @@ where
                         T::from_usize_or_max(response.headers.len());
 
                     // collect the core headers
-                    for (index, header) in
-                        response.headers.iter_mut().enumerate()
-                    {
-                        // store the position
+                    for (index, header) in response.headers.iter().enumerate() {
                         headers[index] = HttpHeader {
                             name: HttpBufSlice {
                                 ptr: T::from_usize_or_max(abs_to_rel(
@@ -1352,27 +1368,20 @@ where
                             },
                         };
 
-                        // convert the name to its lower case
-                        // SAFETY: in-place operation
-                        #[allow(mutable_transmutes)]
-                        let name = unsafe {
-                            mem::transmute::<&str, &mut str>(header.name)
-                        };
-                        name.make_ascii_lowercase();
-
-                        // parse
-                        match &*name {
-                            "content-length"
+                        match CoreHeader::of(header.name) {
+                            Some(CoreHeader::ContentLength) => {
                                 if let Ok(value) =
-                                    u64::from_ascii_bytes(header.value) =>
-                            {
-                                *content_length = value
+                                    u64::from_ascii_bytes(header.value)
+                                {
+                                    *content_length = value;
+                                }
                             }
-                            "transfer-encoding" => match header.value {
-                                b"chunked" => chunk_mode.chunked = true,
-                                _ => continue,
-                            },
-                            _ => continue, // ignore
+                            Some(CoreHeader::TransferEncoding) => {
+                                if matches!(header.value, b"chunked") {
+                                    chunk_mode.chunked = true;
+                                }
+                            }
+                            Some(CoreHeader::Host) | None => {}
                         }
                     }
 
@@ -1490,5 +1499,83 @@ impl<T> LazyHttpHandle<T> {
 
         // SAFETY: The data is ready.
         unsafe { self.assume_init() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::CoreHeader;
+
+    #[test]
+    fn every_core_header_name_answers_its_own_kind() {
+        assert_eq!(
+            CoreHeader::of("content-length"),
+            Some(CoreHeader::ContentLength)
+        );
+        assert_eq!(CoreHeader::of("host"), Some(CoreHeader::Host));
+        assert_eq!(
+            CoreHeader::of("transfer-encoding"),
+            Some(CoreHeader::TransferEncoding)
+        );
+    }
+
+    #[test]
+    fn a_core_header_name_answers_the_same_kind_in_any_case() {
+        for name in ["Content-Length", "CONTENT-LENGTH", "cOnTeNt-LeNgTh"] {
+            assert_eq!(
+                CoreHeader::of(name),
+                Some(CoreHeader::ContentLength),
+                "{name}"
+            );
+        }
+        for name in ["Host", "HOST", "hOsT"] {
+            assert_eq!(CoreHeader::of(name), Some(CoreHeader::Host), "{name}");
+        }
+        for name in ["Transfer-Encoding", "TRANSFER-ENCODING"] {
+            assert_eq!(
+                CoreHeader::of(name),
+                Some(CoreHeader::TransferEncoding),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_core_header_answers_none() {
+        for name in [
+            "",
+            "accept",
+            "contentlength",
+            "content-lengt",
+            "content-lengths",
+            "x-content-length",
+            "hosts",
+            "transfer-encodings",
+        ] {
+            assert_eq!(CoreHeader::of(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_content_length_value_parses_as_a_decimal_count() {
+        assert_eq!(u64::from_ascii_bytes(b"0".as_slice()), Ok(0));
+        assert_eq!(u64::from_ascii_bytes(b"1234".as_slice()), Ok(1234));
+        assert_eq!(
+            u64::from_ascii_bytes(b"18446744073709551615".as_slice()),
+            Ok(u64::MAX)
+        );
+    }
+
+    #[test]
+    fn a_content_length_value_that_is_not_a_decimal_count_is_refused() {
+        for value in [
+            b"".as_slice(),
+            b" 12".as_slice(),
+            b"12a".as_slice(),
+            b"-1".as_slice(),
+            b"18446744073709551616".as_slice(),
+        ] {
+            assert!(u64::from_ascii_bytes(value).is_err(), "{value:?}");
+        }
     }
 }

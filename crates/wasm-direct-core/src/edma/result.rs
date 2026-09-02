@@ -196,7 +196,7 @@ where
         {
             #[inline]
             fn drop(&mut self) {
-                // Do nothing if the future is already closed.
+                // Do nothing if the future is closed.
                 if self.is_terminated() {
                     return;
                 }

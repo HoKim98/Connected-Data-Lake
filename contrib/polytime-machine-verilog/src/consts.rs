@@ -244,3 +244,26 @@ pub(crate) const STACK_BYTES: u64 = 8 * 1024 * 1024;
 /// the number a refusal is reported with is this design's to state. One rather
 /// than zero because zero is what the port holds while nothing has gone wrong.
 pub(crate) const REFUSED_KIND: u32 = 1;
+
+/// The plugins this design's emission stands on.
+///
+/// One, and the second is named here for why it is *not* required.
+///
+/// **Bounds**, because the memory port checks nothing. An address this design
+/// drives is [`ADDRESS_BITS`] wide, and a guest address wider than that is not
+/// refused by the port, it is truncated by the wire and lands on a real
+/// location. The guarded family, which is the one bound the format carries
+/// inside an instruction, is refused at [`crate::decode::access`] for the
+/// reason stated there: this design has no port to check it against. So no
+/// bound is spelled anywhere in the emitted module.
+///
+/// **Not loops.** A GPU launch and a data-path thread cannot be taken back,
+/// so both of those machines require a proof that every loop ends. This
+/// design can: the module this crate writes declares a reset port, and
+/// asserting it returns `pc` to zero and every register to its reset value in
+/// one clock, whatever the design was doing. A body that does not end is a
+/// design that has to be reset, which is a cost and not a hang, so requiring
+/// the proof here would be demanding of a chain what the hardware already
+/// answers.
+pub const REQUIRES: &[::polyasm_format::plugin::Role] =
+    &[::polyasm_format::plugin::Role::Bounds];

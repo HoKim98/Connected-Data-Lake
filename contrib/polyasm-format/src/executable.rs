@@ -132,6 +132,14 @@ stable_enum! {
     to_byte() -> u8, "Encodes a PolyASM executable atomic spelling."
 }
 
+/// What the wire writes where a data object asks no alignment of a placement.
+///
+/// Zero, which is the one figure no object can be asking for: an alignment is
+/// a modulus and zero is not one. The in-memory type is [`Option<u32>`] and
+/// this spelling exists only between the encoder and the decoder, so a reader
+/// that takes the field as a number never sees a modulus it cannot divide by.
+const NO_ALIGNMENT: u32 = 0;
+
 /// One typed value in the public PolyASM executable ABI.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AbiParam {
@@ -450,7 +458,7 @@ impl<'a> Instruction<'a> {
     }
 }
 
-/// Iterator over already-verified instruction frames.
+/// Iterator over verified instruction frames.
 #[derive(Clone, Debug)]
 pub struct Instructions<'a> {
     bytes: &'a [u8],
@@ -634,7 +642,7 @@ impl Function {
 /// One initialized data object in a PolyASM executable image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Data {
-    alignment: u32,
+    alignment: Option<u32>,
     bytes: Vec<u8>,
     linkage: Linkage,
     name: String,
@@ -653,7 +661,7 @@ impl Data {
     pub fn new(
         name: impl Into<String>,
         linkage: Linkage,
-        alignment: u32,
+        alignment: Option<u32>,
         writable: bool,
         tls: bool,
         bytes: Vec<u8>,
@@ -670,8 +678,14 @@ impl Data {
         }
     }
 
+    /// Returns the alignment this object asks of a placement.
+    ///
+    /// Absent where the object asks for none. An imported boundary names an
+    /// address and carries no bytes, so it constrains nothing about where a
+    /// placement puts it, and a figure written there would be this object
+    /// asking for padding on behalf of storage it does not have.
     #[inline]
-    pub const fn alignment(&self) -> u32 {
+    pub const fn alignment(&self) -> Option<u32> {
         self.alignment
     }
 
@@ -755,6 +769,19 @@ impl Image {
     #[inline]
     pub fn data(&self) -> &[Data] {
         &self.data
+    }
+
+    /// Answers the pointer width every registered import of this image agrees
+    /// on, and nothing where they answer differently from one another.
+    ///
+    /// Verification asks this to settle whether the image belongs to a target
+    /// at all, and a linker asks it again to spell the ABI of the entries the
+    /// guest publishes. Both read the one rule stated in
+    /// [`image_pointer_width`], so an image and the entries linked out of it
+    /// are held to the same width.
+    #[inline]
+    pub fn pointer_width(&self) -> Option<crate::syscall::PointerWidth> {
+        self::image_pointer_width(self)
     }
 }
 
@@ -963,7 +990,7 @@ fn encode_data(writer: &mut Writer, data: &Data) -> Result<()> {
     writer.u16(name_len);
     writer.byte(data.linkage().to_byte());
     writer.byte(flags);
-    writer.u32(data.alignment());
+    writer.u32(data.alignment().map_or(NO_ALIGNMENT, u32::from));
     writer.u32(bytes_len);
     writer.u32(relocation_count);
     if writer.0.len().checked_sub(start) != Some(DATA_HEADER_BYTES) {
@@ -985,7 +1012,10 @@ fn decode_data(cursor: &mut Cursor<'_>) -> Result<Data> {
     if flags & !0b111 != 0 || flags & 1 == 0 {
         return Err(cursor.error(ErrorKind::InvalidSection));
     }
-    let alignment = cursor.u32()?;
+    let alignment = match cursor.u32()? {
+        NO_ALIGNMENT => None,
+        stated => Some(stated),
+    };
     let bytes_len = cursor.len()?;
     let relocation_count = cursor.count(MAX_EXECUTABLE_RELOCATIONS)?;
     let name = cursor.string(name_len)?;
@@ -1178,6 +1208,37 @@ const fn atomic_index(opcode: Opcode) -> Option<u16> {
     }
 }
 
+/// Answers the pointer width every registered import in this image agrees on.
+///
+/// A `.poly` states no width of its own, and it needs none: the closed syscall
+/// table names which slots carry a guest address, so the scalar an image wrote
+/// into those slots is the width it assumes. Two widths exist,
+/// so the one that admits every registered import is the image's, and an image
+/// whose imports answer differently from one another belongs to no target and
+/// is refused here, ahead of the host boundary.
+///
+/// An image with no registered import agrees vacuously and takes the narrower
+/// width, which constrains nothing because no slot reads it.
+fn image_pointer_width(image: &Image) -> Option<crate::syscall::PointerWidth> {
+    [
+        crate::syscall::PointerWidth::Bits32,
+        crate::syscall::PointerWidth::Bits64,
+    ]
+    .into_iter()
+    .find(|width| {
+        image.functions.iter().all(|function| {
+            function.syscall_id.is_none_or(|id| {
+                crate::syscall::matches_executable(
+                    id,
+                    &function.params,
+                    &function.returns,
+                    *width,
+                )
+            })
+        })
+    })
+}
+
 fn verify(image: &Image) -> Result<()> {
     if image.functions.len() > MAX_EXECUTABLE_FUNCTIONS
         || image.data.len() > MAX_EXECUTABLE_DATA
@@ -1197,8 +1258,10 @@ fn verify(image: &Image) -> Result<()> {
     }
     verify_names(image.functions.iter().map(Function::name))?;
     verify_names(image.data.iter().map(Data::name))?;
+    let width = image_pointer_width(image)
+        .ok_or_else(|| Error::module(ErrorKind::InvalidType))?;
     for function in &image.functions {
-        verify_alignment(function.alignment)?;
+        verify_alignment(Some(function.alignment))?;
         if function.params.len() > MAX_PARAMETERS
             || function.returns.len() > MAX_RETURNS
         {
@@ -1233,6 +1296,7 @@ fn verify(image: &Image) -> Result<()> {
                     id,
                     &function.params,
                     &function.returns,
+                    width,
                 ) {
                     return Err(Error::module(ErrorKind::InvalidType));
                 }
@@ -1384,8 +1448,16 @@ fn verify_relocations(
     Ok(())
 }
 
-fn verify_alignment(alignment: u32) -> Result<()> {
-    if alignment == 0 || !alignment.is_power_of_two() {
+/// Accepts an alignment an object can be asking for, and refuses the rest.
+///
+/// An absent alignment is one no object asked for, so there is nothing to
+/// verify. A stated one is a modulus, and a modulus that is not a power of two
+/// is a placement rule no placement can satisfy.
+fn verify_alignment(alignment: Option<u32>) -> Result<()> {
+    let Some(alignment) = alignment else {
+        return Ok(());
+    };
+    if !alignment.is_power_of_two() {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
     Ok(())

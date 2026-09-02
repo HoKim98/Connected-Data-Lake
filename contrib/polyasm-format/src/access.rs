@@ -61,7 +61,7 @@ pub enum AddressFamily {
     /// schema six bytes, two registers and a displacement, the same as
     /// [`AddressFamily::Offset`]; the spelling these opcodes are taken from,
     /// whose zero mode is a base and an offset that faults when the base is
-    /// null; and the lowering, which already reads the second register as the
+    /// null; and the lowering, which reads the second register as the
     /// base it addresses through. Only the sentence is wrong. The encoding,
     /// the lowering and this opcode's own bank each named that register, and a
     /// reader who believed the sentence would have left a live base out of
@@ -123,7 +123,7 @@ impl GuardedRegisters {
     /// Total, because the mask leaves five bits and every five-bit value is a
     /// register number this file can hold. Nothing here can fail, so nothing
     /// here answers a failure: a `Result` would make every caller carry a
-    /// case the masking has already excluded.
+    /// case the masking excludes.
     #[inline]
     pub const fn from_word(word: u32) -> Self {
         Self {
@@ -138,7 +138,7 @@ impl GuardedRegisters {
     /// `immediate` is the low sixteen bits exactly as the opcode's own family
     /// spells them (one displacement in `G32`, a bound displacement and an
     /// access displacement in `G32Bne`), because what those bits mean is the
-    /// opcode's answer and not this type's. Taking them already assembled is
+    /// opcode's answer and not this type's. Taking them assembled is
     /// what keeps this from having to tell the families apart.
     ///
     /// A register outside the file answers `None`. That refusal is real and
@@ -330,7 +330,7 @@ pub struct Access {
 ///
 /// The mask leaves five bits, so the narrowing cannot lose anything and the
 /// second arm is unreachable. It answers register zero rather than refusing,
-/// because a refusal the mask has already excluded is a failure this crate
+/// because a refusal the mask excludes is a failure this crate
 /// would be inventing and every caller would then have to carry.
 const fn field(word: u32, shift: u32) -> Register {
     match u8::try_from((word >> shift) & GUARDED_REGISTER_MASK) {
@@ -501,10 +501,10 @@ mod tests {
             Err(_) => 0,
         };
 
-    /// Every spelling of the six uniform integer families still answers.
+    /// Every spelling of the six uniform integer families answers.
     ///
-    /// The families are no longer a table this crate walks, so this walks the
-    /// registry's own numbering instead and checks the shape it declared.
+    /// This walks the registry's own numbering and checks the shape the
+    /// registry declares.
     #[test]
     fn every_uniform_family_answers_all_ten_of_its_spellings() {
         for (first, family, address_bytes) in [
@@ -648,8 +648,8 @@ mod tests {
 
     /// Holds every addressed opcode to having an answer.
     ///
-    /// The registry's addressing layouts are now all described, so this is a
-    /// completeness check and no longer an inventory of a hole. It is not the
+    /// Every addressing layout in the registry is described, so this is a
+    /// completeness check. It is not the
     /// whole of the memory surface (the guarded floating-point four address
     /// memory while carrying `RegisterU32`, so the layout is not a statement of
     /// what touches memory and cannot be one), but every opcode that does carry

@@ -10,6 +10,14 @@
 /// narrowest of them. Named because the widths are read in a `match`, where
 /// a pattern can only be a constant and a bare `1` would say nothing about
 /// which unit it counts.
+/// How many registers the widest call that carries its own arguments names.
+///
+/// Four, which is the widest `RegistersTarget` the format spells for a call.
+/// It is a ceiling on a fixed array and not a count of anything: how many
+/// registers one call names is read off that call's own operand schema, and
+/// this only says how many the array holding them has room for.
+pub const ARGUMENT_WINDOW: usize = 4;
+
 pub const BYTE_WIDTH: u32 = 1;
 
 /// How many bytes one half-word memory access moves.
@@ -52,3 +60,17 @@ pub const WIDEST_HOST_CALL: usize = 16;
 /// Four, which is the widest access that is still narrower than a register
 /// and therefore the widest one a signed load has to widen.
 pub const WORD_WIDTH: u32 = 4;
+
+/// Where a thirty-two bit float keeps its sign.
+///
+/// The top bit, which is what a negation flips and a magnitude clears. It is
+/// spelled as a mask rather than reached through arithmetic because a sign is
+/// one bit: flipping it is exact for every value a register can hold, and a
+/// subtraction from zero answers the wrong thing at a negative zero and at
+/// every NaN.
+pub const NARROW_FLOAT_SIGN: u64 = 0x8000_0000;
+
+/// Where a sixty-four bit float keeps its sign.
+///
+/// The wide counterpart of [`NARROW_FLOAT_SIGN`], for the same reason.
+pub const WIDE_FLOAT_SIGN: u64 = 0x8000_0000_0000_0000;

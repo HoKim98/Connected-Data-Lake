@@ -35,6 +35,15 @@ pub mod work;
 
 use std::collections::HashMap;
 
+/// The pointer width this lane writes into a registered import's address slots.
+///
+/// The closed syscall table states no scalar for an address slot, so an image
+/// writer names the width. This lane compiles the thirty-two-bit form, which is
+/// the width it has always emitted; a sixty-four-bit LLVM lane stands unbuilt,
+/// and naming the width here is what makes that visible rather than implied.
+const LANE_POINTER_WIDTH: ::polyasm_format::syscall::PointerWidth =
+    ::polyasm_format::syscall::PointerWidth::Bits32;
+
 use ::inkwell::{
     OptimizationLevel,
     context::Context,
@@ -234,10 +243,12 @@ impl LlvmFrontend {
         let mut globals = HashMap::new();
         let mut names = Vec::new();
         for global in module.get_globals() {
-            if global.get_initializer().is_none() {
+            let name = global.get_name().to_string_lossy().into_owned();
+            if global.get_initializer().is_none()
+                && !is_heap_boundary(name.as_str())
+            {
                 continue;
             }
-            let name = global.get_name().to_string_lossy().into_owned();
             if is_reserved(name.as_str()) {
                 continue;
             }
@@ -412,8 +423,16 @@ impl LlvmFrontend {
                         ::polyasm_format::executable::Function::syscall(
                             name.as_str(),
                             CallingConvention::SystemV,
-                            descriptor.params().to_vec(),
-                            descriptor.returns().to_vec(),
+                            descriptor
+                                .params()
+                                .iter()
+                                .map(|slot| slot.at(LANE_POINTER_WIDTH))
+                                .collect(),
+                            descriptor
+                                .returns()
+                                .iter()
+                                .map(|slot| slot.at(LANE_POINTER_WIDTH))
+                                .collect(),
                             descriptor.id().to_byte(),
                         ),
                     );
@@ -470,6 +489,18 @@ impl LlvmFrontend {
             let Some(global) = module.get_global(name) else {
                 continue;
             };
+            if is_heap_boundary(name.as_str()) {
+                image.push_data(Data::new(
+                    name.as_str(),
+                    Linkage::Import,
+                    None,
+                    false,
+                    false,
+                    Vec::new(),
+                    Vec::new(),
+                ));
+                continue;
+            }
             let mut fixups = Vec::new();
             let bytes =
                 constant_bytes(global.get_initializer(), &layout, &mut fixups)?;
@@ -554,11 +585,11 @@ impl LlvmFrontend {
 }
 
 impl Frontend for LlvmFrontend {
-    /// The container this frontend already produces, read as a program.
+    /// The container this frontend produces, read as a program.
     ///
     /// Selection ends with bytes because it lays out the frame and the
     /// register set itself, so the cheapest shape to answer in is the one it
-    /// already built.
+    /// builds.
     type Output = ir::Image;
 
     #[inline]
@@ -787,7 +818,7 @@ fn name_anonymous(module: &Module<'_>) {
 /// Answers the host operation one declaration imports.
 ///
 /// A guest names a host operation by a mangled Rust symbol and carries the
-/// operation's real name in the import attributes the wasm ABI already
+/// operation's real name in the import attributes the wasm ABI
 /// defines, which is the same pair the Cranelift lane reads. A declaration
 /// carrying neither is answered by its own symbol, so an image that names a
 /// host operation directly still resolves.
@@ -873,6 +904,22 @@ pub fn is_reserved(name: &str) -> bool {
     name.starts_with("llvm.")
 }
 
+/// Whether one global is a boundary of the heap the linker fixes.
+///
+/// The two names are declarations and never definitions: an allocator reads
+/// them to learn the one extent it is given, and only a linker knows that
+/// extent. So they arrive here with no initializer, which is what every other
+/// undefined global is dropped for, and they are carried through as records
+/// holding no bytes for the linker to place instead.
+///
+/// A guest that cannot reach them is a guest whose allocator answers that it
+/// has no heap, which is what makes `malloc` a trap in every image this lane
+/// emits.
+pub fn is_heap_boundary(name: &str) -> bool {
+    name == ::polyasm_format::options::HEAP_BASE_SYMBOL
+        || name == ::polyasm_format::options::HEAP_END_SYMBOL
+}
+
 /// Answers the ABI one body declares.
 ///
 /// A signature wider than the argument window declares what the convention
@@ -916,8 +963,8 @@ fn signature(
 ///
 /// A wide integer is not a scalar and is not a struct either: the ABI carries
 /// it in two sixty-four bit halves, little end first, which is the shape the
-/// register file already holds it in and the shape the Cranelift lane's
-/// convention already assumes. Naming it as one value would name a register
+/// register file holds it in and the shape the Cranelift lane's
+/// convention assumes. Naming it as one value would name a register
 /// nothing is wide enough to be.
 fn flatten(
     ty: BasicTypeEnum<'_>,
@@ -1012,7 +1059,7 @@ pub(crate) fn is_narrow_float(float: &::inkwell::types::FloatType<'_>) -> bool {
 ///
 /// The other end of [`is_narrow_float`]: quadruple precision has no register
 /// either, and it is a hundred and twenty-eight bits, which is exactly the
-/// two-half shape the integer bank already carries. The softfloat bodies for
+/// two-half shape the integer bank carries. The softfloat bodies for
 /// it take the value apart into bits before doing anything, so the halves are
 /// what they read. As with a half, this claims storage and not arithmetic.
 pub(crate) fn is_wide_float(float: &::inkwell::types::FloatType<'_>) -> bool {
@@ -1079,7 +1126,7 @@ fn scalar(
 /// A four-byte float initializer is narrowed with `as` because Rust spells a
 /// double-to-single conversion no other way: it is a rounding, not a cast
 /// between integer widths, so none of the three conversion spellings this
-/// tree otherwise converts through applies. LLVM already holds the value at
+/// tree otherwise converts through applies. LLVM holds the value at
 /// single precision; this only asks for it back.
 fn constant_bytes(
     value: Option<::inkwell::values::BasicValueEnum<'_>>,
@@ -1108,7 +1155,7 @@ fn constant_bytes(
 /// A named pointer is the symbol itself. An unnamed one is a constant
 /// expression LLVM folded (a field's address, or one past a table), and what it
 /// folded to is a symbol and a displacement, which is the pair a relocation
-/// already carries. Reading only the name would refuse every initializer that
+/// carries. Reading only the name would refuse every initializer that
 /// points into something at a displacement.
 ///
 /// A fold that reached no symbol is a literal address and is written as one,

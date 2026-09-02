@@ -13,8 +13,8 @@
 //! `Xmul32S32` and `Xmul64S32` fold a signed constant through the same
 //! schema, and an eBPF body multiplying by minus one folded four thousand
 //! million. That is the seventh table beside this registry to be quietly
-//! incomplete, and the answer is the one the access and the banks already
-//! reached: **the row answers, every row answers, and a row that says nothing
+//! incomplete, and the answer is the one the access and the banks
+//! reach: **the row answers, every row answers, and a row that says nothing
 //! fails to compile.**
 //!
 //! Six schemas carry more than one answer, which is the whole of why the

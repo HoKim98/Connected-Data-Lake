@@ -14,9 +14,9 @@
 //! * a status is answered in `eax`,
 //! * every host register a guest register is held in is caller-saved, so a body
 //!   owes its caller nothing and never has to save one,
-//! * a host operation is reached through a pointer the file carries, at the
-//!   slot [`NativeMachineOptions::host_dispatch_slot`] names, because it is the
-//!   one address that is not known when the body is emitted.
+//! * a host operation is entered by its own symbol, one per registered
+//!   operation, because its code stands in the process the emitted library is
+//!   loaded into and no distance inside the image reaches it.
 //!
 //! A guest register is held in a host register only for as long as one
 //! straight run lasts. A landing, a transfer or an entry into anything ends
@@ -27,7 +27,7 @@ use ::polyasm_format::ir::Program;
 use ::polyasm_format::{
     access::{AddressFamily, Direction, Value},
     bank::Bank,
-    executable::{ByteOrder, Opcode},
+    executable::{AtomicOperation, ByteOrder, Opcode},
     ir::Step,
 };
 use ::polytime_core::{
@@ -41,23 +41,34 @@ use ::wasm_direct_core::{
     primitive::{ShortPrimitive, UnsignedPrimitive},
 };
 
+/// Every guest register at once.
+///
+/// What a write-back is held to before a walk names a narrower set, and what
+/// it is held to for good where the option that reads the narrower set is off.
+/// The whole file is the safe answer: a write-back that names too many
+/// registers costs an instruction, and one that names too few loses a value.
+const EVERY_REGISTER: u32 = u32::MAX;
+
 pub use crate::consts::SAVES_NOTHING;
 use crate::{
     consts::{
-        ADD_EXTENSION, ADDRESSED_BYTES, AND_EXTENSION, DOUBLE_SIGN_MASK, FLOOR,
+        ADD_EXTENSION, ADDRESSED_BYTES, AND_EXTENSION, ATOMIC_ADDRESS,
+        ATOMIC_FOLD, ATOMIC_OPERAND, DOUBLE_SIGN_MASK, FLOOR,
         NEGATE_EXTENSION, NOT_EXTENSION, OR_EXTENSION, PAIRED_HIGH_HALF,
         PAIRED_OPERAND, POINTER_BYTES, ROTATE_LEFT_EXTENSION,
         ROTATE_RIGHT_EXTENSION, SAVED_BANK_FIRST, SAVED_BANK_WIDTH,
         SCAN_ANSWER_FOR_ZERO, SELECTED_REGISTERS, SELECTIONS_PER_STEP,
         SHIFT_COUNT, SHIFT_LEFT_EXTENSION, SHIFT_RIGHT_ARITHMETIC_EXTENSION,
         SHIFT_RIGHT_LOGICAL_EXTENSION, SINGLE_SIGN_MASK, SUBTRACT_EXTENSION,
-        VECTOR_BYTES, VECTOR_OPERAND, VECTOR_SCRATCH, WORD_BYTES,
-        XOR_EXTENSION,
+        VECTOR_BYTES, VECTOR_COUNT, VECTOR_LANE_BITS, VECTOR_LANE_SLOTS,
+        VECTOR_LANE_ZEROED, VECTOR_LANES, VECTOR_MASK, VECTOR_OPERAND,
+        VECTOR_PACKED_SHIFT_BITS, VECTOR_SCRATCH, WIDE_HIGH_OPERAND,
+        WORD_BYTES, XOR_EXTENSION,
     },
     encode::{
-        Assembler, Condition, Entry, FLOAT_MASK, FLOAT_OPERAND, FLOAT_SCRATCH,
-        FRAME, GUEST_STACK_POINTER, HELD, HOST_CALL_ORDINAL, INDIRECT_ARGUMENT,
-        Kind, Packed, SCRATCH, Transfer, Width,
+        Assembler, Condition, Entry, FILE, FLOAT_MASK, FLOAT_OPERAND,
+        FLOAT_SCRATCH, FRAME, GUEST_STACK_POINTER, HELD, INDIRECT_ARGUMENT,
+        Indivisible, Kind, MEMORY, Packed, SCRATCH, Transfer, Width,
     },
     options::NativeMachineOptions,
 };
@@ -103,6 +114,101 @@ pub fn access(opcode: Opcode) -> Option<(Direction, Width, Bank)> {
         },
         bank,
     ))
+}
+
+/// Answers the operation and the width one atomic tag carries.
+///
+/// Read off `polyasm_format`'s own access table, exactly as [`access`] reads
+/// the plain accesses, so which opcodes are atomic and how wide each one is
+/// stays one statement in the registry and never a second one here.
+///
+/// A big-endian spelling answers nothing. This host keeps its memory
+/// little-endian, so a big-endian atomic is a byte reversal and a
+/// read-modify-write that no thread may observe between, and the reversal
+/// would have to happen inside the indivisible instruction, which no
+/// instruction here does. Refusing it by name is what stops it from being
+/// spelled as its little-endian twin, which is the same width, the same
+/// operation and a different answer.
+///
+/// An address wider than [`ADDRESSED_BYTES`] answers nothing for the reason
+/// [`access`] refuses one: this machine forms an address as a base register
+/// and a four-byte displacement, and nothing here widens it.
+pub fn atomic(opcode: Opcode) -> Option<(AtomicOperation, u8)> {
+    let shape = ::polyasm_format::access::access(opcode).filter(|shape| {
+        shape.address_bytes == ADDRESSED_BYTES
+            && !matches!(shape.order, Some(ByteOrder::Big))
+    })?;
+    Some((shape.atomic?, shape.width))
+}
+
+/// Answers the two byte-shuffle masks one PolyASM shuffle mask becomes.
+///
+/// This silicon shuffles one source, and the format's shuffle names two, so
+/// it is spelled as one shuffle of each followed by their union. That only
+/// answers what the format means if the two never write the same output lane,
+/// which is what [`VECTOR_LANE_ZEROED`] is for: a lane the first mask selects
+/// is zeroed in the second and the other way round, so every lane is written
+/// by exactly one of the two and the union is the whole answer.
+///
+/// An index naming neither source is zeroed in both, and that is the format's
+/// own answer rather than an invention here: the mask counts lanes over the
+/// two sources, so an index at or above twice [`VECTOR_LANES`] names nothing,
+/// exactly as an index with the high bit set does on this silicon.
+///
+/// Public because it is the whole of what a byte shuffle computes, and an
+/// assertion about it read out of emitted bytes would be an assertion about
+/// the constant emitter instead.
+pub fn shuffle_masks(mask: u128) -> Result<(u128, u128)> {
+    let Some(across) = VECTOR_LANES.checked_mul(2) else {
+        bail!(InvalidData, "a vector holds more lanes than one names")
+    };
+    let mut low = [VECTOR_LANE_ZEROED; VECTOR_LANE_SLOTS];
+    let mut high = [VECTOR_LANE_ZEROED; VECTOR_LANE_SLOTS];
+    for (lane, byte) in mask.to_le_bytes().iter().enumerate() {
+        let (Some(first), Some(second)) =
+            (low.get_mut(lane), high.get_mut(lane))
+        else {
+            bail!(InvalidData, "a shuffle names more lanes than a vector")
+        };
+        if *byte < VECTOR_LANES {
+            *first = *byte;
+        } else if *byte < across {
+            *second = byte.wrapping_sub(VECTOR_LANES);
+        }
+    }
+    Ok((u128::from_le_bytes(low), u128::from_le_bytes(high)))
+}
+
+/// Which way one byte-lane packed shift moves, and what fills in behind it.
+///
+/// A closed set of three and never a pair of flags, because the three are not
+/// two independent questions: there is no left shift that fills with a sign,
+/// and answering one would be answering an instruction the format has not
+/// got.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LaneShift {
+    /// Bits move towards the high end and zeroes fill in behind them.
+    Left,
+    /// Bits move towards the low end and zeroes fill in above them.
+    RightUnsigned,
+    /// Bits move towards the low end and each lane's own sign fills in above
+    /// them.
+    RightSigned,
+}
+
+/// Answers the byte-lane shift one opcode names, or nothing where it names
+/// none.
+///
+/// Three rows, named because they are the three the format spells at this
+/// width, and every one of them is a vector shifted by a count in the integer
+/// file rather than by a second vector.
+const fn lane_shift(opcode: Opcode) -> Option<LaneShift> {
+    Some(match opcode {
+        Opcode::VectorShiftLeft8X128 => LaneShift::Left,
+        Opcode::VectorShiftRightUnsigned8X128 => LaneShift::RightUnsigned,
+        Opcode::VectorShiftRightSigned8X128 => LaneShift::RightSigned,
+        _ => return None,
+    })
 }
 
 /// Answers the comparison one branch tag carries.
@@ -180,6 +286,17 @@ pub fn comparison(opcode: Opcode) -> Option<(Condition, bool, bool)> {
 /// machine emits that as the narrow operand size so the register's upper half
 /// is cleared. A step this table does not name is emitted wide, which is what
 /// the sixty-four-bit spellings and the address arithmetic want.
+///
+/// The conditional transfers are named here too, and they are the reason the
+/// question is not only about a result: a branch writes no register and still
+/// has a width, because the width decides which half of the register the
+/// flags are set from. A narrow branch emitted wide compares a value the
+/// guest zero-extended into sixty-four bits against an immediate this host
+/// sign-extends into sixty-four bits, so `cap == usize::MAX` on a
+/// thirty-two-bit guest asked whether `0x0000_0000_ffff_ffff` equals
+/// `0xffff_ffff_ffff_ffff` and answered no. The niche of an
+/// `Option<Vec<u8>>` reads that way, so every `None` was dropped as a `Some`
+/// and the guest freed a null pointer with a length of `u32::MAX`.
 const fn wide(opcode: Opcode) -> bool {
     !matches!(
         opcode,
@@ -233,6 +350,32 @@ const fn wide(opcode: Opcode) -> bool {
             | Opcode::XSelect32
             | Opcode::Xmadd32
             | Opcode::FConst32
+            | Opcode::BrIfXeq32
+            | Opcode::BrIfXneq32
+            | Opcode::BrIfXult32
+            | Opcode::BrIfXulteq32
+            | Opcode::BrIfXslt32
+            | Opcode::BrIfXslteq32
+            | Opcode::BrIfXeq32I8
+            | Opcode::BrIfXeq32I32
+            | Opcode::BrIfXneq32I8
+            | Opcode::BrIfXneq32I32
+            | Opcode::BrIfXult32U8
+            | Opcode::BrIfXult32U32
+            | Opcode::BrIfXulteq32U8
+            | Opcode::BrIfXulteq32U32
+            | Opcode::BrIfXugt32U8
+            | Opcode::BrIfXugt32U32
+            | Opcode::BrIfXugteq32U8
+            | Opcode::BrIfXugteq32U32
+            | Opcode::BrIfXslt32I8
+            | Opcode::BrIfXslt32I32
+            | Opcode::BrIfXslteq32I8
+            | Opcode::BrIfXslteq32I32
+            | Opcode::BrIfXsgt32I8
+            | Opcode::BrIfXsgt32I32
+            | Opcode::BrIfXsgteq32I8
+            | Opcode::BrIfXsgteq32I32
     )
 }
 
@@ -390,7 +533,7 @@ const fn variable_shift(opcode: Opcode) -> Option<u8> {
 /// Answers which condition takes the second operand of a smallest-or-largest
 /// step.
 ///
-/// The destination already holds the first operand by the time this is used,
+/// The destination holds the first operand by the time this is used,
 /// so the condition is the one under which the first loses: a smallest takes
 /// the second when the first is the larger of the two, and a largest when it
 /// is the smaller.
@@ -413,7 +556,7 @@ const fn counted_bits(opcode: Opcode) -> Option<i64> {
     })
 }
 
-/// One guest register a host register is currently standing for.
+/// One guest register a host register stands for.
 ///
 /// The two facts travel together because neither means anything without the
 /// other: a slot that holds nothing has nothing to write back, so the whole
@@ -476,7 +619,7 @@ impl Cache {
             .ok_or_else(|| error!(StorageFull, "this cache has no slot {slot}"))
     }
 
-    /// Finds which host register currently holds a guest register.
+    /// Finds which host register holds a guest register.
     ///
     /// A linear scan over at most [`HELD`]'s length entries, not a map: the
     /// table is six wide, so the scan is shorter than a hash and it runs on
@@ -534,8 +677,8 @@ impl Cache {
         bail!(StorageFull, "every held register is pinned at once")
     }
 
-    /// Gets a guest register into a host one for reading, loading it if it is
-    /// not already held.
+    /// Gets a guest register into a host one for reading, loading it if no
+    /// host register holds it.
     ///
     /// Answers the pin bit alongside the host register, so the caller can pass
     /// it to the next `read` or `write` of the same step and stop it
@@ -589,13 +732,68 @@ impl Cache {
     ///
     /// Clean slots are dropped without a store, so a body that only reads a
     /// register pays nothing at the spill.
-    fn spill(&mut self, assembler: &mut Assembler<'_>) -> Result<()> {
+    fn spill(
+        &mut self,
+        live: u32,
+        assembler: &mut Assembler<'_>,
+    ) -> Result<()> {
         for (slot, host) in HELD.iter().enumerate().take(self.held) {
             let taken = self.slots.get_mut(slot).and_then(Option::take);
             if let Some(held) = taken
                 && held.dirty
+                && Self::reads(live, held.guest)
             {
                 assembler.file_store(*host, held.guest)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a set of live registers names one guest register.
+    ///
+    /// A register past the width of the set is answered as read. The set is
+    /// one bit per register and a file wider than it has registers the set
+    /// cannot speak about, so the answer that writes them back is the answer
+    /// that keeps their values.
+    #[inline]
+    fn reads(live: u32, guest: u8) -> bool {
+        match u32::from(guest) < u32::BITS {
+            true => live & (1_u32 << u32::from(guest)) != 0,
+            false => true,
+        }
+    }
+
+    /// Writes every dirty slot back to the register file and keeps holding it.
+    ///
+    /// Called where control leaves on one edge and falls through on the other.
+    /// The file is what the leaving edge reads, so it has to be current before
+    /// the transfer; the falling edge is reachable from that one transfer
+    /// alone, so what a host register holds on it is still the emitter's to
+    /// know. Writing back without emptying answers both: the edge that leaves
+    /// sees a current file, and the edge that falls through reads a register
+    /// instead of the cell the store ahead of it names.
+    ///
+    /// Every slot is left clean, so the eventual spill at the next landing
+    /// stores nothing a second time and an eviction before it costs nothing.
+    fn flush(
+        &mut self,
+        live: u32,
+        assembler: &mut Assembler<'_>,
+    ) -> Result<()> {
+        for (slot, host) in HELD.iter().enumerate().take(self.held) {
+            let carried = self.slots.get(slot).copied().flatten();
+            let Some(held) = carried.filter(|held| held.dirty) else {
+                continue;
+            };
+            match Self::reads(live, held.guest) {
+                true => {
+                    *self.slot_mut(slot)? = Some(Held {
+                        dirty: false,
+                        guest: held.guest,
+                    });
+                    assembler.file_store(*host, held.guest)?;
+                }
+                false => *self.slot_mut(slot)? = None,
             }
         }
         Ok(())
@@ -634,20 +832,40 @@ impl Placed {
     };
 }
 
-/// One entry into a record whose address is not known when it is written.
+/// What one call site written before its callee's address is known enters.
+///
+/// Two, because a body enters exactly two things whose address it cannot see
+/// while it is being written. One is a record of this same image, which is not
+/// placed yet whenever the walk reaches the caller first. The other is a host
+/// operation, whose code is not in this image at all: it stands in whatever
+/// process the emitted library is loaded into, so no distance inside the image
+/// names it and only a linker can.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Entered {
+    /// One host operation, by the registered numeric identity that names it.
+    ///
+    /// The number and not a decoded identity, because it is what the format
+    /// carries and what the symbol the linker binds is spelled from; decoding
+    /// it here would put a second spelling of the closed table in this crate.
+    Host(u8),
+    /// One record of this image, by its number.
+    Record(u32),
+}
+
+/// One entry whose address is not known when the instruction is written.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
     /// Which instruction carries the distance.
     pub entry: u32,
-    /// Which record it enters.
-    pub record: u32,
+    /// What it enters.
+    pub entered: Entered,
 }
 
 impl Pending {
     /// The slot a pending table holds before anything is pending in it.
     pub const EMPTY: Self = Self {
         entry: u32::MAX,
-        record: 0,
+        entered: Entered::Record(0),
     };
 }
 
@@ -663,7 +881,7 @@ impl Pending {
 /// That split is what keeps bounded register promotion intact. Promotion is a
 /// decision over a run of steps, so it cannot happen in a pure per-step
 /// selection; it happens in `finish`, over the selection as a whole, exactly
-/// as it happens today across a record's directives.
+/// as it happens across a record's directives.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selected {
     /// The operation this step becomes, as the opcode tag it came from.
@@ -715,6 +933,7 @@ pub struct NativeMachine<'a, const REGISTERS: usize> {
     cache: Cache,
     capabilities: Capabilities,
     frame: bool,
+    live: u32,
     linear: &'a mut [u8],
     open: Option<(u32, u32, u32)>,
     options: NativeMachineOptions,
@@ -748,6 +967,7 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
             capabilities,
             frame: false,
             linear,
+            live: EVERY_REGISTER,
             open: None,
             options,
             pending,
@@ -760,13 +980,13 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
         }
     }
 
-    /// Answers every instruction written so far.
+    /// Answers every instruction written to this point.
     #[inline]
     pub fn code(&self) -> &[u8] {
         self.assembler.code()
     }
 
-    /// Answers the map of what is written so far.
+    /// Answers the map of what is written to this point.
     #[inline]
     pub fn map(&self) -> &[Entry] {
         self.assembler.map()
@@ -820,6 +1040,11 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
     ///
     /// A body may enter one that had not been emitted when it is written, so
     /// this is what a caller runs once every record it wanted is closed.
+    ///
+    /// A host operation is refused here rather than bound. Its code is not in
+    /// this buffer and no distance inside the buffer reaches it, so a caller
+    /// that keeps the image in memory has no answer to give; the answer is a
+    /// relocation, and that belongs to whoever writes an object.
     #[::tracing::instrument(
         name = "native_link",
         level = tracing::Level::INFO,
@@ -831,9 +1056,16 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
             let Some(pending) = self.pending.get(index).copied() else {
                 bail!(NotFound, "the pending table has no entry {index}")
             };
+            let Entered::Record(record) = pending.entered else {
+                bail!(
+                    Unsupported,
+                    "a body enters a host operation, which stands outside \
+                     this image and is reachable only through a linker"
+                )
+            };
             let Some(placed) =
                 self.placed.get(..self.placed_len).and_then(|placed| {
-                    placed.iter().find(|placed| placed.record == pending.record)
+                    placed.iter().find(|placed| placed.record == record)
                 })
             else {
                 bail!(NotFound, "a body enters a record nothing is emitted for")
@@ -901,6 +1133,22 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
         Ok(SCRATCH)
     }
 
+    /// Writes one call whose callee only a later pass can name, and records
+    /// what it enters.
+    ///
+    /// The two kinds of open call site are written by exactly these bytes and
+    /// differ in nothing but what the table says they reach, so the recording
+    /// is here and neither caller keeps its own copy of it.
+    fn open_call(&mut self, entered: Entered) -> Result<()> {
+        let entry = self.assembler.call()?;
+        let slot = self.pending.get_mut(self.pending_len).ok_or_else(|| {
+            error!(StorageFull, "the pending table holds no further entry")
+        })?;
+        *slot = Pending { entry, entered };
+        self.pending_len += 1;
+        Ok(())
+    }
+
     /// Emits a division through the fixed register pair the encoding names.
     ///
     /// The cache is spilled first and never refilled, so this reads both
@@ -926,7 +1174,7 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
         wide: bool,
     ) -> Result<()> {
         self.step();
-        self.cache.spill(&mut self.assembler)?;
+        self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
         self.assembler.file_load(PAIRED_OPERAND, right)?;
         self.assembler.file_load(SCRATCH, left)?;
         if signed {
@@ -1214,7 +1462,7 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
         wide: bool,
     ) -> Result<()> {
         self.step();
-        self.cache.spill(&mut self.assembler)?;
+        self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
         self.assembler.file_load(PAIRED_OPERAND, right)?;
         self.assembler.file_load(SCRATCH, left)?;
         self.assembler
@@ -1238,7 +1486,7 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
         wide: bool,
     ) -> Result<()> {
         self.step();
-        self.cache.spill(&mut self.assembler)?;
+        self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
         self.assembler.file_load(SHIFT_COUNT, right)?;
         self.assembler.file_load(SCRATCH, left)?;
         self.assembler.shift(extension, SCRATCH, wide, into)?;
@@ -1246,10 +1494,385 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
         Ok(())
     }
 
+    /// Copies one register into another at the width an atomic names.
+    ///
+    /// The whole host register is written every time, so what lands above the
+    /// named width is the sign repeated or zero and never whatever the
+    /// previous step left there. A guest register holds a whole word, so a
+    /// one-byte atomic that stored only one byte of its answer would leave the
+    /// seven above it holding the operand this step read.
+    ///
+    /// The three spellings are one instruction each and the widest is a plain
+    /// copy, because a whole-word value has nothing above it to fill.
+    fn at_width(
+        &mut self,
+        destination: u8,
+        source: u8,
+        bytes: u8,
+        signed: bool,
+        guest: u8,
+    ) -> Result<()> {
+        match (bytes, signed) {
+            (8, _) => {
+                self.assembler.copy(destination, source, guest)?;
+            }
+            (4, false) => {
+                self.assembler.extend(destination, source, guest)?;
+            }
+            _ => {
+                self.assembler
+                    .widen(destination, source, bytes, signed, guest)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Combines the value one atomic observed with the operand it carries,
+    /// leaving the value to offer in [`ATOMIC_FOLD`].
+    ///
+    /// The observed value is in [`SCRATCH`] and the operand in
+    /// [`ATOMIC_OPERAND`], which is where the loop around this leaves them.
+    /// Every combination is written at the whole host width: the bitwise ones
+    /// answer per bit, so the bytes above the atomic's own width are combined
+    /// too and discarded by the exchange that follows; the ordering ones are
+    /// given both operands widened to the whole register first, which is what
+    /// makes a one-byte signed minimum compare two one-byte signed values and
+    /// not the words they were fetched into.
+    fn fold(
+        &mut self,
+        operation: AtomicOperation,
+        bytes: u8,
+        into: u8,
+    ) -> Result<()> {
+        let ordering = match operation {
+            AtomicOperation::And | AtomicOperation::Nand => {
+                self.assembler.copy(ATOMIC_FOLD, SCRATCH, into)?;
+                self.assembler.bitwise(
+                    0x21,
+                    ATOMIC_FOLD,
+                    ATOMIC_OPERAND,
+                    true,
+                    into,
+                )?;
+                if matches!(operation, AtomicOperation::Nand) {
+                    self.assembler
+                        .rewrite(NOT_EXTENSION, ATOMIC_FOLD, true, into)?;
+                }
+                return Ok(());
+            }
+            AtomicOperation::Or => {
+                self.assembler.copy(ATOMIC_FOLD, SCRATCH, into)?;
+                self.assembler.bitwise(
+                    0x09,
+                    ATOMIC_FOLD,
+                    ATOMIC_OPERAND,
+                    true,
+                    into,
+                )?;
+                return Ok(());
+            }
+            AtomicOperation::Xor => {
+                self.assembler.copy(ATOMIC_FOLD, SCRATCH, into)?;
+                self.assembler.bitwise(
+                    0x31,
+                    ATOMIC_FOLD,
+                    ATOMIC_OPERAND,
+                    true,
+                    into,
+                )?;
+                return Ok(());
+            }
+            AtomicOperation::SignedMin => Condition::Greater,
+            AtomicOperation::SignedMax => Condition::Less,
+            AtomicOperation::UnsignedMin => Condition::Above,
+            AtomicOperation::UnsignedMax => Condition::Below,
+            operation => bail!(
+                Unsupported,
+                "this machine folds no atomic {operation:?}"
+            ),
+        };
+        let signed = matches!(
+            operation,
+            AtomicOperation::SignedMin | AtomicOperation::SignedMax
+        );
+        self.at_width(ATOMIC_FOLD, SCRATCH, bytes, signed, into)?;
+        self.assembler.compare(ATOMIC_FOLD, ATOMIC_OPERAND, true)?;
+        self.assembler.conditional_move(
+            ATOMIC_FOLD,
+            ATOMIC_OPERAND,
+            ordering,
+            true,
+            into,
+        )?;
+        Ok(())
+    }
+
+    /// Repeats a compare-and-swap until it takes, which is how every
+    /// operation this silicon has no single instruction for is spelled.
+    ///
+    /// The value observed stays in [`SCRATCH`] because that is the register
+    /// the compare-and-swap both reads its expected value from and writes the
+    /// value it found into, so a run that loses the race is already holding
+    /// what the next attempt has to be built on and reads nothing again.
+    ///
+    /// The branch is resolved here and not left to [`NativeMachine::close`],
+    /// because it reaches a point inside one directive rather than a directed
+    /// step, and the step map names steps.
+    fn folded(
+        &mut self,
+        operation: AtomicOperation,
+        base: u8,
+        displacement: i32,
+        bytes: u8,
+        into: u8,
+        operand: u8,
+    ) -> Result<()> {
+        let signed = matches!(
+            operation,
+            AtomicOperation::SignedMin | AtomicOperation::SignedMax
+        );
+        self.assembler.file_load(ATOMIC_OPERAND, operand)?;
+        if !matches!(
+            operation,
+            AtomicOperation::And
+                | AtomicOperation::Nand
+                | AtomicOperation::Or
+                | AtomicOperation::Xor
+        ) {
+            self.at_width(
+                ATOMIC_OPERAND,
+                ATOMIC_OPERAND,
+                bytes,
+                signed,
+                operand,
+            )?;
+        }
+        self.assembler.memory_load(
+            SCRATCH,
+            base,
+            displacement,
+            Width {
+                bytes,
+                signed: false,
+            },
+            into,
+        )?;
+        let again = self.assembler.here();
+        self.fold(operation, bytes, into)?;
+        self.assembler.indivisible(
+            Indivisible::CompareExchange,
+            ATOMIC_FOLD,
+            base,
+            displacement,
+            bytes,
+            into,
+        )?;
+        let entry = self.assembler.branch(Condition::NotZero)?;
+        let here = self.assembler.here();
+        let (Ok(back), Ok(after)) = (i32::try_from(again), i32::try_from(here))
+        else {
+            bail!(InvalidData, "a body outgrew what one distance names")
+        };
+        let Some(distance) = back.checked_sub(after) else {
+            bail!(InvalidData, "a body outgrew what one distance names")
+        };
+        self.assembler.resolve(entry, distance)?;
+        Ok(())
+    }
+
+    /// Places one whole-vector constant in a vector host register.
+    ///
+    /// Two halves through [`SCRATCH`], because this silicon materialises an
+    /// immediate into a general register and nowhere else and a body reaches
+    /// no constant pool. The entry each instruction leaves names no guest
+    /// register: what these write belongs to the instruction that reads it
+    /// next and to no register of the file, which is what
+    /// [`crate::encode::Assembler::scratch_constant`] says of the same
+    /// situation.
+    fn vector_constant(&mut self, vector: u8, value: u128) -> Result<()> {
+        let [low, high] = [
+            u64::try_from(value & u128::from(u64::MAX)),
+            u64::try_from(value >> u64::BITS),
+        ];
+        let (Ok(low), Ok(high)) = (low, high) else {
+            bail!(InvalidData, "a whole vector is not two words")
+        };
+        self.assembler.scratch_constant(low.to_signed())?;
+        self.assembler.vector_from_bits(vector, SCRATCH, 0)?;
+        self.assembler.scratch_constant(high.to_signed())?;
+        self.assembler.vector_high_from_bits(vector, SCRATCH, 0)?;
+        Ok(())
+    }
+
+    /// Shifts every byte lane of one vector by a count in the integer file.
+    ///
+    /// This silicon's narrowest packed shift moves sixteen-bit lanes, so the
+    /// eight-bit shift the format names is that shift and a correction. What
+    /// the correction is differs by direction, and each is exact at every
+    /// count rather than only at the counts below a lane's width.
+    ///
+    /// A left shift carries the low byte of each pair into the high byte, and
+    /// the bits carried across are exactly the ones a byte-lane shift leaves
+    /// out, so they are cleared: the mask is the low `count` bits of every
+    /// byte and the answer is the shifted vector with that mask *removed*,
+    /// which is one `pandn`. The mask is built by shifting a vector of ones
+    /// right by [`VECTOR_PACKED_SHIFT_BITS`] less the count, which answers
+    /// one less than two to the count, and narrowing that to bytes clamps it
+    /// at a whole byte, which is what makes a count of eight or more answer
+    /// zero.
+    ///
+    /// A logical right shift carries the high byte of each pair into the low
+    /// byte, so the bits to clear are the high `count` of every byte: the
+    /// mask is a vector of ones shifted right by the count plus a lane's
+    /// width, which is a byte's worth of ones shifted right by the count, and
+    /// the answer is the shifted vector *with* that mask.
+    ///
+    /// An arithmetic right shift cannot be spelled by masking at all, because
+    /// what fills in is the lane's own sign and no one mask carries sixteen
+    /// different signs. It is spelled by widening each byte to a word that
+    /// holds it twice, shifting those words right by the count plus a lane's
+    /// width, and narrowing back with saturation: the high half of each
+    /// doubled word is the byte's sign repeated, so the arithmetic shift
+    /// fills from it, and a count above what the shift takes fills the whole
+    /// lane with that sign, which is what the byte shift means as well.
+    ///
+    /// The count is read out of the *integer* file, because the registry says
+    /// the third slot of these three opcodes is an integer register. Reading
+    /// it from the vector bank is the failure that naming banks on the opcode
+    /// exists to prevent.
+    fn shift_lanes(
+        &mut self,
+        operation: LaneShift,
+        into: u8,
+        from: u8,
+        count: u8,
+    ) -> Result<()> {
+        self.assembler.vector_file_load(VECTOR_SCRATCH, from)?;
+        self.assembler.file_load(SCRATCH, count)?;
+        match operation {
+            LaneShift::Left => {
+                self.assembler
+                    .vector_from_bits(VECTOR_COUNT, SCRATCH, into)?;
+                self.assembler
+                    .rewrite(NEGATE_EXTENSION, SCRATCH, true, into)?;
+                self.assembler.add_constant(
+                    SCRATCH,
+                    VECTOR_PACKED_SHIFT_BITS,
+                    into,
+                )?;
+                self.assembler
+                    .vector_from_bits(VECTOR_MASK, SCRATCH, into)?;
+                self.assembler.vector_arithmetic(
+                    Packed::ShiftLeftWords,
+                    VECTOR_SCRATCH,
+                    VECTOR_COUNT,
+                    into,
+                )?;
+                self.assembler.vector_arithmetic(
+                    Packed::CompareEqualBytes,
+                    VECTOR_OPERAND,
+                    VECTOR_OPERAND,
+                    into,
+                )?;
+                self.assembler.vector_arithmetic(
+                    Packed::ShiftRightWords,
+                    VECTOR_OPERAND,
+                    VECTOR_MASK,
+                    into,
+                )?;
+                self.assembler.vector_arithmetic(
+                    Packed::PackUnsignedBytes,
+                    VECTOR_OPERAND,
+                    VECTOR_OPERAND,
+                    into,
+                )?;
+                self.assembler.vector_arithmetic(
+                    Packed::AndNot,
+                    VECTOR_OPERAND,
+                    VECTOR_SCRATCH,
+                    into,
+                )?;
+                self.assembler.vector_file_store(VECTOR_OPERAND, into)?;
+            }
+            LaneShift::RightUnsigned => {
+                self.assembler
+                    .vector_from_bits(VECTOR_COUNT, SCRATCH, into)?;
+                self.assembler
+                    .add_constant(SCRATCH, VECTOR_LANE_BITS, into)?;
+                self.assembler
+                    .vector_from_bits(VECTOR_MASK, SCRATCH, into)?;
+                self.assembler.vector_arithmetic(
+                    Packed::ShiftRightWords,
+                    VECTOR_SCRATCH,
+                    VECTOR_COUNT,
+                    into,
+                )?;
+                self.assembler.vector_arithmetic(
+                    Packed::CompareEqualBytes,
+                    VECTOR_OPERAND,
+                    VECTOR_OPERAND,
+                    into,
+                )?;
+                self.assembler.vector_arithmetic(
+                    Packed::ShiftRightWords,
+                    VECTOR_OPERAND,
+                    VECTOR_MASK,
+                    into,
+                )?;
+                self.assembler.vector_arithmetic(
+                    Packed::PackUnsignedBytes,
+                    VECTOR_OPERAND,
+                    VECTOR_OPERAND,
+                    into,
+                )?;
+                self.assembler.vector_arithmetic(
+                    Packed::And,
+                    VECTOR_SCRATCH,
+                    VECTOR_OPERAND,
+                    into,
+                )?;
+                self.assembler.vector_file_store(VECTOR_SCRATCH, into)?;
+            }
+            LaneShift::RightSigned => {
+                self.assembler
+                    .add_constant(SCRATCH, VECTOR_LANE_BITS, into)?;
+                self.assembler
+                    .vector_from_bits(VECTOR_COUNT, SCRATCH, into)?;
+                for (half, interleave) in [
+                    (VECTOR_OPERAND, Packed::InterleaveLowBytes),
+                    (VECTOR_MASK, Packed::InterleaveHighBytes),
+                ] {
+                    self.assembler.vector_arithmetic(
+                        Packed::CopyWhole,
+                        half,
+                        VECTOR_SCRATCH,
+                        into,
+                    )?;
+                    self.assembler
+                        .vector_arithmetic(interleave, half, half, into)?;
+                    self.assembler.vector_arithmetic(
+                        Packed::ShiftRightSignedWords,
+                        half,
+                        VECTOR_COUNT,
+                        into,
+                    )?;
+                }
+                self.assembler.vector_arithmetic(
+                    Packed::PackSignedBytes,
+                    VECTOR_OPERAND,
+                    VECTOR_MASK,
+                    into,
+                )?;
+                self.assembler.vector_file_store(VECTOR_OPERAND, into)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Reads an access's direction and width out of its opcode tag.
     ///
     /// Both come from the tag rather than from separate parameters, because the
-    /// format already carries them together, an eight-bit signed load and an
+    /// format carries them together, an eight-bit signed load and an
     /// eight-bit unsigned one are the same width and not the same instruction.
     /// Returning the direction lets the caller catch a store tag arriving on
     /// the load directive, which would otherwise emit a read where a write is
@@ -1382,7 +2005,7 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
     /// Ends a body: spill, set the status, unwind any frame, return.
     ///
     /// The order is forced. Spilling after the epilogue would write through a
-    /// frame pointer that no longer stands, and setting the status before
+    /// frame pointer the epilogue takes down, and setting the status before
     /// the spill would let a spill store clobber the status register.
     ///
     /// The epilogue is emitted for every body that ever pushed, and not for
@@ -1394,13 +2017,64 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
     /// on the stack, so that `ret` took the saved register for its return
     /// address and left for wherever the caller is holding.
     fn leave(&mut self, status: u32) -> Result<()> {
-        self.cache.spill(&mut self.assembler)?;
+        self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
         self.assembler.status(status)?;
         if self.frame {
             self.assembler.epilogue()?;
         }
         self.assembler.ret()?;
         Ok(())
+    }
+
+    /// Reads the status the entry just written answered, and leaves the body
+    /// carrying it where it is anything but the status of a body that ran to
+    /// its end.
+    ///
+    /// Every entry answers a status in the accumulator and every call site
+    /// used to drop it. That is one silence and it hid three different
+    /// failures: a host operation the process serves no symbol for, a
+    /// computed call whose counter no body is emitted for, and an entry into
+    /// a record this machine refused to spell. All three answered the trapped
+    /// status, all three were dropped, and the guest carried on reading the
+    /// answer register the call before them had left behind. What it cost was
+    /// not a wrong number but a run that never ended: a guest that asked to
+    /// sleep waited on an eDMA identity it had read out of a previous call,
+    /// and the host span in its poll loop with an empty queue until something
+    /// killed it.
+    ///
+    /// The status becomes this body's own status, so it reaches the host the
+    /// way any other trap does — through the entry point, which reads the
+    /// status a role answered and turns anything but the returned one into
+    /// `GuestPoll::Trap`. A refusal is therefore a value the host can name,
+    /// and not a fault and not a silence.
+    ///
+    /// The comparison is narrow because a status is a `u32` and the entry
+    /// answers it in the low half. The branch is resolved here and not aimed
+    /// at a directed step, because what it reaches is inside one step and no
+    /// step ordinal names it; `close` leaves a transfer that already carries
+    /// a distance alone, which is what makes writing one here legal.
+    ///
+    /// Nothing is spilled before the exit. Every caller of this spilled the
+    /// cache before writing the entry and nothing may be held across one, so
+    /// the file is already current on both edges and [`Self::leave`]'s own
+    /// spill writes nothing.
+    fn answered(&mut self) -> Result<()> {
+        let Ok(returned) = i32::try_from(self.options.status_returned) else {
+            bail!(InvalidInput, "a returned status no comparison names")
+        };
+        self.assembler.compare_constant(SCRATCH, returned, false)?;
+        let entry = self.assembler.branch(Condition::Zero)?;
+        let resumed = self.assembler.here();
+        self.leave(self.options.status_trapped)?;
+        let landing = self.assembler.here();
+        let Ok(distance) = i64::from(landing)
+            .checked_sub(i64::from(resumed))
+            .ok_or(())
+            .and_then(|distance| i32::try_from(distance).map_err(|_| ()))
+        else {
+            bail!(InvalidData, "a refusal further than a branch reaches")
+        };
+        self.assembler.resolve(entry, distance)
     }
 }
 
@@ -1538,7 +2212,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     )]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
-            bail!(InvalidInput, "a record opened while one is already open")
+            bail!(InvalidInput, "a record opened while one stands open")
         }
         self.open =
             Some((record, self.assembler.here(), self.assembler.entries()));
@@ -1549,11 +2223,18 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         Ok(())
     }
 
-    /// Closes the record and writes every distance inside it.
+    /// Closes the record and writes every distance still unwritten inside it.
     ///
     /// A transfer names a directed step, and the map says which instruction
     /// each step begins at, so nothing outside this record is needed to
     /// resolve one.
+    ///
+    /// A transfer that already carries a distance is left alone. One directive
+    /// may write a loop of its own (an atomic this silicon has no single
+    /// instruction for repeats a compare-and-swap until it takes), and what
+    /// that branch reaches is a point *inside* one step rather than the head
+    /// of another. The map names steps, so re-resolving it here would send it
+    /// to the beginning of the step it already sits in.
     #[::tracing::instrument(
         name = "native_close",
         level = tracing::Level::INFO,
@@ -1571,6 +2252,9 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
                 bail!(NotFound, "a record ends past what is written")
             };
             if !matches!(entry.kind, Kind::Branch | Kind::Jump) {
+                continue;
+            }
+            if entry.transfer.and_then(Transfer::distance).is_some() {
                 continue;
             }
             let Some(wanted) = entry.transfer.and_then(Transfer::aim) else {
@@ -1653,8 +2337,8 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         Ok(())
     }
 
-    /// Copies one guest register to another, and emits nothing when both are
-    /// already held in the same host register.
+    /// Copies one guest register to another, and emits nothing when one host
+    /// register holds both.
     ///
     /// The source's pin is passed into the destination's allocation, so the
     /// copy cannot evict the very value it is about to read.
@@ -1727,10 +2411,10 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// disturbs the flags, while a destination allocated first can be the very
     /// host register the condition is held in.
     ///
-    /// Where the destination already holds the value taken when the condition
+    /// Where the destination holds the value taken when the condition
     /// holds, the choice is spelled the other way around, and the value taken
     /// when it does not is moved in on zero. Copying over the destination
-    /// first would have destroyed the operand the move is about to read.
+    /// first destroys the operand the move is about to read.
     ///
     /// Nothing of the half above a narrow answer survives: the encoding clears
     /// the top thirty-two bits of a thirty-two bit conditional move's
@@ -2209,18 +2893,26 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     #[inline]
     fn emit_jump(&mut self, target: u32) -> Result<()> {
         self.step();
-        self.cache.spill(&mut self.assembler)?;
+        self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
         let entry = self.assembler.jump()?;
         self.assembler.aim(entry, target)
     }
 
     /// Emits a comparison and a conditional transfer.
     ///
-    /// The operands are read before the spill, not after: the spill empties the
-    /// cache, so reading afterwards would reload from the file the values that
-    /// are just written to it. The compare itself is emitted after the
-    /// spill because the flags it sets must survive to the branch, and a
-    /// spill store would not disturb them.
+    /// The operands are read before the write-back, not after: reading
+    /// afterwards would reload from the file the values that are just written
+    /// to it.
+    /// The compare itself is emitted after the write-back because the flags it
+    /// sets must survive to the branch, and a store would not disturb them.
+    ///
+    /// Which write-back is used answers to
+    /// [`crate::options::NativeMachineOptions::hold_across_branch`]. The taken
+    /// edge reads the register file and needs it current either way, while the
+    /// edge that falls through is reachable from this branch alone, so
+    /// [`Cache::flush`] leaves every held register held across it and the run
+    /// that follows reads a host register where [`Cache::spill`] would have it
+    /// reload the cell the write-back just filled.
     ///
     /// Three shapes are covered (register against register, register against a
     /// constant, and register against zero), because the tag says which.
@@ -2241,7 +2933,9 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     ) -> Result<()> {
         self.step();
         let tag = u16::try_from(operation).ok().and_then(Opcode::from_tag);
-        let Some((condition, pair, constant)) = tag.and_then(comparison) else {
+        let (Some((condition, pair, constant)), Some(wide)) =
+            (tag.and_then(comparison), tag.map(self::wide))
+        else {
             bail!(Unsupported, "this machine spells no such branch")
         };
         let (first, pinned) = self.cache.read(left, 0, &mut self.assembler)?;
@@ -2250,18 +2944,21 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         } else {
             None
         };
-        self.cache.spill(&mut self.assembler)?;
+        match self.options.hold_across_branch {
+            true => self.cache.flush(self.live, &mut self.assembler)?,
+            false => self.cache.spill(self.live, &mut self.assembler)?,
+        }
         match (second, constant) {
             (Some(second), _) => {
-                self.assembler.compare(first, second, true)?;
+                self.assembler.compare(first, second, wide)?;
             }
             (None, true) => match i32::try_from(immediate) {
                 Ok(value) => {
-                    self.assembler.compare_constant(first, value, true)?;
+                    self.assembler.compare_constant(first, value, wide)?;
                 }
                 Err(_) => {
                     self.assembler.scratch_constant(immediate)?;
-                    self.assembler.compare(first, SCRATCH, true)?;
+                    self.assembler.compare(first, SCRATCH, wide)?;
                 }
             },
             (None, false) => {
@@ -2277,9 +2974,32 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// This is the directive that lets this machine hold a guest register in
     /// a host one at all: without it every step would have to write back, and
     /// with it a run holds until something can reach into the middle of it.
+    /// The one write-back the narrowed set is used at.
+    ///
+    /// A landing is inside the body, so every reader of what it writes back is
+    /// inside the body as well, and the walk that named the set saw all of
+    /// them. Every other write-back below hands the whole file over: an entry,
+    /// a return and a trap are read by a caller this body has no plan of, and
+    /// a write-back in the middle of a step is followed by the step's own
+    /// reads, which the set that answers what lives *after* the step leaves
+    /// out. Narrowing either of those drops a register something still reads.
     #[inline]
     fn emit_label(&mut self, _step: u32) -> Result<()> {
-        self.cache.spill(&mut self.assembler)
+        self.cache.spill(self.live, &mut self.assembler)
+    }
+
+    /// Takes the registers a later step may still read.
+    ///
+    /// The answer is gated here rather than where it is read, so every
+    /// write-back below reads one field and the option is consulted once per
+    /// point instead of once per held register. A machine told nothing writes
+    /// every held register back, which is the answer it starts at.
+    #[inline]
+    fn live(&mut self, registers: u32) {
+        self.live = match self.options.live_write_back {
+            true => registers,
+            false => EVERY_REGISTER,
+        };
     }
 
     /// Reads the guest frame pointer into a guest register.
@@ -2303,16 +3023,41 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// and not this body's cache. The distance is left pending because the
     /// callee may not are emitted yet, which is why records can be
     /// emitted in any order.
-    fn emit_call(&mut self, record: u32) -> Result<()> {
+    /// The arguments the call carries are placed after the spill and never
+    /// before it: the spill is what makes the file current, and a register
+    /// written into the file ahead of it would be written over by the slot
+    /// the cache was still holding.
+    ///
+    /// Every source is fetched into a host register before any destination is
+    /// stored, which is what makes it the parallel move the format means. The
+    /// destinations are the first registers of the file, so a source may be
+    /// the destination of an earlier argument: `call2 x24, x0` passes the
+    /// value `x0` holds on the way in, and storing as it went would pass the
+    /// first argument twice. [`HELD`] is wider than the widest call the
+    /// format spells, so the fetches never run out of registers.
+    fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()> {
         self.step();
-        self.cache.spill(&mut self.assembler)?;
-        let entry = self.assembler.call()?;
-        let slot = self.pending.get_mut(self.pending_len).ok_or_else(|| {
-            error!(StorageFull, "the pending table holds no further entry")
-        })?;
-        *slot = Pending { entry, record };
-        self.pending_len += 1;
-        Ok(())
+        self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
+        let Some(hosts) = HELD.get(..arguments.len()) else {
+            bail!(
+                Unsupported,
+                "a call carries {} arguments and this machine holds {} \
+                 registers to move them through",
+                arguments.len(),
+                HELD.len()
+            )
+        };
+        for (host, source) in hosts.iter().zip(arguments) {
+            self.assembler.file_load(*host, *source)?;
+        }
+        for (destination, host) in hosts.iter().enumerate() {
+            let Ok(register) = u8::try_from(destination) else {
+                bail!(InvalidData, "a call names more arguments than one can")
+            };
+            self.assembler.file_store(*host, register)?;
+        }
+        self.open_call(Entered::Record(record))?;
+        self.answered()
     }
 
     /// Reads the target register before spilling, then enters it through the
@@ -2333,44 +3078,70 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     fn emit_call_indirect(&mut self, register: u8) -> Result<()> {
         self.step();
         let (host, _) = self.cache.read(register, 0, &mut self.assembler)?;
-        self.cache.spill(&mut self.assembler)?;
+        self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
         self.assembler.copy(INDIRECT_ARGUMENT, host, register)?;
         self.assembler
             .scratch_load(self.options.indirect_dispatch_slot)?;
         self.assembler.call_through(SCRATCH, register)?;
-        Ok(())
+        self.answered()
     }
 
-    /// Places the ordinal, loads the host dispatch pointer from its slot, and
-    /// calls through it.
+    /// Enters the one host operation this step names, by its own symbol.
     ///
-    /// The ordinal is what says *which* host operation is asked for, and it
-    /// has to arrive in a register: the dispatcher is one address for every
-    /// operation, so a call that carried the ordinal nowhere left it with no
-    /// way to tell them apart. It is placed in [`HOST_CALL_ORDINAL`], which is
-    /// the third argument register of this host's C convention, so the
-    /// dispatcher is an ordinary `extern "C"` function taking the file, the
-    /// guest memory and the ordinal.
+    /// One symbol per operation and not one dispatcher for all of them. What
+    /// the ordinal bought when they shared an address was the ability to tell
+    /// them apart, and it was paid for three times over: the ordinal had to be
+    /// materialised into a register at every call site, the address had to be
+    /// fetched out of the file, and the host had to turn the number back into
+    /// an operation before it could serve one. Named apart, the call site is an
+    /// ordinary direct call, the operation is decided when the body is written,
+    /// and whether the number names an operation at all is settled once, by the
+    /// loader, rather than on every call the guest makes.
     ///
-    /// The pointer is loaded per call rather than kept in a register, because a
-    /// register holding it across a body would be one fewer for the cache and
-    /// the host call is not the hot path. The slot itself is an option so
-    /// that a caller decides where the dispatch pointer lives.
+    /// The number is checked against the closed table here, because an
+    /// unregistered one would otherwise become a relocation naming a symbol
+    /// nothing defines, and the failure would arrive at load time as a name
+    /// with no operation behind it rather than here as a body this machine
+    /// refuses to spell.
+    ///
+    /// The registers a body is entered with are the ones the operation is
+    /// entered with, so nothing is placed: the file is already in the first
+    /// argument register and the base of guest memory in the second, which is
+    /// exactly this host's C convention for a call taking the two.
+    ///
+    /// Handing them over is not the same as getting them back. The operation
+    /// is an ordinary function of this host's C convention, and that
+    /// convention says the first two argument registers belong to the callee:
+    /// it may leave anything at all in [`FILE`] and [`MEMORY`], and what it
+    /// left there was a host stack address every time. Every guest register a
+    /// body reads afterwards is read through the first, and every guest
+    /// address it forms is formed from the second, so a body that went on
+    /// without them read the host's own stack as if it were the guest's file
+    /// and wrote the host's own stack as if it were the guest's memory. The
+    /// two are therefore put on this host's stack across the entry and taken
+    /// back off it after, which is two bytes each and leaves the stack
+    /// alignment the entry is made under exactly as it was, because a pair of
+    /// words is a whole alignment unit.
+    ///
+    /// An entry into another *record* needs none of this: a body written by
+    /// this machine reads both registers and writes neither, so it answers its
+    /// caller holding what it was entered with. This is the one entry whose
+    /// callee this machine did not write.
     fn emit_host_call(&mut self, ordinal: u32) -> Result<()> {
         self.step();
-        self.cache.spill(&mut self.assembler)?;
+        self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
         let Ok(names) = u8::try_from(ordinal) else {
             bail!(InvalidInput, "no host call is spelled {ordinal}")
         };
-        self.assembler.constant(
-            HOST_CALL_ORDINAL,
-            i64::from(ordinal),
-            names,
-        )?;
-        self.assembler
-            .scratch_load(self.options.host_dispatch_slot)?;
-        self.assembler.call_through(SCRATCH, names)?;
-        Ok(())
+        if ::polyasm_format::syscall::arity(names).is_none() {
+            bail!(InvalidInput, "no host call is spelled {ordinal}")
+        }
+        self.assembler.preserve(FILE)?;
+        self.assembler.preserve(MEMORY)?;
+        self.open_call(Entered::Host(names))?;
+        self.assembler.recover(MEMORY)?;
+        self.assembler.recover(FILE)?;
+        self.answered()
     }
 
     /// Stands the guest frame up, then moves the guest stack pointer down.
@@ -2428,7 +3199,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// The guest stack pointer rises before the host register holding the
     /// frame is popped, because the frame the caller gets back is the one the
     /// push preserved and restoring it first would leave this body's own
-    /// arithmetic reading a frame that is no longer its own.
+    /// arithmetic reading a frame that belongs to the caller.
     fn emit_frame_close(&mut self, bytes: u32, saved: u32) -> Result<()> {
         self.step();
         self.preserve(saved, false)?;
@@ -2460,8 +3231,8 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// Emits the one-operand shapes this machine spells.
     ///
     /// A move whose source and destination land in the same host register emits
-    /// nothing, which is the common case after the cache has already placed
-    /// both. Any other tag is refused: a
+    /// nothing, which is the common case after the cache places both. Any
+    /// other tag is refused: a
     /// truncation emitted as a copy would be wrong in exactly the bits that
     /// matter.
     ///
@@ -2620,7 +3391,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// Refuses.
     ///
     /// There is no bulk step in the instruction set this emits and no host
-    /// routine reachable from a body that has already spilled its cache.
+    /// routine reachable from a body that spills its cache.
     /// Refusing tells the backend to lower the copy itself; expanding it
     /// here would be a loop this machine has no register budget to hold.
     #[inline]
@@ -2660,12 +3431,10 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// is, so nothing is held in a vector host register across a directive
     /// and the integer cache never learns that vectors exist.
     ///
-    /// Only the operations [`Packed`] names are spelled. A packed shift by
-    /// byte lanes is not among them because this silicon has none: its
-    /// narrowest packed shift moves sixteen-bit lanes, and spelling an
-    /// eight-bit shift with it would carry each lane's bits into its
-    /// neighbour. It is refused by name, and answering it wrongly is what
-    /// naming it prevents.
+    /// A shift of byte lanes is not one of those steps and is answered apart,
+    /// by [`Self::shift_lanes`]: its third operand is a count in the integer
+    /// file and not a vector, which the registry says and this reads rather
+    /// than assumes.
     fn emit_vector(
         &mut self,
         operation: u32,
@@ -2677,6 +3446,10 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         let Some(opcode) = tag else {
             bail!(Unsupported, "no instruction is spelled {operation}")
         };
+        if let Some(shift) = lane_shift(opcode) {
+            self.step();
+            return self.shift_lanes(shift, into, left, right);
+        }
         let packed = match opcode {
             Opcode::VectorCompareEq8X128 => Packed::CompareEqualBytes,
             Opcode::VectorAndX128 => Packed::And,
@@ -2701,37 +3474,199 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         Ok(())
     }
 
-    /// Spells the one atomic step that names no address, and refuses the
-    /// rest.
+    /// Combines two whole vectors lane by lane, as a constant names.
     ///
-    /// A fence orders the writes this thread has already made and reaches no
-    /// memory of its own, so the three registers this directive carries are
-    /// all it needs and none of them is read.
+    /// This silicon has one byte shuffle and it reads one source, so the
+    /// format's shuffle over two is spelled as one shuffle of each and their
+    /// union. Two masks are what makes the union exact: each names the lanes
+    /// its own source supplies and zeroes the rest, so no output lane is
+    /// written twice and none is left unwritten.
     ///
-    /// Every other atomic addresses memory at a base register plus a
-    /// displacement, and this directive carries the base and not the
-    /// displacement. Emitting one from the base alone would reach the guest's
-    /// memory at an address the guest never named, which under concurrency is
-    /// a wrong answer that no run reports. The gap is in the directive and
-    /// not in the silicon: this host has `lock xadd`, `lock cmpxchg` and an
-    /// ordered load and store for every width the format names.
+    /// A third vector register holds each mask in turn. The two the step
+    /// names hold its two sources, and nothing above this can lend a third:
+    /// a walk allocates guest registers and the mask belongs to no guest
+    /// register at all. [`VECTOR_MASK`] is that third, and it is the same
+    /// physical register a scalar float step builds a sign mask in, which
+    /// costs nothing because nothing is held in a vector host register across
+    /// a step.
+    fn emit_shuffle(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        mask: u128,
+    ) -> Result<()> {
+        let tag = u16::try_from(operation).ok().and_then(Opcode::from_tag);
+        if !matches!(tag, Some(Opcode::VectorShuffle8X128)) {
+            bail!(
+                Unsupported,
+                "this machine spells no byte shuffle for {operation}"
+            )
+        }
+        let (first, second) = shuffle_masks(mask)?;
+        self.step();
+        self.assembler.vector_file_load(VECTOR_SCRATCH, left)?;
+        self.vector_constant(VECTOR_MASK, first)?;
+        self.assembler.vector_arithmetic(
+            Packed::SwizzleBytes,
+            VECTOR_SCRATCH,
+            VECTOR_MASK,
+            into,
+        )?;
+        self.assembler.vector_file_load(VECTOR_OPERAND, right)?;
+        self.vector_constant(VECTOR_MASK, second)?;
+        self.assembler.vector_arithmetic(
+            Packed::SwizzleBytes,
+            VECTOR_OPERAND,
+            VECTOR_MASK,
+            into,
+        )?;
+        self.assembler.vector_arithmetic(
+            Packed::Or,
+            VECTOR_SCRATCH,
+            VECTOR_OPERAND,
+            into,
+        )?;
+        self.assembler.vector_file_store(VECTOR_SCRATCH, into)?;
+        Ok(())
+    }
+
+    /// Spells one indivisible access of the guest's memory.
+    ///
+    /// A fence reaches no memory of its own, so it is answered first and none
+    /// of the registers the directive carries is read for it.
+    ///
+    /// Every other atomic addresses memory at `base` plus `offset`, and both
+    /// halves arrive here. While the directive carried the base alone, every
+    /// one of them was refused: emitting from the base is reaching the guest's
+    /// memory wherever the base happens to point, which under concurrency is a
+    /// wrong answer no run reports.
+    ///
+    /// Five of them are one instruction. A load is an ordinary `mov`, which is
+    /// already acquire on this silicon; a store and an exchange are `xchg`,
+    /// which is the release the architecture asserts a lock for whether or not
+    /// the prefix is written; an addition is `lock xadd` and a subtraction is
+    /// that with the operand negated first, which answers the same value
+    /// because a two's-complement negation is exact at every width the format
+    /// names; a compare-and-swap is `lock cmpxchg`, which reads its expected
+    /// value out of the very register the format answers the observed one in.
+    ///
+    /// The rest have no single instruction and become a compare-and-swap
+    /// repeated until it takes. That is not a weaker answer: what another
+    /// thread observes is one exchange that either happened whole or did not
+    /// happen, which is what the interpreter beside this one spells the same
+    /// operations as.
+    ///
+    /// The cache is spilled first, which is what makes the three host
+    /// registers an atomic takes free, and it is why the accumulator can be
+    /// spent on the one operand `cmpxchg` will let nothing else hold.
     fn emit_atomic(
         &mut self,
         operation: u32,
-        _into: u8,
-        _base: u8,
-        _operand: u8,
+        into: u8,
+        base: u8,
+        offset: i64,
+        operand: u8,
     ) -> Result<()> {
         let tag = u16::try_from(operation).ok().and_then(Opcode::from_tag);
-        if !matches!(tag, Some(Opcode::AtomicFence)) {
+        let Some(opcode) = tag else {
+            bail!(Unsupported, "no instruction is spelled {operation}")
+        };
+        if matches!(opcode, Opcode::AtomicFence) {
+            self.step();
+            self.assembler.fence()?;
+            return Ok(());
+        }
+        let Some((atomic, bytes)) = atomic(opcode) else {
             bail!(
                 Unsupported,
-                "this machine spells no atomic step whose address it is not \
-                 given the whole of"
+                "this machine spells no atomic step for {}",
+                opcode.tag()
             )
-        }
+        };
+        let Ok(displacement) = i32::try_from(offset) else {
+            bail!(InvalidData, "an atomic reaches further than one offset")
+        };
         self.step();
-        self.assembler.fence()?;
+        self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
+        self.assembler.file_load(ATOMIC_ADDRESS, base)?;
+        match atomic {
+            AtomicOperation::Load => {
+                self.assembler.memory_load(
+                    SCRATCH,
+                    ATOMIC_ADDRESS,
+                    displacement,
+                    Width {
+                        bytes,
+                        signed: false,
+                    },
+                    into,
+                )?;
+                self.assembler.file_store(SCRATCH, into)?;
+                return Ok(());
+            }
+            AtomicOperation::Store => {
+                self.assembler.file_load(SCRATCH, operand)?;
+                self.assembler.indivisible(
+                    Indivisible::Exchange,
+                    SCRATCH,
+                    ATOMIC_ADDRESS,
+                    displacement,
+                    bytes,
+                    operand,
+                )?;
+                return Ok(());
+            }
+            AtomicOperation::Add | AtomicOperation::Sub => {
+                self.assembler.file_load(SCRATCH, operand)?;
+                if matches!(atomic, AtomicOperation::Sub) {
+                    self.assembler
+                        .rewrite(NEGATE_EXTENSION, SCRATCH, true, into)?;
+                }
+                self.assembler.indivisible(
+                    Indivisible::ExchangeAdd,
+                    SCRATCH,
+                    ATOMIC_ADDRESS,
+                    displacement,
+                    bytes,
+                    into,
+                )?;
+            }
+            AtomicOperation::Exchange => {
+                self.assembler.file_load(SCRATCH, operand)?;
+                self.assembler.indivisible(
+                    Indivisible::Exchange,
+                    SCRATCH,
+                    ATOMIC_ADDRESS,
+                    displacement,
+                    bytes,
+                    into,
+                )?;
+            }
+            AtomicOperation::CompareAndSwap => {
+                self.assembler.file_load(SCRATCH, into)?;
+                self.assembler.file_load(ATOMIC_OPERAND, operand)?;
+                self.assembler.indivisible(
+                    Indivisible::CompareExchange,
+                    ATOMIC_OPERAND,
+                    ATOMIC_ADDRESS,
+                    displacement,
+                    bytes,
+                    into,
+                )?;
+            }
+            folded => self.folded(
+                folded,
+                ATOMIC_ADDRESS,
+                displacement,
+                bytes,
+                into,
+                operand,
+            )?,
+        }
+        self.at_width(SCRATCH, SCRATCH, bytes, false, into)?;
+        self.assembler.file_store(SCRATCH, into)?;
         Ok(())
     }
 
@@ -2760,11 +3695,75 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
             ),
         };
         self.step();
-        self.cache.spill(&mut self.assembler)?;
+        self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
         self.assembler.file_load(PAIRED_OPERAND, right)?;
         self.assembler.file_load(SCRATCH, left)?;
         self.assembler
             .multiply_wide(PAIRED_OPERAND, signed, true, low)?;
+        self.assembler.file_store(SCRATCH, low)?;
+        self.assembler.file_store(PAIRED_HIGH_HALF, high)?;
+        Ok(())
+    }
+
+    /// Adds or subtracts two values twice as wide as a register.
+    ///
+    /// Four fetches, then the low half, then the high half, then two stores.
+    /// The order is the whole of it: the carry out of the low sum is a flag,
+    /// and every instruction that reads a register would clear it, so nothing
+    /// is fetched between the two halves. A move writes no flag on this
+    /// silicon, which is what lets both answers be stored after the high half
+    /// rather than one before it.
+    ///
+    /// Fetching all four first is also what makes the step safe where an
+    /// answer names an operand: a low answer that is the same guest register
+    /// as the high operand is read before anything is written over it.
+    ///
+    /// The cache is spilled first, for the reason the widening multiply
+    /// spills it: this takes four host registers at once and holds each
+    /// across the flag, so none of them may be standing in for a guest
+    /// register.
+    fn emit_add_wide(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left_low: u8,
+        left_high: u8,
+        right_low: u8,
+        right_high: u8,
+    ) -> Result<()> {
+        let tag = u16::try_from(operation).ok().and_then(Opcode::from_tag);
+        let adding = match tag {
+            Some(Opcode::Xadd128) => true,
+            Some(Opcode::Xsub128) => false,
+            _ => bail!(
+                Unsupported,
+                "this machine spells no doubled-width sum for {operation}"
+            ),
+        };
+        self.step();
+        self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
+        self.assembler.file_load(SCRATCH, left_low)?;
+        self.assembler.file_load(PAIRED_OPERAND, right_low)?;
+        self.assembler.file_load(PAIRED_HIGH_HALF, left_high)?;
+        self.assembler.file_load(WIDE_HIGH_OPERAND, right_high)?;
+        if adding {
+            self.assembler.add(SCRATCH, PAIRED_OPERAND, true, low)?;
+            self.assembler.add_carrying(
+                PAIRED_HIGH_HALF,
+                WIDE_HIGH_OPERAND,
+                true,
+                high,
+            )?;
+        } else {
+            self.assembler.subtract(SCRATCH, PAIRED_OPERAND, true, low)?;
+            self.assembler.subtract_borrowing(
+                PAIRED_HIGH_HALF,
+                WIDE_HIGH_OPERAND,
+                true,
+                high,
+            )?;
+        }
         self.assembler.file_store(SCRATCH, low)?;
         self.assembler.file_store(PAIRED_HIGH_HALF, high)?;
         Ok(())
@@ -2778,7 +3777,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// is all the emitted code has room to answer with.
     fn emit_trap(&mut self, _kind: u32, _pc: u32) -> Result<()> {
         self.step();
-        self.cache.spill(&mut self.assembler)?;
+        self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
         self.assembler.status(self.options.status_trapped)?;
         if self.frame {
             self.assembler.epilogue()?;

@@ -27,8 +27,8 @@
 //!   immediates and its transfer target, so nothing has to be reconstructed
 //!   around it to spell it.
 //! * A **frontend** builds one cheaply from its own representation. Every
-//!   method is an indexed accessor over whatever the implementor already holds;
-//!   none of them dictates a layout, an ordering in memory, or an owner.
+//!   method is an indexed accessor over whatever the implementor holds; none of
+//!   them dictates a layout, an ordering in memory, or an owner.
 //!
 //! # Why a value and not a `&mut Step`
 //!
@@ -222,8 +222,8 @@ pub struct Step {
     /// A field of its own and never [`Step::target`] or [`Step::immediate`].
     /// A target is an index **within** the record, which is what lets
     /// [`Program::commit`] repair every one of them when steps move, and an
-    /// ordinal placed there would be repaired as though it are local. The
-    /// immediate already means a different thing per opcode. **A record
+    /// ordinal placed there is repaired as though it names a step of this
+    /// record. The immediate means a different thing per opcode. **A record
     /// ordinal survives both**: inserting or dropping steps renumbers the
     /// steps of a record and leaves the records themselves where they are,
     /// so this field needs no repair and `commit` walks past it.
@@ -338,10 +338,11 @@ pub trait Program {
     /// **within** the record, which is what lets [`Program::commit`] repair
     /// every target it holds when steps move. Narrowing a program-wide
     /// destination into that field would either name a step of some other body
-    /// (which `commit` would then repair as though it are local), or be
-    /// dropped. It is dropped, so the callee has to be asked for separately.
+    /// (which `commit` then repairs as though it names a step of this
+    /// record), or be dropped. It is dropped, so the callee has to be asked
+    /// for separately.
     ///
-    /// Not the immediate either. Several opcodes already give that field
+    /// Not the immediate either. Several opcodes give that field
     /// different meanings, and a repair that rewrote one of them would
     /// silently corrupt a callee sharing the same storage. A separate
     /// accessor cannot be reached by any of that.
@@ -357,10 +358,10 @@ pub trait Program {
     ///
     /// The other half of a rewrite, and the only method that changes the
     /// program. It replaces rather than inserts or removes: a step count that
-    /// could change under a walk would make every index a plugin already holds
+    /// could change under a walk would make every index a plugin holds
     /// (and every [`Step::target`] in the record) wrong at once. A plugin that
     /// means to delete a step writes [`Opcode::Nop`] over it, which is the
-    /// spelling the registry already has for a step that does nothing.
+    /// spelling the registry keeps for a step that does nothing.
     ///
     /// Answers an error where the index names no step, or where the
     /// implementor cannot hold what it is handed.
@@ -404,14 +405,14 @@ pub trait Program {
     /// compiler name every implementor instead.
     ///
     /// `VectorShuffle8X128`, `VectorShuffle8X256` and `VectorShuffle8X512`
-    /// are the three rows that carry one today. An implementor whose program
+    /// are the three rows that carry one. An implementor whose program
     /// holds none of them still has to say what it answers, and zero is the
     /// honest answer there, because a step that names no mask is never asked.
     fn mask(&self, record: u32, index: u32) -> u128;
 
     /// Answers the linked read-only data this program addresses.
     ///
-    /// Borrowed, because it is bytes the implementor already holds and no
+    /// Borrowed, because it is bytes the implementor holds and no
     /// stage below rewrites them.
     fn constants(&self) -> &[u8];
 
@@ -467,7 +468,7 @@ pub trait Program {
 /// one.
 ///
 /// The unit type is that program. Naming a separate `EmptyProgram` would
-/// invent a name for something the language already spells, and `()` carries
+/// invent a name for something the language spells, and `()` carries
 /// the same meaning everywhere else it appears in this pipeline: it is the
 /// identity of plugin chaining, the placement that moves nothing, and the
 /// machine an interpreter does not have.

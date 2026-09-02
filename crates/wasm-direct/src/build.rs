@@ -81,8 +81,8 @@ impl Request<'_> {
     ///
     /// The returned guard owns the disposable directory where no explicit one
     /// is asked for, so the caller keeps the artifacts alive by holding it.
-    /// Files handed in directly are left alone: a path already names an
-    /// artifact, so compiling would answer a question nobody asked.
+    /// Files handed in directly are left alone: a path names an artifact on
+    /// its own, so compiling would answer a question nobody asked.
     pub(super) fn compile(
         &self,
         files: &mut Vec<::std::path::PathBuf>,
@@ -106,8 +106,8 @@ impl Request<'_> {
 /// Leaves a precompiled Wasmtime artifact beside every `.wasm`.
 ///
 /// Wasmtime's `Module::new` compiles, so a measured pass handed a `.wasm`
-/// compiles inside the measurement. The compile belongs to whatever already
-/// ran `cargo`, and the measured pass is handed the `.cwasm` by name. Without
+/// compiles inside the measurement. The compile belongs to whatever runs
+/// `cargo`, and the measured pass is handed the `.cwasm` by name. Without
 /// an artifact directory there is nowhere to leave one, so nothing is written.
 #[cfg(feature = "dylib-wasm-wasmtime")]
 pub(super) fn precompile_wasm(
@@ -169,7 +169,24 @@ pub(super) fn precompile_polytime(
 
 impl Builder {
     /// Compiles and precompiles, and stops there.
-    pub(super) fn handle(self) -> Result<()> {
+    ///
+    /// The log destination is installed here rather than left to a runtime
+    /// this command stands none of. What a build records is what a later
+    /// comparison reads back: which artifact it wrote, what it refused, and
+    /// the fingerprint that says whether two artifacts are the same bytes.
+    /// Without the installation every one of those events reaches a
+    /// subscriber no one made, and the build answers a status and nothing
+    /// else. It is the same function the runtime path takes, so the two doors
+    /// agree on what a level means.
+    pub(super) fn handle(
+        self,
+        rt: ::wasm_direct_core::RuntimeBuilder,
+    ) -> Result<()> {
+        #[cfg(feature = "tracing")]
+        ::wasm_direct_core::edma::EDMABuilder::observe(rt.edma.openark);
+        #[cfg(not(feature = "tracing"))]
+        let _ = rt;
+
         let Self {
             artifact_dir,
             features,
@@ -207,5 +224,39 @@ impl Builder {
 
         drop(temp);
         Ok(())
+    }
+}
+
+cfg_select! {
+    feature = "dylib-polytime" => {
+        /// Reserves the guest memory an emitted image runs against.
+        ///
+        /// The reservation is handed to the template so it outlives every work
+        /// cut from it. A `.poly` beside the object is what says an emitted
+        /// image is there to reserve for.
+        pub(super) fn reserve_guest(
+            poly: Option<&::std::path::Path>,
+        ) -> Result<Option<dylib::native::Reserved>> {
+            match poly {
+                Some(poly) => {
+                    let mapping = polytime::reserve_aot_guest_memory(poly)?;
+                    let held: dylib::native::Reserved =
+                        ::std::sync::Arc::new(mapping);
+                    Ok(Some(held))
+                }
+                None => Ok(None),
+            }
+        }
+    },
+    _ => {
+        /// Answers no reservation, because this build emits no PolyASM image.
+        ///
+        /// The path is taken and dropped so the two arms agree on what they
+        /// are handed.
+        pub(super) fn reserve_guest(
+            _poly: Option<&::std::path::Path>,
+        ) -> Result<Option<dylib::native::Reserved>> {
+            Ok(None)
+        }
     }
 }

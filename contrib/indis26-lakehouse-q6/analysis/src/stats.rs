@@ -8,6 +8,34 @@ use crate::model::{
     Trace, TracePoint,
 };
 
+/// The six cycles' samples recorded for one condition.
+///
+/// Both vectors carry one entry per cycle in the same order, so an index into
+/// one names the same cycle in the other.
+struct ConditionSamples {
+    /// Bytes moved, one entry per cycle.
+    traffic_bytes: Vec<u64>,
+    /// Nanoseconds elapsed, one entry per cycle.
+    elapsed_ns: Vec<u64>,
+}
+
+/// Every condition's samples, keyed by experiment name and path name.
+type ConditionSampleIndex<'a> = HashMap<(&'a str, &'a str), ConditionSamples>;
+
+/// Answers the samples recorded for one condition.
+///
+/// A missing key names the condition it looked for, which an index expression
+/// would answer with a panic carrying nothing.
+fn samples<'a, 'k>(
+    index: &'a ConditionSampleIndex<'k>,
+    experiment: &'k str,
+    path: &'k str,
+) -> Result<&'a ConditionSamples> {
+    index
+        .get(&(experiment, path))
+        .ok_or_else(|| anyhow!("missing condition `{experiment}/{path}`"))
+}
+
 pub fn analyze(
     records: Vec<AdmittedRecord>,
     capture: CaptureInfo,
@@ -67,8 +95,7 @@ pub fn analyze(
         ("practical", "C-wasm-batch"),
     ];
     let mut conditions = Vec::new();
-    let mut vectors: HashMap<(&str, &str), (Vec<u64>, Vec<u64>)> =
-        HashMap::new();
+    let mut vectors = ConditionSampleIndex::new();
     for (experiment, path) in specifications {
         let selected = (1..=6)
             .map(|cycle| {
@@ -92,15 +119,30 @@ pub fn analyze(
             traffic_bytes: estimate_u64(&traffic)?,
             elapsed_ns: estimate_u64(&elapsed)?,
         });
-        vectors.insert((experiment, path), (traffic, elapsed));
+        vectors.insert(
+            (experiment, path),
+            ConditionSamples {
+                traffic_bytes: traffic,
+                elapsed_ns: elapsed,
+            },
+        );
     }
 
-    let (core_b_traffic, core_b_elapsed) = &vectors[&("core", "B-wasm-serial")];
-    let (core_c_traffic, core_c_elapsed) = &vectors[&("core", "C-wasm-batch")];
-    let (a_traffic, a_elapsed) =
-        &vectors[&("practical", "A-compute-pulls-data")];
-    let (b_traffic, _) = &vectors[&("practical", "B-wasm-serial")];
-    let (c_traffic, c_elapsed) = &vectors[&("practical", "C-wasm-batch")];
+    let core_b = samples(&vectors, "core", "B-wasm-serial")?;
+    let core_c = samples(&vectors, "core", "C-wasm-batch")?;
+    let a = samples(&vectors, "practical", "A-compute-pulls-data")?;
+    let b = samples(&vectors, "practical", "B-wasm-serial")?;
+    let c = samples(&vectors, "practical", "C-wasm-batch")?;
+
+    let core_b_traffic = &core_b.traffic_bytes;
+    let core_b_elapsed = &core_b.elapsed_ns;
+    let core_c_traffic = &core_c.traffic_bytes;
+    let core_c_elapsed = &core_c.elapsed_ns;
+    let a_traffic = &a.traffic_bytes;
+    let a_elapsed = &a.elapsed_ns;
+    let b_traffic = &b.traffic_bytes;
+    let c_traffic = &c.traffic_bytes;
+    let c_elapsed = &c.elapsed_ns;
 
     let ab_traffic = differences(a_traffic, b_traffic);
     let ac_traffic = differences(a_traffic, c_traffic);
@@ -267,8 +309,7 @@ fn analyze_r10(
         ("practical", "C-wasm-edma"),
     ];
     let mut conditions = Vec::new();
-    let mut vectors: HashMap<(&str, &str), (Vec<u64>, Vec<u64>)> =
-        HashMap::new();
+    let mut vectors = ConditionSampleIndex::new();
     for (experiment, path) in specifications {
         let selected = (1..=6)
             .map(|cycle| {
@@ -292,12 +333,22 @@ fn analyze_r10(
             traffic_bytes: estimate_u64(&traffic)?,
             elapsed_ns: estimate_u64(&elapsed)?,
         });
-        vectors.insert((experiment, path), (traffic, elapsed));
+        vectors.insert(
+            (experiment, path),
+            ConditionSamples {
+                traffic_bytes: traffic,
+                elapsed_ns: elapsed,
+            },
+        );
     }
 
-    let (a_traffic, a_elapsed) =
-        &vectors[&("practical", "A-compute-pulls-data")];
-    let (c_traffic, c_elapsed) = &vectors[&("practical", "C-wasm-edma")];
+    let a = samples(&vectors, "practical", "A-compute-pulls-data")?;
+    let c = samples(&vectors, "practical", "C-wasm-edma")?;
+
+    let a_traffic = &a.traffic_bytes;
+    let a_elapsed = &a.elapsed_ns;
+    let c_traffic = &c.traffic_bytes;
+    let c_elapsed = &c.elapsed_ns;
     let ac_traffic = differences(a_traffic, c_traffic);
     let ac_elapsed = differences(a_elapsed, c_elapsed);
     let traffic_test = sign_flip(&ac_traffic)?;

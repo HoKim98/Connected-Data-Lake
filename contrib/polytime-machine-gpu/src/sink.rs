@@ -7,7 +7,10 @@
 use ::polytime_core::Result;
 use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
-use crate::consts::{ASCII_DIGIT_ZERO, DECIMAL_RADIX, DIGITS};
+use crate::{
+    consts::{ASCII_DIGIT_ZERO, DECIMAL_RADIX, DIGITS, HEXADECIMAL},
+    float::Width,
+};
 
 /// One appending writer over a buffer the caller owns.
 pub struct Sink<'a> {
@@ -74,6 +77,57 @@ impl<'a> Sink<'a> {
             self.text("-")?;
         }
         self.decimal(value.unsigned_abs())
+    }
+
+    /// Appends one fixed-width hexadecimal number, leading zeroes and all.
+    ///
+    /// What a PTX floating literal is: `0f` and `0d` are followed by the
+    /// exact bit pattern at the full width of the type, so a shorter
+    /// spelling is a syntax error rather than a smaller number. `digits` is
+    /// therefore a width and never a minimum, and a value wider than it is
+    /// refused rather than truncated into a different constant.
+    pub fn hexadecimal(&mut self, value: u64, digits: usize) -> Result<()> {
+        let mut spelled = [b'0'; DIGITS];
+        let Some(room) = spelled.get_mut(..digits) else {
+            bail!(StorageFull, "a bit pattern is wider than its spelling")
+        };
+        let mut rest = value;
+        let mut place = digits;
+        while let Some(next) = place.checked_sub(1) {
+            place = next;
+            let Some(nibble) = u8::try_from_usize(
+                (rest % HEXADECIMAL).to_usize_or_max(),
+            ) else {
+                bail!(InvalidInput, "a hexadecimal digit is not a digit")
+            };
+            let (Some(slot), Some(spelling)) = (
+                room.get_mut(place),
+                b"0123456789ABCDEF".get(usize::from(nibble)),
+            ) else {
+                bail!(InvalidInput, "a hexadecimal digit has no spelling")
+            };
+            *slot = *spelling;
+            rest /= HEXADECIMAL;
+        }
+        if rest != 0 {
+            bail!(
+                InvalidInput,
+                "a bit pattern does not fit the {digits} digits its type is \
+                 spelled in"
+            )
+        }
+        self.raw(room)
+    }
+
+    /// Appends one guest register of a floating-point file.
+    ///
+    /// Which file is the width's answer, because PTX has no register that is
+    /// both: `%f3` and `%fd3` are two declarations and an instruction takes
+    /// the one its type suffix names.
+    #[inline]
+    pub fn float(&mut self, width: Width, index: u8) -> Result<()> {
+        self.text(width.prefix())?;
+        self.decimal(u64::from(index))
     }
 
     /// Appends one guest register, as the virtual register it becomes.

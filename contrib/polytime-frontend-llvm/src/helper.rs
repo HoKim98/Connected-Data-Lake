@@ -160,7 +160,7 @@ fn walk(
 /// Emits a copy that stays correct when the two ranges overlap.
 ///
 /// Walking forward is only safe when the destination starts below the source;
-/// otherwise the copy would read bytes it has already written, so the other
+/// otherwise the copy reads bytes it writes, so the other
 /// direction gets a loop of its own.
 fn overlapping(body: &mut Body, flag: u8, byte: u8, zero: u8) -> Result<()> {
     let backward = body.label();

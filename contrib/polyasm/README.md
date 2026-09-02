@@ -52,7 +52,7 @@ and Clippy checks.
 
 The repository's vendored rustc exposes `polyasm-unknown-unknown` as a built-in
 target; do not try to install it with `rustup`. The independently checked
-bootstrap boundary currently builds the target core and compiler builtins with
+bootstrap boundary builds the target core and compiler builtins with
 the vendored Cranelift backend:
 
 ```bash

@@ -41,7 +41,7 @@ use ::wasm_direct_core::{
 use crate::consts::{
     COMPARE_EXTENSION, ENTRY_FIRST_SCRATCH, ENTRY_SAVED_ARGUMENT,
     ENTRY_SAVED_FRAME, ENTRY_SAVED_SCRATCH, ENTRY_SECOND_SCRATCH,
-    GUEST_FIRST_ARGUMENT, GUEST_LAYOUT_FIELD_BYTES, GUEST_LAYOUT_FIELDS,
+    GUEST_FIRST_ARGUMENT,
     GUEST_POLL_TRAP, GUEST_RESULT, GUEST_SECOND_ARGUMENT,
     HOST_LAYOUT_FIELD_BYTES, INDEX_ADDRESS_OFFSET, INDEX_WORD_SCALE,
     INDIRECT_HIGH, INDIRECT_INDEX, INDIRECT_LOW, INDIRECT_PROBE,
@@ -63,12 +63,13 @@ pub(crate) enum Reach {
     File,
     /// The resolver that turns a thread-local descriptor into an address.
     Resolver,
-    /// One word of the pair of dispatch pointers, which is one per process.
+    /// The shim a computed call is translated through.
     ///
-    /// The word is named by its place in the pair, because a relocation names
-    /// a symbol and the pair is one symbol: which of its two words an
-    /// instruction reads is the distance added to it.
-    Dispatch(u8),
+    /// It stands in this same object, so its address is a distance from the
+    /// instruction and the linker writes it; nothing of it survives to load
+    /// time. A host operation enters through its own symbol, so this names
+    /// one shim and nothing else.
+    Dispatch,
     /// The bytes of one work's manifest.
     Manifest,
     /// The global-offset entry holding the base of the guest's memory.
@@ -222,12 +223,16 @@ impl Stub {
 
     /// Reads one field of the guest's layout record.
     ///
-    /// Narrow, because the guest writes that record at the width its own
-    /// pointers are and the host reads it at the width its own are, so the
-    /// narrowing is the format and not a shortcut.
+    /// `wide` is the guest's own pointer width and never this host's. The
+    /// guest writes the record in its own words and the host reads it into
+    /// `usize`, so a narrow guest is read narrow and widened by the store
+    /// that follows, while a guest as wide as the host is read whole. A read
+    /// fixed at four bytes takes the low half of a sixty-four-bit guest's
+    /// size and calls the high half of it an alignment, which lands as zero
+    /// wherever the guest wrote a number that fits.
     #[inline]
-    fn load_field(&mut self, into: u8, base: u8, displacement: u8) {
-        self.prefix(false, into, 0, base);
+    fn load_field(&mut self, into: u8, base: u8, displacement: u8, wide: bool) {
+        self.prefix(wide, into, 0, base);
         self.code.push(0x8b);
         self.operands(MODRM_SHORT, into, base);
         self.code.push(displacement);
@@ -332,34 +337,17 @@ impl Stub {
         self.code.extend_from_slice(&0_i32.to_le_bytes());
     }
 
-    /// Carries the process's two dispatch pointers into this thread's file.
+    /// Carries the address a computed call is translated through into this
+    /// thread's file.
     ///
-    /// The file a thread is entered with begins as zeroes, so the two
-    /// addresses a body reaches a host operation and a computed call through
-    /// are placed on every entry. They come from one pair of words the loader
-    /// filled, because both name code and code stands at one address for the
-    /// whole process.
+    /// The file a thread is entered with begins as zeroes, so the address is
+    /// placed on every entry. It is formed from the instruction rather than
+    /// fetched out of data the loader filled: the shim stands in this same
+    /// object, so the distance to it is one the linker knows and no word of
+    /// data, no load-time relocation and no memory read are left behind.
     fn load_dispatch(&mut self, options: NativeMachineOptions) -> Result<()> {
-        for (slot, index) in [
-            (options.host_dispatch_slot, 0),
-            (options.indirect_dispatch_slot, 1),
-        ] {
-            self.read_dispatch(index);
-            self.store_slot(slot, SCRATCH)?;
-        }
-        Ok(())
-    }
-
-    /// Reads one word of the process's dispatch pair into [`SCRATCH`].
-    fn read_dispatch(&mut self, index: u8) {
-        self.prefix(true, SCRATCH, 0, 0);
-        self.code.push(0x8b);
-        self.operands(MODRM_INDEXED, SCRATCH, MODRM_RELATIVE);
-        self.patches.push(Patch {
-            offset: self.here(),
-            reach: Reach::Dispatch(index),
-        });
-        self.code.extend_from_slice(&0_i32.to_le_bytes());
+        self.address_symbol(SCRATCH, Reach::Dispatch);
+        self.store_slot(options.indirect_dispatch_slot, SCRATCH)
     }
 
     /// Writes one host register into a slot of the file by its number.
@@ -579,8 +567,17 @@ pub(crate) fn manifest_length(bytes: u32) -> Stub {
 /// It is entered by a call and left by a jump, so the body it finds answers
 /// the guest's own call site and pays nothing for standing behind this. A
 /// counter no body is emitted for is not in the index, and that is answered
-/// the way a refused record is answered: the trapped status, and a return the
-/// caller can read.
+/// the way a refused record is answered, which now means the whole of what
+/// [`refused`] answers and not half of it: the defined answer *and* the
+/// trapped status.
+///
+/// Answering only the status is what it did before, and the status is the one
+/// thing every emitted call site drops. The guest went on holding whatever
+/// the call before this one had left in its answer register and read that as
+/// this call's own, so a computed call that reached nothing was
+/// indistinguishable from one that reached something — the same silence
+/// [`refused`] was written to end, left standing in the one place a call
+/// reaches no body at all.
 ///
 /// The search is binary because the index is sorted, and the index is sorted
 /// because a guest of five thousand records would otherwise walk all of them
@@ -625,6 +622,8 @@ pub(crate) fn indirect(
     stub.enter_register(SCRATCH);
 
     stub.land(missing)?;
+    stub.place(SCRATCH, REFUSED_ANSWER);
+    stub.store_register(GUEST_RESULT, SCRATCH);
     stub.place(SCRATCH, options.status_trapped);
     stub.answer();
     Ok(stub)
@@ -657,12 +656,17 @@ pub(crate) fn entry(
     record: u32,
     heap: u32,
     stack: u64,
+    width: ::polyasm_format::syscall::PointerWidth,
     options: NativeMachineOptions,
 ) -> Result<Stub> {
     let (Some(stack), Some(layout_bytes), Some(layout_align)) = (
         stack.try_to_u32(),
-        u32::try_from_usize(::polytime_core::consts::GUEST_LAYOUT_BYTES),
-        u32::try_from_usize(::polytime_core::consts::GUEST_LAYOUT_ALIGN),
+        u32::try_from_usize(::polytime_core::consts::guest_layout_bytes(
+            width,
+        )),
+        u32::try_from_usize(::polytime_core::consts::guest_layout_align(
+            width,
+        )),
     ) else {
         bail!(
             InvalidData,
@@ -670,6 +674,18 @@ pub(crate) fn entry(
              address"
         )
     };
+    let (Ok(fields), Ok(guest_field)) = (
+        u8::try_from(::polytime_core::consts::GUEST_LAYOUT_FIELDS),
+        u8::try_from(::polytime_core::consts::guest_layout_field_bytes(
+            width,
+        )),
+    ) else {
+        bail!(
+            InvalidData,
+            "a layout record of more fields than a displacement counts"
+        )
+    };
+    let wide = guest_field == HOST_LAYOUT_FIELD_BYTES;
     let mut stub = Stub::default();
     stub.push(ENTRY_SAVED_ARGUMENT);
     stub.push(ENTRY_SAVED_SCRATCH);
@@ -706,9 +722,9 @@ pub(crate) fn entry(
             stub.enter(record);
             stub.load_register(SCRATCH, GUEST_RESULT);
             stub.resolve(ENTRY_FIRST_SCRATCH, MEMORY, ENTRY_SAVED_SCRATCH);
-            for field in 0..GUEST_LAYOUT_FIELDS {
+            for field in 0..fields {
                 let (Some(read), Some(written)) = (
-                    field.checked_mul(GUEST_LAYOUT_FIELD_BYTES),
+                    field.checked_mul(guest_field),
                     field.checked_mul(HOST_LAYOUT_FIELD_BYTES),
                 ) else {
                     bail!(
@@ -720,6 +736,7 @@ pub(crate) fn entry(
                     ENTRY_SECOND_SCRATCH,
                     ENTRY_FIRST_SCRATCH,
                     read,
+                    wide,
                 );
                 stub.store_field(
                     ENTRY_SAVED_ARGUMENT,
@@ -782,7 +799,8 @@ mod tests {
     #[test]
     fn a_refusal_answers_the_trapped_status_and_returns() {
         let options = NativeMachineOptions {
-            host_dispatch_slot: 128,
+            hold_across_branch: true,
+            live_write_back: true,
             indirect_dispatch_slot: 129,
             status_returned: 0,
             status_trapped: 1,
@@ -807,14 +825,22 @@ mod tests {
     #[test]
     fn every_entry_leaves_the_file_and_its_records_to_the_linker() {
         let options = NativeMachineOptions {
-            host_dispatch_slot: 128,
+            hold_across_branch: true,
+            live_write_back: true,
             indirect_dispatch_slot: 129,
             status_returned: 0,
             status_trapped: 1,
         };
         for role in ::polyasm_format::work::Work::roles() {
-            let stub = entry(role, 7, 9, 0xffff_0000, options)
-                .expect("the roles are all spelled");
+            let stub = entry(
+                role,
+                7,
+                9,
+                0xffff_0000,
+                ::polyasm_format::syscall::PointerWidth::Bits32,
+                options,
+            )
+            .expect("the roles are all spelled");
             // Both thread-local reads come before anything else, because the
             // resolver is a call and the registers a body is entered with are
             // its to clobber.
@@ -836,7 +862,7 @@ mod tests {
                 .iter()
                 .filter_map(|patch| match patch.reach {
                     Reach::Record(record) => Some(record),
-                    Reach::Dispatch(_)
+                    Reach::Dispatch
                     | Reach::File
                     | Reach::Index
                     | Reach::Manifest
@@ -859,7 +885,8 @@ mod tests {
     #[test]
     fn the_indirect_shim_reaches_only_the_index() {
         let options = NativeMachineOptions {
-            host_dispatch_slot: 128,
+            hold_across_branch: true,
+            live_write_back: true,
             indirect_dispatch_slot: 129,
             status_returned: 0,
             status_trapped: 1,
@@ -877,6 +904,38 @@ mod tests {
             shim.code.last(),
             Some(&0xc3),
             "a counter no body is emitted for is answered, not entered",
+        );
+    }
+
+    /// A computed call that reaches no body answers the whole of a refusal.
+    ///
+    /// The shim's own tail is asserted against the refusal body's, byte for
+    /// byte, because the two are one statement: a call that reached nothing
+    /// and a call that reached a body with nothing in it are the same failure
+    /// and the guest has to be unable to tell them apart. The shim answered
+    /// only the status once, and the status is the one thing every emitted
+    /// call site drops, so the guest read the answer register the call before
+    /// it had left behind and carried it forward as this call's own.
+    #[test]
+    fn a_computed_call_that_reaches_nothing_answers_what_a_refusal_answers() {
+        let options = NativeMachineOptions {
+            hold_across_branch: true,
+            live_write_back: true,
+            indirect_dispatch_slot: 129,
+            status_returned: 0,
+            status_trapped: 1,
+        };
+        let shim = indirect(4096, options).expect("a shim that will not build");
+        let tail = refused(options).code;
+        let Some(from) = shim.code.len().checked_sub(tail.len()) else {
+            panic!("the shim is shorter than the refusal it ends with")
+        };
+        assert_eq!(
+            shim.code.get(from..),
+            Some(tail.as_slice()),
+            "a counter no body is emitted for is answered by less than a \
+             refused record is, so the guest can tell the two apart by the \
+             stale answer one of them leaves standing",
         );
     }
 }

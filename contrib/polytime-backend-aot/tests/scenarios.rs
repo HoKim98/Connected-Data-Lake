@@ -169,8 +169,14 @@ fn program() -> Vec<u8> {
     image.push_function(Function::syscall(
         host.name(),
         CallingConvention::SystemV,
-        host.params().to_vec(),
-        host.returns().to_vec(),
+        host.params()
+            .iter()
+            .map(|slot| slot.at(::polyasm_format::syscall::PointerWidth::Bits64))
+            .collect(),
+        host.returns()
+            .iter()
+            .map(|slot| slot.at(::polyasm_format::syscall::PointerWidth::Bits64))
+            .collect(),
         host.id().to_byte(),
     ));
 

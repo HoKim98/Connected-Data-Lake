@@ -118,19 +118,46 @@ impl Selected {
 /// name and not a declaration, and one that skipped the question would write
 /// `FConst32` as an integer assignment and answer that it had emitted the
 /// step.
+///
+/// # Why the two other files are absent, and it is not that gates cannot
+///
+/// This is the machine where "the hardware has no such unit" is never the
+/// answer, because the hardware is whatever the design says. Both absences
+/// are the same fact about the *parameters* instead.
+///
+/// The module is generated at one data width,
+/// [`crate::options::VerilogMachineOptions::register_bits`], and every
+/// declaration in it is `XLEN` wide: the file, the memory port's read and
+/// write data, the status word. A packed step is a second width, and a
+/// hundred-and-twenty-eight-bit lane layout driven onto a thirty-two-bit port
+/// is not a narrower vector, it is four accesses and a shift network the
+/// options do not describe. A floating step is a third: an adder that rounds
+/// is a unit whose area and latency have no parameter here at all, and
+/// [`crate::machine::VerilogMachine::cycles`] would charge it the scalar cost
+/// and be wrong by an order of magnitude.
+///
+/// So each absence is a width the design is not parameterised over, and
+/// adding either means adding the parameter first, not adding a case here.
+/// Until then a record naming those files is refused rather than
+/// synthesised at a width the timing does not describe.
 pub fn banked(opcode: Opcode) -> Result<()> {
     for bank in opcode.banks().slots().iter().flatten() {
         match bank {
             Bank::Float => bail!(
                 Unsupported,
-                "{opcode:?} names the floating-point file, and this design \
-                 synthesises none"
+                "{opcode:?} names the floating-point file. A design can hold \
+                 one, but this module is generated at one data width and a \
+                 rounding adder has no parameter here for its area or its \
+                 latency, so the cycle counter would charge it the scalar \
+                 cost and be wrong"
             ),
             Bank::Integer => {}
             Bank::Vector => bail!(
                 Unsupported,
-                "{opcode:?} names the vector file, and this design \
-                 synthesises none"
+                "{opcode:?} names the vector file. Every declaration in this \
+                 module is `XLEN` wide, and a packed lane layout driven onto \
+                 that port is four accesses and a shift network the options \
+                 do not describe, not a narrower vector"
             ),
         }
     }

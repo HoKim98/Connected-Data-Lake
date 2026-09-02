@@ -534,7 +534,7 @@ impl<const MODE: AccessMode> EPipeBufQueue<MODE> {
         Ok(Self(pool))
     }
 
-    /// Attaches to a shared `ePipe` buffer pool already published by
+    /// Attaches to a shared `ePipe` buffer pool published by
     /// [`create_in`](Self::create_in) **without reformatting it**, the existing
     /// [`RawSlabAlloc`] header and refcount metadata in `region` are reused
     /// as-is, so allocation state is shared with the creating process.
@@ -546,7 +546,7 @@ impl<const MODE: AccessMode> EPipeBufQueue<MODE> {
     /// # Safety
     ///
     /// Same contract as [`create_in`](Self::create_in). In addition, `region`
-    /// must already contain a header published by `create_in` (the caller is
+    /// must contain a header published by `create_in` (the caller is
     /// responsible for synchronizing with the creator, e.g. via a separate
     /// ready flag). The shared base offset, chunk size, chunk count, and full
     /// local extent are validated before any pool pointer is constructed.

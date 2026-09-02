@@ -118,7 +118,7 @@ impl Banks {
 /// Answers which register file each of one opcode's slots names.
 ///
 /// A delegation, because the answer is declared on the opcode itself. It is
-/// here so a consumer that already reads [`crate::access::access`] reaches for
+/// here so a consumer that reads [`crate::access::access`] reaches for
 /// both the same way, and so this module owns the vocabulary and the accessor
 /// together the way `access` does.
 #[inline]

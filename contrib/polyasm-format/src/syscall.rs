@@ -8,7 +8,7 @@ use crate::{
         RET_PIPE_READ, RET_PIPE_SEQUENTIAL, RET_PIPE_WRITE, RET_RANDOM_FILL,
         RET_SLEEP, RET_SOCKET_READ, RET_SOCKET_WRITE, THREE_I64,
     },
-    executable::AbiParam,
+    executable::{AbiParam, ScalarType},
 };
 
 crate::stable_enum! {
@@ -69,14 +69,83 @@ crate::stable_enum! {
     to_byte() -> u8, "Encodes this identity back to its registered ID."
 }
 
+/// The pointer width a PolyASM image's target fixes.
+///
+/// A guest address occupies exactly one scalar and which one is the target's
+/// answer, so this is what a caller hands the table when it asks whether a
+/// signature matches. Two widths and no other, because the ISA admits two.
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    ::num_enum::IntoPrimitive,
+    ::num_enum::TryFromPrimitive,
+)]
+#[repr(u8)]
+pub enum PointerWidth {
+    /// Thirty-two-bit addresses, as `polyasm32-unknown-unknown` and
+    /// `polyasm-unknown-unknown` compile them.
+    Bits32 = 32,
+    /// Sixty-four-bit addresses, as `polyasm64-unknown-unknown` compiles them.
+    Bits64 = 64,
+}
+
+impl PointerWidth {
+    /// Returns the ABI parameter one guest address occupies at this width.
+    #[inline]
+    pub const fn address(self) -> AbiParam {
+        match self {
+            Self::Bits32 => AbiParam::normal(ScalarType::I32),
+            Self::Bits64 => AbiParam::normal(ScalarType::I64),
+        }
+    }
+}
+
+/// One argument or result slot of a registered syscall.
+///
+/// A slot carrying a guest address states no scalar. The width of an address
+/// is the target's answer and never the table's, and a table that wrote one
+/// anyway would be making a second statement about the same fact: the two
+/// could disagree, and in this table they did, one call spelling its leading
+/// out-pointer thirty-two bits wide while its neighbours spelled the same slot
+/// as a full word.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Param {
+    /// A guest address, whose scalar [`PointerWidth::address`] answers.
+    Address,
+    /// A value of the same width on every target.
+    Scalar(AbiParam),
+}
+
+impl Param {
+    /// Returns the ABI parameter this slot takes at one pointer width.
+    #[inline]
+    pub const fn at(self, width: PointerWidth) -> AbiParam {
+        match self {
+            Self::Address => width.address(),
+            Self::Scalar(param) => param,
+        }
+    }
+
+    /// Returns whether this slot carries a guest address.
+    #[inline]
+    pub const fn is_address(self) -> bool {
+        matches!(self, Self::Address)
+    }
+}
+
 /// Canonical audit name and typed signature for one numeric syscall.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Descriptor {
     id: Id,
     name: &'static str,
-    params: &'static [AbiParam],
-    returns: &'static [AbiParam],
-    pointers: u16,
+    params: &'static [Param],
+    returns: &'static [Param],
 }
 
 impl Descriptor {
@@ -92,27 +161,30 @@ impl Descriptor {
         self.name
     }
 
-    /// Returns canonical PolyASM ABI parameters.
+    /// Returns the canonical PolyASM argument slots.
     #[inline]
-    pub const fn params(self) -> &'static [AbiParam] {
+    pub const fn params(self) -> &'static [Param] {
         self.params
     }
 
-    /// Returns canonical PolyASM ABI results.
+    /// Returns the canonical PolyASM result slots.
     #[inline]
-    pub const fn returns(self) -> &'static [AbiParam] {
+    pub const fn returns(self) -> &'static [Param] {
         self.returns
     }
 
-    /// Returns whether one parameter carries a guest linear offset.
+    /// Returns whether one argument slot carries a guest address.
+    ///
+    /// Read off the slot itself, so this and the signature the table publishes
+    /// are one statement rather than two that can drift apart.
     #[inline]
     pub const fn is_pointer(self, index: usize) -> bool {
-        index < 16 && self.pointers & (1 << index) != 0
+        index < self.params.len() && self.params[index].is_address()
     }
 }
 
 macro_rules! descriptors {
-    ($($id:ident, $name:literal, $params:ident, $returns:ident, $pointers:expr;)+) => {
+    ($($id:ident, $name:literal, $params:ident, $returns:ident;)+) => {
         /// Complete closed syscall table in numeric-ID order.
         pub const DESCRIPTORS: &[Descriptor] = &[
             $(Descriptor {
@@ -120,49 +192,48 @@ macro_rules! descriptors {
                 name: $name,
                 params: $params,
                 returns: $returns,
-                pointers: $pointers,
             },)+
         ];
     };
 }
 
 descriptors! {
-    EdmaRead, "polyasm::edma::read", FOUR_I64, I64_RESULT, 0b0;
-    EdmaWrite, "polyasm::edma::write", FOUR_I64, I64_RESULT, 0b0;
-    EpipeReceive, "polyasm::epipe::receive", THREE_I64, I64_RESULT, 0b0;
-    EpipeSend, "polyasm::epipe::send", THREE_I64, I64_RESULT, 0b0;
-    RuntimeAbort, "wasm-direct::runtime::abort", ONE_I32, NONE, 0b0;
-    RuntimeWake, "wasm-direct::runtime::wake", ONE_I32, NONE, 0b0;
-    RuntimeCurrentWake, "wasm-direct::runtime::current::wake", NONE, NONE, 0b0;
-    RuntimeCurrentId, "wasm-direct::runtime::current::id", NONE, I32_RESULT, 0b0;
-    PipePreadRaw, "wasm-direct::interface::pipe::pread-raw", RET_PIPE_READ, I32_RESULT, 0b1001;
-    PipePwriteRaw, "wasm-direct::interface::pipe::pwrite-raw", RET_PIPE_WRITE, I32_RESULT, 0b11;
-    PipeCopyPiped, "wasm-direct::interface::pipe::copy-piped", RET_PIPE_COPY, I32_RESULT, 0b1;
-    PipeClose, "wasm-direct::interface::pipe::close", RET_FD, I32_RESULT, 0b1;
-    PipeGetMaxPipeSize, "wasm-direct::interface::pipe::get-max-pipe-size", RET, I32_RESULT, 0b1;
-    PipeGetPipeSize, "wasm-direct::interface::pipe::get-pipe-size", RET_FD, I32_RESULT, 0b1;
-    PipeReadRaw, "wasm-direct::interface::pipe::read-raw", RET_PIPE_SEQUENTIAL, I32_RESULT, 0b101;
-    PipeWriteRaw, "wasm-direct::interface::pipe::write-raw", RET_PIPE_SEQUENTIAL, I32_RESULT, 0b11;
-    SocketRecvRaw, "wasm-direct::interface::socket::recv-raw", RET_SOCKET_READ, I32_RESULT, 0b101;
-    SocketSendRaw, "wasm-direct::interface::socket::send-raw", RET_SOCKET_WRITE, I32_RESULT, 0b11;
-    SocketAcceptMultishotRaw, "wasm-direct::interface::socket-stream::accept-multishot-raw", RET_FD, I32_RESULT, 0b1;
-    SocketBindTcpRaw, "wasm-direct::interface::socket::bind-tcp-raw", RET_ADDR, I32_RESULT, 0b1;
-    SocketConnectTcpRaw, "wasm-direct::interface::socket::connect-tcp-raw", RET_ADDR, I32_RESULT, 0b1;
-    SocketListen, "wasm-direct::interface::socket::listen", RET_FD_BACKLOG, I32_RESULT, 0b1;
-    FilesystemOpenFileRaw, "wasm-direct::interface::filesystem::open-file-raw", RET_PATH_OPTIONS, I32_RESULT, 0b11;
-    FilesystemOpenFileWithStatxRaw, "wasm-direct::interface::filesystem::open-file-with-statx-raw", RET_PATH_OPTIONS, I32_RESULT, 0b11;
-    FilesystemStatxRaw, "wasm-direct::interface::filesystem::statx-raw", RET_PATH, I32_RESULT, 0b11;
-    FilesystemMkdirRaw, "wasm-direct::interface::filesystem::mkdir-raw", RET_PATH_MODE_RECURSIVE, I32_RESULT, 0b11;
-    FilesystemUnlinkRaw, "wasm-direct::interface::filesystem::unlink-raw", RET_PATH, I32_RESULT, 0b11;
-    FilesystemFsync, "wasm-direct::interface::filesystem::fsync", RET_FD, I32_RESULT, 0b1;
-    FilesystemRmdirRaw, "wasm-direct::interface::filesystem::rmdir-raw", RET_PATH, I32_RESULT, 0b11;
-    FilesystemStreamListdirRaw, "wasm-direct::interface::filesystem-stream::listdir-raw", RET_PATH, I32_RESULT, 0b11;
-    ClockWallClockNowRaw, "wasm-direct::interface::clock::wall-clock-now-raw", RET, I32_RESULT, 0b1;
-    TimeSleepRaw, "wasm-direct::interface::time::sleep-raw", RET_SLEEP, I32_RESULT, 0b1;
-    ClockFillRandomRaw, "wasm-direct::interface::clock::fill-random-raw", RET_RANDOM_FILL, I32_RESULT, 0b11;
-    EpipeRunHostRaw, "wasm-direct::interface::e-pipe::run-host-raw", RET_EPIPE_COMMAND, I32_RESULT, 0b11;
-    EpipeHostSubmit, "epipe_host::submit", EIGHT_I64, I64_RESULT, 0b0;
-    EpipeSpawnRaw, "wasm-direct::interface::e-pipe::spawn-raw", EIGHT_EPIPE_SPAWN, I32_RESULT, 0b11101011;
+    EdmaRead, "polyasm::edma::read", FOUR_I64, I64_RESULT;
+    EdmaWrite, "polyasm::edma::write", FOUR_I64, I64_RESULT;
+    EpipeReceive, "polyasm::epipe::receive", THREE_I64, I64_RESULT;
+    EpipeSend, "polyasm::epipe::send", THREE_I64, I64_RESULT;
+    RuntimeAbort, "wasm-direct::runtime::abort", ONE_I32, NONE;
+    RuntimeWake, "wasm-direct::runtime::wake", ONE_I32, NONE;
+    RuntimeCurrentWake, "wasm-direct::runtime::current::wake", NONE, NONE;
+    RuntimeCurrentId, "wasm-direct::runtime::current::id", NONE, I32_RESULT;
+    PipePreadRaw, "wasm-direct::interface::pipe::pread-raw", RET_PIPE_READ, I32_RESULT;
+    PipePwriteRaw, "wasm-direct::interface::pipe::pwrite-raw", RET_PIPE_WRITE, I32_RESULT;
+    PipeCopyPiped, "wasm-direct::interface::pipe::copy-piped", RET_PIPE_COPY, I32_RESULT;
+    PipeClose, "wasm-direct::interface::pipe::close", RET_FD, I32_RESULT;
+    PipeGetMaxPipeSize, "wasm-direct::interface::pipe::get-max-pipe-size", RET, I32_RESULT;
+    PipeGetPipeSize, "wasm-direct::interface::pipe::get-pipe-size", RET_FD, I32_RESULT;
+    PipeReadRaw, "wasm-direct::interface::pipe::read-raw", RET_PIPE_SEQUENTIAL, I32_RESULT;
+    PipeWriteRaw, "wasm-direct::interface::pipe::write-raw", RET_PIPE_SEQUENTIAL, I32_RESULT;
+    SocketRecvRaw, "wasm-direct::interface::socket::recv-raw", RET_SOCKET_READ, I32_RESULT;
+    SocketSendRaw, "wasm-direct::interface::socket::send-raw", RET_SOCKET_WRITE, I32_RESULT;
+    SocketAcceptMultishotRaw, "wasm-direct::interface::socket-stream::accept-multishot-raw", RET_FD, I32_RESULT;
+    SocketBindTcpRaw, "wasm-direct::interface::socket::bind-tcp-raw", RET_ADDR, I32_RESULT;
+    SocketConnectTcpRaw, "wasm-direct::interface::socket::connect-tcp-raw", RET_ADDR, I32_RESULT;
+    SocketListen, "wasm-direct::interface::socket::listen", RET_FD_BACKLOG, I32_RESULT;
+    FilesystemOpenFileRaw, "wasm-direct::interface::filesystem::open-file-raw", RET_PATH_OPTIONS, I32_RESULT;
+    FilesystemOpenFileWithStatxRaw, "wasm-direct::interface::filesystem::open-file-with-statx-raw", RET_PATH_OPTIONS, I32_RESULT;
+    FilesystemStatxRaw, "wasm-direct::interface::filesystem::statx-raw", RET_PATH, I32_RESULT;
+    FilesystemMkdirRaw, "wasm-direct::interface::filesystem::mkdir-raw", RET_PATH_MODE_RECURSIVE, I32_RESULT;
+    FilesystemUnlinkRaw, "wasm-direct::interface::filesystem::unlink-raw", RET_PATH, I32_RESULT;
+    FilesystemFsync, "wasm-direct::interface::filesystem::fsync", RET_FD, I32_RESULT;
+    FilesystemRmdirRaw, "wasm-direct::interface::filesystem::rmdir-raw", RET_PATH, I32_RESULT;
+    FilesystemStreamListdirRaw, "wasm-direct::interface::filesystem-stream::listdir-raw", RET_PATH, I32_RESULT;
+    ClockWallClockNowRaw, "wasm-direct::interface::clock::wall-clock-now-raw", RET, I32_RESULT;
+    TimeSleepRaw, "wasm-direct::interface::time::sleep-raw", RET_SLEEP, I32_RESULT;
+    ClockFillRandomRaw, "wasm-direct::interface::clock::fill-random-raw", RET_RANDOM_FILL, I32_RESULT;
+    EpipeRunHostRaw, "wasm-direct::interface::e-pipe::run-host-raw", RET_EPIPE_COMMAND, I32_RESULT;
+    EpipeHostSubmit, "epipe_host::submit", EIGHT_I64, I64_RESULT;
+    EpipeSpawnRaw, "wasm-direct::interface::e-pipe::spawn-raw", EIGHT_EPIPE_SPAWN, I32_RESULT;
 }
 
 /// Returns a descriptor by execution-authoritative numeric ID.
@@ -182,11 +253,53 @@ pub fn matches_executable(
     id: u8,
     params: &[AbiParam],
     returns: &[AbiParam],
+    width: PointerWidth,
 ) -> bool {
     let Some(descriptor) = by_id(id) else {
         return false;
     };
-    params == descriptor.params() && returns == descriptor.returns()
+    slots_match(descriptor.params(), params, width)
+        && slots_match(descriptor.returns(), returns, width)
+}
+
+/// Answers whether one emitted list fills the slots the table declares.
+///
+/// An address slot admits exactly the scalar `width` names, so the same table
+/// holds a thirty-two-bit and a sixty-four-bit image to the one contract
+/// where a second table would restate it for the other width.
+fn slots_match(
+    slots: &[Param],
+    actual: &[AbiParam],
+    width: PointerWidth,
+) -> bool {
+    slots.len() == actual.len()
+        && slots
+            .iter()
+            .zip(actual)
+            .all(|(slot, param)| slot.at(width) == *param)
+}
+
+/// Answers how many arguments the operation one numeric ID names takes.
+///
+/// A `const fn` and not a read through [`by_id`], because whoever emits a host
+/// call knows which operation it reaches while it is being written, and the
+/// arity is the whole of what the marshalling needs. Answered at compile time
+/// it is a fixed-width copy out of the guest's register file; answered at run
+/// time it is a search of this table on every call the guest makes.
+///
+/// Nothing, where no operation is spelled that way, for the same reason
+/// [`by_id`] answers nothing: an unregistered number names no contract, and a
+/// zero arity would let it through as an operation that takes no arguments.
+pub const fn arity(id: u8) -> Option<usize> {
+    let mut index = 0;
+    while index < DESCRIPTORS.len() {
+        let descriptor = DESCRIPTORS[index];
+        if descriptor.id.to_byte() == id {
+            return Some(descriptor.params.len());
+        }
+        index += 1;
+    }
+    None
 }
 
 /// Returns a descriptor by its compile-time and audit-only symbol name.
@@ -232,6 +345,23 @@ mod tests {
         assert_eq!(compiler_by_name("unknown"), None);
     }
 
+    /// The compile-time arity answers exactly what the descriptor declares.
+    ///
+    /// Two readings of one fact, so the one a host call is emitted against is
+    /// held to the one a verifier checks a body's signature against.
+    #[test]
+    fn the_constant_arity_is_the_declared_arity() {
+        for descriptor in DESCRIPTORS {
+            assert_eq!(
+                arity(descriptor.id.to_byte()),
+                Some(descriptor.params().len()),
+                "{} is emitted against an arity the table does not declare",
+                descriptor.name(),
+            );
+        }
+        assert_eq!(arity(255), None);
+    }
+
     /// Refuses an import the table gained and the inventory did not.
     ///
     /// The inventory is derived from [`DESCRIPTORS`] and checked against
@@ -269,7 +399,7 @@ mod tests {
             .collect();
         assert!(
             dropped.is_empty(),
-            "{dropped:?} is in the inventory and no longer in the table"
+            "{dropped:?} is in the inventory and missing from the table"
         );
         assert_eq!(
             declared, PRODUCTION_WASM_DIRECT_IMPORTS,

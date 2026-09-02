@@ -239,7 +239,7 @@ impl Program {
     /// The Cranelift lane gives every record one entry-table slot before it
     /// lowers anything, because a call whose callee is compiled later still
     /// needs a stable address to reach it through: mutual recursion has no
-    /// order in which both callees are already compiled.
+    /// order in which both callees stand compiled.
     pub fn record_count(&self) -> usize {
         self.functions.len()
     }
@@ -1080,8 +1080,8 @@ impl<'a> Cursor<'a> {
 /// a frontend reads.
 ///
 /// This is the whole of what makes the shipping pipeline a composition rather
-/// than a chain of concrete types: the artifact already decodes a `.poly`
-/// container into this struct and every lane already walks it, so answering
+/// than a chain of concrete types: the artifact decodes a `.poly`
+/// container into this struct and every lane walks it, so answering
 /// [`IrProgram`] here costs one indexed accessor per method and hands a
 /// backend the same instructions the machine executes. Nothing is copied and
 /// nothing is re-decoded, which is why the trait is implemented on the
@@ -1138,7 +1138,7 @@ impl IrProgram for Program {
 
     /// Answers the name the image gave one record.
     ///
-    /// Borrowed from the name the decode already kept for emitted symbols, so
+    /// Borrowed from the name the decode keeps for emitted symbols, so
     /// naming a record costs nothing. An ordinal naming no body answers the
     /// empty string, which is a name no image gives.
     #[inline]
@@ -1295,11 +1295,11 @@ impl IrProgram for Program {
     #[inline]
     /// Answers the wide immediate one step carries.
     ///
-    /// The decode already keeps it (a byte shuffle's mask is read off the wire
-    /// into the instruction beside its registers), and until this accessor
-    /// exists the trait had nowhere to hand it over, so it is dropped when a
-    /// `Step` is built and every machine saw a shuffle with no mask. A step
-    /// that names no shuffle carries zero, which is the number the decode left
+    /// The decode keeps it (a byte shuffle's mask is read off the wire into
+    /// the instruction beside its registers), and this accessor is where the
+    /// trait hands it over: without one, a `Step` is built with the mask
+    /// dropped and every machine sees a shuffle with no mask. A step that
+    /// names no shuffle carries zero, which is the number the decode leaves
     /// there.
     fn mask(&self, record: u32, index: u32) -> u128 {
         let Some(function) = self.function_by_record(record) else {
@@ -1324,7 +1324,7 @@ impl Program {
     /// Answers the record one instruction enters, by ordinal.
     ///
     /// This program resolves every transfer to a program-wide instruction
-    /// index, so what a call enters is already here and only has to be named:
+    /// index, so what a call enters stands here and only has to be named:
     /// the index is turned into an ordinal by finding the function whose first
     /// instruction it is. A call landing anywhere else answers `None`, because
     /// entering a body part-way through is a jump and not a call.

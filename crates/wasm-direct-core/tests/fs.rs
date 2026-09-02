@@ -46,7 +46,7 @@ fn test_builtins_fs_open() {
         // Fill it with random data
         let offset = 0;
         {
-            file.write(&buf).unwrap();
+            file.write_all(&buf).unwrap();
             file.flush().unwrap();
             file.seek(io::SeekFrom::Start(offset)).unwrap();
         }

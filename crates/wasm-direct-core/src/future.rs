@@ -242,7 +242,7 @@ cfg_select! {
                     // When the child is terminated, the parent must wake up.
 
                     // Load
-                    // The task is finished, so the host no longer occupies that
+                    // The task is finished, so the host releases that
                     // memory area. The result must still exist.
                     match unsafe { self.state.output.as_mut_unchecked().take() }
                     {

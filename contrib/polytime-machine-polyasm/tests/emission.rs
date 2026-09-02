@@ -113,7 +113,7 @@ fn a_file_this_crate_wrote_is_one_a_backend_can_read() {
     let ordinal = Id::RuntimeCurrentId.to_byte();
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_call(&mut machine, 2).expect("a call is written");
+    Emitter::emit_call(&mut machine, 2, &[]).expect("a call is written");
     Emitter::emit_host_call(&mut machine, u32::from(ordinal))
         .expect("a host call is written");
     Emitter::emit_return(&mut machine).expect("a return is written");
@@ -309,7 +309,7 @@ fn a_load_and_a_store_do_not_share_an_operand_order() {
 fn a_call_between_two_records_is_linked_rather_than_guessed() {
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_call(&mut machine, 1).expect("a call is written");
+    Emitter::emit_call(&mut machine, 1, &[]).expect("a call is written");
     Emitter::emit_return(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     Emitter::open(&mut machine, 1).expect("a record opened");
@@ -338,7 +338,7 @@ fn a_call_between_two_records_is_linked_rather_than_guessed() {
 fn a_call_naming_a_record_nothing_opened_still_links() {
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_call(&mut machine, 1).expect("a call is written");
+    Emitter::emit_call(&mut machine, 1, &[]).expect("a call is written");
     Emitter::emit_return(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 

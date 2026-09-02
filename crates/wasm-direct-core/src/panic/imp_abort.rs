@@ -59,13 +59,13 @@ impl fmt::Write for PanicRecord {
         self.message[start..start + taken]
             .copy_from_slice(&s.as_bytes()[..taken]);
         self.len = (start + taken) as u32;
-        // A full record is complete, not failed: the prefix that fits already
+        // A full record is complete, not failed: the prefix that fits
         // names the file, the line and the column.
         Ok(())
     }
 }
 
-/// Whether a panic is already being recorded.
+/// Whether a panic stands under recording.
 ///
 /// A panic raised while recording one re-enters this handler, so the second
 /// entry aborts immediately instead of recursing.
@@ -73,12 +73,15 @@ static mut IS_RECORDING: bool = false;
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    let recording = &raw mut IS_RECORDING;
+    let slot = &raw mut __polyasm_panic_record;
     // SAFETY: a panic handler diverges, so both statics are only ever reached
-    // on the way to `abort` in one execution context.
+    // on the way to `abort` in one execution context. Each is taken as a raw
+    // pointer first, so no reference to either outlives the block below.
     unsafe {
-        if !IS_RECORDING {
-            IS_RECORDING = true;
-            let record = &mut *&raw mut __polyasm_panic_record;
+        if !*recording {
+            *recording = true;
+            let record = &mut *slot;
             record.len = 0;
             let _ = write!(record, "{info}");
         }

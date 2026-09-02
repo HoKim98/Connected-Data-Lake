@@ -33,7 +33,11 @@ impl SpinSleep {
 
         // Warm-up `elapsed`
         let mut instant = Instant::now();
-        #[allow(unused_assignments)]
+        #[expect(
+            unused_assignments,
+            reason = "the first reading warms the clock and is overwritten \
+                      before any measurement is kept"
+        )]
         let mut elapsed = instant.elapsed();
         let mut num_iter = 0;
 

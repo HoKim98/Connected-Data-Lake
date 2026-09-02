@@ -233,6 +233,13 @@ fn follow(bodies: &Bodies, target: Option<u32>, limit: usize) -> Option<u32> {
 /// caller and what it wanted is written as an entry and a return. Reaching
 /// past one costs the caller nothing, because the only thing the body did
 /// with the link register is give it straight back.
+///
+/// An entry that names registers is not nothing. PolyASM spells the move of
+/// a caller's registers into the argument bank as part of the entry itself,
+/// so a thunk whose entry names any is a thunk that *rearranges* before it
+/// enters, and a caller reaching past it enters with its own registers still
+/// where they were. That is answered here as "not a thunk", because there is
+/// nothing to reach past to.
 fn thunked(bodies: &Bodies, body: &Body) -> Option<u32> {
     let mut live = bodies.window(body).iter().filter(|step| step.live);
     let entered = live.next()?;
@@ -241,6 +248,7 @@ fn thunked(bodies: &Bodies, body: &Body) -> Option<u32> {
         || returns.opcode != Opcode::Ret
         || !entered.calls()
         || !entered.reads_target()
+        || entered.call_arguments() != 0
     {
         return None;
     }
@@ -279,12 +287,24 @@ fn body_at(bodies: &Bodies, index: u32) -> Option<&Body> {
 /// Retargets every transfer past the transfers it would land on.
 ///
 /// A jump whose destination is another jump costs a fetch and a taken branch
-/// to learn a destination the first jump already named, and a call into a
+/// to learn a destination the first jump names, and a call into a
 /// body that only returns costs an entry and a return for nothing at all.
+///
+/// "For nothing at all" holds only of an entry that names no registers. The
+/// format's `Call1` through `Call4` carry the move of the caller's registers
+/// into the argument bank inside the entry, and the argument bank is where
+/// the caller reads its answer back from, so an entry into a body that only
+/// returns is how the format spells "put these registers where an answer is
+/// read from". Dropping one of those dropped the move and left the caller
+/// reading whatever it had passed in: a `&str` came back as the two stack
+/// slots its pair had been built in, and the length among them was above
+/// `isize::MAX`, which is a capacity overflow and a guest that ends itself.
+/// Only an entry naming no registers is dropped, and only a thunk whose entry
+/// names none is reached past.
 ///
 /// Each step is proven against the arena where it is read rather than once at
 /// entry, because this walk rewrites the arena as it goes: a step reached
-/// later follows a chain an earlier rewrite already shortened, and a window
+/// later follows a chain an earlier rewrite shortens, and a window
 /// taken at entry would freeze the arena and thread fewer transfers.
 #[::tracing::instrument(
     name = "thread_jumps",
@@ -354,6 +374,7 @@ pub fn thread_jumps(
         }
         if let Some(target) = step.target
             && step.calls()
+            && step.call_arguments() == 0
             && !reads_link
         {
             let entered = body_at(bodies, target);
@@ -551,7 +572,7 @@ pub fn rotate_loops(
     }
 }
 
-/// One cell of the linear memory a straight run already knows the value of.
+/// One cell of the linear memory a straight run knows the value of.
 #[derive(Copy, Clone, Debug)]
 struct Cell {
     family: AddressFamily,
@@ -566,7 +587,7 @@ struct Cell {
     /// alone let the second be answered out of the first: the rewrite is an
     /// `Xmov`, which reads the integer file, and the number it is handed is
     /// a float register. Nothing about that is a vector problem; it is what a
-    /// cell without a file already did to the float bank.
+    /// cell without a file does to the float bank.
     held: Banked,
     /// Whether that register is exactly what a load would answer.
     whole: bool,
@@ -583,7 +604,7 @@ impl Cell {
     }
 }
 
-/// Answers a reload from the register the value already sits in, and drops a
+/// Answers a reload from the register the value sits in, and drops a
 /// store nothing between it and its overwrite could read.
 ///
 /// Two stores to one cell with nothing that reads memory between them leave
@@ -762,7 +783,7 @@ pub fn forward_memory(
 /// other file answers nothing and its load is left alone.
 ///
 /// The two arms that answer nothing cannot be reached by anything this pass
-/// admits today, and they are kept for what reaching them would mean. A cell
+/// admits, and they are kept for what reaching them would mean. A cell
 /// is never built from an access whose value is narrower than a register,
 /// because such an access clears every cell before one is made, so a cell
 /// that is not whole can only come from an access *wider* than a register.

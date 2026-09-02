@@ -130,7 +130,7 @@ fn always_violation(
         rejection_reason,
     );
     format!(
-        "error[E0277]: PolyASM cannot prove `Always<{}, {}>` for `{function_name}`\n --> {source}\n  = owner: {owner}\n  = scope: {scope}\n  = reason: {reason}\n  = note: the compiler derives `Always` for every function, closure, and normalized statement; isolate or repair the rejected operation instead of adding a manual implementation",
+        "error[E0277]: PolyASM cannot prove `Always<{}, {}>` for `{function_name}`\n --> {source}\n  = owner: {owner}\n  = scope: {scope}\n  = reason: {reason}\n  = note: the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection, and repair the operation it names",
         property_name(capability),
         architecture,
     )

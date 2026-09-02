@@ -124,7 +124,6 @@ fn main() {
             };
             let scoring = Scoring::new(-5, -1, score);
 
-            #[allow(unused_variables)]
             fn match_fn(
                 a: &AlignedSequence<Word>,
                 b: &AlignedSequence<Word>,

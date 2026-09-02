@@ -19,9 +19,14 @@ workspace = true
 
 [features]
 default = []
+# `foreign-lang-items` hands `panic_impl` and the global allocator over to the
+# linked `std`. Without it `wasm-direct-core` defines `panic_impl` itself, and
+# every test and bench here links `std` through `criterion` and `futures`, so
+# the two definitions clash and no test target of this crate builds at all.
 std = [
     "polytime-backend-jit/std",
     "polytime-core/std",
+    "wasm-direct-core/foreign-lang-items",
     "wasm-direct-core/std",
 ]
 
@@ -32,3 +37,11 @@ polytime-backend-jit = { workspace = true }
 polytime-core = { workspace = true }
 tracing = { workspace = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true }
+
+[dev-dependencies]
+# The test harness links `std`, which owns `panic_impl`, while
+# `wasm-direct-core` defines that lang item itself for a guest that has no
+# `std` to hand it to. Naming `foreign-lang-items` here hands it over for
+# the test and bench targets alone, so a normal build of this crate keeps
+# the guest configuration it is written for.
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

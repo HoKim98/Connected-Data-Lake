@@ -97,13 +97,13 @@ pub use __polyasm_compiler_require_always as require_always;
 /// This is the negative counterpart of [`require_always`]. The target
 /// compiler rejects the call unless its normalized graph contains a
 /// concrete reason that `Always<P, Arch>` cannot be derived. A function
-/// pointer is intentionally rejected because it no longer identifies the
+/// pointer is intentionally rejected because it does not identify the
 /// body being disproved.
 pub use __polyasm_compiler_require_not_always as require_not_always;
 /// Requires the PolyASM compiler to prove one property for exactly the
 /// evaluated argument expression.
 ///
-/// The target compiler already derives an automatic `Always` scope for
+/// The target compiler derives an automatic `Always` scope for
 /// every normalized statement without requiring this call. This marker is
 /// the source-level assertion used when compilation must fail unless one
 /// exact expression range has the requested property. Rust statements are

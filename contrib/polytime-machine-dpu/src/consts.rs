@@ -104,6 +104,16 @@ pub(crate) const DECIMAL_RADIX: u64 = 10;
 /// heap.
 pub(crate) const DIGITS: usize = 20;
 
+/// How many register slots the widest floating-point step names.
+///
+/// Four, which is `FSelect32`: a destination, a general-file condition and
+/// the two values chosen between. Every other float row names fewer and
+/// leaves the rest unread. It is stated here rather than taken from
+/// `polyasm-format`'s step width because it is the width of *this* emitter's
+/// argument and not the width of a step: a six-slot array would carry two
+/// slots no float row can name.
+pub(crate) const FLOAT_SLOTS: usize = 4;
+
 /// The status a refused body posts before it leaves.
 ///
 /// One, because PolyASM's `Trap` carries no operand (its schema names none), so
@@ -112,3 +122,28 @@ pub(crate) const DIGITS: usize = 20;
 /// loaded the image, and one rather than zero because zero is what a body that
 /// ran to its end reports.
 pub(crate) const REFUSED_STATUS: u32 = 1;
+
+/// The plugins this machine's emission stands on.
+///
+/// Two, and both are what the unit does not carry rather than what it cannot
+/// compute.
+///
+/// **Bounds**, because a data-path unit addresses host memory through a bus
+/// and the bus checks nothing. An access this machine writes is an offset
+/// added to the base register a body was handed, and the guarded family (the
+/// only bound the format spells inside an instruction) is refused at
+/// [`crate::emit::access`], because no instruction of this convention checks
+/// a limit while it addresses. An address past the registered window is not a
+/// fault here, it is a transaction, so the bound has to be established before
+/// the record is emitted.
+///
+/// **Loops**, because there is no supervisor on the unit to take a thread
+/// back. [`crate::machine::DpuMachine`] refuses every host call: reaching the
+/// host from here is a doorbell and a completion poll, which a record spells
+/// as a work's `poll` that returns. So nothing outside a body can end it, and
+/// a body that does not end occupies its execution unit until the whole unit
+/// is reset.
+pub const REQUIRES: &[::polyasm_format::plugin::Role] = &[
+    ::polyasm_format::plugin::Role::Bounds,
+    ::polyasm_format::plugin::Role::Loops,
+];

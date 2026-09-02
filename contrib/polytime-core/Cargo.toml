@@ -19,7 +19,11 @@ workspace = true
 
 [features]
 default = []
-std = ["polyasm-format/std"]
+# `foreign-lang-items` hands `panic_impl` and the global allocator over to the
+# linked `std`. Without it `wasm-direct-core` defines `panic_impl` itself, and
+# every test target here links `std` through the test harness, so the two
+# definitions clash and no test of this crate builds at all.
+std = ["polyasm-format/std", "wasm-direct-core/foreign-lang-items"]
 serde = ["bitflags/serde", "dep:serde"]
 tracing = [
     "dep:tracing",

@@ -551,7 +551,15 @@ where
 {
     #[inline]
     fn try_default() -> Result<Self> {
-        #[allow(unused_mut)]
+        #[cfg_attr(
+            not(feature = "epipe-runtime"),
+            expect(
+                unused_mut,
+                reason = "the builtin link step below takes the \
+builder by unique reference, and that step reaches a build that turns \
+`epipe-runtime` on"
+            )
+        )]
         let mut this = Self::try_empty()?;
         #[cfg(feature = "epipe-runtime")]
         super::builtins::link(&mut this);
@@ -601,7 +609,7 @@ impl<U> EPipeBuilder<U> {
 
     /// Registers an [`ElementBuilder`].
     ///
-    /// A builder with the same identifier that are already registered will be
+    /// A builder that carries the same identifier as a registered one is
     /// replaced.
     #[inline]
     pub fn register<T>(&mut self, builder: T)
@@ -874,6 +882,7 @@ impl<U> EPipeInterpreter<U> {
 pub(super) mod tests {
     extern crate alloc;
 
+    use alloc::vec;
     use core::{
         pin::{Pin, pin},
         task::{Context, Poll},
@@ -1432,6 +1441,13 @@ pub(super) mod tests {
         crate::block_on(epipe)
     }
 
+    /// Every malformed command is refused as typed input.
+    ///
+    /// The empty command names no node, `!` parses as none, and `count`
+    /// names a node that no source feeds, so all three answer
+    /// `ErrorKind::InvalidInput`. Asserting the kind rather than `is_err`
+    /// alone is what separates those three refusals from an interpreter that
+    /// ran far enough to fail somewhere else.
     #[cfg(feature = "epipe-parser")]
     #[cfg_attr(not(miri), ::serial_test::file_serial(block_on))]
     #[test]
@@ -1451,9 +1467,18 @@ pub(super) mod tests {
         });
 
         // validate
-        assert!(interpreter.eval("").is_err());
-        assert!(interpreter.eval("!").is_err());
-        assert!(interpreter.eval("count").is_err());
+        for command in ["", "!", "count"] {
+            let error = interpreter
+                .eval(command)
+                .err()
+                .unwrap_or_else(|| panic!("`{command}` must be refused"));
+            assert_eq!(
+                error.kind(),
+                &ErrorKind::InvalidInput,
+                "`{command}` answers {:?}",
+                error.kind(),
+            );
+        }
     }
 
     #[cfg(feature = "epipe-parser")]

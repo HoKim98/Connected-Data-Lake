@@ -203,8 +203,8 @@ impl Body<'_, '_> {
     /// after. Writing them separately is how the postfix forms come to differ
     /// in some other way by accident.
     ///
-    /// The postfix forms copy the old value into a register of their own before
-    /// stepping, because the place is about to be overwritten and the copy is
+    /// The postfix forms copy the value before stepping into a register of
+    /// their own, because the place is overwritten by the step and the copy is
     /// the only thing that survives it. The prefix forms take no copy,
     /// which is why `held` is `None` there.
     fn step_by_one(
@@ -1102,7 +1102,7 @@ impl Body<'_, '_> {
     /// Otherwise the arguments are spilled and reloaded. That is heavier than a
     /// cycle-breaking shuffle, but it is correct for every permutation
     /// including the cyclic ones, and a call site with that much register
-    /// pressure is already paying for the frame.
+    /// pressure pays for the frame.
     fn place_arguments(&mut self, evaluated: &[Value]) -> Result<()> {
         let direct = evaluated.iter().enumerate().all(|(index, value)| {
             usize::from(value.register) >= evaluated.len()

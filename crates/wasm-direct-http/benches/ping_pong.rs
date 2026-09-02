@@ -53,7 +53,7 @@ fn bench_ping_pong(c: &mut Criterion) {
                             handle.ok().await?.body(body).await
                         })
                     };
-                    server.register(ROUTE, route, handler).unwrap();
+                    server.register(ROUTE, route, handler);
 
                     // connect
                     let client = HttpClient::connect(addr).await.unwrap();

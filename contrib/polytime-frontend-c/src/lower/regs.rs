@@ -219,7 +219,7 @@ impl Registers {
         self.pool(bank).release(register);
     }
 
-    /// Answers every temporary currently held, in both banks.
+    /// Answers every temporary held, in both banks.
     ///
     /// This is the set a call spills, and it is answered rather than tracked
     /// by the caller because only the file knows it.
@@ -304,7 +304,7 @@ impl Registers {
     /// Answers the stack pointer.
     ///
     /// Read off the file rather than narrowed here, because the narrowing is
-    /// a refusal [`Registers::new`] has already made.
+    /// a refusal [`Registers::new`] makes.
     #[inline]
     #[must_use]
     pub const fn stack(&self) -> u8 {

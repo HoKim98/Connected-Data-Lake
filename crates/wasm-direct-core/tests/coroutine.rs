@@ -40,9 +40,20 @@ fn test_coroutine_corosensei() {
         let build_closure = move || {
             #[cold]
             #[inline(never)]
-            fn call(#[allow(unused_variables)] data: UniqueData) {
+            fn call(
+                #[expect(
+                    unused_variables,
+                    reason = "the frame panics before it reads the value; \
+                              owning it is what the unwind carries"
+                )]
+                data: UniqueData,
+            ) {
                 panic!("invoked from `call`");
-                #[allow(unreachable_code)]
+                #[expect(
+                    unreachable_code,
+                    reason = "the drop sits past the panic so the frame owns \
+                              the value while it unwinds"
+                )]
                 drop(data)
             }
 

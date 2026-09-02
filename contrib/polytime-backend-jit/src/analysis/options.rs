@@ -30,7 +30,7 @@ pub struct ShapeOptions {
     /// Whether a transfer is retargeted past the transfers it lands on.
     ///
     /// A jump whose destination is another jump costs a fetch and a taken
-    /// branch to learn something the first jump already knew.
+    /// branch to learn something the first jump names.
     #[arg(
         long = "polytime-shape-thread-jumps",
         env = "POLYTIME_SHAPE_THREAD_JUMPS",
@@ -72,7 +72,7 @@ pub struct ShapeOptions {
     )]
     pub rotate_loops: bool,
 
-    /// Whether a reload is answered by the value the cell already holds.
+    /// Whether a reload is answered by the value the cell holds.
     #[arg(
         long = "polytime-shape-forward-loads",
         env = "POLYTIME_SHAPE_FORWARD_LOADS",

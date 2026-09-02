@@ -8020,7 +8020,6 @@ mod tests {
         pod
     }
 
-    #[allow(clippy::type_complexity)]
     fn controller_snapshot_values(
         config: &FrozenConfig,
     ) -> (

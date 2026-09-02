@@ -46,6 +46,12 @@ std = [
     "dylib-native",
     "epipe-parser",
     "epipe-runtime",
+    # `std` means a linked `std`, which owns `panic_impl` and the global
+    # allocator. `foreign-lang-items` is what hands both over, so leaving
+    # it out here would build a library that defines them a second time
+    # and clash at every link, which is what every integration test target
+    # of this crate and of its dependents ran into.
+    "foreign-lang-items",
     "futures/std",
     "getrandom?/std",
     "gimli?/std",
@@ -428,22 +434,77 @@ serial-test = { workspace = true, features = ["file_locks"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
+# Every bench below names `edma-blocking` beside `runtime`. `runtime` on its
+# own leaves `EDMAKind` uninhabited, which `edma/mod.rs` refuses at compile
+# time: such a build has no way to run a future, so a bench built from it
+# would link and then panic on its first `block_on`. `edma-blocking` is the
+# backend every unix admits, and a bench wanting `io-uring` or `tokio` names
+# that one instead.
 [[bench]]
 name = "call"
 harness = false
-required-features = ["builtins-tests", "runtime", "std"]
+required-features = ["builtins-tests", "edma-blocking", "runtime", "std"]
 
 [[bench]]
 name = "dylib"
 harness = false
-required-features = ["builtins-full", "dylib-full", "runtime", "std"]
+required-features = [
+    "builtins-full",
+    "dylib-full",
+    "edma-blocking",
+    "runtime",
+    "std",
+]
 
 [[bench]]
 name = "runtime"
 harness = false
-required-features = ["coroutine", "runtime", "std"]
+required-features = ["coroutine", "edma-blocking", "runtime", "std"]
 
 [[bench]]
 name = "store"
 harness = false
-required-features = ["runtime", "std"]
+required-features = ["edma-blocking", "runtime", "std"]
+
+# Every test target below names the features its own `#![cfg(..)]` header
+# already demands. Left unnamed, cargo builds each one in every
+# configuration: the file body compiles to nothing, and the empty binary
+# still links this library, which defines `panic_impl` for a guest that has
+# no `std` to hand it to and so clashes with the harness's own. `runtime`
+# additionally carries `edma-blocking`, because a runtime with no eDMA is
+# refused at compile time by `edma/mod.rs`.
+[[test]]
+name = "coroutine"
+required-features = ["coroutine", "edma-blocking", "runtime", "std"]
+
+[[test]]
+name = "fs"
+required-features = ["builtins-fs", "edma-blocking", "runtime", "std"]
+
+[[test]]
+name = "futures"
+required-features = ["builtins-time", "edma-blocking", "runtime", "std"]
+
+[[test]]
+name = "mmap"
+required-features = ["edma-blocking", "mmap", "runtime", "std"]
+
+[[test]]
+name = "pipe"
+required-features = ["builtins-pipe", "edma-blocking", "runtime", "std"]
+
+[[test]]
+name = "runtime"
+required-features = ["edma-blocking", "runtime", "std"]
+
+[[test]]
+name = "tcp"
+required-features = ["builtins-socket", "edma-blocking", "runtime", "std"]
+
+[[test]]
+name = "time"
+required-features = ["builtins-time", "edma-blocking", "runtime", "std"]
+
+[[test]]
+name = "waker"
+required-features = ["builtins-time", "edma-blocking", "runtime", "std"]

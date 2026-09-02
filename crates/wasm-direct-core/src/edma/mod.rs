@@ -24,6 +24,34 @@ use crate::{
     result::Result,
 };
 
+/// A `runtime` build carries no eDMA on this target, so nothing can run.
+///
+/// [`EDMAKind`] takes one variant per backend the target admits, so a build
+/// with none of them leaves it uninhabited. Every consequence follows from
+/// that one fact: `EDMAKind::try_default` refuses, `RuntimeBuilder` refuses
+/// with it, `block_on` panics on every call, and the dispatch in
+/// `Runtime::spawn` lowers to a `match` with no arm whose tail the compiler
+/// reports as unreachable. Saying it here says it once, where the feature set
+/// decides it, instead of three times over as warnings a reader has to
+/// assemble the reason from.
+///
+/// `runtime` cannot forward to a backend of its own, because Cargo features
+/// carry no target predicate while every backend does: `edma-io-uring` needs
+/// Linux and `edma-blocking` needs unix. A caller names the one its target
+/// admits.
+#[cfg(all(
+    feature = "runtime",
+    not(any(
+        all(feature = "edma-io-uring", target_os = "linux"),
+        feature = "edma-tokio",
+        all(feature = "edma-blocking", unix),
+    )),
+))]
+compile_error!(
+    "the `runtime` feature needs an eDMA this target admits: turn on \
+`edma-io-uring` on Linux, `edma-blocking` on unix, or `edma-tokio` anywhere"
+);
+
 #[derive(Copy, Debug, Hash)]
 #[derive_const(Clone, PartialEq, Eq)]
 pub enum EDMAKind {
@@ -123,15 +151,36 @@ pub struct EDMABuilder {
 
 #[cfg(feature = "runtime")]
 impl EDMABuilder {
+    /// Installs the global log destination this process reports through,
+    /// once.
+    ///
+    /// Both doors lead here. [`Self::boot`] passes through on the way to
+    /// standing a runtime up, so every command that drives a guest reports. A
+    /// command that compiles and stands nothing up calls it directly, because
+    /// every event it records otherwise reaches a subscriber that no one
+    /// installed: what it wrote, what it refused, and the fingerprint a later
+    /// comparison reads. One function, so the two doors agree on what a level
+    /// means.
+    #[cfg(feature = "opentelemetry")]
+    #[inline]
+    pub fn observe(openark: ::openark_core::OpenArkArgs) {
+        #[cfg(all(feature = "tracing-debug", not(target_family = "wasm")))]
+        let openark = ::openark_core::OpenArkArgs {
+            log_level: openark.log_level.max(::tracing::Level::DEBUG),
+            ..openark
+        };
+
+        ::openark_core::init_once_with(openark)
+    }
+
     fn boot_core(
         self,
         #[allow(unused_variables)] rt: &mut crate::runtime::LocalRuntime,
     ) -> Result<crate::runtime::WorkId> {
         let Self {
             edma_kind,
-            #[allow(unused_mut)]
             #[cfg(feature = "opentelemetry")]
-            mut openark,
+            openark,
 
             // eDMA builders
             #[cfg(all(feature = "edma-blocking", unix))]
@@ -142,20 +191,10 @@ impl EDMABuilder {
             tokio,
         } = self;
 
-        // Increase the log level
-        #[cfg(all(
-            feature = "opentelemetry",
-            feature = "tracing-debug",
-            not(target_family = "wasm")
-        ))]
-        {
-            openark.log_level = openark.log_level.max(::tracing::Level::DEBUG)
-        }
-
         // Start an `OpenARK` module
         // TODO: Convert it to a module
         #[cfg(feature = "opentelemetry")]
-        ::openark_core::init_once_with(openark);
+        Self::observe(openark);
 
         // Start an `eDMA` runtime module
         let work_id = match edma_kind {

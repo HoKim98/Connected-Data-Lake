@@ -8,7 +8,7 @@
 //!
 //! What a body is shaped into before it is stepped belongs to
 //! `polytime-analysis`, which every backend shares: the step form, the
-//! passes and the scenarios name no machine, so they are no more this crate's
+//! passes, so they are no more this crate's
 //! than anyone's. What is this crate's is [`interpret`], which reads one step
 //! at a time and performs it.
 //!

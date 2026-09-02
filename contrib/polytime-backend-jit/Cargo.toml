@@ -5,7 +5,7 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-include = ["Cargo.toml", "benches/**/*.rs", "src/**/*.rs", "tests/**/*.rs"]
+include = ["Cargo.toml", "src/**/*.rs", "tests/**/*.rs"]
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
@@ -19,8 +19,13 @@ workspace = true
 
 [features]
 default = []
+# `foreign-lang-items` hands `panic_impl` and the global allocator over to the
+# linked `std`. Without it `wasm-direct-core` defines `panic_impl` itself, and
+# every test and bench here links `std` through `criterion` and `futures`, so
+# the two definitions clash and no test target of this crate builds at all.
 std = [
     "polytime-core/std",
+    "wasm-direct-core/foreign-lang-items",
     "wasm-direct-core/std",
 ]
 
@@ -30,7 +35,3 @@ polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
 tracing = { workspace = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true }
-
-[[bench]]
-name = "scenarios"
-harness = false

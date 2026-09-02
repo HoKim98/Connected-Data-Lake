@@ -1,3 +1,14 @@
+//! A `fio` I/O engine that drives the wasm-direct runtime.
+//!
+//! # Building
+//!
+//! This crate binds `fio`'s engine ABI through `fio-sys`, whose build script
+//! generates the bindings from `fio`'s own headers. It answers
+//! "`fio` source code not found" and stops where it locates no source tree,
+//! so `FIO_SRC` names one for a build that has it elsewhere. A host without
+//! that tree builds nothing here, which is why this crate stands outside the
+//! set of builds that judge the workspace.
+
 #![feature(const_default)]
 #![feature(const_trait_impl)]
 
@@ -94,7 +105,8 @@ impl IoEngine for WasmDirect {
 
         let o = &mut td.o;
 
-        // SAFETY: The filename pointer was already verified by `fio`
+        // SAFETY: `fio` verifies the filename pointer before it hands
+        // the options over.
         let filename = unsafe {
             str::from_utf8_unchecked(CStr::from_ptr(o.filename).to_bytes())
         };
@@ -310,7 +322,11 @@ impl Drop for WasmDirectInstance {
     }
 }
 
-#[allow(unused_variables)]
+#[expect(
+    unused_variables,
+    reason = "the engine answers fio's callbacks from its own queue, so the \
+              thread and unit records it is handed are not read"
+)]
 impl IoEngineInstance for WasmDirectInstance {
     type Error = Error;
 
@@ -397,6 +413,11 @@ impl IoEngineInstance for WasmDirectInstance {
         fio_q_status::FIO_Q_QUEUED
     }
 
+    /// Answers how many submitted units have completed.
+    ///
+    /// The timeout is read to whole seconds, which is the resolution the
+    /// `SPDK` engine reads it to, so an engine swap does not change what a
+    /// job's timeout means.
     fn get_events(
         &mut self,
         td: &mut thread_data,
@@ -404,7 +425,6 @@ impl IoEngineInstance for WasmDirectInstance {
         max: u32,
         t: Option<&timespec>,
     ) -> Result<i32> {
-        // `SPDK` drops the subseconds; thus we can do this as well
         let mut instant = mem::MaybeUninit::uninit();
         let timeout_sec = match t {
             Some(t) => {

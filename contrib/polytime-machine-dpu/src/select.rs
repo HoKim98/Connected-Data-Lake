@@ -41,7 +41,10 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
-    consts::REFUSED_STATUS, emit, options::DpuMachineOptions, sink::Sink,
+    consts::{FLOAT_SLOTS, REFUSED_STATUS},
+    emit, float,
+    options::DpuMachineOptions,
+    sink::Sink,
 };
 
 /// One instruction this machine has decided to write.
@@ -122,28 +125,47 @@ impl Selected {
 /// Refuses a step whose operands name a register file this unit has none of.
 ///
 /// The one refusal that has to be made from the opcode alone, and the reason
-/// [`::polytime_core::machine::Emitter::select`] weighs anything at all. This
-/// machine holds the low general registers of the procedure call standard and
-/// nothing else (its capabilities answer `floating: false` and `vector128:
-/// false`), so a step naming the floating-point or the vector file has no
-/// spelling here. Read off [`Opcode::banks`], which is where the registry
-/// declares it: a machine reading the file off the opcode's *name* is reading a
-/// name and not a declaration, and one that skipped the question would write
-/// `FConst32` as an integer constant and answer that it had emitted the step.
+/// [`::polytime_core::machine::Emitter::select`] weighs anything at all. Read
+/// off [`Opcode::banks`], which is where the registry declares which file
+/// each slot indexes: a machine reading the file off the opcode's *name* is
+/// reading a name and not a declaration, and one that skipped the question
+/// would write `FConst32` as an integer constant and answer that it had
+/// emitted the step.
+///
+/// # Why the vector file is absent, and it is not that the part lacks one
+///
+/// The part has NEON and NEON spells every packed row the registry carries.
+/// What it does not have is a *second* register file. `v0` through `v31` are
+/// the whole of it, and [`crate::float`] already spells the floating bank as
+/// the `s` and `d` views of exactly those registers. PolyASM declares
+/// [`Bank::Float`] and [`Bank::Vector`] as two banks that a guest indexes
+/// independently, so a machine writing both onto one physical file has to
+/// partition thirty-two registers between them, and nothing says how: the
+/// capabilities carry one [`::polytime_core::capability::Capabilities::held_registers`]
+/// and no per-bank width, so there is no way to answer how wide either bank
+/// is or to refuse a guest that named more of one than the split left.
+///
+/// So the absence is a decision that has nowhere to be stated rather than an
+/// instruction the part lacks, and it is refused here instead of being
+/// written onto registers the floating bank is already using. Giving the
+/// capability a per-bank width is what would close it, and that is a change
+/// to `polytime-core` and not to this crate.
 pub fn banked(opcode: Opcode) -> Result<()> {
     for bank in opcode.banks().slots().iter().flatten() {
         match bank {
-            Bank::Float => bail!(
-                Unsupported,
-                "{opcode:?} names the floating-point file, and this machine \
-                 writes none, which is why its capabilities answer that it \
-                 has none"
-            ),
+            Bank::Float => {
+                if !float::spells(opcode) {
+                    float::refuse(opcode)?;
+                }
+            }
             Bank::Integer => {}
             Bank::Vector => bail!(
                 Unsupported,
-                "{opcode:?} names the vector file, and this machine writes \
-                 none, which is why its capabilities answer that it has none"
+                "{opcode:?} names the vector file. The part has NEON and \
+                 NEON spells this row, but `v0`-`v31` are the same registers \
+                 this machine's floating bank is the `s` and `d` views of, \
+                 and nothing in the capabilities can say how the thirty-two \
+                 are split between the two banks PolyASM declares"
             ),
         }
     }
@@ -197,8 +219,12 @@ fn admitted(registers: u32, selected: &Selected, opcode: Opcode) -> Result<()> {
     for (register, bank) in
         selected.registers.iter().zip(opcode.banks().slots())
     {
-        if bank.is_some() {
-            emit::admits(registers, register.number())?;
+        match bank {
+            Some(Bank::Float) => float::admits(register.number())?,
+            Some(Bank::Integer) | Some(Bank::Vector) => {
+                emit::admits(registers, register.number())?;
+            }
+            None => {}
         }
     }
     Ok(())
@@ -214,6 +240,7 @@ fn constant_of(selected: &Selected, opcode: Opcode) -> u64 {
     match opcode {
         Opcode::Xzero => 0,
         Opcode::Xone => 1,
+        Opcode::FConst32 => u64::from(selected.auxiliary),
         _ => selected.immediate.to_unsigned(),
     }
 }
@@ -323,10 +350,25 @@ pub fn lower(
     let (first, second, third) =
         (first.number(), second.number(), third.number());
     if let Some(shape) = access(opcode) {
+        if float::accessed(opcode).is_some() {
+            let memory = emit::float_accessed(operation)?;
+            return emit::float_transfer(
+                sink,
+                memory,
+                first,
+                second,
+                selected.immediate,
+            );
+        }
         return match shape.direction {
-            Direction::ReadModifyWrite => {
-                emit::atomic(sink, operation, first, second, third)
-            }
+            Direction::ReadModifyWrite => emit::atomic(
+                sink,
+                operation,
+                first,
+                second,
+                selected.immediate,
+                third,
+            ),
             Direction::Read | Direction::Write => {
                 let memory = emit::access(operation)?;
                 emit::memory(sink, memory, first, second, selected.immediate)
@@ -354,6 +396,22 @@ pub fn lower(
     }
     if calls(opcode) {
         return emit::call_indirect(sink, options, first);
+    }
+    if let Some(shape) = float::shape(opcode) {
+        let Some(fourth) = held.get(3) else {
+            bail!(
+                InvalidData,
+                "a selection carries fewer registers than a float step names"
+            )
+        };
+        let slots: [u8; FLOAT_SLOTS] =
+            [first, second, third, fourth.number()];
+        return emit::floating(
+            sink,
+            shape,
+            slots,
+            constant_of(selected, opcode),
+        );
     }
     match opcode {
         Opcode::Nop => Ok(()),
@@ -398,7 +456,14 @@ pub fn lower(
         | Opcode::Xclz32
         | Opcode::Xclz64 => emit::unary(sink, operation, first, second),
         _ if matches!(opcode.operand_layout(), OperandLayout::Atomic) => {
-            emit::atomic(sink, operation, first, second, third)
+            emit::atomic(
+                sink,
+                operation,
+                first,
+                second,
+                selected.immediate,
+                third,
+            )
         }
         _ => {
             let shape = emit::operation(operation)?;

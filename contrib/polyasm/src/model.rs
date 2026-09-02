@@ -282,7 +282,7 @@ impl AlwaysScope {
 
     /// Creates one report from the two fields as the wire form carries them.
     ///
-    /// The decoder is the only caller: it has already turned each field's
+    /// The decoder is the only caller: it turns each field's
     /// reserved spelling into `None`, and this is where those two `Option`s
     /// enter the model. Nothing above the decoder builds a scope this way.
     #[inline]
@@ -613,9 +613,9 @@ impl Module {
 
     /// Appends a function and returns its stable index.
     ///
-    /// Answers `None` where the module already holds as many functions as an
-    /// index can name. An index that wrapped would name a function already
-    /// there, and every call and every source reference is spelled by index.
+    /// Answers `None` where the module holds as many functions as an
+    /// index can name. An index that wrapped would name a function that
+    /// exists, and every call and every source reference is spelled by index.
     #[inline]
     pub fn push_function(&mut self, function: Function) -> Option<u32> {
         let Ok(index) = u32::try_from(self.functions.len()) else {

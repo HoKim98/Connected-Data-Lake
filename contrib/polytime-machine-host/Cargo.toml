@@ -17,10 +17,6 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-[[bench]]
-name = "scenarios"
-harness = false
-
 [features]
 default = []
 
@@ -38,5 +34,3 @@ polytime-core = { workspace = true }
 tracing = { workspace = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true, features = ["alloc", "std"] }
 
-[dev-dependencies]
-criterion = { workspace = true }
