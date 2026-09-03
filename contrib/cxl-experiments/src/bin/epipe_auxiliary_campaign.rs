@@ -21,7 +21,7 @@ use std::{
         },
     },
     path::{Path, PathBuf},
-    process::{Command, ExitStatus, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicI32, Ordering},
         Arc, Condvar, Mutex,
@@ -45,6 +45,43 @@ use primary_cli_schema::{
 };
 
 type AppResult<T> = Result<T, String>;
+
+/// Removes `path` if it is still there, answering nothing either way.
+///
+/// Every caller is cleaning up after the observation the file served has
+/// already been made or has already failed.  A file another arm removed first
+/// and a file that was never created leave the campaign in the same state the
+/// caller wants, so the removal is asked for rather than checked — and this is
+/// the one place that decision is written down.
+fn discard_file(path: impl AsRef<Path>) {
+    drop(fs::remove_file(path));
+}
+
+/// Ends `child` without reaping it, answering nothing.
+///
+/// The caller reads the child's status itself immediately after, so a child
+/// that has already exited leaves nothing to signal and nothing to report.
+fn end_child(child: &mut Child) {
+    drop(child.kill());
+}
+
+/// Reaps `child` without reading its status.
+///
+/// The caller has already decided the child's observation does not enter the
+/// campaign; reaping is what keeps a zombie out of the process table.
+fn reap_child(child: &mut Child) {
+    drop(child.wait());
+}
+
+/// Ends `child` and reaps it, answering nothing.
+///
+/// This is the teardown for a child whose arm failed before it could produce
+/// an observation: no live process and no zombie is the state the caller
+/// wants, and a child that already exited is already in it.
+fn discard_child(child: &mut Child) {
+    end_child(child);
+    reap_child(child);
+}
 
 const EMBEDDED_SELF_SOURCE: &[u8] =
     include_bytes!("epipe_auxiliary_campaign.rs");
@@ -1847,7 +1884,7 @@ struct OutputLock {
 
 impl Drop for OutputLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        discard_file(&self.path);
     }
 }
 
@@ -2409,9 +2446,10 @@ impl<'a> JsonParser<'a> {
             value = value
                 .checked_mul(16)
                 .and_then(|value| {
-                    (byte as char)
+                    char::from(byte)
                         .to_digit(16)
-                        .map(|digit| value + digit as u16)
+                        .and_then(|digit| u16::try_from(digit).ok())
+                        .map(|digit| value + digit)
                 })
                 .ok_or("invalid JSON Unicode escape")?;
         }
@@ -2531,8 +2569,8 @@ fn canonical_command_stdout(
     let stderr_bytes = fs::read(&stderr).map_err(|e| {
         format!("read {label} stderr {}: {e}", stderr.display())
     })?;
-    let _ = fs::remove_file(&stdout);
-    let _ = fs::remove_file(&stderr);
+    discard_file(&stdout);
+    discard_file(&stderr);
     if result.timed_out
         || result.descendants_cleaned
         || !result.status.success()
@@ -2984,13 +3022,13 @@ fn locked_cargo_metadata(
     let result =
         run_command_group(command, Duration::from_secs(120), &stdout, &stderr)?;
     if !external_cargo_config_absent(repo)? {
-        let _ = fs::remove_file(&stdout);
-        let _ = fs::remove_file(&stderr);
+        discard_file(&stdout);
+        discard_file(&stderr);
         return Err("external Cargo config appeared while running locked Cargo metadata".into());
     }
     if ToolchainIdentity::capture(repo)? != *toolchain {
-        let _ = fs::remove_file(&stdout);
-        let _ = fs::remove_file(&stderr);
+        discard_file(&stdout);
+        discard_file(&stderr);
         return Err(
             "canonical Cargo/rustc identity changed during locked metadata"
                 .into(),
@@ -3002,8 +3040,8 @@ fn locked_cargo_metadata(
         || !result.status.success()
     {
         let diagnostic = fs::read_to_string(&stderr).unwrap_or_default();
-        let _ = fs::remove_file(&stdout);
-        let _ = fs::remove_file(&stderr);
+        discard_file(&stdout);
+        discard_file(&stderr);
         return Err(format!(
             "locked offline cargo metadata failed: rc={} timed_out={} descendants_cleaned={}: {}",
             status_code(result.status),
@@ -3015,8 +3053,8 @@ fn locked_cargo_metadata(
     let raw = fs::read(&stdout).map_err(|e| {
         format!("read locked Cargo metadata {}: {e}", stdout.display())
     })?;
-    let _ = fs::remove_file(&stdout);
-    let _ = fs::remove_file(&stderr);
+    discard_file(&stdout);
+    discard_file(&stderr);
     Ok(raw)
 }
 
@@ -3745,7 +3783,7 @@ fn validate_cgroup_v2_memory_environment() -> AppResult<()> {
     }
     // SAFETY: libc::statfs returned success and initialized statistics.
     let statistics = unsafe { statistics.assume_init() };
-    if statistics.f_type as u64 != CGROUP2_SUPER_MAGIC {
+    if u64::try_from(statistics.f_type) != Ok(CGROUP2_SUPER_MAGIC) {
         return Err(format!(
             "/sys/fs/cgroup is not cgroup v2: f_type=0x{:x}",
             statistics.f_type
@@ -4038,13 +4076,17 @@ fn validate_config(config: &mut Config) -> AppResult<()> {
     {
         return Err("timeouts must be <=1740 seconds so cleanup is observed before 30 minutes".into());
     }
-    if config.peer_timeout_ms == 0
-        || config.peer_timeout_ms > config.arm_timeout.as_millis() as u64
-    {
+    let arm_timeout_ms = u64::try_from(config.arm_timeout.as_millis())
+        .map_err(|_| {
+            String::from(
+                "--arm-timeout exceeds the 64-bit millisecond domain the peer and readiness timeouts are compared in",
+            )
+        })?;
+    if config.peer_timeout_ms == 0 || config.peer_timeout_ms > arm_timeout_ms {
         return Err("--peer-timeout-ms must be positive and no greater than the arm timeout".into());
     }
     if config.readiness_timeout_ms == 0
-        || config.readiness_timeout_ms > config.arm_timeout.as_millis() as u64
+        || config.readiness_timeout_ms > arm_timeout_ms
     {
         return Err("--readiness-timeout-ms must be positive and no greater than the arm timeout".into());
     }
@@ -4054,10 +4096,10 @@ fn validate_config(config: &mut Config) -> AppResult<()> {
     if config.region_bytes == 0 || !config.region_bytes.is_power_of_two() {
         return Err("--region-bytes must be a positive power of two for identical profile/primary geometry".into());
     }
-    if config.region_bytes > usize::MAX as u64
-        || config.chunk_bytes > usize::MAX as u64
-        || config.capacity > usize::MAX as u64
-        || config.profile_memory_control_bytes > usize::MAX as u64
+    if usize::try_from(config.region_bytes).is_err()
+        || usize::try_from(config.chunk_bytes).is_err()
+        || usize::try_from(config.capacity).is_err()
+        || usize::try_from(config.profile_memory_control_bytes).is_err()
     {
         return Err(
             "region/chunk/capacity/memory-control exceeds the host arithmetic domain".into()
@@ -4441,6 +4483,15 @@ fn require_command(path: &Path, option: &str) -> AppResult<()> {
     }
 }
 
+/// Returns the count of CPU indices a `cpu_set_t` can carry, as a host index.
+///
+/// `CPU_SETSIZE` is a C `int`, and every use of it here is an index into that
+/// set, so the width the host indexes with answers for it instead of a cast.
+fn cpu_set_size() -> AppResult<usize> {
+    usize::try_from(::libc::CPU_SETSIZE)
+        .map_err(|_| String::from("CPU_SETSIZE is not a host index"))
+}
+
 fn allowed_cpus() -> AppResult<BTreeSet<usize>> {
     let mut set: ::libc::cpu_set_t = unsafe { ::std::mem::zeroed() };
     let rc = unsafe {
@@ -4457,7 +4508,7 @@ fn allowed_cpus() -> AppResult<BTreeSet<usize>> {
         ));
     }
     let mut output = BTreeSet::new();
-    for cpu in 0..::libc::CPU_SETSIZE as usize {
+    for cpu in 0..cpu_set_size()? {
         if unsafe { ::libc::CPU_ISSET(cpu, &set) } {
             output.insert(cpu);
         }
@@ -4496,7 +4547,7 @@ fn set_affinity(cpus: &[usize]) -> AppResult<()> {
     let mut set: ::libc::cpu_set_t = unsafe { ::std::mem::zeroed() };
     unsafe { ::libc::CPU_ZERO(&mut set) };
     for &cpu in cpus {
-        if cpu >= ::libc::CPU_SETSIZE as usize {
+        if cpu >= cpu_set_size()? {
             return Err(format!("CPU index {cpu} exceeds CPU_SETSIZE"));
         }
         unsafe { ::libc::CPU_SET(cpu, &mut set) };
@@ -4781,6 +4832,23 @@ fn live_process_group_identities(pgid: i32) -> AppResult<BTreeMap<i32, u64>> {
     Ok(identities)
 }
 
+/// Answers whether `direct_members` still holds every identity `before` had.
+///
+/// A membership snapshot that answers yes saw one or more verified same-PGID
+/// children live entirely inside the bracketing interval: every stable
+/// identity is still present and only short-lived members differ.  Such a
+/// snapshot is discarded rather than trusted — `memory.peak` and `pids.peak`
+/// remain available to a later complete snapshot, and the completion barrier
+/// cannot release the workload until a complete one is committed.
+fn holds_every_stable_identity(
+    direct_members: &BTreeMap<i32, u64>,
+    before: &BTreeMap<i32, u64>,
+) -> bool {
+    before
+        .iter()
+        .all(|(pid, start_ticks)| direct_members.get(pid) == Some(start_ticks))
+}
+
 fn exact_bracketed_cgroup_membership(
     before: &BTreeMap<i32, u64>,
     direct_members: &BTreeMap<i32, u64>,
@@ -4792,15 +4860,7 @@ fn exact_bracketed_cgroup_membership(
     if direct_members == before {
         return Ok(true);
     }
-    if before
-        .iter()
-        .all(|(pid, start_ticks)| direct_members.get(pid) == Some(start_ticks))
-    {
-        // Every stable identity is still present, while one or more verified
-        // same-PGID children lived entirely inside the bracketing interval.
-        // Discard this snapshot: memory.peak and pids.peak remain available to
-        // a later complete snapshot, and the completion barrier cannot release
-        // the workload until such a snapshot is committed.
+    if holds_every_stable_identity(direct_members, before) {
         return Ok(false);
     }
     Err(format!(
@@ -5270,7 +5330,7 @@ fn atomic_publish_text(path: &Path, text: &str) -> AppResult<()> {
         Ok(())
     })();
     if let Err(error) = publication {
-        let _ = fs::remove_file(&temporary);
+        discard_file(&temporary);
         return Err(error);
     }
     File::open(parent)
@@ -5638,6 +5698,13 @@ fn wait_for_cgroup_scope_removal(spec: &CgroupScopeSpec) -> AppResult<bool> {
     }
 }
 
+/// Runs `command` as a supervised process group and reports what it did.
+///
+/// Registration is complete the moment the process group occupies an active
+/// supervision slot, and the registry is released before any fallible identity
+/// inspection: an early return drops the armed guard, whose cleanup scans
+/// adopted descendants under that same mutex, so holding the registry across a
+/// fallible step would deadlock the cleanup that the failure triggers.
 fn run_command_group_inner(
     mut command: Command,
     timeout: Duration,
@@ -5676,23 +5743,18 @@ fn run_command_group_inner(
     let pid = match i32::try_from(child.id()) {
         Ok(pid) => pid,
         Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
+            discard_child(&mut child);
             return Err("child PID exceeds i32".into());
         }
     };
     let mut group_guard = match ProcessGroupGuard::acquire(pid) {
         Ok(guard) => guard,
         Err(error) => {
-            let _ = signal_process_group(pid, ::libc::SIGKILL);
-            let _ = child.wait();
+            drop(signal_process_group(pid, ::libc::SIGKILL));
+            reap_child(&mut child);
             return Err(error);
         }
     };
-    // Registration is complete once the process group occupies an active
-    // slot. Release the registry before any fallible identity inspection:
-    // an early return drops the armed guard, whose cleanup scans adopted
-    // descendants under this same mutex.
     drop(registration);
     let leader_identity = capture_profile_leader_identity(
         pid,
@@ -6601,7 +6663,7 @@ fn hidden_memory_control(args: &[String]) -> AppResult<()> {
             .filter(|value| *value != 0)
             .ok_or("read memory control page size")?;
     for offset in (0..bytes).step_by(page) {
-        allocation[offset] = (offset as u8).wrapping_add(1);
+        allocation[offset] = offset.to_le_bytes()[0].wrapping_add(1);
     }
     if let Some(last) = allocation.last_mut() {
         *last = last.wrapping_add(1);
@@ -6716,8 +6778,7 @@ fn hidden_memory_control_split(args: &[String]) -> AppResult<()> {
     let mut second = match spawn(right) {
         Ok(child) => child,
         Err(error) => {
-            let _ = first.kill();
-            let _ = first.wait();
+            discard_child(&mut first);
             return Err(error);
         }
     };
@@ -8114,8 +8175,8 @@ fn replay_sweep_semantics(config: &Config) -> AppResult<(usize, usize)> {
             geometry_failures + geometry_proposition,
         ))
     })();
-    let _ = fs::remove_file(&summary_replay);
-    let _ = fs::remove_file(&host_replay);
+    discard_file(&summary_replay);
+    discard_file(&host_replay);
     replay_result
 }
 
@@ -10123,6 +10184,20 @@ fn write_build_override_environment_evidence(
     Ok(())
 }
 
+/// Drops every artifact path the invocation supplied on the command line.
+///
+/// Research artifacts are invocation-owned: a CLI path is accepted only for
+/// backward-compatible scheduling syntax and never enters final evidence, so
+/// the frozen configuration answers with none of them.
+fn clear_invocation_owned_artifacts(config: &mut Config) {
+    config.runner = None;
+    config.foldpipe = None;
+    config.foldwindow = None;
+    config.guest_wasm = None;
+    config.guest_aot = None;
+    config.primary = None;
+}
+
 fn freeze_artifacts(
     config: &mut Config,
     source_manifest: &BTreeMap<String, String>,
@@ -10137,14 +10212,7 @@ fn freeze_artifacts(
                 .into(),
         );
     }
-    // Research artifacts are invocation-owned. CLI paths are accepted only for
-    // backward-compatible scheduling syntax and never enter final evidence.
-    config.runner = None;
-    config.foldpipe = None;
-    config.foldwindow = None;
-    config.guest_wasm = None;
-    config.guest_aot = None;
-    config.primary = None;
+    clear_invocation_owned_artifacts(config);
     let directory = config.out.join("validate_v25_guest_auxiliary.artifacts");
     fs::create_dir_all(&directory).map_err(|e| {
         format!(
@@ -11657,8 +11725,8 @@ fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut output = String::with_capacity(bytes.len() * 2);
     for &byte in bytes {
-        output.push(DIGITS[(byte >> 4) as usize] as char);
-        output.push(DIGITS[(byte & 0xf) as usize] as char);
+        output.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        output.push(char::from(DIGITS[usize::from(byte & 0xf)]));
     }
     output
 }
@@ -11819,7 +11887,10 @@ fn resident_page_count(
             io::Error::last_os_error()
         ));
     }
-    Ok(residency.into_iter().filter(|entry| entry & 1 == 1).count() as u64)
+    u64::try_from(residency.into_iter().filter(|entry| entry & 1 == 1).count())
+        .map_err(|_| {
+            String::from("mincore residency exceeds the 64-bit page domain")
+        })
 }
 
 fn sha256_file_handle(file: &File, scope: &str) -> AppResult<String> {
@@ -12998,7 +13069,7 @@ fn run_profile(config: &Config, logs: &Path) -> AppResult<(usize, bool)> {
                 memory_result.as_ref().err().map_or("", String::as_str)
             },
         ))?;
-        let _ = fs::remove_file(&region);
+        discard_file(&region);
         eprintln!(
             "[{}] profile done {label} status={status} wall={:.6}",
             utc_unix_ns(),
@@ -14515,22 +14586,21 @@ fn run_epipe_pair(
     let consumer_status = match consumer_command.status() {
         Ok(status) => status,
         Err(error) => {
-            let _ = producer.kill();
-            let _ = producer.wait();
+            discard_child(&mut producer);
             if !preserve_region {
-                let _ = fs::remove_file(region);
+                discard_file(region);
             }
             return Err(format!("run ePipe consumer: {error}"));
         }
     };
     if !consumer_status.success() {
-        let _ = producer.kill();
+        end_child(&mut producer);
     }
     let producer_status = producer
         .wait()
         .map_err(|e| format!("wait for ePipe producer: {e}"))?;
     if !preserve_region {
-        let _ = fs::remove_file(region);
+        discard_file(region);
     }
     if consumer_status.success() && producer_status.success() {
         Ok(())
@@ -14664,8 +14734,7 @@ fn run_pipe(
     let stamp_status = match stamp_command.status() {
         Ok(status) => status,
         Err(error) => {
-            let _ = verifier.kill();
-            let _ = verifier.wait();
+            discard_child(&mut verifier);
             close_fd(ack[0]);
             close_fd(ack[1]);
             return Err(format!("run pipe sender: {error}"));
@@ -14674,7 +14743,7 @@ fn run_pipe(
     close_fd(ack[0]);
     close_fd(ack[1]);
     if !stamp_status.success() {
-        let _ = verifier.kill();
+        end_child(&mut verifier);
     }
     let verifier_status = verifier
         .wait()
@@ -14747,8 +14816,7 @@ fn run_tcp(
         .spawn()
         .map_err(|e| format!("spawn TCP verifier: {e}"))?;
     if !tcp_listener_ready(port, readiness_timeout) {
-        let _ = verifier.kill();
-        let _ = verifier.wait();
+        discard_child(&mut verifier);
         return Err(format!(
             "TCP verifier did not listen on {endpoint} within {} ms",
             readiness_timeout.as_millis()
@@ -14774,7 +14842,7 @@ fn run_tcp(
         .status()
         .map_err(|e| format!("run TCP sender: {e}"))?;
     if !sender_status.success() {
-        let _ = verifier.kill();
+        end_child(&mut verifier);
     }
     let verifier_status = verifier
         .wait()
@@ -14877,7 +14945,7 @@ fn run_futex(config: &Config, logs: &Path) -> AppResult<usize> {
         config.futex_fold,
         Arm::Guest,
     );
-    let _ = fs::remove_file(&region);
+    discard_file(&region);
     let actual_counts = parse_futex_trace(&actual_trace)?;
 
     let mut positive_command = Command::new(&config.strace_tool);
@@ -15540,12 +15608,7 @@ fn rust_identifiers(source: &str) -> Vec<String> {
                 i += 1;
             }
             State::Code if bytes[i] == b'\'' => {
-                // `'name` is a lifetime, while `'x'` and `'\\n'` are char
-                // literals.
-                if i + 2 < bytes.len()
-                    && is_ident_start(bytes[i + 1])
-                    && bytes[i + 2] != b'\''
-                {
+                if opens_lifetime(bytes, i) {
                     i += 1;
                 } else {
                     state = State::Char;
@@ -15627,6 +15690,17 @@ fn raw_string_end(bytes: &[u8], start: usize, hashes: usize) -> bool {
     bytes.get(start) == Some(&b'"')
         && (0..hashes)
             .all(|offset| bytes.get(start + 1 + offset) == Some(&b'#'))
+}
+
+/// Answers whether the quote byte at `i` opens a lifetime, not a `char`.
+///
+/// `'name` is a lifetime while `'x'` and `'\n'` are char literals, so a quote
+/// followed by an identifier start that is not itself closed by a quote is the
+/// one that opens a lifetime.
+fn opens_lifetime(bytes: &[u8], i: usize) -> bool {
+    i + 2 < bytes.len()
+        && is_ident_start(bytes[i + 1])
+        && bytes[i + 2] != b'\''
 }
 
 fn is_ident_start(byte: u8) -> bool {
@@ -17252,6 +17326,12 @@ fn validate_nested_primary_timing_and_dynstat(
     Ok(hash)
 }
 
+/// Validates one nested Primary result and returns its path and freshness.
+///
+/// Provenance is parsed before any delegated summary bytes are read: the
+/// provenance names the invocation the summary belongs to, so reading the
+/// summary first would let a summary from another invocation answer for this
+/// cell before anything had established which invocation wrote it.
 fn validate_nested_primary_evidence(
     config: &Config,
     cell: &SweepCell,
@@ -17280,7 +17360,6 @@ fn validate_nested_primary_evidence(
         &result.join("epipe_primary.provenance.txt"),
         &result,
     )?;
-    // Provenance is intentionally parsed before any delegated summary bytes.
     let values = read_provenance(&provenance_path)?;
     let context = primary_context(config, cell, directory, input)?;
     for (key, expected) in [
@@ -19938,6 +20017,10 @@ mod tests {
             "Mutex" | "RwLock" | "Condvar" | "AtomicBool" | "AtomicPtr"
         )));
         assert!(tokens.iter().any(|v| v == "a"));
+        assert!(
+            !tokens.iter().any(|v| v == "M"),
+            "the char literal 'M' was lexed as a lifetime, not a char"
+        );
     }
 
     #[test]
@@ -20687,6 +20770,12 @@ mod tests {
         assert!(parse_cli(args).is_err());
     }
 
+    /// States that the observed contract carries the *frozen* configuration.
+    ///
+    /// The sysroot names one machine's home directory, so spelling it here
+    /// would turn this test into a fingerprint of the machine that wrote it.
+    /// The frozen contract says which sysroot it is, so the test asks the
+    /// contract rather than answering for it.
     #[test]
     fn source_frozen_final_contract_matches_only_the_assigned_configuration() {
         let allowed = allowed_cpus().unwrap();
@@ -20829,11 +20918,6 @@ mod tests {
         assert_eq!(observed["time_tool"], "/usr/bin/time");
         assert_eq!(observed["strace_tool"], "/usr/bin/strace");
         assert_eq!(observed["systemd_run_tool"], "/usr/bin/systemd-run");
-        // The sysroot names one machine's home directory, and spelling it here
-        // turns this test into a fingerprint of the machine that writes it.
-        // What the test states is that the observed contract carries the
-        // *frozen* sysroot, and the frozen contract says which one that is, so
-        // ask it.
         assert_eq!(
             observed["toolchain_sysroot"],
             parse_final_contract(EMBEDDED_FINAL_CONTRACT).unwrap()
@@ -21277,8 +21361,8 @@ mod tests {
         )
         .unwrap();
         assert!(timeout.timed_out);
-        let _ = fs::remove_file(stdout);
-        let _ = fs::remove_file(stderr);
+        discard_file(stdout);
+        discard_file(stderr);
     }
 
     #[test]

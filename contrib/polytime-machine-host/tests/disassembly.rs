@@ -754,3 +754,147 @@ fn a_floating_move_carries_the_whole_slot_between_the_two_it_names() {
          its own slot: looked for `{destination}` in:\n{read}"
     );
 }
+
+/// The floating guest register the select below answers into.
+const FLOAT_CHOSEN: u8 = 11;
+
+/// The floating guest register the select below takes when its condition
+/// holds.
+const FLOAT_TAKEN: u8 = 12;
+
+/// The floating guest register the select below takes when it does not.
+///
+/// Three different numbers, for the reason [`FLOAT_INTO`] is a different
+/// number from [`FLOAT_FROM`]: a select that read one slot where it meant the
+/// other decodes as a perfectly good instruction.
+const FLOAT_FALLEN: u8 = 13;
+
+/// The integer guest register the select below reads its condition out of.
+const SELECT_CONDITION: u8 = 4;
+
+/// Answers the bytes of one record holding a single floating select.
+fn floating_select(opcode: Opcode) -> Vec<u8> {
+    let mut code = vec![0_u8; 1 << 16];
+    let mut map = vec![Entry::EMPTY; 1 << 12];
+    let mut placed = vec![Placed::EMPTY; 64];
+    let mut pending = vec![Pending::EMPTY; 64];
+    let mut linear = Vec::new();
+    let mut machine = NativeMachine::<REGISTERS>::new(
+        NativeMachineOptions {
+            hold_across_branch: true,
+            hold_across_landing: false,
+            counted_extension: false,
+            indexed_add: false,
+            live_write_back: true,
+            preserved_bank: false,
+            resident_bank: false,
+            promote_frame_cell: false,
+            indirect_dispatch_slot: DISPATCH_SLOT + 1,
+            status_returned: 0,
+            status_trapped: 1,
+        },
+        Capabilities::NATIVE,
+        &mut code,
+        &mut map,
+        &mut placed,
+        &mut pending,
+        &mut linear,
+    );
+    machine.open(0).expect("a record that will not open");
+    machine
+        .emit_select(
+            u32::from(opcode.tag()),
+            FLOAT_CHOSEN,
+            SELECT_CONDITION,
+            FLOAT_TAKEN,
+            FLOAT_FALLEN,
+        )
+        .expect("a floating select this machine writes");
+    machine.emit_return().expect("a return");
+    machine.close().expect("a record that will not close");
+    machine.body(0).expect("no such record").to_vec()
+}
+
+/// A floating select carries whole slots and reads neither precision.
+///
+/// This machine has no conditional move over the floating bank, and the
+/// refusal that used to stand here said so. A select computes nothing: it
+/// answers one of two values it was handed, so the precision they were
+/// written at cannot change the answer, and the bit blend below is right at
+/// both widths for the same reason a whole-slot move is.
+///
+/// Three whole-slot moves and not two: the two sources are read out of their
+/// own slots and the answer is written into a third. A blend that read the
+/// low half alone would leave the half above the destination's value holding
+/// what that slot held before, which is neither value the guest named.
+///
+/// The two spellings are asserted to be the same bytes, because a machine
+/// that emitted a narrower blend for the thirty-two-bit spelling would be
+/// answering a precision question the format does not ask.
+#[test]
+fn a_floating_select_carries_whole_slots_and_reads_neither_precision() {
+    let (read, refused) = disassembled(&floating_select(Opcode::FSelect64));
+    assert_eq!(refused, 0, "the decoder refused a word:\n{read}");
+
+    let moves: Vec<&str> = read
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("movsd"))
+        .collect();
+    assert_eq!(
+        moves.len(),
+        3,
+        "a floating select reads two whole slots and writes one, and the \
+         decoder read {} whole-slot moves, so either a precision narrower \
+         than the slot was written or one of the three never reached the \
+         bank:\n{read}",
+        moves.len(),
+    );
+
+    let taken = format!("{}({})", floating_slot_of(FLOAT_TAKEN), named(FILE));
+    let fallen =
+        format!("{}({})", floating_slot_of(FLOAT_FALLEN), named(FILE));
+    let chosen =
+        format!("{}({})", floating_slot_of(FLOAT_CHOSEN), named(FILE));
+    assert!(
+        moves.first().is_some_and(|line| line.contains(&taken)),
+        "the select does not read floating guest register {FLOAT_TAKEN} out \
+         of its own slot: looked for `{taken}` in:\n{read}"
+    );
+    assert!(
+        moves.get(1).is_some_and(|line| line.contains(&fallen)),
+        "the select does not read floating guest register {FLOAT_FALLEN} \
+         out of its own slot: looked for `{fallen}` in:\n{read}"
+    );
+    assert!(
+        moves.get(2).is_some_and(|line| line.contains(&chosen)),
+        "the select does not write floating guest register {FLOAT_CHOSEN} \
+         into its own slot: looked for `{chosen}` in:\n{read}"
+    );
+
+    let blended: Vec<&str> = read
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            line.starts_with("andpd")
+                || line.starts_with("andnpd")
+                || line.starts_with("orpd")
+        })
+        .collect();
+    assert_eq!(
+        blended.len(),
+        3,
+        "a blend is the taken value against the mask, the other against its \
+         complement, and the two ored, and the decoder read {} of those \
+         three:\n{read}",
+        blended.len(),
+    );
+
+    assert_eq!(
+        floating_select(Opcode::FSelect32),
+        floating_select(Opcode::FSelect64),
+        "the two spellings of a floating select emit different bytes, so \
+         one of them is reading a precision that decides nothing about \
+         which of two values is answered"
+    );
+}

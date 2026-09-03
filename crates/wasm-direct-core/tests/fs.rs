@@ -17,7 +17,7 @@ use wasm_direct_core::{
     fd::{AsRawFd, IntoRawFd},
     fs::FileOptions,
     path::PathBuf,
-    primitive::{ShortPrimitive, UnsignedPrimitive},
+    primitive::{ShortPrimitive, U64Primitive, UnsignedPrimitive},
 };
 
 #[cfg_attr(not(miri), ::serial_test::file_serial(block_on))]
@@ -94,7 +94,7 @@ fn test_builtins_fs_open() {
         let src = file.fd.as_raw_fd();
         let src_offset = offset.to_signed();
         let dst = &mut buf;
-        let count = size as _;
+        let count = size.to_u64();
         let nonblock = false;
         let filled =
             builtins::pipe::pread(src, src_offset, dst, count, nonblock)

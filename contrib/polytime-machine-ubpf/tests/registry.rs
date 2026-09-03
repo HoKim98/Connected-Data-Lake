@@ -546,3 +546,413 @@ fn no_step_naming_a_file_this_target_has_not_got_is_written() {
         refused_for_the_step,
     );
 }
+
+/// One named directive of the road below, and the way to put an opcode to it.
+///
+/// A name and a function together, so a walk reports which of the sixteen
+/// answered apart and leaves a reader nothing to look for.
+type Directive = (&'static str, fn(&mut dyn Directed, u32) -> Result<()>);
+
+/// Every directive that carries a PolyASM opcode tag, named.
+///
+/// The whole surface of the road [`Emitter::select`] is not on. A walk
+/// holding a program hands these to a machine and never passes through a
+/// selection, so a directive that stopped being delegated would be a second
+/// encoder this crate exists to not have, and no walk over `select` would
+/// see it. The directives carrying no tag are left out because there is no
+/// opcode in them to ask about.
+const DIRECTIVES: [Directive; 16] = [
+    ("emit_const", |machine, operation| {
+        machine.const_of(operation, 1, 1)
+    }),
+    ("emit_move", |machine, operation| {
+        machine.move_of(operation, 1, 2)
+    }),
+    ("emit_select", |machine, operation| {
+        machine.select_of(operation, 1, 2, 3, 4)
+    }),
+    ("emit_binary", |machine, operation| {
+        machine.binary_of(operation, 1, 2, 3)
+    }),
+    ("emit_binary_constant", |machine, operation| {
+        machine.binary_constant_of(operation, 1, 2, IMMEDIATE)
+    }),
+    ("emit_unary", |machine, operation| {
+        machine.unary_of(operation, 1, 2)
+    }),
+    ("emit_multiply_add", |machine, operation| {
+        machine.multiply_add_of(operation, 1, 2, 3, 4)
+    }),
+    ("emit_multiply_wide", |machine, operation| {
+        machine.multiply_wide_of(operation, 1, 2, 3, 4)
+    }),
+    ("emit_add_wide", |machine, operation| {
+        machine.add_wide_of(operation, 1, 2, 3, 4, 5, 6)
+    }),
+    ("emit_load", |machine, operation| {
+        machine.load_of(operation, 1, 2, IMMEDIATE)
+    }),
+    ("emit_store", |machine, operation| {
+        machine.store_of(operation, 1, 2, IMMEDIATE)
+    }),
+    ("emit_branch", |machine, operation| {
+        machine.branch_of(operation, 1, 2, IMMEDIATE, 0)
+    }),
+    ("emit_atomic", |machine, operation| {
+        machine.atomic_of(operation, 1, 2, IMMEDIATE, 3)
+    }),
+    ("emit_vector", |machine, operation| {
+        machine.vector_of(operation, 1, 2, 3)
+    }),
+    ("emit_shuffle", |machine, operation| {
+        machine.shuffle_of(operation, 1, 2, 3, 0)
+    }),
+    ("emit_lane", |machine, operation| {
+        machine.lane_of(operation, 1, 2, 3, 0)
+    }),
+];
+
+/// One directive road, reachable without naming which machine is behind it.
+///
+/// The pair is two concrete types and [`Emitter`] carries an associated type,
+/// so a walk that puts one opcode to both of them cannot hold them behind one
+/// `dyn Emitter`. This names the sixteen directives that carry a tag and
+/// nothing else, which is exactly what the walk below asks of each, and the
+/// blanket implementation makes it the trait's own method every time.
+trait Directed {
+    fn const_of(&mut self, operation: u32, register: u8, value: u128)
+    -> Result<()>;
+    fn move_of(&mut self, operation: u32, into: u8, from: u8) -> Result<()>;
+    fn select_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        condition: u8,
+        when_true: u8,
+        when_false: u8,
+    ) -> Result<()>;
+    fn binary_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()>;
+    fn binary_constant_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        immediate: i64,
+    ) -> Result<()>;
+    fn unary_of(&mut self, operation: u32, into: u8, from: u8) -> Result<()>;
+    fn multiply_add_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        addend: u8,
+    ) -> Result<()>;
+    fn multiply_wide_of(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()>;
+    #[expect(clippy::too_many_arguments, reason = "the directive names six")]
+    fn add_wide_of(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left_low: u8,
+        left_high: u8,
+        right_low: u8,
+        right_high: u8,
+    ) -> Result<()>;
+    fn load_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        base: u8,
+        offset: i64,
+    ) -> Result<()>;
+    fn store_of(
+        &mut self,
+        operation: u32,
+        from: u8,
+        base: u8,
+        offset: i64,
+    ) -> Result<()>;
+    fn branch_of(
+        &mut self,
+        operation: u32,
+        left: u8,
+        right: u8,
+        immediate: i64,
+        target: u32,
+    ) -> Result<()>;
+    fn atomic_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        base: u8,
+        offset: i64,
+        operand: u8,
+    ) -> Result<()>;
+    fn vector_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()>;
+    fn shuffle_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        mask: u128,
+    ) -> Result<()>;
+    fn lane_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        vector: u8,
+        value: u8,
+        lane: u32,
+    ) -> Result<()>;
+    fn opened(&mut self, record: u32) -> Result<()>;
+}
+
+impl<T: Emitter> Directed for T {
+    fn const_of(
+        &mut self,
+        operation: u32,
+        register: u8,
+        value: u128,
+    ) -> Result<()> {
+        Emitter::emit_const(self, operation, register, value)
+    }
+    fn move_of(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
+        Emitter::emit_move(self, operation, into, from)
+    }
+    fn select_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        condition: u8,
+        when_true: u8,
+        when_false: u8,
+    ) -> Result<()> {
+        Emitter::emit_select(
+            self, operation, into, condition, when_true, when_false,
+        )
+    }
+    fn binary_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()> {
+        Emitter::emit_binary(self, operation, into, left, right)
+    }
+    fn binary_constant_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        immediate: i64,
+    ) -> Result<()> {
+        Emitter::emit_binary_constant(self, operation, into, left, immediate)
+    }
+    fn unary_of(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
+        Emitter::emit_unary(self, operation, into, from)
+    }
+    fn multiply_add_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        addend: u8,
+    ) -> Result<()> {
+        Emitter::emit_multiply_add(self, operation, into, left, right, addend)
+    }
+    fn multiply_wide_of(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()> {
+        Emitter::emit_multiply_wide(self, operation, low, high, left, right)
+    }
+    fn add_wide_of(
+        &mut self,
+        operation: u32,
+        low: u8,
+        high: u8,
+        left_low: u8,
+        left_high: u8,
+        right_low: u8,
+        right_high: u8,
+    ) -> Result<()> {
+        Emitter::emit_add_wide(
+            self, operation, low, high, left_low, left_high, right_low,
+            right_high,
+        )
+    }
+    fn load_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        base: u8,
+        offset: i64,
+    ) -> Result<()> {
+        Emitter::emit_load(self, operation, into, base, offset)
+    }
+    fn store_of(
+        &mut self,
+        operation: u32,
+        from: u8,
+        base: u8,
+        offset: i64,
+    ) -> Result<()> {
+        Emitter::emit_store(self, operation, from, base, offset)
+    }
+    fn branch_of(
+        &mut self,
+        operation: u32,
+        left: u8,
+        right: u8,
+        immediate: i64,
+        target: u32,
+    ) -> Result<()> {
+        Emitter::emit_branch(self, operation, left, right, immediate, target)
+    }
+    fn atomic_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        base: u8,
+        offset: i64,
+        operand: u8,
+    ) -> Result<()> {
+        Emitter::emit_atomic(self, operation, into, base, offset, operand)
+    }
+    fn vector_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()> {
+        Emitter::emit_vector(self, operation, into, left, right)
+    }
+    fn shuffle_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        mask: u128,
+    ) -> Result<()> {
+        Emitter::emit_shuffle(self, operation, into, left, right, mask)
+    }
+    fn lane_of(
+        &mut self,
+        operation: u32,
+        into: u8,
+        vector: u8,
+        value: u8,
+        lane: u32,
+    ) -> Result<()> {
+        Emitter::emit_lane(self, operation, into, vector, value, lane)
+    }
+    fn opened(&mut self, record: u32) -> Result<()> {
+        Emitter::open(self, record)
+    }
+}
+
+/// The two machines answer every directive of every opcode alike, and no
+/// directive writes a step naming a file this target has not got.
+///
+/// [`the_two_machines_answer_the_same_opcode_the_same_way`] walks `select`
+/// and `finish`, which is one of the two roads into this pair. This is the
+/// other one, and it is the road a walk holding a program actually takes: a
+/// directive that stopped being delegated is a second encoder for one
+/// instruction set, which is the one thing this crate exists to not have, and
+/// nothing above would report it.
+///
+/// The bank claim rides along, because it costs one predicate and because a
+/// userspace run has no verifier above it: a float constant written into an
+/// integer register here would not merely be a wrong word, it would execute,
+/// and the run would answer with the bit pattern of a double.
+#[test]
+fn the_two_machines_answer_every_directive_alike_and_neither_writes_another_file()
+ {
+    let options = UbpfMachineOptions::default();
+    let mut apart: Vec<(Opcode, &str)> = Vec::new();
+    let mut written: Vec<(Opcode, &str)> = Vec::new();
+    let mut spelled = 0_usize;
+    for opcode in registry() {
+        let operation = u32::from(opcode.tag());
+        let mut answered = false;
+        for (name, act) in DIRECTIVES {
+            let mut linear = vec![0_u8; LINEAR];
+            let mut user = Box::new(
+                UbpfMachine::<REGISTERS, ARENA, DEPTH>::new(
+                    &mut linear, options,
+                ),
+            );
+            let mut kernel =
+                Box::new(BpfMachine::<REGISTERS, ARENA>::new(
+                    options.emission(),
+                ));
+            let here = user
+                .opened(0)
+                .and_then(|()| act(&mut *user, operation))
+                .is_ok();
+            let there = kernel
+                .opened(0)
+                .and_then(|()| act(&mut *kernel, operation))
+                .is_ok();
+            if here != there {
+                apart.push((opcode, name));
+            }
+            if here {
+                answered = true;
+                if names_another_file(opcode) {
+                    written.push((opcode, name));
+                }
+            }
+        }
+        if answered {
+            spelled += 1;
+        }
+    }
+    assert!(
+        apart.is_empty(),
+        "{} directives are answered differently by two machines that share \
+         one encoder: {apart:?}",
+        apart.len(),
+    );
+    assert!(
+        written.is_empty(),
+        "{} directives wrote a step naming a file BPF has not got: \
+         {written:?}",
+        written.len(),
+    );
+    assert!(
+        spelled > 100,
+        "the directive road spells {spelled} opcodes, so the two claims above \
+         are about a road nobody can reach",
+    );
+}

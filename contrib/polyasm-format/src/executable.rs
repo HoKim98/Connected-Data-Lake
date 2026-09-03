@@ -648,11 +648,9 @@ pub struct Data {
 
 impl Data {
     /// Creates one initialized data object.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a wire record names every field it carries, and a constructor \\
-                  that took fewer would leave one of them to be set later"
-    )]
+    ///
+    /// Every field a wire record carries is named here, because a constructor
+    /// that took fewer would leave one of them to be set later.
     pub fn new(
         name: impl Into<String>,
         linkage: Linkage,

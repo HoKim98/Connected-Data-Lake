@@ -168,6 +168,27 @@ const LANE_WINDOW: &str = include_str!("fixtures/vector-lane-window.ll");
 const LANE_LOOP_WINDOW: &str =
     include_str!("fixtures/vector-lane-loop-window.ll");
 
+/// One comparison read by two steps rather than one: combined into a mask and
+/// gathered on its own beside it, in either order, and gathered twice.
+///
+/// A comparison is emitted where it is read, so a comparison two steps read is
+/// emitted twice and its sides have to stand for both. Nothing above asks
+/// that: every other fixture here reads each comparison exactly once, which is
+/// the one arrangement under which counting comparisons and counting readers
+/// answer the same number.
+const LANE_TWICE: &str = include_str!("fixtures/vector-lane-twice.ll");
+
+/// The four windows above, walked by a loop, and told apart afterwards.
+///
+/// The whole shape a rare-byte prefilter is written as. The four comparisons
+/// are first combined into one mask that says whether any window holds the
+/// needle, and then, only where one does, each is gathered again on its own to
+/// say which. So every comparison is read twice, the second reading stands in
+/// a block the first does not, and the sides all four share is a needle
+/// broadcast outside the loop.
+const LANE_WINDOW_TWICE: &str =
+    include_str!("fixtures/vector-lane-window-twice.ll");
+
 /// A comparison whose side is read once more after it, so the side's own last
 /// use stands before the step the comparison becomes.
 const LANE_KEPT: &str = include_str!("fixtures/vector-lane-kept.ll");
@@ -1528,6 +1549,143 @@ fn a_comparison_gathered_in_another_block_still_has_both_its_sides() {
     );
 
     assert_eq!(word(&memory, 2), expected);
+}
+
+/// A comparison two steps read stands for both of them.
+///
+/// The mask a disjunction writes and the mask a gather writes are the same
+/// comparison emitted twice, and both emissions read the comparison's own
+/// sides. A frontend that hands a side's register back at the first of the two
+/// leaves the second with no register to read, which is a refusal and not a
+/// wrong number, so what this asserts first is that the body lowers at all.
+/// The high half of the answer is the comparison on its own and the low half
+/// is the disjunction, so a lowering that emitted one where the other belongs
+/// answers a word in which the two halves agree.
+#[test]
+fn one_comparison_read_by_two_steps_stands_for_both_of_them() {
+    let held = spanning(16, 17, 3);
+    let first = partly_agreeing(&held);
+    let second: Vec<u8> = held
+        .iter()
+        .enumerate()
+        .map(|(lane, byte)| if lane % 5 == 0 { *byte } else { byte ^ 0x33 })
+        .collect();
+    let one = gathered(&agreeing(&held, &first));
+    let two = gathered(&agreeing(&held, &second));
+    assert_ne!(one, 0, "the first comparison holds lanes that agree");
+    assert_ne!(two, 0, "the second comparison holds lanes that agree");
+    assert_ne!(one, two, "the two comparisons answer different lanes");
+    let high = one
+        .checked_shl(16)
+        .expect("a gathered mask reaches the high half of a word");
+    let expected = (one | two) | high;
+
+    for entry in [
+        "a_comparison_combined_and_gathered",
+        "a_comparison_gathered_and_combined",
+    ] {
+        let memory = ran(
+            LANE_TWICE,
+            entry,
+            16,
+            &[],
+            &[&held, &first, &second, &[0xffu8; 8]],
+        );
+        assert_eq!(word(&memory, 3), expected, "{entry}");
+    }
+
+    let memory = ran(
+        LANE_TWICE,
+        "a_comparison_gathered_twice",
+        16,
+        &[],
+        &[&held, &first, &[0xffu8; 8]],
+    );
+    assert_eq!(word(&memory, 2), one | high);
+}
+
+/// Which of four windows holds the needle, asked after whether any does.
+///
+/// This is the whole shape a rare-byte prefilter is written as and the one
+/// every other window fixture here stops short of: the four comparisons are
+/// combined once to answer whether the needle is anywhere in sixty-four bytes,
+/// and then each is gathered again on its own, in a block the combination does
+/// not stand in, to answer which sixteen of them hold it. The needle they all
+/// share is broadcast outside the loop and the four windows are loaded inside
+/// it, so the sides that have to survive the second reading are of both kinds.
+///
+/// The answer names the window, so a lowering that told them apart in the
+/// wrong order answers the same mask at another shift.
+#[test]
+fn four_windows_are_told_apart_after_a_mask_says_one_of_them_holds_the_needle()
+{
+    let needle = 0x5au64;
+    for window in 0..4_usize {
+        let first = window.saturating_mul(16).saturating_add(1);
+        let second = window.saturating_mul(16).saturating_add(8);
+        let haystack: Vec<u8> = (0..64_usize)
+            .map(|lane| {
+                if lane == first || lane == second {
+                    0x5a
+                } else {
+                    u8::try_from(lane).unwrap_or(0) | 1
+                }
+            })
+            .collect();
+        let start = window.saturating_mul(16);
+        let lanes: Vec<u8> = haystack
+            .get(start..start.saturating_add(16))
+            .unwrap_or(&[])
+            .iter()
+            .map(|byte| if *byte == 0x5a { 0xff } else { 0x00 })
+            .collect();
+        let mask = gathered(&lanes);
+        assert_ne!(mask, 0, "window {window} holds the needle");
+        let shift =
+            u32::try_from(start).expect("a window names its own lane");
+        let expected = mask
+            .checked_shl(shift)
+            .expect("a window's mask reaches its own half of a word");
+
+        let memory = ran(
+            LANE_WINDOW_TWICE,
+            "four_windows_told_apart",
+            16,
+            &[needle, 1],
+            &[&haystack, &[0xffu8; 8]],
+        );
+
+        assert_eq!(word(&memory, 1), expected, "window {window}");
+    }
+}
+
+/// A loop whose combined mask says nothing tells no window apart.
+///
+/// The other edge of the same fixture. Every window is walked, none holds the
+/// needle, and the blocks that gather the four comparisons on their own are
+/// never entered. The buffer starts full of ones, so a lowering that never
+/// reached the store at all is not the same answer as one that stored nothing
+/// found.
+#[test]
+fn a_loop_whose_combined_mask_says_nothing_tells_no_window_apart() {
+    let needle = 0x5au64;
+    let haystack: Vec<u8> = (0..64_usize)
+        .map(|lane| u8::try_from(lane).unwrap_or(0) | 1)
+        .collect();
+    assert!(
+        !haystack.contains(&0x5a),
+        "the haystack holds the needle nowhere"
+    );
+
+    let memory = ran(
+        LANE_WINDOW_TWICE,
+        "four_windows_told_apart",
+        16,
+        &[needle, 1],
+        &[&haystack, &[0xffu8; 8]],
+    );
+
+    assert_eq!(word(&memory, 1), 0);
 }
 
 #[test]

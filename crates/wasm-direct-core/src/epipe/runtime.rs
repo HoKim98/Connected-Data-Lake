@@ -1415,10 +1415,8 @@ pub(super) mod tests {
             .unwrap();
 
         // once ! count
-        let mut elements = [
-            pin!(once) as Pin<&mut dyn Element>,
-            pin!(count) as Pin<&mut dyn Element>,
-        ];
+        let mut elements: [Pin<&mut dyn Element>; 2] =
+            [pin!(once), pin!(count)];
 
         // collect topology
         let mut graph = ElementGraph::with_capacity(elements.len());

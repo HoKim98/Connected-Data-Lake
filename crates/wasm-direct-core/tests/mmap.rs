@@ -1,6 +1,6 @@
 #![cfg(all(feature = "mmap", feature = "runtime", feature = "std", unix))]
 
-use std::{mem, slice};
+use std::{mem, ptr, slice};
 
 use wasm_direct_core::{
     buf::{Buf, BufMut},
@@ -23,7 +23,7 @@ impl Message<'static> {
     }
 
     const fn as_bytes(&self) -> &[u8] {
-        let data = (self as *const Self).cast();
+        let data = ptr::from_ref(self).cast();
         let len = size_of::<Self>();
         // SAFETY: Valid ptr and size
         unsafe { slice::from_raw_parts(data, len) }

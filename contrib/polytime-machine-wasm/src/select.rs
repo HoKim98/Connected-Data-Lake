@@ -136,7 +136,33 @@ impl Selected {
 /// declares no vector file and every step naming one is refused here.
 ///
 /// Read off [`Opcode::banks`], where the registry declares it, so a machine
-/// never reads the file off the opcode's name.
+/// never reads the file off the opcode's name. Every named slot is weighed
+/// and not only the destination: `Vbitmask8x16` reads a vector and writes an
+/// integer, and a check that looked at what a step writes would have admitted
+/// it into a module holding no vector global at all.
+///
+/// # Every entry point asks, and none of them delegates the question
+///
+/// Two roads reach this machine's lowering. [`crate::lower`] is the selection
+/// road and asks here at its head; the directive road hands
+/// [`crate::emit::WasmMachine`]'s `emit_const`, `emit_binary` and their
+/// neighbours straight to [`crate::emit::Assembler`] without passing through
+/// a selection, so each of those entry points asks here too, before any table
+/// of this crate's is consulted.
+///
+/// [`crate::emit::Assembler::global`] refusing to name a `v128` global is a
+/// cover and not a check, so it stands beside this question and never in
+/// place of it: it reads as true only for a lowering that touches a vector
+/// global, and twenty-one rows touch none. `Vbitmask8x16`, `Valltrue32x4`,
+/// `XExtractV8x16` and the eighteen beside them name the vector file in a
+/// *source* slot and the integer file in their destination, so `emit_const`
+/// handed one of them writes `i64.const` into an integer global and answers a
+/// module with no vector file in it. The module validates, an engine runs it,
+/// and the answer is the immediate the directive carried.
+///
+/// The check narrows and never widens: a step naming no vector slot reaches
+/// exactly the lowering it reaches without this, and under a module that
+/// declares the vector bank nothing here refuses at all.
 pub fn banked(opcode: Opcode, simd: bool) -> Result<()> {
     for bank in opcode.banks().slots().iter().flatten() {
         match bank {

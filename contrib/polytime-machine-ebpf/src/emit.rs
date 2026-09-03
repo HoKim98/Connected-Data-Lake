@@ -762,12 +762,11 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
     fn emit_shuffle(
         &mut self,
         operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-        mask: u128,
+        _into: u8,
+        _left: u8,
+        _right: u8,
+        _mask: u128,
     ) -> Result<()> {
-        let _ = (into, left, right, mask);
         bail!(
             Unsupported,
             "eBPF has no vector unit, so {operation} names a permutation of \

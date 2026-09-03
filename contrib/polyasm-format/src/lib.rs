@@ -317,6 +317,7 @@ pub mod ir;
 pub mod limits;
 pub mod options;
 pub mod packed;
+pub mod place;
 pub mod plugin;
 pub mod record;
 pub mod register;

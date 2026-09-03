@@ -309,4 +309,41 @@ impl Plan {
         }
         Self { cells, touches }
     }
+
+    /// The same plan with only the columns `kept` names, renumbered from the
+    /// left.
+    ///
+    /// The cells that stay keep their relative order, and every touch of a
+    /// dropped cell becomes [`Touch::Nothing`], which is what leaves that
+    /// cell's loads and stores where the front end put them. A column outside
+    /// `kept` is dropped, so a short mask narrows to a prefix rather than
+    /// reading past its end.
+    pub(crate) fn restrict(&self, kept: &[bool]) -> Self {
+        let mut cells: Vec<Cell> = Vec::new();
+        let mut moved: Vec<Option<usize>> = Vec::new();
+        for (column, cell) in self.cells.iter().enumerate() {
+            if kept.get(column).copied().unwrap_or_default() {
+                moved.push(Some(cells.len()));
+                cells.push(*cell);
+            } else {
+                moved.push(None);
+            }
+        }
+        let mut touches: SecondaryMap<Inst, Touch> = SecondaryMap::new();
+        for (inst, touch) in self.touches.iter() {
+            let column = match touch {
+                Touch::Load(column) | Touch::Store(column) => *column,
+                Touch::Nothing => continue,
+            };
+            let Some(Some(column)) = moved.get(column).copied() else {
+                continue;
+            };
+            touches[inst] = match touch {
+                Touch::Load(_) => Touch::Load(column),
+                Touch::Store(_) => Touch::Store(column),
+                Touch::Nothing => Touch::Nothing,
+            };
+        }
+        Self { cells, touches }
+    }
 }

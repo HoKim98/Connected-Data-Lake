@@ -16,6 +16,11 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 use clap::{Args, Parser, Subcommand};
+use indis26_lakehouse_q6_evidence::{
+    CAPTURE_CLIENT_IMAGE_ID_KEY, CAPTURE_CLIENT_IMAGE_KEY,
+    CAPTURE_ENVIRONMENT_KEYS, FROZEN_ENVIRONMENT_IDENTITIES,
+    PUBLISHED_ENVIRONMENT_IDENTITY_COUNT,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
@@ -1706,42 +1711,26 @@ fn validate_config(config: &FrozenConfig) -> Result<()> {
     {
         bail!("prefreeze-oracle frozen identity is invalid");
     }
-    let expected_environment: BTreeMap<_, _> = [
-        ("iceberg_rust", "0.10.0"),
-        ("iceberg_datafusion", "0.10.0"),
-        ("datafusion", "53.1.0"),
-        ("arrow", "58.1.0"),
-        ("parquet", "58.1.0"),
-        ("wasmtime", "45.0.3"),
-        ("versitygw", "1.4.1"),
-        ("kubernetes", "1.34.3"),
-        ("rook", "1.19.0"),
-        ("ceph", "19.2.1"),
-        ("rust", "1.98.0-nightly (2026-06-25)"),
-        ("client_os", "Ubuntu 24.04"),
-        ("client_kernel", "6.14.0-35"),
-        ("storage_os", "Ubuntu 24.04.4"),
-        ("storage_kernel", "6.17.0-35"),
-    ]
-    .into_iter()
-    .map(|(key, value)| (key.to_owned(), value.to_owned()))
-    .collect();
+    let expected_environment: BTreeMap<_, _> = FROZEN_ENVIRONMENT_IDENTITIES
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect();
     if expected_environment.iter().any(|(key, value)| {
         config.environment.identities.get(key) != Some(value)
     }) || config.environment.identities.len()
-        != expected_environment.len() + 2
+        != PUBLISHED_ENVIRONMENT_IDENTITY_COUNT
     {
         bail!("frozen environment identity map is not exact");
     }
     let client_image = config
         .environment
         .identities
-        .get("client_image")
+        .get(CAPTURE_CLIENT_IMAGE_KEY)
         .context("frozen environment omits exact client image reference")?;
     let client_image_id = config
         .environment
         .identities
-        .get("client_image_id")
+        .get(CAPTURE_CLIENT_IMAGE_ID_KEY)
         .context("frozen environment omits exact client image ID")?;
     reject_placeholder("exact client image reference", client_image)?;
     reject_placeholder("exact client image ID", client_image_id)?;
@@ -4785,8 +4774,9 @@ fn controller_observations_from_snapshots(
     }
     let (client_image, client_image_id) =
         pod_container_image_identity(client, "client")?;
-    if config.environment.identities.get("client_image") != Some(&client_image)
-        || config.environment.identities.get("client_image_id")
+    if config.environment.identities.get(CAPTURE_CLIENT_IMAGE_KEY)
+        != Some(&client_image)
+        || config.environment.identities.get(CAPTURE_CLIENT_IMAGE_ID_KEY)
             != Some(&client_image_id)
     {
         bail!("client container image differs from the frozen identity");
@@ -7352,31 +7342,19 @@ mod tests {
             environment: FrozenEnvironment {
                 frozen_before_first_warmup: true,
                 evidence_file: "frozen/environment.json".to_owned(),
-                identities: [
-                    ("iceberg_rust", "0.10.0"),
-                    ("iceberg_datafusion", "0.10.0"),
-                    ("datafusion", "53.1.0"),
-                    ("arrow", "58.1.0"),
-                    ("parquet", "58.1.0"),
-                    ("wasmtime", "45.0.3"),
-                    ("versitygw", "1.4.1"),
-                    ("kubernetes", "1.34.3"),
-                    ("rook", "1.19.0"),
-                    ("ceph", "19.2.1"),
-                    ("rust", "1.98.0-nightly (2026-06-25)"),
-                    ("client_os", "Ubuntu 24.04"),
-                    ("client_kernel", "6.14.0-35"),
-                    ("storage_os", "Ubuntu 24.04.4"),
-                    ("storage_kernel", "6.17.0-35"),
-                    ("client_image", "indis26/client:r09"),
-                    (
-                        "client_image_id",
-                        "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-                    ),
-                ]
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value.to_owned()))
-                .collect(),
+                identities: FROZEN_ENVIRONMENT_IDENTITIES
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                    .chain(
+                        CAPTURE_ENVIRONMENT_KEYS
+                            .iter()
+                            .map(|key| (*key).to_owned())
+                            .zip([
+                                "indis26/client:r09".to_owned(),
+                                format!("sha256:{}", "c".repeat(64)),
+                            ]),
+                    )
+                    .collect(),
             },
             opening_gate: FrozenOpeningGate {
                 resolved_before_first_warmup: true,

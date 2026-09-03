@@ -28,25 +28,28 @@ fn emission(criterion: &mut Criterion) {
     group.bench_function("one-record", |bencher| {
         bencher.iter(|| {
             machine.forget();
-            let _ = black_box(Emitter::open(&mut machine, 0));
+            black_box(Emitter::open(&mut machine, 0))
+                .expect("a record refused to open");
             for step in 0..DIRECTIVES {
-                let _ = black_box(Emitter::emit_const(
+                black_box(Emitter::emit_const(
                     &mut machine,
                     u32::from(Opcode::Xconst64.tag()),
                     1,
                     u128::from(step),
-                ));
+                ))
+                .expect("a constant is refused");
             }
             black_box(Emitter::close(&mut machine))
         })
     });
     group.bench_function("one-arithmetic-directive", |bencher| {
         machine.forget();
-        let _ = Emitter::open(&mut machine, 0);
+        Emitter::open(&mut machine, 0).expect("a record refused to open");
         bencher.iter(|| {
             if machine.instructions().len() + 4 >= SLOTS {
                 machine.forget();
-                let _ = Emitter::open(&mut machine, 0);
+                Emitter::open(&mut machine, 0)
+                    .expect("a record refused to open");
             }
             black_box(Emitter::emit_binary(
                 &mut machine,
@@ -55,16 +58,18 @@ fn emission(criterion: &mut Criterion) {
                 1,
                 2,
             ))
+            .expect("an arithmetic directive is refused")
         });
-        let _ = Emitter::close(&mut machine);
+        Emitter::close(&mut machine).expect("a record refused to close");
     });
     group.bench_function("one-staged-directive", |bencher| {
         machine.forget();
-        let _ = Emitter::open(&mut machine, 0);
+        Emitter::open(&mut machine, 0).expect("a record refused to open");
         bencher.iter(|| {
             if machine.instructions().len() + 4 >= SLOTS {
                 machine.forget();
-                let _ = Emitter::open(&mut machine, 0);
+                Emitter::open(&mut machine, 0)
+                    .expect("a record refused to open");
             }
             black_box(Emitter::emit_binary(
                 &mut machine,
@@ -73,8 +78,9 @@ fn emission(criterion: &mut Criterion) {
                 1,
                 2,
             ))
+            .expect("a staged directive is refused")
         });
-        let _ = Emitter::close(&mut machine);
+        Emitter::close(&mut machine).expect("a record refused to close");
     });
     group.finish()
 }

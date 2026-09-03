@@ -8,6 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use chrono::{DateTime, Utc};
+use indis26_lakehouse_q6_evidence::FROZEN_ENVIRONMENT_IDENTITIES;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -626,23 +627,7 @@ pub fn frozen_oracle(
     let environment_evidence =
         confined_evidence_file(evidence_root, environment_path)?;
     let environment_text = fs::read_to_string(&environment_evidence)?;
-    for (key, expected) in [
-        ("iceberg_rust", "0.10.0"),
-        ("iceberg_datafusion", "0.10.0"),
-        ("datafusion", "53.1.0"),
-        ("arrow", "58.1.0"),
-        ("parquet", "58.1.0"),
-        ("wasmtime", "45.0.3"),
-        ("versitygw", "1.4.1"),
-        ("kubernetes", "1.34.3"),
-        ("rook", "1.19.0"),
-        ("ceph", "19.2.1"),
-        ("rust", "1.98.0-nightly (2026-06-25)"),
-        ("client_os", "Ubuntu 24.04"),
-        ("client_kernel", "6.14.0-35"),
-        ("storage_os", "Ubuntu 24.04.4"),
-        ("storage_kernel", "6.17.0-35"),
-    ] {
+    for (key, expected) in FROZEN_ENVIRONMENT_IDENTITIES.iter().copied() {
         eq_str(value, &format!("/environment/identities/{key}"), expected)?;
         ensure!(
             environment_text.contains(expected),

@@ -20,26 +20,40 @@ use cranelift_interpreter::{
     step::ControlFlow,
 };
 use cranelift_reader::parse_functions;
-use staging_mem2reg::{Options, Report};
+use staging_mem2reg::{AcrossCalls, Options, Report};
+
+/// Every function a fixture defines, in the order it defines them.
+fn read_all(text: &str) -> Vec<Function> {
+    parse_functions(text).expect("the fixture is valid CLIF")
+}
 
 /// The one function a fixture defines.
 fn read(text: &str) -> Function {
-    let mut functions =
-        parse_functions(text).expect("the fixture is valid CLIF");
+    let mut functions = read_all(text);
     assert_eq!(functions.len(), 1, "a fixture defines exactly one function");
     functions.remove(0)
 }
 
-/// What the interpreter answers for one call, or the trap it took.
+/// What the interpreter answers for one call into the first function of a
+/// fixture, or the trap it took.
+///
+/// Every function of the fixture goes into the store, so a fixture whose first
+/// function calls another of them runs the real callee rather than a stub, and
+/// a call is a step the answers are taken across instead of a hole in them.
 fn answer(
-    func: &Function,
+    functions: &[Function],
     arguments: &[DataValue],
 ) -> Result<Vec<DataValue>, String> {
     let mut store = FunctionStore::default();
-    store.add(func.name.to_string(), func);
+    for function in functions {
+        store.add(function.name.to_string(), function);
+    }
+    let Some(entry) = functions.first() else {
+        return Err(String::from("the fixture defines no function"));
+    };
     let state = InterpreterState::default().with_function_store(store);
     match Interpreter::new(state)
-        .call_by_name(&func.name.to_string(), arguments)
+        .call_by_name(&entry.name.to_string(), arguments)
     {
         Ok(ControlFlow::Return(results)) => Ok(results.to_vec()),
         Ok(other) => Err(format!("{other:?}")),
@@ -63,22 +77,33 @@ fn traffic(func: &Function) -> (usize, usize) {
     (loads, stores)
 }
 
-/// Runs the pass over a fixture and insists the answers did not move.
-fn same_answers(
+/// Runs the pass over the first function of a fixture and insists the answers
+/// did not move.
+///
+/// Only the first function is promoted; the rest are the callees it needs, and
+/// leaving them alone is what makes a changed answer the promoted function's
+/// doing.
+fn same_answers_with(
     text: &str,
     arguments: &[Vec<DataValue>],
-) -> (Function, Report) {
-    let before = read(text);
+    options: &Options,
+) -> (Vec<Function>, Report) {
+    let before = read_all(text);
     let expected: Vec<Result<Vec<DataValue>, String>> =
         arguments.iter().map(|args| answer(&before, args)).collect();
 
-    let mut after = read(text);
-    let report = staging_mem2reg::run(&mut after, &Options::default());
-    verify_function(
-        &after,
-        &Flags::new(cranelift_codegen::settings::builder()),
-    )
-    .expect("the promoted function verifies");
+    let mut after = read_all(text);
+    let report = match after.first_mut() {
+        Some(entry) => staging_mem2reg::run(entry, options),
+        None => Report::default(),
+    };
+    for function in &after {
+        verify_function(
+            function,
+            &Flags::new(cranelift_codegen::settings::builder()),
+        )
+        .expect("the promoted function verifies");
+    }
 
     for (args, want) in arguments.iter().zip(expected.iter()) {
         let got = answer(&after, args);
@@ -88,6 +113,17 @@ fn same_answers(
         );
     }
     (after, report)
+}
+
+/// [`same_answers_with`] on a one-function fixture and the default options.
+fn same_answers(
+    text: &str,
+    arguments: &[Vec<DataValue>],
+) -> (Function, Report) {
+    let (mut after, report) =
+        same_answers_with(text, arguments, &Options::default());
+    assert_eq!(after.len(), 1, "a fixture defines exactly one function");
+    (after.remove(0), report)
 }
 
 /// A counter and an accumulator carried through a loop in one slot.
@@ -321,7 +357,7 @@ fn a_read_no_store_reached_still_verifies() {
     assert_eq!(traffic(&after), (0, 0));
     assert_eq!(report.removed_loads, 1);
     assert!(
-        answer(&after, &[]).is_ok(),
+        answer(std::slice::from_ref(&after), &[]).is_ok(),
         "the promoted function still answers"
     );
 }
@@ -406,6 +442,7 @@ fn a_bound_below_the_peak_declines_the_function() {
         &mut after,
         &Options {
             live_cells_limit: unbounded.peak_live_cells.checked_sub(1),
+            ..Options::default()
         },
     );
 
@@ -418,6 +455,126 @@ fn a_bound_below_the_peak_declines_the_function() {
     assert_eq!(
         after.display().to_string(),
         read(LOOP_CARRIED).display().to_string()
+    );
+}
+
+/// A loop whose body calls, carrying one cell over the call and one not.
+///
+/// The accumulator at `+4` is read after the call and written after that, so
+/// every turn has it live across the call. The counter at `+0` is read before
+/// the call and written after it, so no call ever spans it. That is the split
+/// [`AcrossCalls`] decides on, and a fixture with only one of the two could
+/// not tell a per-cell answer from a per-function one.
+const CALL_IN_LOOP: &str = r#"
+function %driver(i32) -> i32 {
+    ss0 = explicit_slot 8
+    sig0 = (i32) -> i32 system_v
+    fn0 = %sink sig0
+
+block0(v0: i32):
+    v1 = stack_addr.i64 ss0
+    v2 = iconst.i32 0
+    store v2, v1
+    store v2, v1+4
+    jump block1
+
+block1:
+    v3 = stack_addr.i64 ss0
+    v4 = load.i32 v3
+    v5 = icmp ult v4, v0
+    brif v5, block2, block3
+
+block2:
+    v6 = stack_addr.i64 ss0
+    v7 = load.i32 v6
+    v8 = call fn0(v7)
+    v9 = load.i32 v6+4
+    v10 = iadd v9, v8
+    store v10, v6+4
+    v11 = iadd_imm v7, 1
+    store v11, v6
+    jump block1
+
+block3:
+    v12 = stack_addr.i64 ss0
+    v13 = load.i32 v12+4
+    return v13
+}
+
+function %sink(i32) -> i32 {
+block0(v0: i32):
+    v1 = imul_imm v0, 3
+    return v1
+}
+"#;
+
+/// The arguments both call fixtures answer on.
+fn loop_counts() -> Vec<Vec<DataValue>> {
+    [0, 1, 2, 5]
+        .into_iter()
+        .map(|count| vec![DataValue::I32(count)])
+        .collect()
+}
+
+#[test]
+fn a_call_in_the_loop_promotes_both_cells_by_default() {
+    let (after, report) = same_answers_with(
+        CALL_IN_LOOP,
+        &loop_counts(),
+        &Options::default(),
+    );
+
+    assert_eq!(
+        traffic(after.first().expect("the driver")),
+        (0, 0),
+        "the default carries the accumulator over the call"
+    );
+    assert_eq!(report.promoted_cells, 2);
+    assert_eq!(report.declined_across_calls, 0);
+}
+
+#[test]
+fn declining_calls_leaves_the_spanned_cell_in_memory() {
+    let (after, report) = same_answers_with(
+        CALL_IN_LOOP,
+        &loop_counts(),
+        &Options {
+            across_calls: AcrossCalls::Decline,
+            ..Options::default()
+        },
+    );
+
+    assert_eq!(
+        report.declined_across_calls, 1,
+        "the accumulator is the one cell a call has live across it"
+    );
+    assert_eq!(
+        report.promoted_cells, 1,
+        "the counter no call spans is promoted all the same"
+    );
+    assert_eq!(
+        traffic(after.first().expect("the driver")),
+        (2, 2),
+        "the accumulator keeps both of its loads and both of its stores"
+    );
+    assert!(report.changed());
+}
+
+#[test]
+fn declining_calls_changes_nothing_in_a_loop_that_calls_nothing() {
+    let declined = staging_mem2reg::run(
+        &mut read(LOOP_CARRIED),
+        &Options {
+            across_calls: AcrossCalls::Decline,
+            ..Options::default()
+        },
+    );
+    let promoted =
+        staging_mem2reg::run(&mut read(LOOP_CARRIED), &Options::default());
+
+    assert_eq!(
+        declined, promoted,
+        "with no call to span a cell the choice is not reachable"
     );
 }
 

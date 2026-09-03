@@ -10,6 +10,11 @@ use core::{hint::black_box, time::Duration};
 
 use wasm_direct_core::{builtins, epipe::EPipeCommand, export, result::Result};
 
+/// The copy the ePipe stage evaluates, named by the invocation that staged it.
+///
+/// `build.rs` sets `epipe_fs_pair` only when the invocation exported both
+/// paths, so the constant exists exactly when it can name real files.
+#[cfg(epipe_fs_pair)]
 const COMMAND: &str = concat!(
     "filesrc path=",
     env!("EPIPE_FS_SRC"),
@@ -301,5 +306,16 @@ pub async fn epipe_stage_1() -> Result<()> {
 #[export(namespace = "yield", name = "epipe-stage-2")]
 pub async fn epipe_stage_2() -> Result<()> {
     let command = black_box(EPipeCommand::new())?;
-    command.eval(COMMAND).await
+    #[cfg(epipe_fs_pair)]
+    {
+        command.eval(COMMAND).await
+    }
+    #[cfg(not(epipe_fs_pair))]
+    {
+        drop(command);
+        ::wasm_direct_core::error::bail!(
+            InvalidInput,
+            "EPIPE_FS_SRC and EPIPE_FS_SINK name the files this stage copies; the benchmark invocation exports them before it builds the guest"
+        )
+    }
 }

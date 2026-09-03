@@ -44,7 +44,7 @@
 //!   neither wider flag, and only a walk reading the two together hears it.
 
 use ::polyasm_format::{
-    access::{AddressFamily, Value, access},
+    access::{Access, AddressFamily, Value, access},
     bank::Bank,
     executable::{ByteOrder, Opcode},
     ir::{STEP_REGISTERS, Step},
@@ -231,28 +231,66 @@ fn reaches_what_a_value_chose(opcode: Opcode) -> bool {
     matches!(opcode, Opcode::XJump | Opcode::BrTable32)
 }
 
-/// A WebAssembly memory argument is a base on the operand stack and one
-/// unsigned offset, of the module's own address width.
+/// The access one opcode performs, where what refuses it could be the
+/// address or the value and never the ordering.
+///
+/// The atomic run is filtered out here and nowhere below, because what
+/// refuses an atomic is [`runs_beside_something`] and reading its address
+/// would make two groups answer for one row.
+fn addressed(opcode: Opcode) -> Option<Access> {
+    access(opcode).filter(|shape| shape.atomic.is_none())
+}
+
+/// A WebAssembly memory argument names an offset of the module's own address
+/// width.
 ///
 /// Read off the registry's own access declaration and never off the opcode's
-/// spelling. A guarded access carries a bound beside the address and
-/// WebAssembly has no conditional access, because the engine bounds-checks
-/// every one of them and a second check would be a weaker copy of it. An
-/// access of another address width names an offset this module's memory
-/// index does not take. And a big-endian one is the little-endian access and
-/// a byte swap, which is two steps and not an addressing mode.
+/// spelling. An access of another address width names an offset this module's
+/// memory index does not take.
+fn addresses_at_a_width_this_module_does_not_index(opcode: Opcode) -> bool {
+    addressed(opcode).is_some_and(|shape| shape.address_bytes != ADDRESSED_BYTES)
+}
+
+/// A guarded access carries a bound beside the address, and WebAssembly
+/// bounds-checks every access itself.
 ///
-/// The atomic run is *not* here, because what refuses it is not the address.
+/// An access written from those registers would be checked twice against two
+/// different limits, so the bound names nothing here and the row is refused
+/// for carrying one.
+fn carries_a_bound_this_module_checks_itself(opcode: Opcode) -> bool {
+    addressed(opcode)
+        .is_some_and(|shape| matches!(shape.family, AddressFamily::Guarded))
+}
+
+/// A big-endian access is the little-endian access and a byte swap.
+///
+/// Named apart from the two above because it is **not** about the address at
+/// all: a big-endian load forms its address exactly as its little-endian
+/// neighbour does, and what this machine has no instruction for is the order
+/// the *value*'s bytes come back in. Standing in one group with the address
+/// refusals made three claims share one predicate, which is the shape that
+/// let three refusals pass a walk that only ever proved one of them.
+///
+/// It is a refusal and not an expansion for the reason
+/// [`has_no_instruction_at_all`] states: a swap is a run of shifts and masks,
+/// and how many instructions a step costs is a decision that belongs to
+/// whatever chose the step. `Bswap32` and `Bswap64` are the rows where the
+/// guest chose it, and this machine writes those.
+fn orders_the_value_the_other_way(opcode: Opcode) -> bool {
+    addressed(opcode)
+        .is_some_and(|shape| matches!(shape.order, Some(ByteOrder::Big)))
+}
+
+/// The three refusals above, as the one group [`refused_though_integer`] and
+/// [`refused_though_float`] are written out of.
+///
+/// A union and never a fourth reading: the census below counts the three
+/// separately and holds their union to this, so a row cannot be refused here
+/// for a reason none of the three names.
 fn addresses_what_this_module_cannot(opcode: Opcode) -> bool {
-    let Some(shape) = access(opcode) else {
-        return false;
-    };
-    if shape.atomic.is_some() {
-        return false;
-    }
-    shape.address_bytes != ADDRESSED_BYTES
-        || matches!(shape.family, AddressFamily::Guarded)
-        || matches!(shape.order, Some(ByteOrder::Big))
+    addresses_at_a_width_this_module_does_not_index(opcode)
+        || carries_a_bound_this_module_checks_itself(opcode)
+        || orders_the_value_the_other_way(opcode)
 }
 
 /// Nothing runs beside a module without the threads proposal.
@@ -727,8 +765,14 @@ fn the_census_of_this_machine_is_this() {
             floats.len(),
             spelled(&floats),
             counted(&floats, addresses_what_this_module_cannot),
+            counted(
+                &floats,
+                addresses_at_a_width_this_module_does_not_index
+            ),
+            counted(&floats, carries_a_bound_this_module_checks_itself),
+            counted(&floats, orders_the_value_the_other_way),
         ),
-        (87, 79, 8),
+        (87, 79, 8, 0, 4, 4),
         "the float census",
     );
     assert_eq!(
@@ -749,6 +793,33 @@ fn the_census_of_this_machine_is_this() {
         5 + 2 + 47 + 99 + 2 + 6,
         integers.len() - spelled(&integers),
         "the six integer groups divide the refusals and share none of them",
+    );
+    assert_eq!(
+        (
+            counted(
+                &integers,
+                addresses_at_a_width_this_module_does_not_index
+            ),
+            counted(&integers, carries_a_bound_this_module_checks_itself),
+            counted(&integers, orders_the_value_the_other_way),
+        ),
+        (20, 30, 7),
+        "the three refusals the address group holds, each on its own",
+    );
+    assert_eq!(
+        counted(&integers, addresses_what_this_module_cannot)
+            + counted(&floats, addresses_what_this_module_cannot),
+        registry()
+            .into_iter()
+            .filter(|opcode| !names(*opcode, Bank::Vector))
+            .filter(|opcode| {
+                addresses_at_a_width_this_module_does_not_index(*opcode)
+                    || carries_a_bound_this_module_checks_itself(*opcode)
+                    || orders_the_value_the_other_way(*opcode)
+            })
+            .count(),
+        "the address group is the union of the three and holds no row none \
+         of them names",
     );
     assert_eq!(
         rows.len(),
@@ -851,4 +922,162 @@ fn what_this_machine_claims_is_what_it_spells() {
             "simd={simd}: a comparison and a br_if are two instructions",
         );
     }
+}
+
+/// Puts one opcode to one directive, on a module of its own.
+///
+/// A module per ask, because a directive that wrote something left the arena
+/// holding it and the record open over it, so the next ask would be answered
+/// by the room that is left rather than by the opcode it names.
+fn directed(
+    simd: bool,
+    opcode: Opcode,
+    act: fn(&mut Walked, u32) -> Result<()>,
+) -> Result<()> {
+    let mut machine = Box::new(Walked::new(policy(simd)));
+    Emitter::open(&mut machine, 0)?;
+    act(&mut machine, u32::from(opcode.tag()))
+}
+
+/// One named directive of the road below, and the way to put an opcode to it.
+///
+/// A name and a function together, so a walk reports which of the sixteen
+/// wrote something and leaves a reader nothing to look for.
+type Directive = (&'static str, fn(&mut Walked, u32) -> Result<()>);
+
+/// Every directive that carries a PolyASM opcode tag, named.
+///
+/// The whole surface of the road [`Emitter::select`] is not on. A walk above
+/// this machine reaches it through these and through nothing else, each is
+/// handed the tag the step named, and each is therefore a place the
+/// registry's own bank declaration has to be asked. The directives carrying
+/// no tag are left out because there is no opcode in them to ask about.
+///
+/// The registers are inside [`REGISTERS`] and distinct, and the lane and the
+/// mask are the ones every walk in this file uses, so nothing here is refused
+/// for an operand this list chose badly.
+const DIRECTIVES: [Directive; 16] = [
+    ("emit_const", |machine, operation| {
+        Emitter::emit_const(machine, operation, 1, 1)
+    }),
+    ("emit_move", |machine, operation| {
+        Emitter::emit_move(machine, operation, 1, 2)
+    }),
+    ("emit_select", |machine, operation| {
+        Emitter::emit_select(machine, operation, 1, 2, 3, 4)
+    }),
+    ("emit_binary", |machine, operation| {
+        Emitter::emit_binary(machine, operation, 1, 2, 3)
+    }),
+    ("emit_binary_constant", |machine, operation| {
+        Emitter::emit_binary_constant(machine, operation, 1, 2, IMMEDIATE)
+    }),
+    ("emit_unary", |machine, operation| {
+        Emitter::emit_unary(machine, operation, 1, 2)
+    }),
+    ("emit_multiply_add", |machine, operation| {
+        Emitter::emit_multiply_add(machine, operation, 1, 2, 3, 4)
+    }),
+    ("emit_multiply_wide", |machine, operation| {
+        Emitter::emit_multiply_wide(machine, operation, 1, 2, 3, 4)
+    }),
+    ("emit_add_wide", |machine, operation| {
+        Emitter::emit_add_wide(machine, operation, 1, 2, 3, 4, 5, 6)
+    }),
+    ("emit_load", |machine, operation| {
+        Emitter::emit_load(machine, operation, 1, 2, IMMEDIATE)
+    }),
+    ("emit_store", |machine, operation| {
+        Emitter::emit_store(machine, operation, 1, 2, IMMEDIATE)
+    }),
+    ("emit_branch", |machine, operation| {
+        Emitter::emit_branch(machine, operation, 1, 2, IMMEDIATE, 0)
+    }),
+    ("emit_atomic", |machine, operation| {
+        Emitter::emit_atomic(machine, operation, 1, 2, IMMEDIATE, 3)
+    }),
+    ("emit_vector", |machine, operation| {
+        Emitter::emit_vector(machine, operation, 1, 2, 3)
+    }),
+    ("emit_shuffle", |machine, operation| {
+        Emitter::emit_shuffle(machine, operation, 1, 2, 3, MASK)
+    }),
+    ("emit_lane", |machine, operation| {
+        Emitter::emit_lane(machine, operation, 1, 2, 3, 0)
+    }),
+];
+
+/// Not one directive writes a step naming the file this module declares none
+/// of.
+///
+/// The census above walks [`Emitter::select`] and [`Emitter::finish`], which
+/// is one of the two roads into this machine, and [`crate::select::banked`]
+/// stands at its head. The other road is this list: a walk holding a program
+/// hands directives straight to the machine and never passes through a
+/// selection, so nothing the census asserts says anything about it.
+///
+/// A directive road covered by `Assembler::global` refusing to name a `v128`
+/// global is covered only for the lowerings that read or write one, which is
+/// the shape this tree keeps finding: the question is answered by whatever
+/// table the lowering consults next, and the answer reads as true for a
+/// reason that is not the question. This walk asks the question of the road
+/// itself.
+#[test]
+fn no_directive_writes_a_step_naming_the_file_this_module_has_none_of() {
+    let mut admitted: Vec<(Opcode, &str)> = Vec::new();
+    let mut walked = 0_usize;
+    for opcode in registry() {
+        if !names(opcode, Bank::Vector) {
+            continue;
+        }
+        walked += 1;
+        for (name, act) in DIRECTIVES {
+            if directed(false, opcode, act).is_ok() {
+                admitted.push((opcode, name));
+            }
+        }
+    }
+    assert!(
+        walked > 200,
+        "only {walked} opcodes name the vector file, and the registry holds \
+         far more; the bank reading is wrong",
+    );
+    assert!(
+        admitted.is_empty(),
+        "{} directives wrote a step naming the vector file into a module \
+         that declares no vector global: {admitted:?}",
+        admitted.len(),
+    );
+}
+
+/// Every directive refuses a step naming a file this walk's module declares,
+/// for the target and never for the shape of the operands this list chose.
+///
+/// The other half of the claim above. A road covered by every directive
+/// answering `Err` for its own reasons would pass that test while asking
+/// nothing, so this reads the same sixteen directives with the vector bank
+/// *declared* and asserts that the road spells vector steps: a hundred and
+/// ninety-seven of the two hundred and thirty-five rows are one instruction
+/// each on the selection road, and a directive road that wrote none of them
+/// would make the test above vacuous.
+#[test]
+fn the_directive_road_spells_the_vector_steps_the_selection_road_spells() {
+    let mut spelled = 0_usize;
+    for opcode in registry() {
+        if !names(opcode, Bank::Vector) {
+            continue;
+        }
+        if DIRECTIVES
+            .into_iter()
+            .any(|(_, act)| directed(true, opcode, act).is_ok())
+        {
+            spelled += 1;
+        }
+    }
+    assert!(
+        spelled > 150,
+        "the directive road spells {spelled} of the vector steps, so the \
+         walk beside this one is asserting that a road nobody can reach \
+         writes nothing",
+    );
 }

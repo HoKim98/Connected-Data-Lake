@@ -675,3 +675,157 @@ fn a_policy_that_synthesises_more_refuses_nothing_the_plain_one_spells() {
          divides alone are four",
     );
 }
+
+/// Puts one opcode to one directive, on a machine of its own.
+///
+/// A machine per ask, because a directive that wrote something left the arena
+/// holding it and the record open over it, so the next ask would be answered
+/// by the room that is left rather than by the opcode it names.
+fn directed(
+    opcode: Opcode,
+    act: fn(&mut Walked, u32) -> Result<()>,
+) -> Result<()> {
+    let mut machine = Box::new(Walked::new(BpfMachineOptions::default()));
+    Emitter::open(&mut machine, 0)?;
+    act(&mut machine, u32::from(opcode.tag()))
+}
+
+/// One named directive of the road below, and the way to put an opcode to it.
+///
+/// A name and a function together, so a walk reports which of the sixteen
+/// wrote something and leaves a reader nothing to look for.
+type Directive = (&'static str, fn(&mut Walked, u32) -> Result<()>);
+
+/// Every directive that carries a PolyASM opcode tag, named.
+///
+/// The whole surface of the road [`Emitter::select`] is not on. A walk above
+/// this machine reaches it through these and through nothing else, each is
+/// handed the tag the step named, and each is therefore a place
+/// [`::polytime_machine_ebpf::select::integral`] has to be asked. The
+/// directives carrying no tag are left out because there is no opcode in them
+/// to ask about.
+///
+/// The registers are inside [`REGISTERS`] and distinct, so nothing here is
+/// refused for an operand this list chose badly.
+const DIRECTIVES: [Directive; 16] = [
+    ("emit_const", |machine, operation| {
+        Emitter::emit_const(machine, operation, 1, 1)
+    }),
+    ("emit_move", |machine, operation| {
+        Emitter::emit_move(machine, operation, 1, 2)
+    }),
+    ("emit_select", |machine, operation| {
+        Emitter::emit_select(machine, operation, 1, 2, 3, 4)
+    }),
+    ("emit_binary", |machine, operation| {
+        Emitter::emit_binary(machine, operation, 1, 2, 3)
+    }),
+    ("emit_binary_constant", |machine, operation| {
+        Emitter::emit_binary_constant(machine, operation, 1, 2, IMMEDIATE)
+    }),
+    ("emit_unary", |machine, operation| {
+        Emitter::emit_unary(machine, operation, 1, 2)
+    }),
+    ("emit_multiply_add", |machine, operation| {
+        Emitter::emit_multiply_add(machine, operation, 1, 2, 3, 4)
+    }),
+    ("emit_multiply_wide", |machine, operation| {
+        Emitter::emit_multiply_wide(machine, operation, 1, 2, 3, 4)
+    }),
+    ("emit_add_wide", |machine, operation| {
+        Emitter::emit_add_wide(machine, operation, 1, 2, 3, 4, 5, 6)
+    }),
+    ("emit_load", |machine, operation| {
+        Emitter::emit_load(machine, operation, 1, 2, IMMEDIATE)
+    }),
+    ("emit_store", |machine, operation| {
+        Emitter::emit_store(machine, operation, 1, 2, IMMEDIATE)
+    }),
+    ("emit_branch", |machine, operation| {
+        Emitter::emit_branch(machine, operation, 1, 2, IMMEDIATE, 0)
+    }),
+    ("emit_atomic", |machine, operation| {
+        Emitter::emit_atomic(machine, operation, 1, 2, IMMEDIATE, 3)
+    }),
+    ("emit_vector", |machine, operation| {
+        Emitter::emit_vector(machine, operation, 1, 2, 3)
+    }),
+    ("emit_shuffle", |machine, operation| {
+        Emitter::emit_shuffle(machine, operation, 1, 2, 3, 0)
+    }),
+    ("emit_lane", |machine, operation| {
+        Emitter::emit_lane(machine, operation, 1, 2, 3, 0)
+    }),
+];
+
+/// Not one directive writes a step naming a file this target has not got.
+///
+/// [`no_step_naming_a_file_this_target_has_not_got_is_written`] above asserts
+/// the same claim of [`Emitter::select`] and [`Emitter::finish`], which is one
+/// of the two roads into this machine. The other one is this list: a walk
+/// holding a program hands directives straight to the machine and never
+/// passes through a selection, so nothing that census asserts says anything
+/// about it.
+///
+/// A road covered by the table the lowering consults next having no row for
+/// the opcode is covered by a coincidence and not by a check:
+/// `Assembler::arithmetic` refusing `VectorCompareEq8X128` reads as true
+/// whether the step names the vector file or the integer one, so a row added
+/// to that table is enough to make this machine write an eBPF `add` for a
+/// packed compare with the registry's own declaration standing unread. This
+/// walk asks the question of the road itself.
+#[test]
+fn no_directive_writes_a_step_naming_a_file_this_target_has_not_got() {
+    let mut admitted: Vec<(Opcode, &str)> = Vec::new();
+    let mut walked = 0_usize;
+    for opcode in registry() {
+        if !names_another_file(opcode) {
+            continue;
+        }
+        walked += 1;
+        for (name, act) in DIRECTIVES {
+            if directed(opcode, act).is_ok() {
+                admitted.push((opcode, name));
+            }
+        }
+    }
+    assert!(
+        walked > 200,
+        "only {walked} opcodes name another file, and the registry holds far \
+         more; the bank reading is wrong",
+    );
+    assert!(
+        admitted.is_empty(),
+        "{} directives wrote a step naming a file eBPF has not got: \
+         {admitted:?}",
+        admitted.len(),
+    );
+}
+
+/// The directive road spells the integer steps the selection road spells.
+///
+/// The other half of the claim above. A road where every directive answered
+/// `Err` for its own reasons would pass that walk while asking nothing, so
+/// this reads the same sixteen directives over the file eBPF does hold and
+/// asserts that the road writes words for most of it.
+#[test]
+fn the_directive_road_spells_the_integer_steps_the_selection_road_spells() {
+    let mut spelled = 0_usize;
+    for opcode in registry() {
+        if names_another_file(opcode) {
+            continue;
+        }
+        if DIRECTIVES
+            .into_iter()
+            .any(|(_, act)| directed(opcode, act).is_ok())
+        {
+            spelled += 1;
+        }
+    }
+    assert!(
+        spelled > 100,
+        "the directive road spells {spelled} of the integer steps, so the \
+         walk beside this one is asserting that a road nobody can reach \
+         writes nothing",
+    );
+}

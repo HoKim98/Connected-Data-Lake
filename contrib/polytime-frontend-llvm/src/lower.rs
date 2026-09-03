@@ -1993,6 +1993,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// alone has no spelling. What it becomes is decided by what reads it, so
     /// the operands and the predicate are kept and
     /// [`Lowering::from_comparison`] emits the step.
+    ///
+    /// What each side is owed is counted in readers and not in comparisons.
+    /// A comparison two steps read is emitted twice and both emissions read
+    /// its sides, which is how a rare-byte prefilter is written: four windows
+    /// are combined into one mask that says whether the needle is anywhere in
+    /// them, and each comparison is then gathered again on its own to say
+    /// which window holds it. Counting comparisons hands the sides back at the
+    /// first of the two readings and leaves the second with no register to
+    /// read, so what is counted is how many instructions read the comparison.
     fn record_comparison(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -2017,9 +2026,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 width,
             },
         );
+        let readers = readers_of(instruction);
         for side in [left, right] {
             let key = key_basic(side);
-            *self.compared_uses.entry(key).or_insert(0) += 1;
+            *self.compared_uses.entry(key).or_insert(0) += readers;
             self.compared_last
                 .entry(key)
                 .and_modify(|held| *held = (*held).max(order))
@@ -5146,6 +5156,213 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(true)
     }
 
+    /// Selects `llvm.is.fpclass`, which asks which of ten classes a float is
+    /// in and answers whether that class is one of the ones named.
+    ///
+    /// PolyASM names no instruction that classifies a float, and it needs
+    /// none: every class is a range of the value's magnitude, and the bits of
+    /// a float are an integer the machine compares like any other. So the
+    /// float is moved into the integer file once, by the registry's own
+    /// bitcast, and everything after that is integer arithmetic.
+    ///
+    /// The classes are tested together rather than one at a time. The four a
+    /// number can be in stand in a row that the mask reads upwards for a
+    /// positive value and downwards for a negative one, so how far up that row
+    /// the magnitude stands is counted once, by adding the three bounds it
+    /// clears: above zero, at or above the smallest normal, at or above
+    /// infinity. The place in the mask is that count read from whichever end
+    /// the sign names. A NaN is the one magnitude above infinity and its two
+    /// classes are told apart by a single mantissa bit, so it is the other arm
+    /// of one choice. The answer is then the named mask, shifted down to the
+    /// place the class stands in and read at its lowest bit, which is what a
+    /// mask means.
+    ///
+    /// Testing the classes one at a time would name each of the ten and
+    /// combine what they answered, which is the same answer at four times the
+    /// steps and with the mask's own order restated ten times.
+    fn floating_class(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<bool> {
+        let Some(held) =
+            instruction.basic_operand(0).and_then(|operand| operand.value())
+        else {
+            bail!(Unsupported, "a floating class test names no value");
+        };
+        let BasicValueEnum::FloatValue(float) = held else {
+            bail!(
+                Unsupported,
+                "a floating class test reads what is no single float"
+            );
+        };
+        let ty = float.get_type();
+        if crate::is_wide_float(&ty) || crate::is_narrow_float(&ty) {
+            bail!(
+                Unsupported,
+                "a float outside the two the registry's bitcast names is one \
+                 this classifies no bits of"
+            );
+        }
+        let Some(chosen) = instruction
+            .basic_operand(1)
+            .and_then(|operand| operand.value())
+            .and_then(literal)
+        else {
+            bail!(
+                Unsupported,
+                "a floating class test names no constant class mask"
+            );
+        };
+        let Ok(mask) = i32::try_from(chosen) else {
+            bail!(
+                Unsupported,
+                "a class mask names more classes than an immediate spells"
+            );
+        };
+        let wide = self.width(Some(ty.into()))? > 32;
+        let (
+            bitcast,
+            conjoin,
+            below,
+            at_or_below,
+            signed_below,
+            add,
+            add_place,
+            subtract,
+            shift,
+            keep_bit,
+            select,
+        ) = if wide {
+            (
+                Opcode::BitcastIntFromFloat64,
+                Opcode::XBand64,
+                Opcode::Xult64,
+                Opcode::Xulteq64,
+                Opcode::Xslt64,
+                Opcode::Xadd64,
+                Opcode::Xadd64U8,
+                Opcode::Xsub64,
+                Opcode::Xshr64U,
+                Opcode::Xband64S8,
+                Opcode::XSelect64,
+            )
+        } else {
+            (
+                Opcode::BitcastIntFromFloat32,
+                Opcode::XBand32,
+                Opcode::Xult32,
+                Opcode::Xulteq32,
+                Opcode::Xslt32,
+                Opcode::Xadd32,
+                Opcode::Xadd32U8,
+                Opcode::Xsub32,
+                Opcode::Xshr32U,
+                Opcode::Xband32S8,
+                Opcode::XSelect32,
+            )
+        };
+
+        let mut temporary = Vec::new();
+        let source = self.operand(instruction, 0, &mut temporary)?;
+        let bits = self.take()?;
+        let magnitude = self.take()?;
+        let rank = self.take()?;
+        let apart = self.take()?;
+        let bound = self.take()?;
+        let scratch = self.take()?;
+
+        self.body.binary(bitcast, bits, source)?;
+        self.class_constant(bound, wide, 0, 0)?;
+        self.class_constant(
+            scratch,
+            wide,
+            crate::consts::SINGLE_FLOAT_MAGNITUDE,
+            crate::consts::DOUBLE_FLOAT_MAGNITUDE,
+        )?;
+        self.body.packed(conjoin, magnitude, bits, scratch)?;
+        self.body.packed(below, rank, bound, magnitude)?;
+        self.class_constant(
+            scratch,
+            wide,
+            crate::consts::SINGLE_FLOAT_SMALLEST_NORMAL,
+            crate::consts::DOUBLE_FLOAT_SMALLEST_NORMAL,
+        )?;
+        self.body.packed(at_or_below, apart, scratch, magnitude)?;
+        self.body.packed(add, rank, rank, apart)?;
+        self.class_constant(
+            scratch,
+            wide,
+            crate::consts::SINGLE_FLOAT_INFINITE,
+            crate::consts::DOUBLE_FLOAT_INFINITE,
+        )?;
+        self.body.packed(at_or_below, apart, scratch, magnitude)?;
+        self.body.packed(add, rank, rank, apart)?;
+        self.body.packed(below, apart, scratch, magnitude)?;
+        self.class_constant(
+            scratch,
+            wide,
+            crate::consts::SINGLE_FLOAT_QUIET,
+            crate::consts::DOUBLE_FLOAT_QUIET,
+        )?;
+        self.body.packed(conjoin, magnitude, bits, scratch)?;
+        self.body.packed(below, scratch, bound, magnitude)?;
+        self.body.packed(signed_below, magnitude, bits, bound)?;
+        self.body.binary_byte(
+            add_place,
+            bound,
+            rank,
+            crate::consts::POSITIVE_CLASS_BASE,
+        )?;
+        self.class_constant(
+            bits,
+            wide,
+            crate::consts::NEGATIVE_CLASS_BASE,
+            i64::from(crate::consts::NEGATIVE_CLASS_BASE),
+        )?;
+        self.body.packed(subtract, bits, bits, rank)?;
+        self.choose(select, rank, magnitude, bits, bound)?;
+        self.choose(select, bits, apart, scratch, rank)?;
+        self.class_constant(bound, wide, mask, i64::from(mask))?;
+        self.body.packed(shift, bound, bound, bits)?;
+        let destination = self.define(instruction, order)?;
+        self.body.binary_signed_byte(
+            keep_bit,
+            destination,
+            bound,
+            crate::consts::FLAG_BIT,
+        )?;
+
+        self.registers.release(scratch);
+        self.registers.release(bound);
+        self.registers.release(apart);
+        self.registers.release(rank);
+        self.registers.release(magnitude);
+        self.registers.release(bits);
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(true)
+    }
+
+    /// Loads one register with a constant at the width the value is read at.
+    ///
+    /// A classification reads a float's bits at the float's own width, so
+    /// every bound it compares against is stated at that width and never at
+    /// a wider one: a thirty-two bit bound written into a register as sixty-
+    /// four bits is a bound whose high half nothing promised anything about.
+    fn class_constant(
+        &mut self,
+        register: u8,
+        wide: bool,
+        narrow: i32,
+        held: i64,
+    ) -> Result<()> {
+        if wide {
+            return self.body.constant64(register, held);
+        }
+        self.body.constant32(register, narrow)
+    }
+
     /// Selects one LLVM intrinsic that PolyASM spells without a call.
     ///
     /// Only the overflow-checked form is spelled here. A signed saturating
@@ -5214,6 +5431,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
             "ctlz" | "cttz" | "ctpop" | "bitreverse" => {
                 self.counted_bits(instruction, order, stem)
+            }
+            "is" => {
+                if !head.starts_with("is.fpclass.") {
+                    return Ok(false);
+                }
+                self.floating_class(instruction, order)
             }
             "x86" => self.vector_swizzle(instruction, order, head),
             "umul" => self.overflowing(instruction, order, stem),
@@ -6674,6 +6897,21 @@ fn phis(block: BasicBlock<'_>) -> usize {
             instruction.get_opcode() == InstructionOpcode::Phi
         })
         .count()
+}
+
+/// Counts what reads one instruction's answer.
+///
+/// The use list, walked. A debug record is no use of a value in LLVM's own
+/// reading, so what this counts is instructions and nothing else, which is
+/// what a value with a register is owed a reading by.
+fn readers_of(instruction: InstructionValue<'_>) -> usize {
+    let mut counted = 0;
+    let mut held = instruction.get_first_use();
+    while let Some(reader) = held {
+        counted += 1;
+        held = reader.get_next_use();
+    }
+    counted
 }
 
 /// Whether one call names a marker the selection simply drops.

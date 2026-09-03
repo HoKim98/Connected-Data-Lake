@@ -528,12 +528,22 @@ pub fn transfer(opcode: Opcode) -> Result<(u8, u8, bool)> {
 /// sign, the addressing family and the address width are all facts about the
 /// instruction set, and the registry is where they are stated.
 ///
-/// Two of those four are refusals here. eBPF forms an address one way (a base
-/// register plus the instruction's own signed offset), so neither the guarded
-/// family nor the one that names no register has a spelling. And the base
-/// register is read whole: there is no mode that narrows it first, so an opcode
-/// forming a four-byte address is refused rather than emitted as an eight-byte
-/// one that silently keeps the upper half the guest meant to drop.
+/// Three of those five are refusals here. eBPF forms an address one way (a
+/// base register plus the instruction's own signed offset), so neither the
+/// guarded family nor the one that names no register has a spelling. The base
+/// register is read whole: there is no mode that narrows it first, so an
+/// opcode forming a four-byte address is refused rather than emitted as an
+/// eight-byte one that silently keeps the upper half the guest meant to drop.
+///
+/// And the order is read here rather than left to the address width. eBPF's
+/// memory word carries a size and a mode and no order at all, so a big-endian
+/// access is the little-endian one and a byte swap, which is a second step.
+/// Every big-endian row the registry holds forms a four-byte address as well,
+/// so the width refuses all nine of them and this clause narrows nothing on
+/// its own. A row carrying the order over an eight-byte address reaches the
+/// width test, passes it, and is written as a plain load that answers the
+/// guest's bytes reversed. A refusal covered by a neighbouring field is a
+/// refusal for a reason that is not the question.
 pub fn sized(opcode: Opcode) -> Result<(u8, bool)> {
     let Some(access) = access(opcode) else {
         bail!(
@@ -556,6 +566,14 @@ pub fn sized(opcode: Opcode) -> Result<(u8, bool)> {
             "{opcode:?} forms a {}-byte address, and eBPF reads the whole \
              base register",
             access.address_bytes
+        )
+    }
+    if matches!(access.order, Some(ByteOrder::Big)) {
+        bail!(
+            Unsupported,
+            "{opcode:?} names a big-endian access, and eBPF's memory word \
+             carries a size and a mode and no order: the big-endian access \
+             is the little-endian one and a byte swap beside it"
         )
     }
     let size = match access.width {

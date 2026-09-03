@@ -974,9 +974,12 @@ fn verified(written: &[Insn], named: &str) -> std::process::Output {
     let path = std::env::temp_dir().join(format!("polytime-{named}.o"));
     std::fs::write(&path, wrapped(written)).expect("the object reaches a file");
     let pin = format!("{PIN_DIRECTORY}/polytime_{named}");
-    let _ = Command::new(ELEVATOR)
-        .args(["-n", "rm", "-f", &pin])
-        .output();
+    assert!(
+        unpinned(&pin),
+        "{pin} stands from an earlier run and this machine cannot clear it, \
+         so the load below would fail on the pin and read as the verifier \
+         refusing words it never saw",
+    );
     let answer = Command::new(ELEVATOR)
         .arg("-n")
         .arg(LOADER)
@@ -992,10 +995,26 @@ fn verified(written: &[Insn], named: &str) -> std::process::Output {
                  verifier accepts these words cannot be checked without both"
             )
         });
-    let _ = Command::new(ELEVATOR)
-        .args(["-n", "rm", "-f", &pin])
-        .output();
+    assert!(
+        unpinned(&pin),
+        "{pin} stands after this assertion and the next run of it would load \
+         onto a pin it did not make",
+    );
     answer
+}
+
+/// Clears one pin and answers whether it is gone.
+///
+/// `rm -f` answers success over a pin that stands and over one that stands
+/// nowhere, so a true answer settles the question on its own and a second
+/// reading of the pin's presence adds nothing. A false answer names an
+/// elevator this machine holds none of or a pin it may not remove, and the
+/// load beside this then reports the pin under the name of the words.
+fn unpinned(pin: &str) -> bool {
+    std::process::Command::new(ELEVATOR)
+        .args(["-n", "rm", "-f", pin])
+        .output()
+        .is_ok_and(|answer| answer.status.success())
 }
 
 /// Directs a body that cuts a frame, stores into it and reads it back.

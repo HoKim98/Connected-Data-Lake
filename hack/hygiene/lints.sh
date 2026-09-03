@@ -28,6 +28,22 @@ set -u -o pipefail
 # twenty, so no judge had ever compiled either one. A configuration nothing
 # turns on is a configuration that breaks the moment something does.
 #
+# Every configuration is asked of the test targets as well as the library,
+# which is `--tests`. Without it this script repeated one level up the very
+# gap it was written to close: it asked twenty-one feature graphs about a
+# cast and not one of them about a test, so ten casts were judged by nothing
+# — two in `epipe/runtime.rs` behind `#[cfg(test)]`, seven in `tests/tcp.rs`
+# and `tests/fs.rs`, and one in `tests/mmap.rs` that no default build
+# compiles. A cast a test writes converts the same values the library's does.
+#
+# `--benches` is not asked, and that is a statement rather than an omission.
+# The bench targets carry `required-features` that only `standalone` and
+# `--all-features` satisfy, and under those two they read seven errors in
+# `benches/dylib.rs` and `benches/runtime.rs`. Those errors belong to the
+# bench harness, which is not what this script judges; naming them here would
+# make every future cast answer through a failure that has nothing to do with
+# a cast.
+#
 # The target directory is this script's own. Clippy and `cargo check` write
 # different artifacts for the same unit, so sharing a directory with a build
 # would make each run rebuild what the other just wrote.
@@ -84,7 +100,7 @@ for config in "${CONFIGS[@]}"; do
     *) args=(--no-default-features --features "${config}") ;;
     esac
     timeout 3000 cargo clippy --offline --package wasm-direct-core \
-        "${args[@]}" --message-format=short >"${log}" 2>&1
+        "${args[@]}" --tests --message-format=short >"${log}" 2>&1
     code="$?"
     found="$(grep 'silent `as` conversion' "${log}" | cut -d: -f1-3 \
         | grep -c '^crates/')"

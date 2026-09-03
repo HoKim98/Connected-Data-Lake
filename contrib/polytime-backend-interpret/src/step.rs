@@ -815,6 +815,15 @@ where
         write_slot(environment, step, 0, placed_whole(narrowing, whole)?)?;
         return Ok(true);
     }
+    if let Some(precision) = bitcast_precision(opcode) {
+        let source = read_slot(environment, step, 1)?;
+        let answer = match precision {
+            Precision::Narrow => wide(low(source)),
+            Precision::Wide => source,
+        };
+        write_slot(environment, step, 0, answer)?;
+        return Ok(true);
+    }
     if let Some(kind) = unary_float(opcode) {
         let source = read_slot(environment, step, 1)?;
         let answer = performed_unary_float(kind, source);
@@ -846,6 +855,28 @@ where
         return Ok(true);
     }
     Ok(false)
+}
+
+/// How wide the value one bitcast moves between the two files is, and nothing
+/// where the step is no bitcast.
+///
+/// A bitcast changes which file a value is read out of and nothing about the
+/// value, so the only thing the step has to say is how many of the register's
+/// bits belong to it. The two narrow spellings name a value that fills half a
+/// register, and the half above it belongs to no part of the move. A float
+/// slot holds a single-precision value in its low half, which is where
+/// everything else here reads one from, so the bits above it are handed back
+/// as zeroes.
+const fn bitcast_precision(opcode: Opcode) -> Option<Precision> {
+    match opcode {
+        Opcode::BitcastIntFromFloat32 | Opcode::BitcastFloatFromInt32 => {
+            Some(Precision::Narrow)
+        }
+        Opcode::BitcastIntFromFloat64 | Opcode::BitcastFloatFromInt64 => {
+            Some(Precision::Wide)
+        }
+        _ => None,
+    }
 }
 
 /// Whether a value the destination cannot hold is clamped or refused.

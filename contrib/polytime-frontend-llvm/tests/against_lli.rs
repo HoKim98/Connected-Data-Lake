@@ -112,6 +112,58 @@ const FLOATING: &str = include_str!("fixtures/floating.ll");
 /// high half as zero.
 const WIDE_SCALAR: &str = include_str!("fixtures/wide-scalar.ll");
 
+/// Which of the ten classes `llvm.is.fpclass` names a float is in.
+///
+/// Two bodies ask about every class one at a time and pack the ten answers
+/// into one word, so a lowering that put a class at another's place answers a
+/// different word at whichever value stands in either. Three more ask the way
+/// a guest asks: a whole class mask at once, which is what Rust's own
+/// `is_nan`, `is_finite` and `is_normal` compile to.
+const FLOATING_CLASS: &str = include_str!("fixtures/floating-class.ll");
+
+/// Every double-precision bit pattern the classes are asked at.
+///
+/// One of each class and both signs, and the three magnitudes where two
+/// classes meet: the largest subnormal, the smallest normal and the largest
+/// finite value. A classification that read its bounds one place out answers
+/// the neighbouring class at one of those three and nowhere else.
+const CLASSED_DOUBLES: &[&[u64]] = &[
+    &[0x0000_0000_0000_0000],
+    &[0x8000_0000_0000_0000],
+    &[0x3ff0_0000_0000_0000],
+    &[0xbff0_0000_0000_0000],
+    &[0x0000_0000_0000_0001],
+    &[0x8000_0000_0000_0001],
+    &[0x000f_ffff_ffff_ffff],
+    &[0x0010_0000_0000_0000],
+    &[0x7fef_ffff_ffff_ffff],
+    &[0xffef_ffff_ffff_ffff],
+    &[0x7ff0_0000_0000_0000],
+    &[0xfff0_0000_0000_0000],
+    &[0x7ff8_0000_0000_0000],
+    &[0xfff8_0000_0000_0000],
+    &[0x7ff0_0000_0000_0001],
+];
+
+/// The same patterns at single precision.
+const CLASSED_SINGLES: &[&[u64]] = &[
+    &[0x0000_0000],
+    &[0x8000_0000],
+    &[0x3f80_0000],
+    &[0xbf80_0000],
+    &[0x0000_0001],
+    &[0x8000_0001],
+    &[0x007f_ffff],
+    &[0x0080_0000],
+    &[0x7f7f_ffff],
+    &[0xff7f_ffff],
+    &[0x7f80_0000],
+    &[0xff80_0000],
+    &[0x7fc0_0000],
+    &[0xffc0_0000],
+    &[0x7f80_0001],
+];
+
 /// The bits of `1.0`.
 const ONE: u64 = 0x3ff0_0000_0000_0000;
 
@@ -174,6 +226,15 @@ enum Width {
     /// two roundings and never two answers, and what this fixture settles is
     /// whether the two evaluators reach the same bits.
     Double,
+    /// A thirty-two bit float, in the same file.
+    ///
+    /// Carried as bits too, and by a different spelling. LLVM writes a
+    /// single-precision hexadecimal literal as the double the value widens to,
+    /// and widening quiets a signalling NaN, so a pattern spelled that way
+    /// reaches the parser in one class and leaves it in another. A constant
+    /// bitcast of the integer carries the pattern itself, which is what a
+    /// classification reads.
+    Single,
 }
 
 impl Width {
@@ -184,6 +245,7 @@ impl Width {
             Self::Narrow => "i32",
             Self::Wide => "i64",
             Self::Double => "double",
+            Self::Single => "float",
         }
     }
 
@@ -191,14 +253,14 @@ impl Width {
     const fn mask(self) -> u64 {
         match self {
             Self::One => 1,
-            Self::Narrow => 0xffff_ffff,
+            Self::Narrow | Self::Single => 0xffff_ffff,
             Self::Wide | Self::Double => u64::MAX,
         }
     }
 
     /// Whether a value of this width lives in the floating file.
     const fn is_float(self) -> bool {
-        matches!(self, Self::Double)
+        matches!(self, Self::Double | Self::Single)
     }
 }
 
@@ -412,6 +474,12 @@ fn lli_answer(subject: &Subject, case: &[u64]) -> u64 {
         .zip(case)
         .map(|(width, held)| match width {
             Width::Double => format!("double 0x{held:016X}"),
+            Width::Single => {
+                let narrowed = u32::try_from(held & NARROW_MASK)
+                    .expect("a single-precision case is thirty-two bits")
+                    .cast_signed();
+                format!("float bitcast (i32 {narrowed} to float)")
+            }
             _ => format!("{} {held}", width.spelling()),
         })
         .collect();
@@ -1325,6 +1393,41 @@ const SUBJECTS: &[Subject] = &[
             &[0xffff_ffff_ffff_ffff, 2],
             &[0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff],
         ],
+    },
+    Subject {
+        source: FLOATING_CLASS,
+        entry: "classed_double",
+        widths: &[Width::Double],
+        answer: Width::Wide,
+        cases: CLASSED_DOUBLES,
+    },
+    Subject {
+        source: FLOATING_CLASS,
+        entry: "classed_single",
+        widths: &[Width::Single],
+        answer: Width::Wide,
+        cases: CLASSED_SINGLES,
+    },
+    Subject {
+        source: FLOATING_CLASS,
+        entry: "a_double_that_is_not_a_number",
+        widths: &[Width::Double],
+        answer: Width::Wide,
+        cases: CLASSED_DOUBLES,
+    },
+    Subject {
+        source: FLOATING_CLASS,
+        entry: "a_double_that_is_finite",
+        widths: &[Width::Double],
+        answer: Width::Wide,
+        cases: CLASSED_DOUBLES,
+    },
+    Subject {
+        source: FLOATING_CLASS,
+        entry: "a_single_that_is_normal",
+        widths: &[Width::Single],
+        answer: Width::Wide,
+        cases: CLASSED_SINGLES,
     },
     Subject {
         source: WIDE_MULTIPLY_OVERFLOW,

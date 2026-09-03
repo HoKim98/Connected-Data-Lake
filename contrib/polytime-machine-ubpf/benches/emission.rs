@@ -1,4 +1,8 @@
 //! Emitting and running userspace BPF, one directive and one step at a time.
+//!
+//! Every directive here is taken rather than discarded. A machine that
+//! refuses one and is measured anyway is timed on the run that is left, and
+//! the number reads as a faster machine.
 
 use std::hint::black_box;
 
@@ -34,21 +38,23 @@ fn emission(criterion: &mut Criterion) {
     group.bench_function("one-record", |bencher| {
         bencher.iter(|| {
             machine.forget();
-            let _ = black_box(Emitter::open(&mut machine, 0));
+            black_box(Emitter::open(&mut machine, 0))
+                .expect("a record refused to open");
             for step in 0..DIRECTIVES {
-                let _ = black_box(Emitter::emit_const(
+                black_box(Emitter::emit_const(
                     &mut machine,
                     u32::from(Opcode::Xconst64.tag()),
                     1,
                     u128::from(step),
-                ));
+                ))
+                .expect("a constant is refused");
             }
             black_box(Emitter::close(&mut machine))
         })
     });
     group.bench_function("one-directive", |bencher| {
         machine.forget();
-        let _ = Emitter::open(&mut machine, 0);
+        Emitter::open(&mut machine, 0).expect("a record refused to open");
         bencher.iter(|| {
             black_box(Emitter::emit_binary(
                 &mut machine,
@@ -57,44 +63,44 @@ fn emission(criterion: &mut Criterion) {
                 2,
                 3,
             ))
+            .expect("an arithmetic directive is refused")
         });
-        let _ = Emitter::close(&mut machine);
+        Emitter::close(&mut machine).expect("a record refused to close");
     });
     group.finish();
 
     let mut group = criterion.benchmark_group("ubpf-run");
     machine.forget();
-    let _ = Emitter::open(&mut machine, 0);
-    let _ = Emitter::emit_const(
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_const(
         &mut machine,
         u32::from(Opcode::Xconst64.tag()),
         1,
         u128::from(ROUNDS),
-    );
-    let _ = Emitter::emit_const(
-        &mut machine,
-        u32::from(Opcode::Xconst64.tag()),
-        0,
-        0,
-    );
-    let _ = Emitter::emit_label(&mut machine, 2);
-    let _ = Emitter::emit_binary_constant(
+    )
+    .expect("the round count is refused");
+    Emitter::emit_const(&mut machine, u32::from(Opcode::Xconst64.tag()), 0, 0)
+        .expect("the counter is refused");
+    Emitter::emit_label(&mut machine, 2).expect("the landing is refused");
+    Emitter::emit_binary_constant(
         &mut machine,
         u32::from(Opcode::Xadd64U32.tag()),
         0,
         0,
         1,
-    );
-    let _ = Emitter::emit_branch(
+    )
+    .expect("the increment is refused");
+    Emitter::emit_branch(
         &mut machine,
         u32::from(Opcode::BrIfXult64.tag()),
         0,
         1,
         0,
         2,
-    );
-    let _ = Emitter::emit_return(&mut machine);
-    let _ = Emitter::close(&mut machine);
+    )
+    .expect("the back edge is refused");
+    Emitter::emit_return(&mut machine).expect("the return is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
     group.bench_function("counted-loop", |bencher| {
         bencher.iter(|| black_box(machine.enter(0)))
     });

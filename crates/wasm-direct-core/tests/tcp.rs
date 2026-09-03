@@ -14,6 +14,7 @@ use wasm_direct_core::{
         socket_stream::accept_multishot,
     },
     fd::{AsRawFd, IntoRawFd},
+    primitive::U64Primitive,
 };
 
 static MUTEX: Mutex<()> = Mutex::new(());
@@ -53,7 +54,7 @@ fn test_builtins_tcp_pingpong_small() {
         for clientfd in &clientfds {
             let src = msg;
             let dst = clientfd.as_raw_fd();
-            let count = msg.len() as _;
+            let count = msg.len().to_u64();
             let nonblock = false;
             let sent = send(src, dst, count, nonblock).await.unwrap();
             assert_eq!(count, sent);
@@ -64,7 +65,7 @@ fn test_builtins_tcp_pingpong_small() {
         for clientfd_accepted in &clientfds_accepted {
             let src = clientfd_accepted.as_raw_fd();
             let dst = &mut buf;
-            let count = msg.len() as _;
+            let count = msg.len().to_u64();
             let nonblock = false;
             let recv = recv(src, dst, count, nonblock).await.unwrap();
             assert_eq!(count, recv);
@@ -153,7 +154,7 @@ fn test_builtins_tcp_pingpong_10mb() {
             let send = async {
                 let src = &msg;
                 let dst = clientfd.as_raw_fd();
-                let count = msg.len() as _;
+                let count = msg.len().to_u64();
                 let nonblock = false;
                 let sent = send(src, dst, count, nonblock).await.unwrap();
                 assert_eq!(count, sent);
@@ -161,7 +162,7 @@ fn test_builtins_tcp_pingpong_10mb() {
             let recv = async {
                 let src = clientfd_accepted.as_raw_fd();
                 let dst = &mut buf;
-                let count = msg.len() as _;
+                let count = msg.len().to_u64();
                 let nonblock = false;
                 let recv = recv(src, dst, count, nonblock).await.unwrap();
                 assert_eq!(count, recv);
@@ -243,7 +244,7 @@ fn test_builtins_tcp_pingpong_multishot() {
         for clientfd in &clientfds {
             let src = msg;
             let dst = clientfd.as_raw_fd();
-            let count = msg.len() as _;
+            let count = msg.len().to_u64();
             let nonblock = false;
             let sent = send(src, dst, count, nonblock).await.unwrap();
             assert_eq!(count, sent);
@@ -254,7 +255,7 @@ fn test_builtins_tcp_pingpong_multishot() {
         for clientfd_accepted in &clientfds_accepted {
             let src = clientfd_accepted.as_raw_fd();
             let dst = &mut buf;
-            let count = msg.len() as _;
+            let count = msg.len().to_u64();
             let nonblock = false;
             let recv = recv(src, dst, count, nonblock).await.unwrap();
             assert_eq!(count, recv);

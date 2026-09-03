@@ -13,9 +13,14 @@
 //! held on the way out. What that costs is parameters on straight-line chains,
 //! which cost no instruction after register allocation because the value sits
 //! where the successor wants it.
+//!
+//! The same walk answers a second question the caller may ask: which cells a
+//! call has live across it. That one needs liveness at an instruction and not
+//! at a block, and the block answer is what makes it a single backward pass
+//! per block rather than a fixpoint of its own.
 
 use cranelift_codegen::entity::EntityRef;
-use cranelift_codegen::ir::{Block, Function};
+use cranelift_codegen::ir::{Block, Function, Inst};
 
 use crate::{
     grid::Grid,
@@ -104,4 +109,65 @@ pub(crate) fn analyse(func: &Function, plan: &Plan) -> Liveness {
         .max()
         .unwrap_or_default();
     Liveness { live_in, peak }
+}
+
+/// Which columns of the plan some call has live across it.
+///
+/// A cell is live across a call when a load after the call reads it and no
+/// store between the two answers that load, which is exactly the condition
+/// under which promotion makes the call carry the cell: a frame cell is where
+/// the callee cannot reach it already, and a value is not.
+///
+/// The walk is [`analyse`]'s backward one, run one block at a time from that
+/// block's live-out, so the fixpoint the block-level answer already reached is
+/// what seeds it and no second one is needed. The state at each step is
+/// liveness *after* the instruction, which is why a call is read before its
+/// own block's touches are applied.
+pub(crate) fn across_calls(
+    func: &Function,
+    plan: &Plan,
+    live_in: &Grid,
+) -> Vec<bool> {
+    let columns = plan.cells.len();
+    let mut spanned = vec![false; columns];
+    let successors = successors(func);
+    for block in func.layout.blocks() {
+        let row = block.index();
+        let reachable =
+            successors.get(row).map(Vec::as_slice).unwrap_or_default();
+        let mut live: Vec<bool> = (0..columns)
+            .map(|column| {
+                reachable
+                    .iter()
+                    .any(|next| live_in.get(next.index(), column))
+            })
+            .collect();
+        let insts: Vec<Inst> = func.layout.block_insts(block).collect();
+        for inst in insts.iter().rev() {
+            if func.dfg.insts[*inst].opcode().is_call() {
+                for (column, held) in live.iter().enumerate() {
+                    if !*held {
+                        continue;
+                    }
+                    if let Some(bit) = spanned.get_mut(column) {
+                        *bit = true;
+                    }
+                }
+            }
+            match plan.touches[*inst] {
+                Touch::Load(column) => {
+                    if let Some(bit) = live.get_mut(column) {
+                        *bit = true;
+                    }
+                }
+                Touch::Store(column) => {
+                    if let Some(bit) = live.get_mut(column) {
+                        *bit = false;
+                    }
+                }
+                Touch::Nothing => {}
+            }
+        }
+    }
+    spanned
 }

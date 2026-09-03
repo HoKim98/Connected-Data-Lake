@@ -3042,7 +3042,9 @@ impl<'a> Assembler<'a> {
         register: u8,
         value: u128,
     ) -> Result<()> {
-        let bank = Bank::of(self.named(operation)?, DESTINATION_SLOT)?;
+        let opcode = self.named(operation)?;
+        select::banked(opcode, self.simd())?;
+        let bank = Bank::of(opcode, DESTINATION_SLOT)?;
         if matches!(bank, Bank::Vector) {
             self.put(OP_PREFIX_VECTOR)?;
             self.put_unsigned(u64::from(VECTOR_V128_CONST))?;
@@ -3077,6 +3079,7 @@ impl<'a> Assembler<'a> {
         from: u8,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        select::banked(opcode, self.simd())?;
         let destination = Bank::of(opcode, DESTINATION_SLOT)?;
         let source = Bank::of(opcode, SOURCE_SLOT)?;
         if destination != source {
@@ -3103,6 +3106,7 @@ impl<'a> Assembler<'a> {
         right: u8,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        select::banked(opcode, self.simd())?;
         if vector(opcode).is_some() || shuffling(opcode) {
             return self.emit_vector(operation, into, left, right);
         }
@@ -3127,6 +3131,7 @@ impl<'a> Assembler<'a> {
         immediate: i64,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        select::banked(opcode, self.simd())?;
         let Some(rule) = binary(opcode) else {
             bail!(
                 Unsupported,
@@ -3150,6 +3155,7 @@ impl<'a> Assembler<'a> {
         offset: i64,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        select::banked(opcode, self.simd())?;
         if let Some(shape) = vector_access(opcode) {
             if !matches!(shape.direction, Direction::Read) {
                 bail!(InvalidInput, "{opcode:?} is a store directed as a load")
@@ -3191,6 +3197,7 @@ impl<'a> Assembler<'a> {
         offset: i64,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        select::banked(opcode, self.simd())?;
         if let Some(shape) = vector_access(opcode) {
             if !matches!(shape.direction, Direction::Write) {
                 bail!(InvalidInput, "{opcode:?} is a load directed as a store")
@@ -3241,6 +3248,7 @@ impl<'a> Assembler<'a> {
         target: u32,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        select::banked(opcode, self.simd())?;
         if self.fixup_count == self.fixups.len() {
             bail!(OutOfMemory, "this record holds no further transfer")
         }
@@ -3408,6 +3416,7 @@ impl<'a> Assembler<'a> {
         from: u8,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        select::banked(opcode, self.simd())?;
         if vector(opcode).is_some() {
             return self.emit_vector(operation, into, from, from);
         }
@@ -3501,6 +3510,7 @@ impl<'a> Assembler<'a> {
         when_false: u8,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        select::banked(opcode, self.simd())?;
         if let Some(slot) = mask_slot_of(opcode) {
             return self.emit_bitselect(
                 opcode,
@@ -3554,6 +3564,7 @@ impl<'a> Assembler<'a> {
         addend: u8,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        select::banked(opcode, self.simd())?;
         let Some((kind, multiply, add)) = accumulating(opcode) else {
             bail!(
                 Unsupported,
@@ -3596,6 +3607,7 @@ impl<'a> Assembler<'a> {
         right_high: u8,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        select::banked(opcode, self.simd())?;
         let Some(subtracts) = doubling(opcode) else {
             bail!(
                 Unsupported,
@@ -3678,6 +3690,7 @@ impl<'a> Assembler<'a> {
         right: u8,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        select::banked(opcode, self.simd())?;
         let Some(signed) = widening_product(opcode) else {
             bail!(
                 Unsupported,
@@ -3825,12 +3838,13 @@ impl<'a> Assembler<'a> {
         }
     }
 
-    /// Refuses a vector step.
+    /// Writes one vector step as the one instruction WebAssembly has for it.
     ///
     /// `simd128` is a proposal rather than the language, and a module naming a
-    /// `v128` instruction is refused whole by an engine that is not built
-    /// with it. [`Machine::capabilities`] says `vector128: false` for that
-    /// Writes one vector step as the one instruction WebAssembly has for it.
+    /// `v128` instruction is refused whole by an engine that is not built with
+    /// it, so a module that declares no vector bank spells none of this:
+    /// [`select::banked`] stands at the head of this entry point and refuses
+    /// every step naming the file before a selector is chosen.
     ///
     /// PolyASM's hundred-and-twenty-eight-bit family and WebAssembly's
     /// `simd128` name the same sixteen-lane byte vector and the same twelve
@@ -3852,6 +3866,7 @@ impl<'a> Assembler<'a> {
         right: u8,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        select::banked(opcode, self.simd())?;
         if shuffling(opcode) {
             bail!(
                 Unsupported,
@@ -3900,6 +3915,7 @@ impl<'a> Assembler<'a> {
         mask: u128,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        select::banked(opcode, self.simd())?;
         if !shuffling(opcode) {
             bail!(
                 Unsupported,
@@ -4050,6 +4066,7 @@ impl<'a> Assembler<'a> {
         index: u32,
     ) -> Result<()> {
         let opcode = self.named(operation)?;
+        select::banked(opcode, self.simd())?;
         let Some(lane) = lane_of(opcode) else {
             bail!(
                 Unsupported,

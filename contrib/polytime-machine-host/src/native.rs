@@ -447,6 +447,15 @@ enum Single {
     Reprecision,
     /// An integer of this width becomes a number.
     FromInteger(bool),
+    /// A thirty-two-bit unsigned integer becomes a number.
+    ///
+    /// It carries no width because there is only one: this silicon reads an
+    /// integer operand as signed at both of its widths, and the one unsigned
+    /// source it can answer exactly without a sequence is the narrow one,
+    /// which every value of fits in the wide signed form. A sixty-four-bit
+    /// unsigned source has values that do not, and is a different question
+    /// this does not pretend to answer.
+    FromNarrowUnsigned,
     /// A number becomes an integer of this width, towards zero.
     ToInteger(bool),
     /// The bits of an integer register become a floating one's, unchanged.
@@ -479,6 +488,8 @@ const fn floating_single(opcode: Opcode) -> Option<(Single, bool)> {
         Opcode::Ftrunc64 => (Single::Rounded(0b1011), true),
         Opcode::F32FromF64 => (Single::Reprecision, true),
         Opcode::F64FromF32 => (Single::Reprecision, false),
+        Opcode::F32FromX32U => (Single::FromNarrowUnsigned, false),
+        Opcode::F64FromX32U => (Single::FromNarrowUnsigned, true),
         Opcode::F32FromX32S => (Single::FromInteger(false), false),
         Opcode::F32FromX64S => (Single::FromInteger(true), false),
         Opcode::F64FromX32S => (Single::FromInteger(false), true),
@@ -1875,6 +1886,78 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
         Ok(())
     }
 
+    /// Emits a choice between two floating guest registers.
+    ///
+    /// A select computes nothing either, for the reason
+    /// [`Self::floating_move`] gives about a move: it answers one of two
+    /// values it was handed and never a third, so the precision the two were
+    /// written at cannot change what it answers. That is why both spellings
+    /// arrive here and neither is read for a width, and why the whole slot of
+    /// [`WORD_BYTES`] is what travels: choosing a single-precision value
+    /// carries whatever sat above it exactly as moving it would.
+    ///
+    /// This host has no conditional move over the floating bank, which is what
+    /// the refusal that stood here said. It does not need one. A choice
+    /// between two values is a blend against a mask that is every bit or no
+    /// bit, and the three bitwise forms this silicon has over the floating
+    /// file spell that blend in three instructions: the taken value against
+    /// the mask, the other against its complement, and the two ored together.
+    /// [`Self::floating_copy_sign`] already builds a mask the same way.
+    ///
+    /// The mask is made in the integer file, because that is where the
+    /// condition is and where a comparison sets flags. A set answers zero or
+    /// one and a negate turns that into no bit or every bit, which is the
+    /// mask, at all sixty-four bits whichever spelling asked; the condition
+    /// itself is compared at thirty-two, which is the format's rule and the
+    /// same one [`Self::emit_select`] reads.
+    ///
+    /// [`SCRATCH`] is what holds the mask on its way across, and no guest
+    /// register is ever held there, so the cache is neither spilled nor
+    /// consulted for it. The three floating registers this touches are the
+    /// emitter's own and name no slot of either bank.
+    fn floating_select(
+        &mut self,
+        into: u8,
+        condition: u8,
+        when_true: u8,
+        when_false: u8,
+    ) -> Result<()> {
+        self.step();
+        let (test, _pinned) =
+            self.cache.read(condition, 0, &mut self.assembler)?;
+        self.assembler.compare_constant(test, 0, false)?;
+        self.assembler.set(SCRATCH, Condition::NotZero, into)?;
+        self.assembler.rewrite(NEGATE_EXTENSION, SCRATCH, true, into)?;
+        self.assembler.float_from_bits(FLOAT_MASK, SCRATCH, true, into)?;
+        self.assembler
+            .float_file_load(FLOAT_SCRATCH, when_true, true)?;
+        self.assembler
+            .float_file_load(FLOAT_OPERAND, when_false, true)?;
+        self.assembler.float_bits(
+            0x54,
+            FLOAT_SCRATCH,
+            FLOAT_MASK,
+            true,
+            into,
+        )?;
+        self.assembler.float_bits(
+            0x55,
+            FLOAT_MASK,
+            FLOAT_OPERAND,
+            true,
+            into,
+        )?;
+        self.assembler.float_bits(
+            0x56,
+            FLOAT_MASK,
+            FLOAT_SCRATCH,
+            true,
+            into,
+        )?;
+        self.assembler.float_file_store(FLOAT_MASK, into, true)?;
+        Ok(())
+    }
+
     /// Emits one floating step with a single operand.
     ///
     /// The three conversions that cross banks read or write the integer cache
@@ -1943,6 +2026,19 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
                     FLOAT_SCRATCH,
                     source,
                     source_wide,
+                    wide,
+                    into,
+                )?;
+                self.assembler.float_file_store(FLOAT_SCRATCH, into, wide)?;
+            }
+            Single::FromNarrowUnsigned => {
+                let (source, _pinned) =
+                    self.cache.read(from, 0, &mut self.assembler)?;
+                self.assembler.extend(SCRATCH, source, into)?;
+                self.assembler.float_from_integer(
+                    FLOAT_SCRATCH,
+                    SCRATCH,
+                    true,
                     wide,
                     into,
                 )?;
@@ -3160,10 +3256,12 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// destination whether the move is taken or not, so both paths leave the
     /// low half alone in the file.
     ///
-    /// Only a select whose every named slot is the integer file is spelled.
-    /// The floating pair reads and writes the floating bank, which this host
-    /// has no conditional move over, so it is refused by name rather than
-    /// spelled through the wrong file.
+    /// Only a select whose every named slot is the integer file is spelled
+    /// here. The floating pair reads and writes the floating bank, which this
+    /// host has no conditional move over; it is answered by
+    /// [`Self::floating_select`] instead, which blends against a mask rather
+    /// than moving conditionally, and not by this body through the wrong file.
+    /// Any other bank is still refused by name.
     fn emit_select(
         &mut self,
         operation: u32,
@@ -3176,6 +3274,10 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         let Some(opcode) = tag else {
             bail!(Unsupported, "no instruction is spelled {operation}")
         };
+        if matches!(opcode, Opcode::FSelect32 | Opcode::FSelect64) {
+            return self
+                .floating_select(into, condition, when_true, when_false);
+        }
         if opcode
             .banks()
             .slots()

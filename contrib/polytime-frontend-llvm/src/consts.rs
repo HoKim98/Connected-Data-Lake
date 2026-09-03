@@ -351,3 +351,64 @@ pub(crate) const NARROW_FLOAT_SIGN: i32 = 0x8000;
 /// A quadruple float carried as two halves keeps its sign in the high one, so
 /// magnitude clears exactly that bit and leaves the low half alone.
 pub(crate) const WIDE_FLOAT_MAGNITUDE: i64 = 0x7fff_ffff_ffff_ffff;
+
+/// Every bit of a single-precision float but its sign.
+///
+/// A float's sign is the highest bit of the register that holds it, so its
+/// magnitude is every bit below that, which is the largest number the same
+/// register spells signed. Named rather than written out so that the mask and
+/// the width it belongs to cannot drift apart.
+pub(crate) const SINGLE_FLOAT_MAGNITUDE: i32 = i32::MAX;
+
+/// The bits a single-precision infinity holds, sign aside.
+///
+/// Which class a float is in is decided by where its magnitude falls between
+/// zero, the smallest normal and infinity, so those two bounds are what a
+/// classification reads. Both come from the type itself: a table written here
+/// would state an exponent width a second time, and the type states it once.
+pub(crate) const SINGLE_FLOAT_INFINITE: i32 = f32::INFINITY.to_bits().cast_signed();
+
+/// The bits the smallest single-precision normal holds.
+///
+/// The other bound of [`SINGLE_FLOAT_INFINITE`]. A magnitude below it and
+/// above zero is subnormal, and one at it or above is normal.
+pub(crate) const SINGLE_FLOAT_SMALLEST_NORMAL: i32 =
+    f32::MIN_POSITIVE.to_bits().cast_signed();
+
+/// The mantissa bit that tells a quiet single-precision NaN from a signalling
+/// one.
+///
+/// The highest bit the mantissa stores, which is two less than the digits the
+/// type counts: the count includes the leading bit the format leaves implicit,
+/// and the place of the highest stored bit is one below the number of them.
+pub(crate) const SINGLE_FLOAT_QUIET: i32 = 1 << (f32::MANTISSA_DIGITS - 2);
+
+/// The double-precision counterpart of [`SINGLE_FLOAT_MAGNITUDE`].
+pub(crate) const DOUBLE_FLOAT_MAGNITUDE: i64 = i64::MAX;
+
+/// The double-precision counterpart of [`SINGLE_FLOAT_INFINITE`].
+pub(crate) const DOUBLE_FLOAT_INFINITE: i64 = f64::INFINITY.to_bits().cast_signed();
+
+/// The double-precision counterpart of [`SINGLE_FLOAT_SMALLEST_NORMAL`].
+pub(crate) const DOUBLE_FLOAT_SMALLEST_NORMAL: i64 =
+    f64::MIN_POSITIVE.to_bits().cast_signed();
+
+/// The double-precision counterpart of [`SINGLE_FLOAT_QUIET`].
+pub(crate) const DOUBLE_FLOAT_QUIET: i64 = 1 << (f64::MANTISSA_DIGITS - 2);
+
+/// Where the class a positive float is in sits in a class mask.
+///
+/// `llvm.is.fpclass` names ten classes in one integer, and the four a positive
+/// float can be in stand in a row from a zero upwards: zero, subnormal, normal
+/// and infinity. So a positive float's place in the mask is this and how far
+/// up that row it stands.
+pub(crate) const POSITIVE_CLASS_BASE: u8 = 6;
+
+/// Where the class a negative float is in sits in a class mask.
+///
+/// The same four classes, in the other order: the mask counts upwards from a
+/// negative infinity, so a negative float's place is this less how far up the
+/// row it stands. The row is read the other way round because the mask is
+/// written in the order the numbers themselves fall in, from a negative
+/// infinity to a positive one.
+pub(crate) const NEGATIVE_CLASS_BASE: i32 = 5;

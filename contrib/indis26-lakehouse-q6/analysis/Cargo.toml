@@ -16,6 +16,7 @@ anyhow = "=1.0.104"
 clap = { version = "=4.6", features = ["derive", "std"] }
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 csv = "=1.4.0"
+indis26-lakehouse-q6-evidence = { path = "../evidence" }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.151"
 sha2 = "=0.10.9"
