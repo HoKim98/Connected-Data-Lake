@@ -6165,6 +6165,36 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.value(value, temporary)
     }
 
+    /// Clears whatever a signed immediate carried past a guest pointer.
+    ///
+    /// A symbol's address arrives in a register through an immediate the
+    /// registry states as signed, and a guest address is not: a linker that
+    /// places an object in the upper half of the guest's address space writes
+    /// a number whose top bit is set, and the register then holds that number
+    /// with every bit above the pointer's width set too. Every engine agrees
+    /// about the low half and they do not all agree about the rest, so this
+    /// says which bits the address is and leaves nothing for them to differ
+    /// about.
+    ///
+    /// A guest whose pointer fills the register has nothing above it to
+    /// clear, and this emits nothing for one.
+    fn unsigned_pointer(&mut self, register: u8) -> Result<()> {
+        let bits = self.environment.layout.get_pointer_byte_size(None) * 8;
+        if bits >= u64::BITS {
+            return Ok(());
+        }
+        let Some(mask) =
+            1_i64.checked_shl(bits).map(|held| held.wrapping_sub(1))
+        else {
+            return Ok(());
+        };
+        let scratch = self.take()?;
+        self.body.constant64(scratch, mask)?;
+        self.body.packed(Opcode::XBand64, register, register, scratch)?;
+        self.registers.release(scratch);
+        Ok(())
+    }
+
     /// Answers a register holding one folded symbol and displacement.
     ///
     /// A symbol is left to the linker through a relocation rather than
@@ -6202,6 +6232,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return Ok(register);
         }
         self.body.address_of(register, index, symbol.as_str(), 0)?;
+        self.unsigned_pointer(register)?;
         if offset == 0 {
             return Ok(register);
         }
@@ -7003,8 +7034,8 @@ impl Folded {
 /// LLVM leaves address arithmetic that folds to a constant as an expression
 /// and never as an instruction, so it never reaches the selection as work to
 /// do. One relocation carries one name, so the sum the expression is has to
-/// come out naming one name once, or none at all, and anything else is
-/// refused here rather than emitted as whichever name was met first.
+/// come out naming one name once, or none at all. A sum naming more is
+/// refused here, by name.
 pub(crate) fn folded_constant(
     value: ::llvm_sys::prelude::LLVMValueRef,
 ) -> Result<(Option<String>, i64)> {

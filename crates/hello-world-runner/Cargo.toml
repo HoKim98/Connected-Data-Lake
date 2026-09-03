@@ -20,7 +20,20 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = []
+# `src/main.rs` refuses unless exactly one engine is named, so an empty default
+# leaves a manifest that refuses itself: `cargo check` on this crate, and every
+# `--workspace` check that reaches it, stops at that `compile_error!`.
+#
+# `wasmtime` is the default because it is the half that links. The `polytime`
+# half reaches `wasm-direct-dylib-polytime`, whose `LinkedCoreAbi` names host
+# symbols (`wasm-direct::interface::time::sleep-raw` and its siblings) that
+# only the benchmarker's own binary defines, so a `polytime` default
+# type-checks and then answers `cargo test` with undefined symbols.
+#
+# `--no-default-features --features polytime` asks for the other one, which is
+# what a build supplying those host symbols asks for. No script builds this
+# runner, so neither half stands on a measurement path.
+default = ["wasmtime"]
 polytime = ["dep:wasm-direct-dylib-polytime", "dep:polytime"]
 wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
 

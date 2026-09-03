@@ -2,6 +2,19 @@
 default-members = ["crates/wasm-direct"]
 exclude = [
     "3rd",
+    # An eBPF program names a target of its own, and a host build answers for
+    # none of it.
+    #
+    # As a member, `ebpf/*` draws `cargo check --workspace --all-targets` to it
+    # for `x86_64-unknown-linux-gnu` and stops twice: `aya-ebpf` carries no host
+    # build at all, and a `no_std` binary refuses under a profile that unwinds.
+    # Both answers name the host as the wrong target for it. The directory
+    # carries its own `[workspace]` and its own `[patch.crates-io]`, and
+    # `.cargo/config.toml` spells the `bpfel-unknown-none` flags (`panic=abort`
+    # among them) that the build it *is* written for wants, so the crate is
+    # built by `cargo build --target bpfel-unknown-none` from inside its own
+    # directory.
+    "ebpf",
     "services/python/__pycache__",
     "services/python/*",
     "services/python-s3/__pycache__",
@@ -123,6 +136,7 @@ blocks_in_conditions = "allow" # opentelemetry tracing macro would be noisy
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(relaxed_coherence)',                   # generic-array
     'cfg(target_abi, values("polyasm"))',
     'cfg(target_pointer_width, values("128"))',
 ] }
@@ -290,8 +304,8 @@ whisper-rs = { version = "=0.16", default-features = false }
 # vendored source is never read, so a test that passes says nothing about it
 # and a mutation planted in it stays green. `Compiling <crate>` printing twice
 # is what that looks like from outside, and a `[patch.crates-io]` entry is what
-# collapses it to one. Fifty-five vendored crates were in that state: the
-# measured build compiled every one of them, all from `~/.cargo/registry`.
+# collapses it to one. Fifty-five vendored crates sat in that state, and the
+# measured build compiles every one of them from `~/.cargo/registry`.
 [patch.crates-io]
 aho-corasick = { path = "./3rd/contrib/aho-corasick" }
 arrow-array = { path = "./3rd/contrib/arrow-array" }

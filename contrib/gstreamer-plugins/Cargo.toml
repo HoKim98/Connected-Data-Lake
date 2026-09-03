@@ -27,15 +27,15 @@ crate-type = ["cdylib"]
 default = ["minimal"]
 # The minimum is no hardware acceleration at all.
 #
-# `minimal` named `openblas`, which made the *default* build of this plugin
+# Naming `openblas` in `minimal` makes the *default* build of this plugin
 # refuse: `whisper-rs-sys`'s build script panics with "BLAS_INCLUDE_DIRS
 # environment variable must be set when using OpenBLAS" unless that variable
-# is exported, so `cargo check --workspace` never reached this crate. An
-# acceleration backend that a build cannot find on its own is not part of a
-# minimum; `ggml` has a plain CPU path and takes it when no vendor is named.
+# is exported, and `cargo check --workspace` stops there. A minimum holds only
+# what a build finds on its own, and `ggml` carries a plain CPU path that it
+# takes when no vendor is named.
 #
-# `--features openblas` still asks for it, and the disk answers where the
-# headers are:
+# `--features openblas` asks for it, and the disk answers where the headers
+# are:
 #
 #     BLAS_INCLUDE_DIRS=$(pkg-config --variable=includedir openblas) \
 #         cargo build -p wasm-direct-gstreamer-plugins --features openblas

@@ -62,15 +62,15 @@ fn main() {
         .into_iter()
         .map(Itertools::collect_vec)
     {
-        // The recognizer answers nothing until it has heard enough to close a
-        // segment, and `forward` says so with `None` rather than an empty
-        // output. A chunk that closed nothing has nothing to print.
+        // The recognizer answers nothing until it hears enough to close a
+        // segment, and `forward` says so with `None`. A chunk that closes no
+        // segment carries nothing to print.
         let Some(output) = state.forward(&samples).unwrap() else {
             continue;
         };
 
-        // `t1` is milliseconds. Its seconds and its remainder say the same
-        // thing an `as f32` division would, and say it exactly.
+        // `t1` counts milliseconds. Its quotient and remainder by 1000 say
+        // what a float division says, and say it exactly.
         let seconds = output.t1.div_euclid(1_000);
         let millis = output.t1.rem_euclid(1_000);
 

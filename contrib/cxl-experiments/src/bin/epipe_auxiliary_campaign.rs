@@ -20829,11 +20829,11 @@ mod tests {
         assert_eq!(observed["time_tool"], "/usr/bin/time");
         assert_eq!(observed["strace_tool"], "/usr/bin/strace");
         assert_eq!(observed["systemd_run_tool"], "/usr/bin/systemd-run");
-        // The sysroot is one machine's home directory, and spelling it here
-        // made this test a fingerprint of the machine that wrote it rather
-        // than a statement about the campaign. What the test means is that the
-        // observed contract carries the *frozen* sysroot, and the frozen
-        // contract is the thing that says which one that is — so ask it.
+        // The sysroot names one machine's home directory, and spelling it here
+        // turns this test into a fingerprint of the machine that writes it.
+        // What the test states is that the observed contract carries the
+        // *frozen* sysroot, and the frozen contract says which one that is, so
+        // ask it.
         assert_eq!(
             observed["toolchain_sysroot"],
             parse_final_contract(EMBEDDED_FINAL_CONTRACT).unwrap()

@@ -1881,9 +1881,9 @@ async fn consumer_call(
                 Some(buf) => buf,
                 None => {
                     // Put the canonical reference back before refusing.
-                    // `leak` answers with the index it stopped holding, and
-                    // naming it is what tells a reader of the refusal which
-                    // slot was restored rather than lost.
+                    // `leak` answers with the index it stops holding, and
+                    // naming it tells a reader of the refusal which slot the
+                    // restore lands on.
                     let restored = raw.leak();
                     bail!(
                         InvalidData,
@@ -1909,9 +1909,9 @@ async fn consumer_call(
                 // An allocation overlapped the claim. Restore the canonical
                 // reference exactly and retry after the short prepare window;
                 // the next epoch read decides whether this descriptor itself
-                // became stale. `leak` answers with the index it restored, and
-                // the retry only makes sense on the descriptor it names, so
-                // read it rather than throw it away.
+                // became stale. `leak` answers with the index it restores, and
+                // the retry holds for the descriptor that index names, so read
+                // it.
                 let restored = raw.leak();
                 debug_assert_eq!(
                     restored, index,
@@ -2287,9 +2287,9 @@ mod early_contain_tests {
             let mut b = prod.try_alloc().unwrap();
             if b.index() == index {
                 b.extend_from_slice(&pat_b).unwrap();
-                // `leak` gives back the index it stopped holding, and the loop
-                // only gets here when that is `index`. Reading it is what says
-                // the reuse landed on the slot the stale descriptor names.
+                // `leak` gives back the index it stops holding, and the loop
+                // reaches here only when that equals `index`. Reading it says
+                // the reuse lands on the slot the stale descriptor names.
                 assert_eq!(b.freeze().leak(), index);
                 publish(base, &mut ep, 1, index, cap.to_u64());
                 relanded = true;
@@ -2346,8 +2346,8 @@ mod early_contain_tests {
                 fp = true;
             }
             // The consumer adopts the canonical reference and lets it go
-            // again; dropping it is the point, so the guard is named and
-            // dropped rather than discarded into a wildcard.
+            // again. The drop carries the meaning, so the guard takes a name
+            // and `drop` states its fate.
             let adopted = unsafe { cons.get_raw(index, cap.to_u64()) }
                 .expect("the guarded lookup refused a live index");
             drop(adopted);
@@ -2997,12 +2997,11 @@ mod early_contain_tests {
         );
         // One string, one write, one answer.
         //
-        // Eight discarded `io::Result`s used to stand here, so a run that
-        // could not create the directory, could not open the file, or filled
-        // the disk halfway through wrote a truncated CSV and said nothing —
-        // and the numbers underneath are what this experiment exists to
-        // publish. Building the whole record first means the file is written
-        // exactly once, and every failure on the way answers.
+        // Eight discarded `io::Result`s let a run that refuses the directory,
+        // refuses the file, or fills the disk midway leave a truncated CSV in
+        // silence, and the numbers underneath are what this experiment
+        // publishes. Building the whole record first writes the file exactly
+        // once, and every failure on the way answers.
         let csv = format!(
             "metric,events,trials\n\
              poison_emitted_before_detection_bare,{emit_bare},{TRIALS}\n\

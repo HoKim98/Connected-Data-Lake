@@ -10,15 +10,23 @@ set -u -o pipefail
 # `wasm-direct-core` admits.
 #
 # `features.sh` runs `cargo check`, which calls no clippy lint, so not one of
-# its twenty configurations is ever asked about a cast. A cast that a default
+# its configurations is ever asked about a cast. A cast that a default
 # build never compiles is therefore judged by nothing, which is how
 # `sys/device/nvme/controller.rs` carried one behind `feature = "nvme"` with
-# nothing to say so. The configurations here are the same twenty, because a
+# nothing to say so. The configurations here are the same ones, because a
 # cast is admitted by a feature graph and that list is what names the graphs.
 #
-# `--all-features` is not among them and cannot be: it does not build, so a
-# judge that asked it would answer nothing at all rather than answer twenty
-# times.
+# `--all-features` is the last of them, and it names what the other twenty
+# cannot. It refused to build until the two lines below were answered:
+# `lib.rs` handed `compiler::GlobalGuard::with_unchecked` the `block_on` free
+# function where a callee taking no argument was asked for, which reads
+# `E0593` under every feature and `E0425` under `compiler` alone because
+# `block_on` is itself gated on `runtime`; and `dylib/wamr/linker.rs` called a
+# `wamr` builder method that consumes `self` through a `&mut self` receiver,
+# which reads `E0507`. Both lines sit behind `compiler` and
+# `dylib-wasm-wamr`, and neither feature is reached by any of the other
+# twenty, so no judge had ever compiled either one. A configuration nothing
+# turns on is a configuration that breaks the moment something does.
 #
 # The target directory is this script's own. Clippy and `cargo check` write
 # different artifacts for the same unit, so sharing a directory with a build
@@ -57,6 +65,7 @@ CONFIGS=(
     'dylib-wasm-wasmtime'
     'dylib-wasm-wasmer'
     'standalone'
+    '--all-features'
 )
 
 LOGS="${TMPDIR}/wasm-direct-core-lints"
@@ -69,14 +78,13 @@ index=0
 for config in "${CONFIGS[@]}"; do
     index=$((index + 1))
     log="${LOGS}/${index}.log"
-    if test -z "${config}"; then
-        timeout 3000 cargo clippy --offline --package wasm-direct-core \
-            --no-default-features --message-format=short >"${log}" 2>&1
-    else
-        timeout 3000 cargo clippy --offline --package wasm-direct-core \
-            --no-default-features --features "${config}" \
-            --message-format=short >"${log}" 2>&1
-    fi
+    case "${config}" in
+    '') args=(--no-default-features) ;;
+    --*) args=("${config}") ;;
+    *) args=(--no-default-features --features "${config}") ;;
+    esac
+    timeout 3000 cargo clippy --offline --package wasm-direct-core \
+        "${args[@]}" --message-format=short >"${log}" 2>&1
     code="$?"
     found="$(grep 'silent `as` conversion' "${log}" | cut -d: -f1-3 \
         | grep -c '^crates/')"

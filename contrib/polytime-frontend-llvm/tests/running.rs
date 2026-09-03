@@ -305,9 +305,9 @@ const LOW_SECOND_WORD: u64 = 0x0807_0605;
 ///
 /// The guest's own allocator reaches its heap this way: LLVM writes
 /// `heap-base + (heap-end - heap-base)` and never folds the two names away,
-/// because only the linker knows either. A selection reading the index as a
-/// number rather than as a sum of names refuses every body that allocates,
-/// which is the whole allocator and everything that calls it.
+/// because only the linker knows either. A selection that reads the index as
+/// a sum of names lowers every body that allocates, which is the whole
+/// allocator and everything that calls it.
 #[test]
 fn an_address_folded_to_one_symbol_and_a_difference_is_that_symbol() {
     assert_eq!(
@@ -366,7 +366,7 @@ fn a_symbol_stepped_back_reaches_the_bytes_before_it() {
             &[]
         ) & NARROW_MASK,
         NARROW_MASK,
-        "the same address behind `@high` reads back what it was written"
+        "the same address behind `@high` reads back the bytes it holds"
     );
 }
 

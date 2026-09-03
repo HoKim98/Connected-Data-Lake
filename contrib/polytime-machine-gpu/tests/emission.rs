@@ -445,8 +445,8 @@ const SELECTION_BYTES: usize = 1 << 14;
 ///
 /// `named` is what the module's own file is called, and it is a parameter
 /// because the test harness runs these in parallel: one path shared by every
-/// caller meant one test overwriting the module another was assembling, and
-/// the failure that produced named a test whose own text was fine.
+/// caller lets one test overwrite the module another assembles, and the
+/// failure that produces names a test whose own text is fine.
 fn assembled(text: &str, target: &str, named: &str) -> std::process::Output {
     use std::process::Command;
 
@@ -739,9 +739,9 @@ fn every_float_row_this_machine_claims_becomes_ptx_the_assembler_accepts() {
 
 /// A float constant is placed as the bit pattern, not as a decimal number.
 ///
-/// The failure this guards is the one this tree has already had: a machine
-/// that emitted `FConst32` as `mov.u64` with the bit pattern read as an
-/// integer, and a test that compared bytes against a constant and passed. PTX
+/// The failure this guards is one a machine reaches on its own: `FConst32`
+/// emitted as `mov.u64` with the bit pattern read as an integer, under a test
+/// that compares bytes against a constant and goes green for it. PTX
 /// spells a float literal as `0f` and the exact pattern, so the assertion is
 /// on the spelling and on the file, and pi is used because its decimal
 /// spelling and its bit pattern share no digits.
@@ -781,12 +781,12 @@ fn a_float_constant_is_the_bit_pattern_in_the_float_file_and_not_a_number() {
     );
     assert!(
         !text.contains("mov.u64"),
-        "a float constant reached the integer file, which is the silence \
-         this machine used to answer with: {text}"
+        "a float constant reached the integer file, which is a silence no \
+         reader of this module hears: {text}"
     );
     assert!(
         !text.contains("1078530011"),
-        "a float constant was spelled as the decimal reading of its own bit \
+        "a float constant is spelled as the decimal reading of its own bit \
          pattern: {text}"
     );
 
@@ -903,18 +903,18 @@ fn a_conversion_that_ends_the_record_is_refused_and_its_clamping_twin_is_not() {
         .unwrap_or_else(|error| {
             panic!(
                 "{opcode:?} is the clamping row `cvt.rzi.sat` exactly is, \
-                 and it was refused: {error:?}"
+                 and this machine refuses it: {error:?}"
             )
         });
     }
 }
 
-/// A vector step is still refused, and now by its own name.
+/// A vector step is refused by its own name and never by the bank beside it.
 ///
-/// Floating point arriving does not make this machine wide within a lane.
-/// The refusal that used to cover the whole float bank now covers exactly the
-/// packed rows, and the test asserts the boundary rather than the refusal:
-/// a float row is selected and a vector row is not.
+/// Floating point arriving does not make this machine wide within a lane. The
+/// refusal covers exactly the packed rows and no float row beside them, and
+/// what this asserts is that boundary and never the refusal alone: a float
+/// row is selected where a vector row is refused.
 #[test]
 fn a_vector_step_is_refused_while_the_scalar_float_beside_it_is_selected() {
     let mut object = vec![0_u8; OBJECT_BYTES];
@@ -945,7 +945,7 @@ fn a_vector_step_is_refused_while_the_scalar_float_beside_it_is_selected() {
             .unwrap_or_else(|error| {
                 panic!(
                     "{opcode:?} is a scalar float row this machine claims \
-                     and it was refused: {error:?}"
+                     and it refuses: {error:?}"
                 )
             });
     }
@@ -1176,10 +1176,10 @@ fn a_float_body_compiles_to_machine_code_that_adds_floats_and_not_integers() {
 /// [`Opcode::Fmov`] is the one floating-point row in the registry that does
 /// not say what width it moves, and PTX has no register that is both a `.f32`
 /// and a `.f64`. Copying one file and guessing is the failure with no
-/// symptom: the guest's value survives whenever the guess was right and
-/// vanishes silently whenever it was not, and every external tool accepts
+/// symptom: the guest's value survives wherever the guess lands right and
+/// vanishes silently wherever it lands wrong, and every external tool accepts
 /// both spellings. So both are written, and this is the assertion that says
-/// so, because nothing else in this suite noticed when one was dropped.
+/// so, because nothing else in this suite catches one of them going missing.
 #[test]
 fn a_width_less_float_move_copies_both_files_because_it_names_neither() {
     let text = body(&[step(Opcode::Fmov, [1, 2, 0, 0, 0, 0], 0)]);
@@ -1267,8 +1267,8 @@ fn what_this_machine_demands_of_a_chain_is_what_its_emission_cannot_state() {
 /// is refused.
 #[test]
 fn the_registry_rows_this_machine_writes_are_counted_so_a_loss_is_visible() {
-    /// The rows that survived both selection and emission when this floor was
-    /// last measured.
+    /// The rows this machine carries through both selection and emission at
+    /// the reading this floor stands on.
     ///
     /// Written down rather than computed, because a floor computed from the
     /// machine is a tautology. It moves only when somebody moves it.
@@ -1310,8 +1310,8 @@ fn the_registry_rows_this_machine_writes_are_counted_so_a_loss_is_visible() {
     assert!(
         writes >= WRITES_AT_LEAST,
         "this machine writes {writes} of the registry's {rows} rows and \
-         {selects} pass selection; the floor is {WRITES_AT_LEAST}, so \
-         something that used to be spelled is now refused"
+         {selects} pass selection; the floor is {WRITES_AT_LEAST}, so a row \
+         the floor counts as spelled draws a refusal"
     );
 }
 

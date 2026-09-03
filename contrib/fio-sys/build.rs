@@ -6,22 +6,22 @@ use std::{
 
 use regex::Regex;
 
-/// Point `bindgen` at a `libclang` that can find its own headers.
+/// Point `bindgen` at a `libclang` that finds its own headers.
 ///
-/// `clang-sys` loads the highest-versioned `libclang` it can see, and on a
-/// distro carrying several that is `/usr/lib/x86_64-linux-gnu/libclang-N.so.N`.
-/// A `libclang` loaded from there derives its resource directory from where the
-/// library sits — `<dir>/../lib/clang/<version>`, i.e. `/usr/lib/lib/clang/N`,
-/// which is not where the packaging put it. Everything under `/usr/include`
-/// still resolves, so the failure is narrow and confusing: only the headers the
-/// *compiler itself* owns go missing. `<stdatomic.h>` is one of them and
-/// nothing else on the system provides it, so `arch/arch.h` — whose first line
-/// includes it — parses with every `atomic_*` name undeclared.
+/// `clang-sys` loads the highest-versioned `libclang` it sees, and on a distro
+/// carrying several that is `/usr/lib/x86_64-linux-gnu/libclang-N.so.N`. A
+/// `libclang` loaded from there derives its resource directory from where the
+/// library sits, `<dir>/../lib/clang/<version>`, which resolves to
+/// `/usr/lib/lib/clang/N` and holds nothing. Everything under `/usr/include`
+/// resolves, so the failure is narrow: only the headers the *compiler itself*
+/// owns go missing. `<stdatomic.h>` is one of them, nothing else on the system
+/// provides it, and `arch/arch.h` includes it on its first line, so the parse
+/// answers with every `atomic_*` name undeclared.
 ///
 /// `llvm-config` names a prefix laid out the way `libclang` expects, so ask it
-/// where its libraries are and take the answer only if `libclang` is really
-/// there. An `LIBCLANG_PATH` already in the environment is left alone: whoever
-/// set it has said which one they mean.
+/// where its libraries are and take the answer only when `libclang` sits
+/// there. An `LIBCLANG_PATH` set in the environment stands: whoever sets it
+/// says which one they mean.
 fn prefer_self_consistent_libclang() {
     println!("cargo:rerun-if-env-changed=LIBCLANG_PATH");
     println!("cargo:rerun-if-env-changed=LLVM_CONFIG_PATH");
@@ -45,19 +45,19 @@ fn prefer_self_consistent_libclang() {
         return;
     }
 
-    // SAFETY: a build script is single-threaded here — nothing in this file has
-    // spawned a thread, and `bindgen` has not been called yet, so no other
-    // thread can be reading the environment while this writes it. `clang-sys`
-    // reads `LIBCLANG_PATH` when it first loads the library, which happens
-    // inside the `generate()` call further down.
+    // SAFETY: a build script runs single-threaded here. Nothing in this file
+    // spawns a thread, and the call to `bindgen` comes later, so no other
+    // thread reads the environment while this writes it. `clang-sys` reads
+    // `LIBCLANG_PATH` when it first loads the library, inside the `generate()`
+    // call further down.
     unsafe { env::set_var("LIBCLANG_PATH", &libdir) };
 }
 
 /// A candidate is usable only when it answers **both** headers this build
 /// needs: `ioengines.h` (the ABI version) and `config-host.h` (the configured
-/// build).  A source tree that has been checked out but never configured
-/// answers only the first, so accepting it here would only move the failure to
-/// the `config-host.h` assertion in [`main`].
+/// build).  A source tree that carries the checkout without the configuration
+/// answers only the first, so accepting it here moves the failure to the
+/// `config-host.h` assertion in [`main`].
 fn is_fio_src(path: &Path) -> bool {
     path.join("ioengines.h").exists() && path.join("config-host.h").exists()
 }
@@ -76,9 +76,9 @@ fn find_fio_src() -> PathBuf {
 
     // ask the disk: the in-tree vendored checkout, then the system copy.
     //
-    // The vendored tree lives under some ancestor of this crate, so walk the
-    // ancestors instead of nailing down a relative depth — the crate may be
-    // vendored at any nesting, and only the disk knows where `3rd/fio` sits.
+    // The vendored tree lives under some ancestor of this crate, so walking
+    // the ancestors answers where it sits at whatever nesting the crate takes,
+    // and a fixed relative depth answers only one of them.
     let manifest = PathBuf::from(
         env::var("CARGO_MANIFEST_DIR")
             .expect("`CARGO_MANIFEST_DIR` is set by cargo for every build script"),

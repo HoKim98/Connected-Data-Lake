@@ -1,10 +1,10 @@
-// `no_std` and the `#[panic_handler]` below are what this origin needs *on
-// wasm*, and they are also what made it unbuildable anywhere else: a hosted
-// `no_std` crate cannot be compiled under a profile that unwinds, so
-// `cargo check --workspace` stopped at `unwinding panics are not supported
-// without std` and never read a line of this file. Holding the two lang items
-// back on a hosted target changes nothing about the wasm artifact — that build
-// still takes both — and lets an ordinary check type-check the guest.
+// `no_std` and the `#[panic_handler]` below are what this origin wants *on
+// wasm*, and they are also what makes it unbuildable anywhere else: a hosted
+// `no_std` crate refuses under a profile that unwinds, so
+// `cargo check --workspace` stops at `unwinding panics are not supported
+// without std` and reads none of this file. Holding the two lang items back on
+// a hosted target leaves the wasm artifact identical, since that build takes
+// both, and lets an ordinary check type-check the guest.
 #![cfg_attr(target_arch = "wasm32", no_std)]
 
 #[cfg(target_arch = "wasm32")]

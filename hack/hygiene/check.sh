@@ -12,7 +12,9 @@ test "$#" -gt 0 || {
     printf 'Usage: %s <crate>...\n' "$0" >&2
     printf '\n' >&2
     printf 'Counts line comments, panicking index expressions and panics.\n' >&2
-    printf 'Every argument names a crate directory holding a `src`.\n' >&2
+    printf 'Every argument names a crate directory holding a `src`. A name\n' >&2
+    printf 'with no `src` is said on stderr and makes the exit `1`, because\n' >&2
+    printf 'a row that never appeared is not a row that answered.\n' >&2
     printf '\n' >&2
     printf 'A fixture whose six numbers are known by construction is counted\n' >&2
     printf 'first, so a rule that stops holding is named before any crate is\n' >&2

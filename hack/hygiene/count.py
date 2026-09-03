@@ -302,9 +302,19 @@ if __name__ == '__main__':
     print(f"{'crate':<30}{'//comment':>10}{'idx[lit]':>10}"
           f"{'idx[range]':>12}{'idx[trap]':>11}"
           f"{'panic[end]':>12}{'panic[claim]':>14}")
+    # A name with no `src` used to be skipped, so a mistyped crate printed an
+    # empty table and exited zero, which reads exactly like a crate that holds
+    # nothing to report. A row that never appeared is not a row that answered,
+    # so the name is said and the exit carries it.
+    unread = []
     for c in roots:
         if not os.path.isdir(os.path.join(c, 'src')):
+            unread.append(c)
             continue
         cm, lit, rng, var, end, claim = scan(c)
         print(f"{os.path.basename(c):<30}{cm:>10}{lit:>10}{rng:>12}{var:>11}"
               f"{end:>12}{claim:>14}")
+    for c in unread:
+        print(f'no `src` under {c}, so it was counted by nothing',
+              file=sys.stderr)
+    sys.exit(1 if unread else 0)

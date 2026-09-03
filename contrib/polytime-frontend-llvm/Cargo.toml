@@ -67,15 +67,15 @@ clap = { workspace = true, features = ["derive", "env", "std"] }
 # other consumer of this exact `llvm-sys` is `wasmer-compiler-llvm`, reached
 # from the benchmarker's default `wasmer-full`, and it hardcodes
 # `inkwell/llvm21-1-prefer-static` in a manifest published on crates.io that
-# nothing here can edit. So the workspace has exactly one link mode available,
-# and it is static; naming `prefer-dynamic` here only made
-# `cargo check --workspace` panic in `llvm-sys`'s build script.
+# nothing here edits. So the workspace has exactly one link mode available, and
+# it is static; naming `prefer-dynamic` here makes `cargo check --workspace`
+# panic inside `llvm-sys`'s build script.
 #
-# Nothing in this crate depends on which mode wins. `prefer-*` is a preference,
-# not a requirement — `llvm-sys` falls back to whichever kind of library
-# `llvm-config` actually offers — and the reason `polyasm-llvm-emit` is a
-# separate process is that `rustc` carries its *own* LLVM, which holds however
-# this crate links the system's.
+# Nothing in this crate depends on which mode wins. `prefer-*` states a
+# preference, and `llvm-sys` falls back to whichever kind of library
+# `llvm-config` offers. `polyasm-llvm-emit` stands as a separate process
+# because `rustc` carries its *own* LLVM, and that holds however this crate
+# links the system's.
 llvm-sys = { version = "=211.0", default-features = false, features = [
     "prefer-static",
 ] }

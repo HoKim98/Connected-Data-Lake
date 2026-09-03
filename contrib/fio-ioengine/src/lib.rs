@@ -400,9 +400,8 @@ pub trait IoEngineExt: IoEngine + Sized {
             unsafe {
                 if !LOCAL_ENGINE.is_null() {
                     // cleanup the local engine
-                    // Reclaiming the box *is* the cleanup: `drop` says so,
-                    // where `let _ =` said only that something was thrown
-                    // away.
+                    // Reclaiming the box *is* the cleanup, and `drop` names
+                    // it; `let _ =` names only a discard.
                     drop(Box::from_raw(LOCAL_ENGINE.cast::<T::Instance>()));
                     LOCAL_ENGINE = ptr::null_mut();
 

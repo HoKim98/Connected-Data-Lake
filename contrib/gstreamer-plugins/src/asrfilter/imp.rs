@@ -385,11 +385,11 @@ impl BaseTransformImpl for Plugin {
             let mut writer = BufferWriter::new(outbuf);
             ::serde_json::to_writer(&mut writer, &output)
                 .map_err(|_| FlowError::Error)?;
-            // The record separator is part of the record: a JSON object with
+            // The record separator belongs to the record: a JSON object with
             // no newline after it runs into the next one, so a dropped write
-            // here corrupts the stream silently. `write_all` also answers for
-            // a short write, which `write` reports as an `Ok` that says
-            // nothing was fully written.
+            // here corrupts the stream in silence. `write_all` answers for a
+            // short write too, which `write` reports as an `Ok` carrying a
+            // count below the length.
             ::std::io::Write::write_all(&mut writer, b"\n")
                 .map_err(|_| FlowError::Error)?;
         }

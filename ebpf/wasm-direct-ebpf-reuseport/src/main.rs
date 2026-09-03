@@ -3,29 +3,28 @@
 //!
 //! A `SK_REUSEPORT` program runs when several sockets share one port and the
 //! kernel has to say which of them a connection belongs to. This one admits
-//! TCP and refuses everything else, which is the whole of what it decides
-//! today.
+//! TCP and refuses everything else, which is the whole of what it decides.
 //!
-//! # How this is built, and why not with the rest of the tree
+//! # Where this is built
 //!
-//! Two things used to stop it, and both were about where it was built rather
-//! than what it says.
+//! Two conditions decide it, and both concern the target rather than the text.
 //!
 //! `macros::sk_reuseport`, `programs::SkReuseportContext`, `programs::SK_PASS`
-//! and `programs::SK_DROP` — and `helpers::generated::bpf_sk_select_reuseport`
-//! and `maps::ReusePortSockArray`, which selection would need — live only in
-//! the `epheo/aya` fork, on its `BPF_PROG_TYPE_SK_REUSEPORT` branch. Upstream
-//! `aya` carries no `SK_REUSEPORT` program type at all. The `[patch.crates-io]`
-//! that pointed `aya-ebpf` at that fork had been commented out, so this program
-//! named a set of items nothing in the resolved graph defined. The patch is
-//! restored, in `../Cargo.toml`.
+//! and `programs::SK_DROP`, together with
+//! `helpers::generated::bpf_sk_select_reuseport` and
+//! `maps::ReusePortSockArray` that a selection wants, live only in the
+//! `epheo/aya` fork, on its `BPF_PROG_TYPE_SK_REUSEPORT` branch. Upstream
+//! `aya` carries no `SK_REUSEPORT` program type at all, so the
+//! `[patch.crates-io]` in `../Cargo.toml` points `aya-ebpf` at that fork; with
+//! that patch absent, this program names a set of items nothing in the
+//! resolved graph defines.
 //!
-//! Underneath that sat a second refusal that no import could fix: this is a
+//! Under that sits a second condition that no import settles: this is a
 //! `no_std` binary, and `x86_64-unknown-linux-gnu`'s precompiled `core`
 //! unwinds, so a host build answers "unwinding panics are not supported
-//! without std" before reading a line. That is not a defect — it says the host
-//! is the wrong target. So `ebpf/` is now its own workspace, excluded from the
-//! outer one, and this program is built for the only target it has:
+//! without std" before reading a line. That answer names the host as the wrong
+//! target. `ebpf/` therefore stands as its own workspace, excluded from the
+//! outer one, and this program is built for the one target it has:
 //!
 //! ```sh
 //! cd ebpf && cargo build --target bpfel-unknown-none

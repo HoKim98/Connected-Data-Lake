@@ -419,12 +419,11 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         )
                     }
                     let scratch = self.scratch(0);
-                    // Only the source is read here: breaking the cycle means
-                    // parking that source in the scratch register and pointing
-                    // every move that read it at the scratch instead. The
-                    // destination of this first move is written by the pass
-                    // below, which walks `pending` again, so naming it here
-                    // and discarding it said nothing.
+                    // Only the source is read here: breaking the cycle parks
+                    // that source in the scratch register and points every
+                    // move reading it at the scratch. The pass below walks
+                    // `pending` again and writes the destination of this first
+                    // move, so a binding for it here carries nothing.
                     let Some((_destination, source)) =
                         pending.first().copied()
                     else {

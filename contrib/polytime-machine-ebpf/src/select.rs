@@ -314,7 +314,15 @@ const fn widening_product(opcode: Opcode) -> Option<bool> {
 ///
 /// So the question is asked at each entry point of this assembler, before any
 /// table is consulted. The check narrows and never widens: an opcode naming
-/// one file alone reaches exactly the lowering it reached before.
+/// one file alone reaches exactly the lowering it reaches without this.
+///
+/// The entry points and never [`Assembler::lower`], because two roads arrive
+/// at them. `lower` is the selection road, and the directive road hands
+/// [`crate::BpfMachine`]'s `emit_binary`, `emit_load` and their neighbours
+/// straight to the same methods without passing through it. Every other
+/// machine in this tree weighs its banks inside `select`, which is where its
+/// two roads meet; this one carries a step through `select` untouched and
+/// meets its roads here.
 pub fn integral(opcode: Opcode) -> Result<()> {
     for (slot, bank) in opcode.banks().slots().iter().enumerate() {
         match bank {

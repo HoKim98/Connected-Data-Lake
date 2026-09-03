@@ -279,10 +279,32 @@ pub struct NativeMachineOptions {
     /// not less time on this host: the same guest's over-promotion is 33%
     /// smaller and slower, because what it costs is instruction delivery and
     /// not work. `benchmarks/progressing/agent-count-ab.sh` is the A/B that
-    /// answers it, and the run it has had is void on all three gates -- the
-    /// machine carried a load average of 18.9 rising to 43.8, the arm this
-    /// turns on carried a confidence width of 25% of its own median, and the
-    /// two rounds of the arm it turns off differed by 159%.
+    /// answers it, and it has had four runs and no measurement.
+    ///
+    /// The first is void on all three gates -- the machine carried a load
+    /// average of 18.9 rising to 43.8, the arm this turns on carried a
+    /// confidence width of 25% of its own median, and the two rounds of the
+    /// arm it turns off differed by 159%. The second and the third are void on
+    /// the load gate alone, at 17.4 rising to 32.9 and at 22.7. The fourth was
+    /// started at a load of 5.9 and was void anyway: by the time its arms were
+    /// emitted the machine was back at 13.9 and it rose to 19.9 while the
+    /// first pair was taken, and the arm this turns *off* answered at
+    /// confidence widths of 16.8% and 12.8% of its own medians, which fails
+    /// the first gate on its own.
+    ///
+    /// What the quiet halves of those two runs carry is the closest thing to
+    /// an answer that exists, and it is not a win: 299.12 µs off against
+    /// 299.29 µs on in the third, and 314.04 µs off against 295.82 µs on in
+    /// the fourth. The arm this turns on is the tighter of the two every time
+    /// -- 0.24% in the fourth against the other arm's 12.8% -- and never the
+    /// slower. That is a *shape* and not a measurement: a wide arm and a
+    /// narrow one under a load neither was held still for say more about which
+    /// bursts landed where than about the two images.
+    ///
+    /// The script emits both arms itself and then waits five minutes before it
+    /// measures, so its own build and emission are out of the window; what it
+    /// cannot do is wait for the rest of the machine. Every round prints the
+    /// load average it was taken under, and a round above ten is not read.
     ///
     /// The two answers differ in the emitted body and in nothing else, so one
     /// build measures both.

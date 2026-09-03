@@ -1,19 +1,17 @@
 // The boot image and the hosted check are the same source, and only the parts
 // that *are* lang items differ between them.
 //
-// `no_std` and `no_main` were gated on `not(feature = "std")`, which is on for
-// every hosted build too, and a hosted `no_std` binary cannot be built at all:
-// the dev profile unwinds, and unwinding needs `std`. So a plain
-// `cargo check --workspace` could not reach this crate's code — it stopped at
-// `unwinding panics are not supported without std` before type-checking a
-// single line of the bootloader.
+// Gating `no_std` and `no_main` on `not(feature = "std")` holds for every
+// hosted build too, and a hosted `no_std` binary refuses outright: the dev
+// profile unwinds, and unwinding wants `std`. Under that gate a plain
+// `cargo check --workspace` stops at `unwinding panics are not supported
+// without std` and reads none of the bootloader.
 //
-// The honest condition is the *target*, not a feature: a boot image is what a
-// target with no operating system underneath gets. Everything else — the
-// bootloader tables, the boot info, the entry point — is ordinary code that
-// type-checks anywhere, so it stays compiled on every target and only
-// [`no_std::panic`] (a `#[panic_handler]`, which `std` already provides) and
-// these two crate attributes are held back.
+// The condition that holds is the *target*: a boot image is what a target with
+// no operating system underneath gets. The bootloader tables, the boot info
+// and the entry point are ordinary code that type-checks anywhere, so they
+// stay compiled on every target, and the gate covers only [`no_std::panic`] (a
+// `#[panic_handler]`, which `std` supplies) and these two crate attributes.
 #![cfg_attr(any(target_os = "none", target_os = "uefi"), no_main)]
 #![cfg_attr(any(target_os = "none", target_os = "uefi"), no_std)]
 #![cfg_attr(target_os = "uefi", allow(incomplete_features))]

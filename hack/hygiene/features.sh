@@ -16,6 +16,12 @@ set -u -o pipefail
 # `runtime` alone is absent on purpose: `crates/wasm-direct-core/src/edma/mod.rs`
 # refuses it with a `compile_error!` that says which eDMA a target admits,
 # because a Cargo feature carries no target predicate and every backend does.
+#
+# `--all-features` is the last entry. Every feature named above leaves some
+# other feature off, so a line reached only when two of them are on at once is
+# reached by none of them; `compiler` and `dylib-wasm-wamr` are two such, and
+# each carried a line that had never been compiled. It is a configuration no
+# release ships, which is exactly why nothing else answers for it.
 
 export TMPDIR="${TMPDIR:-/mnt/build/tmp}"
 cd "$(dirname "$0")/../.."
@@ -41,6 +47,7 @@ CONFIGS=(
     'dylib-wasm-wasmtime'
     'dylib-wasm-wasmer'
     'standalone'
+    '--all-features'
 )
 
 LOGS="${TMPDIR}/wasm-direct-core-features"
@@ -51,13 +58,13 @@ index=0
 for config in "${CONFIGS[@]}"; do
     index=$((index + 1))
     log="${LOGS}/${index}.log"
-    if test -z "${config}"; then
-        timeout 3000 cargo check --package wasm-direct-core \
-            --no-default-features >"${log}" 2>&1
-    else
-        timeout 3000 cargo check --package wasm-direct-core \
-            --no-default-features --features "${config}" >"${log}" 2>&1
-    fi
+    case "${config}" in
+    '') args=(--no-default-features) ;;
+    --*) args=("${config}") ;;
+    *) args=(--no-default-features --features "${config}") ;;
+    esac
+    timeout 3000 cargo check --package wasm-direct-core \
+        "${args[@]}" >"${log}" 2>&1
     code="$?"
     printf '%2d exit=%d %s\n' "${index}" "${code}" "${config:-<none>}"
     test "${code}" -eq 0 || {
