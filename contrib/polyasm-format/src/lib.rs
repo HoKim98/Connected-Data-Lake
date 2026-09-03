@@ -84,12 +84,21 @@ macro_rules! little_endian_cursor {
         }
     };
     (@accessor count) => {
-        fn count(&mut self, maximum: usize) -> Result<usize> {
+        /// Reads a record count and refuses one the bytes left cannot hold.
+        ///
+        /// The bound is `record_bytes`, the fewest bytes any one record of
+        /// this kind occupies, so a count is bounded by what is present. That
+        /// is the whole bound: a ceiling on top of it would be a policy, and
+        /// a plugin owns every policy that refuses an image.
+        ///
+        /// A record of no bytes has no quotient, so the division is checked
+        /// and answers the same refusal.
+        fn count(&mut self, record_bytes: usize) -> Result<usize> {
             let count = self.len()?;
-            if count > maximum {
-                return Err(self.error(ErrorKind::LimitExceeded));
+            match self.remaining().checked_div(record_bytes) {
+                Some(fits) if count <= fits => Ok(count),
+                _ => Err(self.error(ErrorKind::UnexpectedEnd)),
             }
-            Ok(count)
         }
     };
     (@accessor i32) => { $crate::little_endian_cursor!(@integer i32, 4); };

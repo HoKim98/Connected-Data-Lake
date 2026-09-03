@@ -61,9 +61,6 @@ const NARROW_MASK: u64 = 0xffff_ffff;
 /// Read-only bytes a run is lent, which is none: no fixture holds a constant.
 const READ_ONLY_BYTES: u64 = 0;
 
-/// Frames a run may nest, which the interpreter reads from its own options.
-const CALL_DEPTH_LIMIT: u32 = 0;
-
 /// What entering a record answers when nothing had to be done to enter it.
 const ENTERED_UNCHANGED: u32 = 0;
 
@@ -97,7 +94,6 @@ impl Environment for Lent {
                 stack_bytes: STACK_BYTES,
                 read_only_bytes: READ_ONLY_BYTES,
                 max_access_bytes: WIDEST_ACCESS,
-                call_depth_limit: Some(CALL_DEPTH_LIMIT),
             },
             ..Capabilities::default()
         }

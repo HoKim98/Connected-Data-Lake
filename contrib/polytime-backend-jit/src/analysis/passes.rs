@@ -157,11 +157,11 @@ fn written(step: &Step) -> Written {
 /// register, so a body that reads neither and enters nothing cannot observe
 /// the slack it reserved. Four instructions then stand for an effect on a
 /// stack no instruction of the body names.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "elide_frames",
     level = tracing::Level::INFO,
     skip(bodies, options, metrics),
-)]
+))]
 pub fn elide_frames(
     bodies: &mut Bodies,
     options: &ShapeOptions,
@@ -306,11 +306,11 @@ fn body_at(bodies: &Bodies, index: u32) -> Option<&Body> {
 /// entry, because this walk rewrites the arena as it goes: a step reached
 /// later follows a chain an earlier rewrite shortens, and a window
 /// taken at entry would freeze the arena and thread fewer transfers.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "thread_jumps",
     level = tracing::Level::INFO,
     skip(bodies, options, metrics),
-)]
+))]
 pub fn thread_jumps(
     bodies: &mut Bodies,
     options: &ShapeOptions,
@@ -405,11 +405,11 @@ pub fn thread_jumps(
 }
 
 /// Drops every step nothing in its own body can reach.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "drop_unreachable",
     level = tracing::Level::INFO,
     skip(bodies, options, metrics),
-)]
+))]
 pub fn drop_unreachable(
     bodies: &mut Bodies,
     options: &ShapeOptions,
@@ -504,11 +504,11 @@ fn inverted(opcode: Opcode, regs: [u8; 6]) -> Option<(Opcode, [u8; 6])> {
 /// A loop written as a guard at the top and a jump at the bottom pays both on
 /// every turn. The same loop pays one branch a turn when the bottom carries
 /// the test, and the guard at the top stops being part of a turn at all.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "rotate_loops",
     level = tracing::Level::INFO,
     skip(bodies, options, metrics),
-)]
+))]
 pub fn rotate_loops(
     bodies: &mut Bodies,
     options: &ShapeOptions,
@@ -611,11 +611,11 @@ impl Cell {
 /// only the second observable, because a straight run reaches nothing that
 /// could look. A call, a branch, a landing or an access this pass cannot
 /// place all end the run.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "forward_memory",
     level = tracing::Level::INFO,
     skip(bodies, options, metrics),
-)]
+))]
 pub fn forward_memory(
     bodies: &mut Bodies,
     options: &ShapeOptions,
@@ -811,11 +811,11 @@ fn push_cell(cells: &mut Vec<Cell>, capacity: usize, cell: Cell) {
 }
 
 /// Drops every move that names its own destination, and every no-operation.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "drop_identity_moves",
     level = tracing::Level::INFO,
     skip(bodies, options, metrics),
-)]
+))]
 pub fn drop_identity_moves(
     bodies: &mut Bodies,
     options: &ShapeOptions,
@@ -838,11 +838,11 @@ pub fn drop_identity_moves(
 }
 
 /// Runs every pass the options turned on, as many times as they asked.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "run_passes",
     level = tracing::Level::INFO,
     skip(bodies, options, metrics),
-)]
+))]
 pub fn run(bodies: &mut Bodies, options: &ShapeOptions, metrics: &mut Metrics) {
     // SAFETY: every body and every step in this arena entered through
     // `Bodies::push_body` or `Bodies::push_step`, both of which refuse once

@@ -65,7 +65,7 @@ fn read_random(dst: &mut [u8]) -> Result<usize> {
     if ret < 0 {
         Err(Error::last_os_error())
     } else {
-        Ok(ret as usize)
+        Ok(ret.cast_unsigned())
     }
 }
 
@@ -145,7 +145,9 @@ pub(crate) fn wall_clock_now_raw() -> Result<Duration> {
     let timespec = unsafe { timespec.assume_init() };
     Ok(Duration {
         secs: timespec.tv_sec,
-        nsecs: timespec.tv_nsec as i32,
+        // SAFETY: `tv_nsec` is the sub-second part of a timestamp, which the
+        // kernel keeps below one second and an `i32` therefore holds whole.
+        nsecs: unsafe { timespec.tv_nsec.to_i32_unchecked() },
     })
 }
 

@@ -21,7 +21,13 @@ workspace = true
 
 [features]
 default = ["std"]
+# `libc` stands here and nowhere else. Asking the process whether it defines a
+# symbol is `dlsym`, which needs the C library, and the answer is only reached
+# through `std::fs` and `std::path` anyway. Gated so a build that states no
+# `std` links no `libc` either, and unconditional under `std` because a
+# refusal that names what is missing is not a knob a measurement may turn off.
 std = [
+    "dep:libc",
     "polyasm/std",
     "polyasm-format/std",
     "polytime-core/std",
@@ -43,7 +49,9 @@ runtime-jit = ["polytime/runtime-jit"]
 
 tracing = [
     "dep:tracing",
+    "polytime-backend-jit/tracing",
     "polytime-core/tracing",
+    "polytime-machine-host/tracing",
     "polytime/tracing",
     "std",
     "wasm-direct-core/tracing",
@@ -59,7 +67,8 @@ tracing-debug = [
 wasm-direct-core = { workspace = true, features = ["alloc"] }
 
 clap = { workspace = true, optional = true, features = ["derive", "env"] }
-object = { workspace = true, features = ["elf", "write_std"] }
+libc = { workspace = true, optional = true }
+object = { workspace = true, features = ["elf", "read", "write_std"] }
 polyasm = { workspace = true }
 polyasm-format = { workspace = true }
 polytime-backend-aot = { workspace = true }

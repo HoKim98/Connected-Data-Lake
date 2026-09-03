@@ -15,12 +15,6 @@ use crate::{
         DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE, HINT_SIZE, LOCATION_SIZE,
         RECORD_FUNCTION_HEADER_BYTES, SOURCE_HEADER_SIZE,
     },
-    limits::{
-        MAX_ALWAYS_SCOPES, MAX_CODE, MAX_DEBUG_PROJECTIONS, MAX_DEBUG_RANGES,
-        MAX_DEBUG_SCOPES, MAX_DEBUG_VARIABLES, MAX_FUNCTIONS, MAX_HINTS,
-        MAX_LOCATIONS, MAX_MEMORY_BYTES, MAX_NAME_BYTES, MAX_PARAMETERS,
-        MAX_PATH_BYTES, MAX_REGISTERS, MAX_SOURCE_BYTES, MAX_SOURCES,
-    },
     result::Result,
 };
 
@@ -32,13 +26,8 @@ use crate::{
     err(Display),
 ))]
 pub fn verify(module: &Module) -> Result<()> {
-    if module.memory_bytes() == 0 || module.memory_bytes() > MAX_MEMORY_BYTES {
+    if module.memory_bytes() == 0 {
         return Err(Error::module(ErrorKind::InvalidMemory));
-    }
-    if module.functions().len() > MAX_FUNCTIONS
-        || module.sources().len() > MAX_SOURCES
-    {
-        return Err(Error::module(ErrorKind::LimitExceeded));
     }
     let function_count = u32::try_from(module.functions().len())
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
@@ -52,10 +41,7 @@ pub fn verify(module: &Module) -> Result<()> {
     if module.functions().is_empty() || !valid_entry {
         return Err(Error::module(ErrorKind::InvalidEntry));
     }
-    if module.sources().iter().any(|source| {
-        source.path().len() > MAX_PATH_BYTES
-            || source.contents().len() > MAX_SOURCE_BYTES
-    }) || encoded_payload_len(module)
+    if encoded_payload_len(module)
         .is_none_or(|length| u32::try_from(length).is_err())
     {
         return Err(Error::module(ErrorKind::LimitExceeded));
@@ -88,33 +74,17 @@ pub fn verify(module: &Module) -> Result<()> {
     Ok(())
 }
 
-/// Checks one function against every structural limit before looking inside it.
+/// Checks one function's shape before looking inside it.
 ///
-/// The limits are checked first and all at once, so that the per-instruction
-/// pass below can index with counts it knows are bounded. Every bound comes
-/// from `crate::limits`, never from a number written here, the spec owns them,
-/// and a second copy would let this verifier accept what a decoder rejects.
+/// Every count is bounded by the wire field that carries it, and
+/// `crate::encode` states that bound as a value: each header count goes
+/// through a `try_from` whose failure is the error. A second comparison here
+/// would be a policy, and a plugin owns every policy that refuses a body.
 fn verify_function(
     module: &Module,
     function_index: u32,
     function: &Function,
 ) -> Result<()> {
-    if function.always_scopes().len() > MAX_ALWAYS_SCOPES
-        || function.name().len() > MAX_NAME_BYTES
-        || function.params().len() > MAX_PARAMETERS
-        || function.registers().len() > MAX_REGISTERS
-        || function.code().len() > MAX_CODE
-        || function.debug_scopes().len() > MAX_DEBUG_SCOPES
-        || function.debug_variables().len() > MAX_DEBUG_VARIABLES
-        || function.hints().len() > MAX_HINTS
-        || function.locations().len() > MAX_LOCATIONS
-    {
-        return Err(Error::instruction(
-            ErrorKind::LimitExceeded,
-            function_index,
-            0,
-        ));
-    }
     if function.registers().get(..function.params().len())
         != Some(function.params())
         || function.code().is_empty()
@@ -231,16 +201,13 @@ fn verify_debug_variables(
     }
     for variable in function.debug_variables() {
         if variable.name().is_empty()
-            || variable.name().len() > MAX_NAME_BYTES
             || usize::try_from(variable.scope())
                 .ok()
                 .is_none_or(|scope| scope >= function.debug_scopes().len())
             || variable.register().is_some_and(|register| {
                 usize::from(register) >= function.registers().len()
             })
-            || variable.projections().len() > MAX_DEBUG_PROJECTIONS
             || variable.ranges().is_empty()
-            || variable.ranges().len() > MAX_DEBUG_RANGES
         {
             return Err(error(0));
         }
@@ -526,7 +493,7 @@ pub fn always_scopes(
             ));
         }
     }
-    (scopes.len() <= MAX_ALWAYS_SCOPES).then_some(scopes)
+    Some(scopes)
 }
 
 /// Counts the statements in each `Always` block, excluding a terminator.
@@ -1080,26 +1047,32 @@ mod tests {
     #[test]
     fn accepts_the_canonical_zero_argument_call_sentinel() {
         let mut module = Module::new(1);
-        let _ = module.push_function(Function::new(
-            "constant",
-            vec![],
-            Some(ValueType::I32),
-            vec![ValueType::I32],
-            vec![
-                Instruction::constant(ValueType::I32, 0, 7),
-                Instruction::return_(ValueType::I32, 0),
-            ],
-        ));
-        let _ = module.push_function(Function::new(
-            "entry",
-            vec![],
-            Some(ValueType::I32),
-            vec![ValueType::I32],
-            vec![
-                Instruction::call(ValueType::I32, 0, 0, 0, 0),
-                Instruction::return_(ValueType::I32, 0),
-            ],
-        ));
+        assert_eq!(
+            module.push_function(Function::new(
+                "constant",
+                vec![],
+                Some(ValueType::I32),
+                vec![ValueType::I32],
+                vec![
+                    Instruction::constant(ValueType::I32, 0, 7),
+                    Instruction::return_(ValueType::I32, 0),
+                ],
+            )),
+            Some(0)
+        );
+        assert_eq!(
+            module.push_function(Function::new(
+                "entry",
+                vec![],
+                Some(ValueType::I32),
+                vec![ValueType::I32],
+                vec![
+                    Instruction::call(ValueType::I32, 0, 0, 0, 0),
+                    Instruction::return_(ValueType::I32, 0),
+                ],
+            )),
+            Some(1)
+        );
         module.set_entry(Some(1));
         assert!(verify(&module).is_ok());
     }
@@ -1109,16 +1082,19 @@ mod tests {
     /// leaving an entry at zero where absence belongs.
     fn entryless_work_module() -> Module {
         let mut module = Module::new(1);
-        let _ = module.push_function(Function::new(
-            "work-role",
-            vec![],
-            None,
-            vec![],
-            vec![Instruction::return_void()],
-        ));
+        assert_eq!(
+            module.push_function(Function::new(
+                "work-role",
+                vec![],
+                None,
+                vec![],
+                vec![Instruction::return_void()],
+            )),
+            Some(0)
+        );
         let mut table = Table::new(0, 0);
         table.push(Work::new(7, 0, 0, 0, 0, 0, vec![]));
-        let _ = module.push_section(work::encode(&table).unwrap());
+        assert!(module.push_section(work::encode(&table).unwrap()).is_some());
         module.set_entry(None);
         module
     }
@@ -1142,13 +1118,16 @@ mod tests {
         );
 
         let mut ordinary = Module::new(1);
-        let _ = ordinary.push_function(Function::new(
-            "entry",
-            vec![],
-            None,
-            vec![],
-            vec![Instruction::return_void()],
-        ));
+        assert_eq!(
+            ordinary.push_function(Function::new(
+                "entry",
+                vec![],
+                None,
+                vec![],
+                vec![Instruction::return_void()],
+            )),
+            Some(0)
+        );
         ordinary.set_entry(None);
         assert_eq!(
             verify(&ordinary).unwrap_err().kind(),
@@ -1156,7 +1135,11 @@ mod tests {
         );
 
         let mut duplicate = module;
-        let _ = duplicate.push_section(duplicate.sections()[0].clone());
+        assert!(
+            duplicate
+                .push_section(duplicate.sections()[0].clone())
+                .is_some()
+        );
         assert_eq!(
             verify(&duplicate).unwrap_err().kind(),
             ErrorKind::InvalidSection
@@ -1167,11 +1150,10 @@ mod tests {
 /// Answers how many instructions one function carries, in the width every
 /// program counter in this file is spelled in.
 ///
-/// A code array is bounded by [`MAX_CODE`], which fits the counter width, so
-/// the refusal here is a limit the caller is told about rather
-/// than a case a valid module can reach. It is a refusal and not a saturation
-/// because a truncated length would let a branch past the end compare as
-/// inside it.
+/// A code array longer than the counter spells is unencodable, so this
+/// refusal is the one `crate::encode` states, and every valid module stays
+/// below it. It refuses where a saturation would let a branch past the end
+/// compare as inside it.
 fn code_length(function: &Function) -> Result<u32> {
     u32::try_from(function.code().len())
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))

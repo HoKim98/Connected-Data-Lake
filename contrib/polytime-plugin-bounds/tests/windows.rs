@@ -8,7 +8,7 @@
 
 use ::clap::Parser;
 use ::polyasm_format::executable::Opcode;
-use ::polytime_core::consts::{PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES};
+use ::polytime_core::geometry::{guest_address_bytes, stack_base, stack_bytes};
 use ::polytime_core::plugin::{ChainPlugin, Guard, Refusal};
 use ::polytime_plugin_bounds::BoundsPlugin;
 use ::wasm_direct_core::{error::ErrorKind, primitive::BigPrimitive};
@@ -19,23 +19,35 @@ fn narrow() -> BoundsPlugin {
         linear_bytes: 4096,
         stack_base: 1 << 20,
         stack_bytes: 256,
-        ..BoundsPlugin::default()
+        ..BoundsPlugin::over(4096)
     }
 }
 
 /// The declared defaults and the hand-written ones cannot drift apart.
+///
+/// There is no `Default`: a window's length is the one figure this guard
+/// cannot pick for a caller, so the hand-written geometry is the one `over`
+/// builds and the declared one is what the parser fills the rest of it in
+/// with.
 #[test]
 fn the_default_geometry_is_the_declared_one() {
-    let declared = BoundsPlugin::parse_from(["polytime-plugin-bounds"]);
-    assert_eq!(BoundsPlugin::default(), declared);
+    let declared = BoundsPlugin::parse_from([
+        "polytime-plugin-bounds",
+        "--bounds-linear-bytes",
+        "4096",
+    ]);
+    assert_eq!(BoundsPlugin::over(4096), declared);
 }
 
 /// The default geometry is the one the rest of the project already agreed on.
 #[test]
 fn the_default_geometry_is_the_projects_own() {
-    let bounds = BoundsPlugin::default();
-    assert_eq!(bounds.stack_base, PORTABLE_STACK_BASE);
-    assert_eq!(bounds.stack_bytes, u64::from_usize(PORTABLE_STACK_BYTES));
+    let bounds = BoundsPlugin::over(4096);
+    assert_eq!(
+        bounds.stack_base,
+        stack_base().unwrap_or_else(guest_address_bytes)
+    );
+    assert_eq!(bounds.stack_bytes, stack_bytes().map_or(0, u64::from_usize));
     assert!(bounds.tested);
 }
 

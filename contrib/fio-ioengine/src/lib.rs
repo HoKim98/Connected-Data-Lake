@@ -26,6 +26,20 @@ pub use fio_sys::*;
 /// A wrapped IO error code.
 pub type Error = i32;
 
+/// The engine ABI revision `fio` refuses an engine for disagreeing with.
+///
+/// `fio` publishes it as an unsigned number and reads it back from an engine
+/// in a signed field, so the two widths meet here and the narrowing answers.
+/// A revision that did not fit would otherwise be handed to `fio` as some
+/// other revision, and the engine it loaded would be one built against
+/// headers it never saw.
+const IOENGINE_ABI_VERSION: Error = match Error::try_from(FIO_IOOPS_VERSION) {
+    Ok(version) => version,
+    Err(_) => {
+        panic!("the engine ABI revision outgrew the field `fio` reads it in")
+    }
+};
+
 #[inline]
 const fn from_os_error<E>(ret: Error) -> Result<(), E>
 where
@@ -268,12 +282,16 @@ pub trait IoEngineExt: IoEngine + Sized {
         struct AssertOptionSize<T>(PhantomData<T>);
 
         impl<T> AssertOptionSize<T> {
-            const SIZE: i32 = {
-                assert!(
-                    size_of::<T>() <= i32::MAX as usize,
-                    "too large option struct size"
-                );
-                size_of::<T>() as i32
+            /// How wide the option block is, at the width `fio` reads it.
+            ///
+            /// The narrowing answers rather than truncating, and the answer
+            /// is the assertion: an option block too wide for the field
+            /// `fio` carries its size in stops the build here, where a
+            /// truncation would instead have `fio` read one option block as
+            /// a shorter one and fill past its end.
+            const SIZE: i32 = match i32::try_from(size_of::<T>()) {
+                Ok(size) => size,
+                Err(_) => panic!("too large option struct size"),
             };
         }
 
@@ -522,8 +540,13 @@ pub trait IoEngineExt: IoEngine + Sized {
         ioengine_ops {
             list: Default::default(),
             name: Self::NAME.as_ptr(),
-            version: FIO_IOOPS_VERSION as i32,
-            flags: Self::FLAGS as i32,
+            version: IOENGINE_ABI_VERSION,
+            flags: match i32::try_from(Self::FLAGS) {
+                Ok(flags) => flags,
+                Err(_) => panic!(
+                    "an engine names flags past the field `fio` reads them in"
+                ),
+            },
             dlhandle: ptr::null_mut(),
             setup: Some(setup::<Self>),
             init: Some(init::<Self>),

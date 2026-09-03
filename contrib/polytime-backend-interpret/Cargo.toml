@@ -29,13 +29,28 @@ std = [
     "wasm-direct-core/foreign-lang-items",
     "wasm-direct-core/std",
 ]
+# Every span this backend opens stands behind this, and the dependency itself
+# is optional, so a build that leaves it off links no `tracing` at all. What
+# holds that true is `cargo tree -p wasm-direct ... -i tracing` answering
+# nothing, which one unconditional declaration anywhere on the path defeats.
+tracing = [
+    "dep:tracing",
+    "polytime-backend-jit/tracing",
+    "polytime-core/tracing",
+    "wasm-direct-core/tracing",
+]
+tracing-debug = [
+    "tracing",
+    "polytime-core/tracing-debug",
+    "wasm-direct-core/tracing-debug",
+]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
 polytime-backend-jit = { workspace = true }
 polytime-core = { workspace = true }
-tracing = { workspace = true, features = ["attributes"] }
+tracing = { workspace = true, optional = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true }
 
 [dev-dependencies]

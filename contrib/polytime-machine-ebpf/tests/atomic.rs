@@ -40,9 +40,7 @@
 //! made where a machine actually executes one, in `polytime-machine-ubpf`.
 
 use ::polyasm_format::executable::Opcode;
-use ::polytime_machine_ebpf::{
-    BpfMachine, BpfMachineOptions, Emitter, Insn,
-};
+use ::polytime_machine_ebpf::{BpfMachine, BpfMachineOptions, Emitter, Insn};
 
 /// A machine whose guest file leaves eBPF a register to stage in.
 type Narrow = BpfMachine<8, 256>;
@@ -128,15 +126,8 @@ fn disassembled(written: &[Insn]) -> String {
 fn atomic_words(opcode: Opcode) -> Vec<Insn> {
     let mut machine = Box::new(Narrow::new(BpfMachineOptions::default()));
     Emitter::open(&mut machine, 0).expect("the record opens");
-    Emitter::emit_atomic(
-        &mut machine,
-        u32::from(opcode.tag()),
-        2,
-        1,
-        CELL,
-        2,
-    )
-    .unwrap_or_else(|error| panic!("{opcode:?} is refused: {error}"));
+    Emitter::emit_atomic(&mut machine, u32::from(opcode.tag()), 2, 1, CELL, 2)
+        .unwrap_or_else(|error| panic!("{opcode:?} is refused: {error}"));
     Emitter::close(&mut machine).expect("the record closes");
     machine.instructions().to_vec()
 }
@@ -197,9 +188,17 @@ fn every_atomic_spelling_carries_the_width_and_not_only_the_fetching_add() {
             Opcode::AtomicCompareAndSwapI64Little,
             "cmpxchg",
         ),
-        (Opcode::AtomicAndI32Little, Opcode::AtomicAndI64Little, "and"),
+        (
+            Opcode::AtomicAndI32Little,
+            Opcode::AtomicAndI64Little,
+            "and",
+        ),
         (Opcode::AtomicOrI32Little, Opcode::AtomicOrI64Little, "or"),
-        (Opcode::AtomicXorI32Little, Opcode::AtomicXorI64Little, "xor"),
+        (
+            Opcode::AtomicXorI32Little,
+            Opcode::AtomicXorI64Little,
+            "xor",
+        ),
     ] {
         let read = disassembled(&atomic_words(narrow));
         assert!(

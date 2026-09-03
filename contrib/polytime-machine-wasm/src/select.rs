@@ -38,7 +38,7 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{REFUSED_KIND, SAVES_NOTHING},
-    emit::Assembler,
+    emit::{Assembler, VectorReads, vector_reads},
 };
 
 /// One PolyASM step this machine has decided to write.
@@ -170,12 +170,23 @@ pub fn reached(opcode: Opcode) -> Result<()> {
 /// `Xzero` and `Xone` carry theirs in the opcode and nowhere else (their schema
 /// is one register and no immediate), so reading the immediate field answers
 /// zero for both and turns every `Xone` into an `Xzero`.
+///
+/// Which of the two immediate fields the rest carry is the schema's answer.
+/// The integer constants are signed schemas and are read out of
+/// [`Selected::immediate`]; `FConst32` is a `RegisterU32` and carries the
+/// thirty-two bits of a single-precision pattern in [`Selected::auxiliary`],
+/// which is where `polytime-machine-polyasm` writes it and therefore where a
+/// record encoded back into `.poly` reads it. A machine that read the signed
+/// field for it would place zero into every float register a constant names.
 #[inline]
 fn constant_of(selected: &Selected, opcode: Opcode) -> u128 {
     match opcode {
         Opcode::Xzero => 0,
         Opcode::Xone => 1,
-        _ => u128::from(selected.immediate.to_unsigned()),
+        _ => match opcode.operand_layout() {
+            OperandLayout::RegisterU32 => u128::from(selected.auxiliary),
+            _ => u128::from(selected.immediate.to_unsigned()),
+        },
     }
 }
 
@@ -344,6 +355,16 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
             target,
         );
     }
+    if let Some(reads) = vector_reads(opcode) {
+        return match reads {
+            VectorReads::One => {
+                assembler.emit_unary(operation, *first, *second)
+            }
+            VectorReads::Two => {
+                assembler.emit_binary(operation, *first, *second, *third)
+            }
+        };
+    }
     match opcode {
         Opcode::Nop => Ok(()),
         Opcode::CallIndirect => assembler.emit_call_indirect(*first),
@@ -363,7 +384,12 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
         Opcode::Ret => assembler.emit_return(),
         Opcode::Trap => assembler.emit_trap(REFUSED_KIND, selected.pc),
         Opcode::XmovFp => assembler.emit_frame_pointer(*first),
-        Opcode::Xmov => assembler.emit_move(operation, *first, *second),
+        Opcode::Xmov | Opcode::Fmov | Opcode::Vmov => {
+            assembler.emit_move(operation, *first, *second)
+        }
+        Opcode::Vselect => {
+            assembler.emit_select(operation, *first, *second, *third, *fourth)
+        }
         Opcode::PushFrame | Opcode::PushFrameSave | Opcode::StackAlloc32 => {
             assembler.emit_frame_open(framed(selected, opcode), SAVES_NOTHING)
         }
@@ -375,7 +401,9 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
         | Opcode::Xconst8
         | Opcode::Xconst16
         | Opcode::Xconst32
-        | Opcode::Xconst64 => assembler.emit_const(
+        | Opcode::Xconst64
+        | Opcode::FConst32
+        | Opcode::FConst64 => assembler.emit_const(
             operation,
             *first,
             constant_of(selected, opcode),

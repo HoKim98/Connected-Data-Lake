@@ -682,6 +682,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     /// Only the opcode is weighed here. Whether the operands fit the encoding
     /// is [`Machine::finish`]'s question, because that is where the encoding
     /// happens.
+    ///
+    /// A step names no lane order, so neither does this: the wide half stands
+    /// beside the step in the program and [`Machine::region`] is where it is
+    /// read. Everything a step does not carry keeps [`Selected`]'s empty
+    /// value, which is what the update syntax below says out loud.
     fn select(&self, step: Step, into: &mut [Self::Emit]) -> Result<usize> {
         let opcode = self.chosen(step)?;
         let Some(slot) = into.first_mut() else {
@@ -699,6 +704,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
             auxiliary: step.auxiliary,
             target: step.target,
             pc: step.pc,
+            ..Selected::default()
         };
         Ok(1)
     }
@@ -746,12 +752,12 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         Ok(written)
     }
 
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "polyasm_open",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
             bail!(InvalidInput, "a record opened while one is already open")
@@ -773,12 +779,12 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     ///
     /// A transfer wrote four zero bytes and a note of where they are, so
     /// this is where a forward landing stops being a promise.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "polyasm_close",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     fn close(&mut self) -> Result<usize> {
         let Some(record) = self.open.take() else {
             bail!(InvalidInput, "a record closed with none open")
@@ -1403,6 +1409,63 @@ impl<
     const STEPS: usize,
 > Machine<P> for PolyasmMachine<REGISTERS, CODE, STEPS>
 {
+    /// Selects one whole record, carrying each lane order across with it.
+    ///
+    /// The default walks the record's steps and calls
+    /// [`Emitter::select`] on each, which is what this does too. What the
+    /// default cannot do is the reason this is written out: a lane order is
+    /// wider than a [`Step`] carries, so the format keeps it out of the step
+    /// and answers it through [`Program::mask`], and a machine that only ever
+    /// sees a step never learns it. A shuffle selected through the default
+    /// would encode three registers and sixteen zero bytes, which is a lane
+    /// order and never an absent one: every output lane takes the first
+    /// source's first lane and nothing says so.
+    ///
+    /// Which emits are given the order is read from the emits themselves and
+    /// not from the count, so a step this machine ever expands into several
+    /// instructions gives the order to the one whose own schema names one.
+    fn region(
+        &self,
+        program: &P,
+        record: u32,
+        into: &mut [Self::Emit],
+    ) -> Result<usize> {
+        let steps = program.steps(record);
+        let mut written = 0_usize;
+        for index in 0..steps {
+            let Some(step) = program.step(record, index) else {
+                bail!(
+                    InvalidData,
+                    "record {record} names {steps} steps and has no step \
+                     {index}"
+                )
+            };
+            let Some(rest) = into.get_mut(written..) else {
+                bail!(
+                    InvalidInput,
+                    "a record is lent room for {written} emits and needs more"
+                )
+            };
+            let count = Emitter::select(self, step, rest)?;
+            let Some(selected) = rest.get_mut(..count) else {
+                bail!(
+                    InvalidData,
+                    "a step answered {count} instructions and wrote fewer"
+                )
+            };
+            for emit in selected {
+                if matches!(
+                    emit.opcode()?.operand_layout(),
+                    OperandLayout::ThreeRegistersU128
+                ) {
+                    emit.mask = program.mask(record, index);
+                }
+            }
+            written = written.saturating_add(count);
+        }
+        Ok(written)
+    }
+
     /// One instruction per step, because this machine spells PolyASM.
     ///
     /// Exact rather than generous: every selection below answers one

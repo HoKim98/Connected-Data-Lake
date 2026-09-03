@@ -63,17 +63,24 @@ impl OpenHow {
     #[inline]
     pub const fn new(flags: i32) -> Self {
         Self {
-            flags: flags as u64,
+            flags: i64::from(flags).cast_unsigned(),
             mode: const { FILE_MODE.into() },
             resolve: 0,
         }
     }
 
     /// Returns the inner `flags`.
+    ///
+    /// The `open_how` ABI declares a 64-bit field and [`Self::new`] widens the
+    /// caller's flag word into it, so the word lives in the less significant
+    /// half and this answers that half. The two directions are one
+    /// conversion read forwards and backwards, and neither loses a bit.
     #[cfg(feature = "sys")]
     #[inline]
     pub const fn flags(&self) -> i32 {
-        self.flags as i32
+        use crate::primitive::SplitPrimitive;
+
+        self.flags.low_half().cast_signed()
     }
 }
 
@@ -212,13 +219,16 @@ pub struct FileMetadata {
 impl From<::libc::stat64> for FileMetadata {
     #[inline]
     fn from(value: ::libc::stat64) -> Self {
-        use crate::primitive::SignedPrimitive;
+        use crate::primitive::{Primitive, SignedPrimitive};
 
         Self {
             mode: value.st_mode,
             mtime: {
                 let secs = value.st_mtime;
-                let nsecs = value.st_mtime_nsec as i32;
+                // SAFETY: `st_mtime_nsec` is the sub-second part of a
+                // timestamp, which the kernel keeps below one second and an
+                // `i32` therefore holds whole.
+                let nsecs = unsafe { value.st_mtime_nsec.to_i32_unchecked() };
                 Duration::new_unchecked(secs, nsecs)
             },
             size: value.st_size.to_unsigned(),

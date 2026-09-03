@@ -228,7 +228,7 @@ impl PciDevice {
                 Some(vfio) => {
                     let region = vfio.region(super::vfio::VfioRegionIndex::BAR0)?;
                     let fd = vfio.device_fd();
-                    let offset = region.offset() as _;
+                    let offset = region.offset().cast_signed();
                     let capacity = region.size().to_usize();
                     mmap::Mmap::with_capacity(capacity)
                         .fd(fd)
@@ -346,7 +346,7 @@ impl PciDevice {
     ) -> impl Future<Output = Result<()>> {
         let offset = 4; // Command
         let mask = !(1 << reg);
-        let patch = (value as u16) << reg;
+        let patch = u16::from(value) << reg;
         let value = self.config.read_u16(offset) & mask | patch;
         self.config.write_u16(offset, value)
     }

@@ -160,13 +160,15 @@ impl LinuxAllocator {
             return null_mut();
         }
 
-        let Some(address) = user_address(block as usize, layout.align()) else {
+        let Some(address) =
+            user_address(block.expose_provenance(), layout.align())
+        else {
             // The class is selected from `required_size`, so this can only be
             // reached after an impossible address overflow. Preserve the block.
             unsafe { release_class(class, block) };
             return null_mut();
         };
-        let user = address as *mut u8;
+        let user: *mut u8 = ptr::with_exposed_provenance_mut(address);
         let header = AllocationHeader {
             base: block,
             class,
@@ -205,7 +207,10 @@ unsafe impl GlobalAlloc for LinuxAllocator {
         if header.class == LARGE_CLASS {
             // SAFETY: The header retains the exact mmap base and length.
             let _ = unsafe {
-                syscall(MUNMAP, [header.base as usize, header.span, 0, 0, 0, 0])
+                syscall(
+                    MUNMAP,
+                    [header.base.expose_provenance(), header.span, 0, 0, 0, 0],
+                )
             };
         } else {
             // SAFETY: The header retains the originating size class and block.
@@ -230,10 +235,10 @@ unsafe impl GlobalAlloc for LinuxAllocator {
 
         // SAFETY: `pointer` belongs to this allocator.
         let header = unsafe { read_header(pointer) };
-        let Some(end) = (header.base as usize).checked_add(header.span) else {
+        let Some(end) = header.base.addr().checked_add(header.span) else {
             return null_mut();
         };
-        let address = pointer as usize;
+        let address = pointer.addr();
         if address <= end && new_size <= end - address {
             return pointer;
         }
@@ -341,14 +346,13 @@ unsafe fn allocate_mapping(layout: Layout, required: usize) -> *mut u8 {
     if mapping.is_null() {
         return null_mut();
     }
-    let Some(address) = user_address(mapping as usize, layout.align()) else {
+    let base = mapping.expose_provenance();
+    let Some(address) = user_address(base, layout.align()) else {
         // SAFETY: `mapping` and `required` name the just-created mapping.
-        let _ = unsafe {
-            syscall(MUNMAP, [mapping as usize, required, 0, 0, 0, 0])
-        };
+        let _ = unsafe { syscall(MUNMAP, [base, required, 0, 0, 0, 0]) };
         return null_mut();
     };
-    let user = address as *mut u8;
+    let user: *mut u8 = ptr::with_exposed_provenance_mut(address);
     // SAFETY: `required_size` reserves the header and alignment padding.
     unsafe {
         write_header(
@@ -384,7 +388,7 @@ unsafe fn map(size: usize) -> *mut u8 {
     if (-4_095..0).contains(&result) || result == 0 {
         null_mut()
     } else {
-        result as *mut u8
+        ptr::with_exposed_provenance_mut(result.cast_unsigned())
     }
 }
 
@@ -396,7 +400,7 @@ unsafe fn syscall(number: usize, arguments: [usize; 6]) -> isize {
     unsafe {
         ::core::arch::asm!(
             "syscall",
-            inlateout("rax") number as isize => result,
+            inlateout("rax") number.cast_signed() => result,
             in("rdi") arg0,
             in("rsi") arg1,
             in("rdx") arg2,
@@ -420,7 +424,7 @@ unsafe fn syscall(number: usize, arguments: [usize; 6]) -> isize {
         ::core::arch::asm!(
             "svc 0",
             in("x8") number,
-            inlateout("x0") arg0 as isize => result,
+            inlateout("x0") arg0.cast_signed() => result,
             in("x1") arg1,
             in("x2") arg2,
             in("x3") arg3,
@@ -441,7 +445,7 @@ unsafe fn syscall(number: usize, arguments: [usize; 6]) -> isize {
         ::core::arch::asm!(
             "ecall",
             in("a7") number,
-            inlateout("a0") arg0 as isize => result,
+            inlateout("a0") arg0.cast_signed() => result,
             in("a1") arg1,
             in("a2") arg2,
             in("a3") arg3,
@@ -552,8 +556,8 @@ unsafe extern "C" fn memmove(
 ) -> *mut ::core::ffi::c_void {
     let destination = destination.cast::<u8>();
     let source = source.cast::<u8>();
-    if (destination as usize) <= (source as usize)
-        || (destination as usize) >= (source as usize).saturating_add(len)
+    if destination.addr() <= source.addr()
+        || destination.addr() >= source.addr().saturating_add(len)
     {
         // SAFETY: The branch proves that forward copying is overlap-safe.
         unsafe { copy_forward(destination, source, len) };
@@ -770,7 +774,7 @@ mod tests {
         // SAFETY: The requested replacement is expected to fail while the
         // original allocation remains live.
         let failed = unsafe {
-            ALLOCATOR.realloc(shrunk, shrunk_layout, isize::MAX as usize)
+            ALLOCATOR.realloc(shrunk, shrunk_layout, isize::MAX.cast_unsigned())
         };
         assert!(failed.is_null());
         // SAFETY: Failed realloc preserves the original allocation and prefix.
@@ -802,7 +806,7 @@ mod tests {
         let layout = unsafe {
             // SAFETY: This deliberately exercises address-size overflow while
             // retaining a valid power-of-two alignment.
-            Layout::from_size_align_unchecked(isize::MAX as usize, 1)
+            Layout::from_size_align_unchecked(isize::MAX.cast_unsigned(), 1)
         };
         // SAFETY: `layout` is structurally valid; allocation may fail.
         assert!(unsafe { ALLOCATOR.alloc(layout) }.is_null());

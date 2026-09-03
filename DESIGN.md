@@ -326,7 +326,9 @@ source ── Frontend ──▶ Program ── Plugin ──▶ Placement ─�
 
 **`Machine` 의 진입점이 둘인 것**이 GPU/DPU 를 담는 방법이다. `region` 의 기본 구현은 `select` 를 차례로 부르고, 순차 기계는 기본 구현을 그대로 쓴다. GPU/DPU 는 `region` 을 직접 구현해 커널 하나를 통째로 받는다. 순차성은 기본 구현의 성질이지 trait 의 요구가 아니므로 비순차 기계가 trait 을 깨뜨릴 자리가 없다. `finish` 가 바이트 방출이며, machine 이 모든 frontend 의 emit 역할을 가져간다는 사실이 이 한 메소드에 적혀 있다. Frontend 는 소스 의미론을 PolyASM 의 연산 어휘로 옮기고 자기 SSA 를 PolyASM 레지스터에 배정하는 데서 멈춘다. 그래서 `polytime-machine-polyasm` 이 `.poly` 인코더가 사는 곳이고, `.rs` → `.wasm` 이 Rust frontend 에 wasm 지식 한 줄 없이 성립한다.
 
-**커널 eBPF 와 uBPF 의 차이는 전부 `Capabilities` 와 `Attributes` 로 표현된다.** ground, heap, 창 크기, 프레임, 호출 깊이, 부호 있는 나눗셈은 이미 필드가 있다. 검증기가 존재하는 이유인 나머지 둘도 필드로 갖는다. `instruction_limit: Option<u32>` 와 `bounded_loops: bool`. 이 둘이 없으면 무한 루프를 가진 바디가 커널 machine 에 배치되고 로더에 가서야 거부되므로, 배치가 시도로 내려앉는다. 루프가 유계임은 증명이므로 `Attributes` 의 `BOUNDED_LOOPS` 가 짝을 이룬다.
+**커널 eBPF 와 uBPF 의 차이는 전부 `Capabilities` 와 `Attributes` 로 표현된다.** ground, heap, 창 크기, 프레임, 부호 있는 나눗셈은 필드다. 검증기가 존재하는 이유는 `requires: &[Role]` 가 담는다. 커널 기계는 `Role::Loops` 를 이름하고 userspace 기계는 빈 목록을 답하며, 그 하나가 둘의 차이 전부다. `Demands::met_by` 는 `requires` 가 이름한 plugin 의 증명을 `Attributes` 에서 읽고 증명이 빠진 record 를 거절하므로, 무한 루프를 가진 바디는 커널 machine 을 만나기 전에 집에 남는다.
+
+**천장은 `Capabilities` 에 설 수 없다.** 걸음 수, 명령 수, 호출 깊이는 전부 검사이고 검사는 plugin 의 것이다. `Guard` 가 `admits_steps` 와 `admits_depth` 로 묻고 `polytime-plugin-fuel` 이 `turn_step_limit`·`turn_depth_limit` 로 답한다. 기본 구현이 전부 admit 이므로 plugin 을 하나도 조립하지 않는 빌드는 비교를 내지 않는다. 벤치마킹이 그 빌드이며, 그래서 측정은 검사를 재지 않는다. 기계가 천장을 필드로 들면 그 비교가 모든 측정 안으로 따라 들어온다.
 
 **`Demands::met_by` 는 `host_call` 과 `indirect_call` 을 반드시 읽는다.** 그 둘을 빠뜨리면 호스트를 부르는 record 가 GPU 에 배치되고 한 directive 뒤에 거부된다. 배치가 답한 machine 이 그 record 를 실제로 받는다는 것이 `Placement` 전역성의 전제이므로, `met_by` 는 모든 demand 를 읽는다.
 

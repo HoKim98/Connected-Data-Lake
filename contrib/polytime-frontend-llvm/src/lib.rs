@@ -103,12 +103,12 @@ impl LlvmFrontend {
     ///
     /// [`Frontend::translate`] is this, copied into a caller's buffer; a
     /// caller that wants to size its own buffer asks here first.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "llvm_image",
         level = tracing::Level::INFO,
         skip(self, source),
         err(Display),
-    )]
+    ))]
     pub fn image(&self, source: &[u8]) -> Result<Vec<u8>> {
         let context = Context::create();
         let buffer = MemoryBuffer::create_from_memory_range_copy(
@@ -144,12 +144,12 @@ impl LlvmFrontend {
     /// change how wide a pointer is and would let a cost model that knows
     /// about vector units rewrite scalar work into shapes this frontend has
     /// no spelling for.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "llvm_machine",
         level = tracing::Level::INFO,
         skip(self, triple),
         err(Display),
-    )]
+    ))]
     fn machine(&self, triple: &TargetTriple) -> Result<TargetMachine> {
         Target::initialize_x86(&InitializationConfig::default());
         Target::initialize_webassembly(&InitializationConfig::default());
@@ -176,12 +176,12 @@ impl LlvmFrontend {
         }
     }
 
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "llvm_optimize",
         level = tracing::Level::INFO,
         skip(self, module, machine),
         err(Display),
-    )]
+    ))]
     /// Runs the LLVM pipeline this frontend is tuned for.
     ///
     /// The pipeline is named by the options rather than fixed, because which
@@ -211,12 +211,12 @@ impl LlvmFrontend {
         Ok(())
     }
 
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "llvm_assemble",
         level = tracing::Level::INFO,
         skip(self, module, machine),
         err(Display),
-    )]
+    ))]
     /// Turns one optimized module into a finished PolyASM container.
     ///
     /// Everything that must agree across the whole image is decided here (which
@@ -442,6 +442,7 @@ impl LlvmFrontend {
                     let emitted = match selected {
                         Ok(emitted) => emitted,
                         Err(error) if self.options.stub_unlowerable => {
+                            #[cfg(feature = "tracing")]
                             ::tracing::warn!(
                                 "stubbed {name}, which this cannot spell: \
                                  {error}"
@@ -480,6 +481,7 @@ impl LlvmFrontend {
                 }
             }
         }
+        #[cfg(feature = "tracing")]
         ::tracing::info!(
             "stubbed {} of {} records: {stubbed:?}",
             stubbed.len(),
@@ -598,12 +600,12 @@ impl Frontend for LlvmFrontend {
         Some("llvm-ir")
     }
 
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "llvm_translate",
         level = tracing::Level::INFO,
         skip(self, source),
         err(Display),
-    )]
+    ))]
     /// Translates one module into the caller's buffer.
     ///
     /// The buffer is the caller's so that a frontend can run where nothing
@@ -611,7 +613,7 @@ impl Frontend for LlvmFrontend {
     /// a truncated image would decode as a shorter one.
     #[inline]
     fn translate(&self, source: &[u8]) -> Result<Self::Output> {
-        ir::Image::new(self.image(source)?)
+        ir::Image::new(self.image(source)?, Some(self.options.memory_bytes))
     }
 }
 

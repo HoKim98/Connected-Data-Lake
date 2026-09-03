@@ -31,8 +31,8 @@ crate-type = ["rlib"]
 
 [features]
 # Nothing is on by default. Every feature this crate carries forwards to
-# `std` -- the JIT lane needs an executable anonymous mapping, which only
-# `memmap2` gives it -- and `std` can never be enabled by default: it turns
+# `std`, because the JIT lane needs an executable anonymous mapping that only
+# `memmap2` gives it. And `std` can never be enabled by default: it turns
 # `wasm-direct-core/foreign-lang-items` on, which Cargo then unifies across
 # the whole build graph and which withholds `panic_impl` and the allocator
 # from every other member of it.
@@ -48,7 +48,7 @@ std = [
     "gimli?/std",
     "object/write_std",
     "target-lexicon/std",
-    "tracing/std",
+    "tracing?/std",
     "wasm-direct-core/foreign-lang-items",
     "wasm-direct-utils?/std",
 ]
@@ -59,6 +59,11 @@ bench = ["dep:wasm-direct-utils", "std"]
 # registry would compile into a build that never reaches it, which is a
 # placeholder wearing a feature gate.
 unwind = ["cranelift-codegen/unwind", "dep:gimli", "std"]
+# Every event this crate publishes stands behind this gate, so a build that
+# leaves it off links no subscriber machinery and carries no event cost. The
+# benchmarking lane is such a build, which is why the dependency is optional
+# rather than forwarded through `std`.
+tracing = ["dep:tracing"]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = [
@@ -81,6 +86,6 @@ object = { version = "=0.38", default-features = false, features = [
     "write_core",
 ] }
 target-lexicon = { version = "=0.13", default-features = false }
-tracing = { workspace = true }
+tracing = { workspace = true, optional = true }
 
 pin-project = { workspace = true }

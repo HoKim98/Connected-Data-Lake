@@ -128,6 +128,7 @@ impl CostPlugin {
         let spent = self.spent.get().saturating_add(price);
         self.spent.set(spent);
 
+        #[cfg(feature = "tracing")]
         ::tracing::trace!(
             "cost: record {} charged {price}, spent {spent}",
             self.record.get(),
@@ -140,6 +141,7 @@ impl CostPlugin {
             return true;
         }
 
+        #[cfg(feature = "tracing")]
         ::tracing::warn!(
             "cost: record {} spent {spent} over a budget of {budget}",
             self.record.get(),
@@ -219,6 +221,7 @@ impl Guard for CostPlugin {
                 self.charge(self.options.entry_price)
             }
             _ => {
+                #[cfg(feature = "tracing")]
                 ::tracing::warn!(
                     "cost: record {record} is not one the spec names",
                 );
@@ -234,6 +237,7 @@ impl Guard for CostPlugin {
         match CostClass::of_tag(opcode) {
             Some(class) => self.charge_class(class),
             None => {
+                #[cfg(feature = "tracing")]
                 ::tracing::warn!("cost: opcode {opcode} has no price");
 
                 self.refused(CostRefusal::Opcode(opcode));
@@ -252,6 +256,7 @@ impl Guard for CostPlugin {
 
     /// Answers whether a body may take its turn without being charged.
     fn admits_unmetered(&self, _record: u32) -> bool {
+        #[cfg(feature = "tracing")]
         ::tracing::trace!(
             "cost: record {} asks to run unmetered",
             self.record.get(),

@@ -225,12 +225,15 @@ fn linked_program(bytes: &[u8]) -> ::wasm_direct_core::result::Result<Linked> {
     } = crate::core_host::map_result(
         ::polytime_core::portable::container::decode(bytes),
     )?;
-    let linked = crate::core_host::map_result(
-        ::polytime_core::portable::link::link(&sections, header),
-    )?;
+    let linked =
+        crate::core_host::map_result(::polytime_core::portable::link::link(
+            &sections,
+            header,
+            ::polytime_machine_host::portable::memory::stack_base(),
+        ))?;
     let pointer_width = linked.pointer_width;
     let Some(lifecycle) = linked.lifecycle else {
-        ::wasm_direct_core::error::bail!(
+        refuse!(
             InvalidData,
             "the image publishes no work table, so nothing names the record \
              a lifecycle role is entered at"
@@ -451,21 +454,14 @@ pub(crate) fn compile_shared_object(
         labels.push((body.record, body.pc, label));
     }
 
-    let Some(stack) =
-        ::polytime_machine_host::portable::memory::PORTABLE_STACK_BASE
-            .checked_add(
-            <u64 as ::wasm_direct_core::primitive::BigPrimitive>::from_usize(
-                ::polytime_machine_host::portable::memory::PORTABLE_STACK_BYTES,
-            ),
-        )
+    let Some(stack) = ::polytime_machine_host::portable::memory::stack_top()
     else {
-        ::wasm_direct_core::error::bail!(
+        refuse!(
             InvalidData,
-            "the guest stack window reaches past what a guest address holds"
+            "this host states no private stack for a guest to run on"
         )
     };
-    #[cfg(feature = "tracing")]
-    ::tracing::info!(
+    ::std::println!(
         "machine-host compiled {compiled}/{records} records; {} refused, by \
          cause {refused:?}; {} bytes emitted, {} call sites left open",
         records.saturating_sub(compiled),
@@ -488,8 +484,7 @@ pub(crate) fn compile_shared_object(
         out,
     )?;
 
-    #[cfg(feature = "tracing")]
-    ::tracing::info!(
+    ::std::println!(
         "machine-host bound {} call sites by relocation, {} of them to a \
          record no body stands for; {} records a computed call reaches \
          through the index; {} works publish; {} object bytes link to {} \

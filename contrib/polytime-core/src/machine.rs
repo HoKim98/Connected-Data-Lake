@@ -25,13 +25,11 @@
 
 use ::alloc::{boxed::Box, vec};
 
-use ::polyasm_format::ir::{Program, Step};
-use ::wasm_direct_core::error::bail;
-
 use crate::{
     Result, capability::Capabilities, environment::Environment,
     placement::Placed,
 };
+use ::polyasm_format::ir::{Program, Step};
 
 /// What a machine writes, which is everything it answers without a program.
 ///
@@ -92,8 +90,15 @@ use crate::{
 /// number, because the machine has no way to compute a guest address while it
 /// emits: it sees a base register and a displacement, and what it needs is to
 /// recognise the pair. `bases` is a bit set over the integer file with bit `n`
-/// naming guest register `n`, and every one of them holds the same address by
-/// the time it is read.
+/// naming guest register `n`, and every access to the cell carries one of them
+/// and this displacement.
+///
+/// The pair is a cross-check and not the whole answer. A register that
+/// addresses the cell at one point of a record addresses something else at
+/// another, because a guest re-forms the address of its own local wherever it
+/// reads one and the register it lands in is whichever was free. Which points
+/// reach the cell is what [`Emitter::at_cell`] carries, one point at a time,
+/// and this pair is what a machine asks beside it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Promoted {
     /// The guest registers that address the cell.
@@ -104,6 +109,21 @@ pub struct Promoted {
     pub offset: i64,
     /// How many bytes of the cell the record reads and writes.
     pub bytes: u8,
+    /// How wide the frame the cell sits in is.
+    ///
+    /// Carried beside the offset because the offset alone does not say where
+    /// the cell sits relative to the frame *pointer*, and everything a
+    /// machine writes into a frame of its own accord it writes from that end.
+    /// A machine that saves nothing there has no use for it; one that does
+    /// needs both numbers to tell its own storage from the guest's.
+    pub frame: u32,
+    /// The callee-saved bank the frame the cell sits in preserves.
+    ///
+    /// The same bit set [`Emitter::emit_frame_open`] is handed. A walk cannot
+    /// say where those registers land, because where a machine puts them is
+    /// the machine's own layout, so the set travels down and the machine
+    /// answers whether the cell clears it.
+    pub saved: u32,
 }
 
 pub trait Emitter: Environment {
@@ -140,7 +160,7 @@ pub trait Emitter: Environment {
     /// nothing and answering that it wrote nothing.
     #[inline]
     fn select(&self, _step: Step, _into: &mut [Self::Emit]) -> Result<usize> {
-        bail!(
+        refuse!(
             Unsupported,
             "this machine selects no instruction for a step yet"
         )
@@ -158,7 +178,7 @@ pub trait Emitter: Environment {
     /// The default refuses, for the same reason [`Self::select`] does.
     #[inline]
     fn finish(&self, _emits: &[Self::Emit], _into: &mut [u8]) -> Result<usize> {
-        bail!(
+        refuse!(
             Unsupported,
             "this machine writes no bytes for a selection yet"
         )
@@ -226,7 +246,7 @@ pub trait Emitter: Environment {
         _when_true: u8,
         _when_false: u8,
     ) -> Result<()> {
-        bail!(Unsupported, "this machine spells no conditional select")
+        refuse!(Unsupported, "this machine spells no conditional select")
     }
 
     /// Directs an arithmetic or logical step.
@@ -266,7 +286,7 @@ pub trait Emitter: Environment {
         _right: u8,
         _addend: u8,
     ) -> Result<()> {
-        bail!(Unsupported, "this machine spells no fused multiply-add")
+        refuse!(Unsupported, "this machine spells no fused multiply-add")
     }
     /// Multiplies two registers into a product twice as wide as either.
     ///
@@ -289,7 +309,7 @@ pub trait Emitter: Environment {
         _left: u8,
         _right: u8,
     ) -> Result<()> {
-        bail!(Unsupported, "this machine spells no widening multiply")
+        refuse!(Unsupported, "this machine spells no widening multiply")
     }
 
     /// Directs an arithmetic step whose right operand is a constant.
@@ -381,6 +401,61 @@ pub trait Emitter: Environment {
     #[inline]
     fn live(&mut self, _registers: u32) {}
 
+    /// Names the guest registers the step directed next still has a reader
+    /// for, its own operands included.
+    ///
+    /// Directed immediately before every step, beside [`Self::live`], and the
+    /// whole difference between the two is *where* they are read.
+    /// [`Self::live`] answers what a transfer at the end of the step owes the
+    /// edge it leaves on, so it names what a reader exists for *after* the
+    /// step; this answers what a write-back in the *middle* of one owes, so
+    /// it names what a reader exists for at the step itself.
+    ///
+    /// A machine holding guest registers in host ones runs out of them mid
+    /// step and writes one back to take its place, and that is the write-back
+    /// this set narrows. The leaving set cannot narrow it: a step's own
+    /// operands are read after the write-back and are not in it, so an
+    /// eviction that consulted it would drop a value the step is about to
+    /// read and reload it out of a file the drop left behind.
+    ///
+    /// The default accepts it and does nothing, for the reason
+    /// [`Self::live`]'s does: writing every evicted register back is correct
+    /// whatever this says, so this is a permission to write less and never an
+    /// instruction to write differently. A walk that answers nothing leaves
+    /// the set at every bit, which is what a machine reads before the first
+    /// call.
+    #[inline]
+    fn reaching(&mut self, _registers: u32) {}
+
+    /// Names the guest registers a machine may hold in host ones for the whole
+    /// of this record.
+    ///
+    /// Directed once, immediately after [`Self::promote`] and before any step
+    /// or landing of the record is directed, because what it says holds of the
+    /// record and not of the point it is said at. That is the whole of its
+    /// soundness: a placement that never varies is one every edge into every
+    /// landing agrees about without anything having to compute the agreement,
+    /// so a landing owes the file nothing.
+    ///
+    /// What the machine still owes is the file itself, wherever somebody else
+    /// reads it: a call, a computed call, a host operation, a return and a
+    /// trap. A machine that takes this has to write a held register back at
+    /// each of those and read it again after the ones it comes back from.
+    ///
+    /// It answers `Result` where [`Self::live`] and [`Self::promote`] do not,
+    /// because taking a register is emission: the value has to be read out of
+    /// the file where the record begins, and a machine with nowhere to put it
+    /// says so.
+    ///
+    /// The default takes nothing and emits nothing. A machine that holds a
+    /// guest register only within a step run is correct whatever this says,
+    /// so this is a permission and never an instruction, and a walk that
+    /// answers an empty set gives the permission to nothing.
+    #[inline]
+    fn resident(&mut self, _registers: u32) -> Result<()> {
+        Ok(())
+    }
+
     /// Names the one cell of this record's own frame a host register may
     /// stand for, for as long as the record lasts.
     ///
@@ -396,6 +471,39 @@ pub trait Emitter: Environment {
     /// call.
     #[inline]
     fn promote(&mut self, _cell: Option<Promoted>) {}
+
+    /// Names whether the step directed next reaches the promoted cell.
+    ///
+    /// Directed before every step of the record, the way [`Self::live`] is,
+    /// because a base register is not the question. A guest re-forms the
+    /// address of its own local wherever it reads one, and the register it
+    /// lands in is whichever one was free, so the same register addresses the
+    /// cell at one point of a record and something else at another. The walk
+    /// answered which *points* reach the cell, and this carries that answer
+    /// one point at a time.
+    ///
+    /// The default accepts it and does nothing, for the reason [`Self::live`]
+    /// has one: a machine that reads and writes the cell in the guest's memory
+    /// wherever the record names it is correct whatever this says.
+    #[inline]
+    fn at_cell(&mut self, _reaches: bool) {}
+
+    /// Names whether the landing directed next is arrived at from more than
+    /// one place.
+    ///
+    /// Directed before [`Self::emit_label`] and read by it, because a landing
+    /// is the only point the answer says anything about. A landing more than
+    /// one edge reaches is a point where the machine knows no single
+    /// arrangement of its own registers, so whatever it holds has to be
+    /// written where every edge agrees to look, which is the register file. A
+    /// landing one edge reaches has no such disagreement to settle.
+    ///
+    /// The default accepts it and does nothing, for the reason [`Self::live`]
+    /// has one: a machine that writes the file at every landing is correct
+    /// whatever this says, and a walk that answers nothing leaves every
+    /// machine exactly where it was.
+    #[inline]
+    fn joined(&mut self, _elsewhere: bool) {}
 
     /// Directs the frame pointer into a register.
     ///
@@ -452,7 +560,7 @@ pub trait Emitter: Environment {
         _record: u32,
         _machine: Placed,
     ) -> Result<()> {
-        ::wasm_direct_core::error::bail!(
+        refuse!(
             Unsupported,
             "this machine reaches no record placed on another machine"
         )
@@ -549,7 +657,7 @@ pub trait Emitter: Environment {
         _right: u8,
         _mask: u128,
     ) -> Result<()> {
-        bail!(
+        refuse!(
             Unsupported,
             "this machine spells no byte shuffle for {operation}"
         )
@@ -578,7 +686,7 @@ pub trait Emitter: Environment {
         _right_low: u8,
         _right_high: u8,
     ) -> Result<()> {
-        bail!(
+        refuse!(
             Unsupported,
             "this machine spells no doubled-width sum for {operation}"
         )
@@ -646,14 +754,14 @@ pub trait Machine<P: Program + ?Sized = ()>: Emitter {
         let mut written = 0_usize;
         for index in 0..steps {
             let Some(step) = program.step(record, index) else {
-                bail!(
+                refuse!(
                     InvalidData,
                     "record {record} names {steps} steps and has no step \
                      {index}"
                 )
             };
             let Some(rest) = into.get_mut(written..) else {
-                bail!(
+                refuse!(
                     InvalidInput,
                     "a record is lent room for {written} emits and needs \
                      more"
@@ -1347,8 +1455,32 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
 
     /// Forwards to the value borrowed.
     #[inline]
+    fn reaching(&mut self, registers: u32) {
+        (**self).reaching(registers)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn resident(&mut self, registers: u32) -> Result<()> {
+        (**self).resident(registers)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
     fn promote(&mut self, cell: Option<Promoted>) {
         (**self).promote(cell)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn at_cell(&mut self, reaches: bool) {
+        (**self).at_cell(reaches)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn joined(&mut self, elsewhere: bool) {
+        (**self).joined(elsewhere)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
@@ -1754,8 +1886,32 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
 
     /// Forwards to the value borrowed.
     #[inline]
+    fn reaching(&mut self, registers: u32) {
+        (**self).reaching(registers)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn resident(&mut self, registers: u32) -> Result<()> {
+        (**self).resident(registers)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
     fn promote(&mut self, cell: Option<Promoted>) {
         (**self).promote(cell)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn at_cell(&mut self, reaches: bool) {
+        (**self).at_cell(reaches)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn joined(&mut self, elsewhere: bool) {
+        (**self).joined(elsewhere)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
@@ -2026,7 +2182,7 @@ impl<P: Program + ?Sized> Machines<P> for () {
         _record: u32,
         _into: &mut [u8],
     ) -> Result<usize> {
-        bail!(
+        refuse!(
             InvalidInput,
             "a record is directed at machine {index} of a set that holds none"
         )
@@ -2054,7 +2210,7 @@ where
     let mut emits = vec![M::Emit::default(); bound];
     let selected = machine.region(program, record, &mut emits)?;
     let Some(selected) = emits.get(..selected) else {
-        bail!(
+        refuse!(
             InvalidData,
             "a machine selected more than the {bound} emits it said record \
              {record} would take"
@@ -2102,7 +2258,7 @@ macro_rules! machines {
                         record,
                         into,
                     ),)+
-                    _ => bail!(
+                    _ => refuse!(
                         InvalidInput,
                         "a record is directed at machine {index} of a set \
                          that holds {}",

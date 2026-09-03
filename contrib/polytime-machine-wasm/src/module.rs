@@ -38,7 +38,7 @@ use crate::{
         SECTION_GLOBAL, SECTION_IMPORT, SECTION_MEMORY, SECTION_TABLE,
         SECTION_TYPE, SIGNATURE_FOREIGN, SIGNATURE_HOST, SIGNATURE_RECORD,
         STACK_POINTER_GLOBALS, TABLE_FUNCREF, TYPE_FUNCTION, TYPE_I32,
-        TYPE_I64, TYPE_V128, VECTOR_CONST, WASM_MAGIC, WASM_VERSION,
+        TYPE_I64, TYPE_V128, VECTOR_V128_CONST, WASM_MAGIC, WASM_VERSION,
     },
     emit::WasmMachine,
     leb,
@@ -53,12 +53,12 @@ impl<
 > WasmMachine<REGISTERS, CODE, RECORDS, STEPS>
 {
     /// Writes every opened record as one module and answers its bytes.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "wasm_module",
         level = tracing::Level::INFO,
         skip(self, into),
         err(Display),
-    )]
+    ))]
     pub fn module(&self, into: &mut [u8]) -> Result<usize> {
         let mut at = leb::bytes(into, 0, &WASM_MAGIC)?;
         at = leb::bytes(into, at, &WASM_VERSION)?;
@@ -220,7 +220,7 @@ impl<
                 at = leb::byte(into, at, TYPE_V128)?;
                 at = leb::byte(into, at, MUTABLE)?;
                 at = leb::byte(into, at, OP_PREFIX_VECTOR)?;
-                at = leb::unsigned(into, at, u64::from(VECTOR_CONST))?;
+                at = leb::unsigned(into, at, u64::from(VECTOR_V128_CONST))?;
                 at = leb::bytes(into, at, &INITIAL_VECTOR)?;
                 at = leb::byte(into, at, OP_END)?;
                 continue;

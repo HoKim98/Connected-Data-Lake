@@ -159,7 +159,7 @@ impl LocalRuntime<dyn WorkQueue> {
     where
         WQ: WorkQueue + 'static,
     {
-        let wq = SBox::new(wq) as SBox<dyn WorkQueue>;
+        let wq: SBox<dyn WorkQueue> = SBox::new(wq);
         Self::new_inner(wq)
     }
 }
@@ -401,7 +401,7 @@ where
         let mut work_tree = WorkTree::default();
 
         // Spawn 'idle` work as PID `0`
-        let handle = &mut Idle as *mut dyn WorkHandle;
+        let handle: *mut dyn WorkHandle = &mut Idle;
         let work = Work::new_builder_static(handle);
         let ppid = work_tree
             .insert(Self::WORK_ID_IDLE, work)
@@ -409,7 +409,7 @@ where
         debug_assert_eq!(ppid, Self::WORK_ID_IDLE);
 
         // Spawn `init` work as PID `1`
-        let handle = &mut Init as *mut dyn WorkHandle;
+        let handle: *mut dyn WorkHandle = &mut Init;
         let work = Work::new_builder_static(handle).spawn();
         let id = work_tree
             .insert(ppid, work)
@@ -417,7 +417,7 @@ where
         debug_assert_eq!(id, Self::WORK_ID_INIT);
 
         // Spawn `runtime` work as PID `2`
-        let handle = &mut LocalRuntime as *mut dyn WorkHandle;
+        let handle: *mut dyn WorkHandle = &mut LocalRuntime;
         let work = Work::new_builder_static(handle);
         let id = work_tree
             .insert(ppid, work)

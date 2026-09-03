@@ -17,13 +17,18 @@
 
 use ::polyasm_format::syscall::Id;
 use ::polytime_core::{
-    Result, capability::Capabilities, environment::Environment,
+    Result,
+    capability::Capabilities,
+    environment::Environment,
+    geometry::{stack_base, stack_bytes},
     portable::abi::REGISTER_SET_WIDTH,
 };
-use ::wasm_direct_core::error::{bail, error};
+use ::wasm_direct_core::{
+    error::{bail, error},
+    primitive::BigPrimitive,
+};
 
 use crate::{
-    consts::{PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES},
     fixed::FixedMemory,
     portable::{hostcall::PortableHost, memory::Memory},
 };
@@ -56,8 +61,12 @@ where
     ///
     /// The stack window is stated here rather than read from the memory,
     /// because the stepping loop takes its first stack pointer from
-    /// [`Capabilities::windows`] and the private stack's base and length are
-    /// this crate's own constants.
+    /// [`Capabilities::windows`], and the private stack's base and length are
+    /// what this run's host answered rather than what this build wrote down.
+    ///
+    /// A host that states no stack leaves the window exactly as the caller
+    /// handed it over: this is where a window is narrowed to what the host
+    /// lends, and never where one is invented for a host that lends nothing.
     #[inline]
     pub fn new(
         memory: &'a mut Memory<M>,
@@ -65,8 +74,12 @@ where
         capabilities: Capabilities,
     ) -> Self {
         let mut capabilities = capabilities;
-        capabilities.windows.stack_base = PORTABLE_STACK_BASE;
-        capabilities.windows.stack_bytes = stack_bytes();
+        if let Some(base) = stack_base()
+            && let Some(bytes) = stack_bytes()
+        {
+            capabilities.windows.stack_base = base;
+            capabilities.windows.stack_bytes = u64::from_usize(bytes);
+        }
         Self {
             capabilities,
             host,
@@ -168,17 +181,4 @@ where
     fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
     }
-}
-
-/// The private stack's length, as the window field spells it.
-///
-/// [`PORTABLE_STACK_BYTES`] is a `usize` because it sizes an allocation, and
-/// the window field is a `u64` because a guest address is one. The conversion
-/// is lossless by the widths this machine is built for and is spelled rather
-/// than cast.
-#[inline]
-fn stack_bytes() -> u64 {
-    ::wasm_direct_core::primitive::BigPrimitive::from_usize(
-        PORTABLE_STACK_BYTES,
-    )
 }

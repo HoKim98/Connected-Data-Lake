@@ -54,64 +54,118 @@ use ::polytime_core::portable::decode::MemoryHelper;
 use ::polytime_core::{
     Result,
     capability::{
-        Arch, Cache, Capabilities, Context, Endian, Ground, Instructions,
-        Ordering, Windows,
+        Arch, Banks, Cache, Capabilities, Context, Endian, Ground,
+        Instructions, Ordering, Windows,
     },
     environment::Environment,
     machine::{Emitter, Machine},
 };
 use ::wasm_direct_core::{
     error::{bail, error},
-    primitive::ShortPrimitive,
+    primitive::{Primitive, ShortPrimitive},
 };
 
 use crate::{
     consts::{
-        ADDRESSED_BYTES, BLOCK_TYPE_EMPTY, DESTINATION_SLOT, FUNCTION_FOREIGN,
-        FUNCTION_HOST, FUNCTION_TRAP, HALF_WORD_BITS, HALF_WORD_MASK,
-        IMPORTED_FUNCTIONS, LOCAL_DISPATCH, LOCAL_SCRATCH_HIGH,
-        LOCAL_SCRATCH_LEFT, LOCAL_SCRATCH_LOW, LOCAL_SCRATCH_RIGHT,
-        MISC_MEMORY_COPY, MISC_MEMORY_FILL, OP_BLOCK, OP_BR, OP_BR_IF,
-        OP_BR_TABLE, OP_CALL, OP_CALL_INDIRECT, OP_END, OP_F32_ABS, OP_F32_ADD,
-        OP_F32_CEIL, OP_F32_CONVERT_I32_S, OP_F32_CONVERT_I32_U,
-        OP_F32_CONVERT_I64_S, OP_F32_CONVERT_I64_U, OP_F32_COPYSIGN,
-        OP_F32_DEMOTE_F64, OP_F32_DIV, OP_F32_EQ, OP_F32_FLOOR, OP_F32_LE,
-        OP_F32_LT, OP_F32_MAX, OP_F32_MIN, OP_F32_MUL, OP_F32_NE,
-        OP_F32_NEAREST, OP_F32_NEG, OP_F32_REINTERPRET_I32, OP_F32_SQRT,
-        OP_F32_SUB, OP_F32_TRUNC, OP_F64_ABS, OP_F64_ADD, OP_F64_CEIL,
+        ADDRESSED_BYTES, BLOCK_TYPE_EMPTY, DESTINATION_SLOT,
+        FLOAT_NARROW_BYTES, FLOAT_WIDE_BYTES, FUNCTION_FOREIGN, FUNCTION_HOST,
+        FUNCTION_TRAP, HALF_WORD_BITS, HALF_WORD_MASK, IMPORTED_FUNCTIONS,
+        LOCAL_DISPATCH, LOCAL_SCRATCH_HIGH, LOCAL_SCRATCH_LEFT,
+        LOCAL_SCRATCH_LOW, LOCAL_SCRATCH_RIGHT, MISC_MEMORY_COPY,
+        MISC_MEMORY_FILL, OP_BLOCK, OP_BR, OP_BR_IF, OP_BR_TABLE, OP_CALL,
+        OP_CALL_INDIRECT, OP_END, OP_F32_ABS, OP_F32_ADD, OP_F32_CEIL,
+        OP_F32_CONVERT_I32_S, OP_F32_CONVERT_I32_U, OP_F32_CONVERT_I64_S,
+        OP_F32_CONVERT_I64_U, OP_F32_COPYSIGN, OP_F32_DEMOTE_F64, OP_F32_DIV,
+        OP_F32_EQ, OP_F32_FLOOR, OP_F32_LE, OP_F32_LOAD, OP_F32_LT, OP_F32_MAX,
+        OP_F32_MIN, OP_F32_MUL, OP_F32_NE, OP_F32_NEAREST, OP_F32_NEG,
+        OP_F32_REINTERPRET_I32, OP_F32_SQRT, OP_F32_STORE, OP_F32_SUB,
+        OP_F32_TRUNC, OP_F64_ABS, OP_F64_ADD, OP_F64_CEIL,
         OP_F64_CONVERT_I32_S, OP_F64_CONVERT_I32_U, OP_F64_CONVERT_I64_S,
         OP_F64_CONVERT_I64_U, OP_F64_COPYSIGN, OP_F64_DIV, OP_F64_EQ,
-        OP_F64_FLOOR, OP_F64_LE, OP_F64_LT, OP_F64_MAX, OP_F64_MIN, OP_F64_MUL,
-        OP_F64_NE, OP_F64_NEAREST, OP_F64_NEG, OP_F64_PROMOTE_F32,
-        OP_F64_REINTERPRET_I64, OP_F64_SQRT, OP_F64_SUB, OP_F64_TRUNC,
-        OP_GLOBAL_GET, OP_GLOBAL_SET, OP_I32_ADD, OP_I32_AND, OP_I32_CLZ,
-        OP_I32_CONST, OP_I32_CTZ, OP_I32_DIV_S, OP_I32_DIV_U, OP_I32_EQ,
-        OP_I32_EQZ, OP_I32_GE_S, OP_I32_GE_U, OP_I32_GT_S, OP_I32_GT_U,
-        OP_I32_LE_S, OP_I32_LE_U, OP_I32_LT_S, OP_I32_LT_U, OP_I32_MUL,
-        OP_I32_NE, OP_I32_OR, OP_I32_POPCNT, OP_I32_REINTERPRET_F32,
-        OP_I32_REM_S, OP_I32_REM_U, OP_I32_ROTL, OP_I32_ROTR, OP_I32_SHL,
-        OP_I32_SHR_S, OP_I32_SHR_U, OP_I32_SUB, OP_I32_TRUNC_F32_S,
-        OP_I32_TRUNC_F32_U, OP_I32_TRUNC_F64_S, OP_I32_TRUNC_F64_U,
-        OP_I32_WRAP_I64, OP_I32_XOR, OP_I64_ADD, OP_I64_AND, OP_I64_CLZ,
-        OP_I64_CONST, OP_I64_CTZ, OP_I64_DIV_S, OP_I64_DIV_U, OP_I64_EQ,
-        OP_I64_EQZ, OP_I64_EXTEND_I32_U, OP_I64_EXTEND8_S, OP_I64_EXTEND16_S,
-        OP_I64_EXTEND32_S, OP_I64_GE_S, OP_I64_GE_U, OP_I64_GT_S, OP_I64_GT_U,
-        OP_I64_LE_S, OP_I64_LE_U, OP_I64_LOAD, OP_I64_LOAD8_S, OP_I64_LOAD8_U,
-        OP_I64_LOAD16_S, OP_I64_LOAD16_U, OP_I64_LOAD32_S, OP_I64_LOAD32_U,
-        OP_I64_LT_S, OP_I64_LT_U, OP_I64_MUL, OP_I64_NE, OP_I64_OR,
-        OP_I64_POPCNT, OP_I64_REINTERPRET_F64, OP_I64_REM_S, OP_I64_REM_U,
-        OP_I64_ROTL, OP_I64_ROTR, OP_I64_SHL, OP_I64_SHR_S, OP_I64_SHR_U,
-        OP_I64_STORE, OP_I64_STORE8, OP_I64_STORE16, OP_I64_STORE32,
-        OP_I64_SUB, OP_I64_TRUNC_F32_S, OP_I64_TRUNC_F32_U, OP_I64_TRUNC_F64_S,
+        OP_F64_FLOOR, OP_F64_LE, OP_F64_LOAD, OP_F64_LT, OP_F64_MAX,
+        OP_F64_MIN, OP_F64_MUL, OP_F64_NE, OP_F64_NEAREST, OP_F64_NEG,
+        OP_F64_PROMOTE_F32, OP_F64_REINTERPRET_I64, OP_F64_SQRT, OP_F64_STORE,
+        OP_F64_SUB, OP_F64_TRUNC, OP_GLOBAL_GET, OP_GLOBAL_SET, OP_I32_ADD,
+        OP_I32_AND, OP_I32_CLZ, OP_I32_CONST, OP_I32_CTZ, OP_I32_DIV_S,
+        OP_I32_DIV_U, OP_I32_EQ, OP_I32_EQZ, OP_I32_GE_S, OP_I32_GE_U,
+        OP_I32_GT_S, OP_I32_GT_U, OP_I32_LE_S, OP_I32_LE_U, OP_I32_LT_S,
+        OP_I32_LT_U, OP_I32_MUL, OP_I32_NE, OP_I32_OR, OP_I32_POPCNT,
+        OP_I32_REINTERPRET_F32, OP_I32_REM_S, OP_I32_REM_U, OP_I32_ROTL,
+        OP_I32_ROTR, OP_I32_SHL, OP_I32_SHR_S, OP_I32_SHR_U, OP_I32_SUB,
+        OP_I32_TRUNC_F32_S, OP_I32_TRUNC_F32_U, OP_I32_TRUNC_F64_S,
+        OP_I32_TRUNC_F64_U, OP_I32_WRAP_I64, OP_I32_XOR, OP_I64_ADD,
+        OP_I64_AND, OP_I64_CLZ, OP_I64_CONST, OP_I64_CTZ, OP_I64_DIV_S,
+        OP_I64_DIV_U, OP_I64_EQ, OP_I64_EQZ, OP_I64_EXTEND_I32_U,
+        OP_I64_EXTEND8_S, OP_I64_EXTEND16_S, OP_I64_EXTEND32_S, OP_I64_GE_S,
+        OP_I64_GE_U, OP_I64_GT_S, OP_I64_GT_U, OP_I64_LE_S, OP_I64_LE_U,
+        OP_I64_LOAD, OP_I64_LOAD8_S, OP_I64_LOAD8_U, OP_I64_LOAD16_S,
+        OP_I64_LOAD16_U, OP_I64_LOAD32_S, OP_I64_LOAD32_U, OP_I64_LT_S,
+        OP_I64_LT_U, OP_I64_MUL, OP_I64_NE, OP_I64_OR, OP_I64_POPCNT,
+        OP_I64_REINTERPRET_F64, OP_I64_REM_S, OP_I64_REM_U, OP_I64_ROTL,
+        OP_I64_ROTR, OP_I64_SHL, OP_I64_SHR_S, OP_I64_SHR_U, OP_I64_STORE,
+        OP_I64_STORE8, OP_I64_STORE16, OP_I64_STORE32, OP_I64_SUB,
+        OP_I64_TRUNC_F32_S, OP_I64_TRUNC_F32_U, OP_I64_TRUNC_F64_S,
         OP_I64_TRUNC_F64_U, OP_I64_XOR, OP_LOCAL_GET, OP_LOCAL_SET, OP_LOOP,
         OP_PREFIX_MISC, OP_PREFIX_VECTOR, OP_RETURN, OP_SELECT, OP_UNREACHABLE,
         PAGE_BYTES, REGISTER_BANKS_NARROW, REGISTER_BYTES,
         SELECT_CONDITION_SLOT, SELECT_FALSE_SLOT, SELECT_TRUE_SLOT,
         SHUFFLE_LANE_BITS, SHUFFLE_LANES, SHUFFLE_REACH, SHUFFLE_RIGHT_SLOT,
-        SIGN_SHIFT, SOURCE_SLOT, VECTOR_AND, VECTOR_BITMASK_BYTE, VECTOR_BYTES,
-        VECTOR_EQUAL_BYTE, VECTOR_LOAD, VECTOR_OR, VECTOR_SHIFT_LEFT_BYTE,
-        VECTOR_SHIFT_RIGHT_SIGNED_BYTE, VECTOR_SHIFT_RIGHT_UNSIGNED_BYTE,
-        VECTOR_SHUFFLE, VECTOR_SPLAT_BYTE, VECTOR_STORE, VECTOR_SWIZZLE,
+        SIGN_SHIFT, SOURCE_SLOT, VECTOR_BYTES, VECTOR_F32X4_ABS,
+        VECTOR_F32X4_ADD, VECTOR_F32X4_CEIL, VECTOR_F32X4_CONVERT_I32X4_S,
+        VECTOR_F32X4_CONVERT_I32X4_U, VECTOR_F32X4_DEMOTE_F64X2_ZERO,
+        VECTOR_F32X4_DIV, VECTOR_F32X4_EQ, VECTOR_F32X4_FLOOR, VECTOR_F32X4_LE,
+        VECTOR_F32X4_LT, VECTOR_F32X4_MAX, VECTOR_F32X4_MIN, VECTOR_F32X4_MUL,
+        VECTOR_F32X4_NE, VECTOR_F32X4_NEAREST, VECTOR_F32X4_NEG,
+        VECTOR_F32X4_SPLAT, VECTOR_F32X4_SQRT, VECTOR_F32X4_SUB,
+        VECTOR_F32X4_TRUNC, VECTOR_F64X2_ABS, VECTOR_F64X2_ADD,
+        VECTOR_F64X2_CEIL, VECTOR_F64X2_DIV, VECTOR_F64X2_EQ,
+        VECTOR_F64X2_FLOOR, VECTOR_F64X2_LE, VECTOR_F64X2_LT, VECTOR_F64X2_MAX,
+        VECTOR_F64X2_MIN, VECTOR_F64X2_MUL, VECTOR_F64X2_NE,
+        VECTOR_F64X2_NEAREST, VECTOR_F64X2_NEG, VECTOR_F64X2_PROMOTE_LOW_F32X4,
+        VECTOR_F64X2_SPLAT, VECTOR_F64X2_SQRT, VECTOR_F64X2_SUB,
+        VECTOR_F64X2_TRUNC, VECTOR_I8X16_ABS, VECTOR_I8X16_ADD,
+        VECTOR_I8X16_ADD_SAT_S, VECTOR_I8X16_ADD_SAT_U, VECTOR_I8X16_ALL_TRUE,
+        VECTOR_I8X16_AVGR_U, VECTOR_I8X16_BITMASK, VECTOR_I8X16_EQ,
+        VECTOR_I8X16_LE_S, VECTOR_I8X16_LE_U, VECTOR_I8X16_LT_S,
+        VECTOR_I8X16_LT_U, VECTOR_I8X16_MAX_S, VECTOR_I8X16_MAX_U,
+        VECTOR_I8X16_MIN_S, VECTOR_I8X16_MIN_U, VECTOR_I8X16_NARROW_I16X8_S,
+        VECTOR_I8X16_NARROW_I16X8_U, VECTOR_I8X16_NE, VECTOR_I8X16_NEG,
+        VECTOR_I8X16_POPCNT, VECTOR_I8X16_SHL, VECTOR_I8X16_SHR_S,
+        VECTOR_I8X16_SHR_U, VECTOR_I8X16_SHUFFLE, VECTOR_I8X16_SPLAT,
+        VECTOR_I8X16_SUB, VECTOR_I8X16_SUB_SAT_S, VECTOR_I8X16_SUB_SAT_U,
+        VECTOR_I8X16_SWIZZLE, VECTOR_I16X8_ABS, VECTOR_I16X8_ADD,
+        VECTOR_I16X8_ADD_SAT_S, VECTOR_I16X8_ADD_SAT_U, VECTOR_I16X8_ALL_TRUE,
+        VECTOR_I16X8_AVGR_U, VECTOR_I16X8_BITMASK, VECTOR_I16X8_EQ,
+        VECTOR_I16X8_EXTADD_PAIRWISE_I8X16_S, VECTOR_I16X8_EXTEND_HIGH_I8X16_S,
+        VECTOR_I16X8_EXTEND_HIGH_I8X16_U, VECTOR_I16X8_EXTEND_LOW_I8X16_S,
+        VECTOR_I16X8_EXTEND_LOW_I8X16_U, VECTOR_I16X8_LE_S, VECTOR_I16X8_LE_U,
+        VECTOR_I16X8_LT_S, VECTOR_I16X8_LT_U, VECTOR_I16X8_MAX_S,
+        VECTOR_I16X8_MAX_U, VECTOR_I16X8_MIN_S, VECTOR_I16X8_MIN_U,
+        VECTOR_I16X8_MUL, VECTOR_I16X8_NARROW_I32X4_S,
+        VECTOR_I16X8_NARROW_I32X4_U, VECTOR_I16X8_NE, VECTOR_I16X8_NEG,
+        VECTOR_I16X8_Q15MULR_SAT_S, VECTOR_I16X8_SHL, VECTOR_I16X8_SHR_S,
+        VECTOR_I16X8_SHR_U, VECTOR_I16X8_SPLAT, VECTOR_I16X8_SUB,
+        VECTOR_I16X8_SUB_SAT_S, VECTOR_I16X8_SUB_SAT_U, VECTOR_I32X4_ABS,
+        VECTOR_I32X4_ADD, VECTOR_I32X4_ALL_TRUE, VECTOR_I32X4_BITMASK,
+        VECTOR_I32X4_EQ, VECTOR_I32X4_EXTADD_PAIRWISE_I16X8_S,
+        VECTOR_I32X4_EXTEND_HIGH_I16X8_S, VECTOR_I32X4_EXTEND_HIGH_I16X8_U,
+        VECTOR_I32X4_EXTEND_LOW_I16X8_S, VECTOR_I32X4_EXTEND_LOW_I16X8_U,
+        VECTOR_I32X4_LE_S, VECTOR_I32X4_LE_U, VECTOR_I32X4_LT_S,
+        VECTOR_I32X4_LT_U, VECTOR_I32X4_MAX_S, VECTOR_I32X4_MAX_U,
+        VECTOR_I32X4_MIN_S, VECTOR_I32X4_MIN_U, VECTOR_I32X4_MUL,
+        VECTOR_I32X4_NE, VECTOR_I32X4_NEG, VECTOR_I32X4_SHL,
+        VECTOR_I32X4_SHR_S, VECTOR_I32X4_SHR_U, VECTOR_I32X4_SPLAT,
+        VECTOR_I32X4_SUB, VECTOR_I32X4_TRUNC_SAT_F32X4_S,
+        VECTOR_I32X4_TRUNC_SAT_F32X4_U, VECTOR_I64X2_ABS, VECTOR_I64X2_ADD,
+        VECTOR_I64X2_ALL_TRUE, VECTOR_I64X2_BITMASK, VECTOR_I64X2_EQ,
+        VECTOR_I64X2_EXTEND_HIGH_I32X4_S, VECTOR_I64X2_EXTEND_HIGH_I32X4_U,
+        VECTOR_I64X2_EXTEND_LOW_I32X4_S, VECTOR_I64X2_EXTEND_LOW_I32X4_U,
+        VECTOR_I64X2_LE_S, VECTOR_I64X2_LT_S, VECTOR_I64X2_MUL,
+        VECTOR_I64X2_NE, VECTOR_I64X2_NEG, VECTOR_I64X2_SHL,
+        VECTOR_I64X2_SHR_S, VECTOR_I64X2_SHR_U, VECTOR_I64X2_SPLAT,
+        VECTOR_I64X2_SUB, VECTOR_V128_AND, VECTOR_V128_ANY_TRUE,
+        VECTOR_V128_LOAD, VECTOR_V128_NOT, VECTOR_V128_OR, VECTOR_V128_STORE,
+        VECTOR_V128_XOR,
     },
     leb,
     options::WasmMachineOptions,
@@ -557,6 +611,32 @@ impl<
     /// `held_registers` is zero because the file is globals and an engine
     /// decides for itself which of them reach silicon.
     ///
+    /// # The banks are the guest file, once per bank the module declares
+    ///
+    /// `banks` answered nothing at all here once, for both the float bank and
+    /// the vector one, and that was a different claim from the one the module
+    /// makes. [`crate::module`] declares the guest file once per bank, so a
+    /// module of this machine's carries `REGISTERS` float globals always and
+    /// `REGISTERS` vector globals wherever the simd proposal is on, and
+    /// [`crate::select::banked`] admits every step naming either. A placement
+    /// weighing this against another machine read a target with no float bank
+    /// and an `Instructions::FLOATING` beside it, which is a machine that does
+    /// not exist, and the two answers could not both be acted on.
+    ///
+    /// `vector_over_floating` stays absent, and that is not the same
+    /// oversight. It says a packed register is numbered *above* the floating
+    /// ones inside one file a guest addresses as one, so a number in one bank
+    /// says something about the other. Here each bank is its own run of
+    /// globals at its own fixed base and a guest register is numbered from
+    /// that base, which is the host machine's answer for the same reason: one
+    /// storage, two offsets a file map fixes, and every bank beginning at its
+    /// own zero.
+    ///
+    /// A file too wide to count in the width this field carries answers the
+    /// absence, and nothing reads it: [`crate::module`] refuses such a file
+    /// before it declares a global for it, so no module was written for the
+    /// machine that would be answering.
+    ///
     /// Two are affirmative and worth saying. A bulk copy is one instruction,
     /// which almost nothing else in this tree can claim. And the ordering is
     /// [`Ordering::Single`]: without the threads proposal nothing runs beside
@@ -574,8 +654,8 @@ impl<
     /// makes regardless.
     ///
     /// Nothing is required of `loops` either, and for the opposite reason from
-    /// eBPF's: no loader here demands that a loop be shown to end, so
-    /// `bounded_loops` is false and there is no demand for a proof to answer.
+    /// eBPF's: no loader here demands that a loop be shown to end, so naming
+    /// the plugin would ask for a proof nothing reads.
     /// `cost` and `fuel` are a caller's policy and never this machine's
     /// correctness, so neither is named.
     ///
@@ -591,6 +671,7 @@ impl<
     /// could deliver.
     fn capabilities(&self) -> Capabilities {
         let wide = self.options.wide();
+        let file = u32::try_from_usize(REGISTERS);
         Capabilities {
             arch: if wide { Arch::Wasm64 } else { Arch::Wasm32 },
             ground: Ground::Virtual,
@@ -616,9 +697,12 @@ impl<
             },
             inline_copy_bytes: u32::MAX,
             held_registers: 0,
+            banks: Banks {
+                floating: file,
+                vector: if self.options.simd { file } else { None },
+                vector_over_floating: None,
+            },
             timing: None,
-            instruction_limit: None,
-            bounded_loops: false,
             context: Context::None,
             requires: &[],
             design: None,
@@ -632,7 +716,6 @@ impl<
                 } else {
                     REGISTER_BYTES
                 },
-                call_depth_limit: None,
             },
             heap: true,
         }
@@ -780,12 +863,12 @@ impl<
         })
     }
 
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "wasm_open",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
             bail!(InvalidInput, "a record opened while one is already open")
@@ -802,12 +885,12 @@ impl<
     }
 
     /// Closes the record, rebuilding its transfers, and answers its bytes.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "wasm_close",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     fn close(&mut self) -> Result<usize> {
         let Some(record) = self.open else {
             bail!(InvalidInput, "a record closed with none open")
@@ -1152,6 +1235,35 @@ fn access(opcode: Opcode) -> Option<(bool, u32, bool)> {
         u32::from(shape.width),
         matches!(shape.value, Value::Integer { signed: true }),
     ))
+}
+
+/// Answers the direction and the width one floating-point access carries.
+///
+/// Apart from [`access`] because that one filters to [`Value::Integer`], which
+/// is what keeps a float from being moved through the integer file. A float
+/// register here is an `i64` global holding the bit pattern, and `f32.load`
+/// answers an `f32`, so the width is what [`Assembler::pop`] needs to know to
+/// put the pattern back where a float step will read it.
+///
+/// The same three refusals the integer families meet apply, and for the same
+/// reasons: a guarded access carries a bound WebAssembly bounds-checks itself,
+/// an access of another address width names an offset this module's memory
+/// index does not take, and a big-endian one is the little-endian access and a
+/// byte swap.
+fn float_access(opcode: Opcode) -> Option<(Direction, Kind)> {
+    let shape = ::polyasm_format::access::access(opcode).filter(|shape| {
+        shape.atomic.is_none()
+            && shape.address_bytes == ADDRESSED_BYTES
+            && !matches!(shape.family, AddressFamily::Guarded)
+            && matches!(shape.value, Value::Float)
+            && !matches!(shape.order, Some(ByteOrder::Big))
+    })?;
+    let kind = match shape.width {
+        FLOAT_NARROW_BYTES => Kind::F32,
+        FLOAT_WIDE_BYTES => Kind::F64,
+        _ => return None,
+    };
+    Some((shape.direction, kind))
 }
 
 /// Answers the rule one two-operand step is written by.
@@ -1626,6 +1738,14 @@ impl VectorRule {
         }
     }
 
+    /// A step over two vector registers.
+    const fn whole(selector: u32) -> Self {
+        Self {
+            right: None,
+            ..Self::lanes(selector)
+        }
+    }
+
     /// A vector shifted by an amount one integer register carries.
     const fn shifted(selector: u32) -> Self {
         Self {
@@ -1634,7 +1754,7 @@ impl VectorRule {
         }
     }
 
-    /// One byte of an integer register repeated into every lane.
+    /// The low bytes of an integer register repeated into every lane.
     const fn splat(selector: u32) -> Self {
         Self {
             selector,
@@ -1646,8 +1766,35 @@ impl VectorRule {
         }
     }
 
-    /// The top bit of every lane, read into an integer register.
-    const fn bitmask(selector: u32) -> Self {
+    /// A whole integer register repeated into every lane.
+    ///
+    /// `i64x2.splat` takes a sixty-four-bit operand where the three narrower
+    /// splats take a thirty-two-bit one, so the width the register is read at
+    /// is the instruction's and never the bank's.
+    const fn splat_wide(selector: u32) -> Self {
+        Self {
+            left_kind: Kind::I64,
+            ..Self::splat(selector)
+        }
+    }
+
+    /// A float register repeated into every lane.
+    const fn splat_float(selector: u32, kind: Kind) -> Self {
+        Self {
+            selector,
+            left: Bank::Float,
+            left_kind: kind,
+            right: None,
+            destination: Bank::Vector,
+            output: Kind::V128,
+        }
+    }
+
+    /// One vector read down into an integer register.
+    ///
+    /// The lane masks and the two lane predicates, each of which answers a
+    /// thirty-two-bit integer out of a whole vector.
+    const fn narrowed(selector: u32) -> Self {
         Self {
             selector,
             left: Bank::Vector,
@@ -1659,7 +1806,40 @@ impl VectorRule {
     }
 }
 
+/// How many registers one vector step reads.
+///
+/// Read off the rule and never off a second table, so a row's arity and its
+/// selector are one statement. It is what [`select::lower`] routes by, because
+/// the rows this answers for carry
+/// [`::polyasm_format::executable::OperandLayout::Unsupported`]: the registry
+/// declares their banks and refuses to declare a wire schema for them, and an
+/// arity read from the schema would therefore answer for none of them.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum VectorReads {
+    /// One, so the step is an operation over a whole vector.
+    One,
+
+    /// Two.
+    Two,
+}
+
+/// Answers how many registers one vector step reads, and nothing where this
+/// machine writes no vector step for the opcode.
+#[inline]
+pub(crate) const fn vector_reads(opcode: Opcode) -> Option<VectorReads> {
+    match vector(opcode) {
+        Some(rule) if rule.right.is_some() => Some(VectorReads::Two),
+        Some(_) => Some(VectorReads::One),
+        None => None,
+    }
+}
+
 /// Answers the rule one vector step is written by.
+///
+/// PolyASM's named packed family and `simd128` are two spellings of one
+/// sixteen-byte lane vocabulary, so this is a table of selectors and a table
+/// is the whole of the lowering: `i8x16.add` *is* `VAddI8x16`, and the pair
+/// of operands, the prefix and the selector are what every row of it writes.
 ///
 /// Only the hundred-and-twenty-eight-bit family answers. The two-hundred-and-
 /// fifty-six and five-hundred-and-twelve-bit spellings have no answer here and
@@ -1667,23 +1847,240 @@ impl VectorRule {
 /// did would report `vector256` and then run at a quarter of the rate a caller
 /// reading that flag expected, and the flag exists so that the caller can pick
 /// the width itself.
+///
+/// A row `simd128` has no instruction for is absent rather than expanded.
+/// `VMulI8x16` is the plainest of them: there is no `i8x16.mul`, and the
+/// widening multiply, the two narrowing packs and the shuffle that spell one
+/// are four instructions and a decision about cost that belongs to whatever
+/// chose the step.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the registry's packed rows are a table, and a table split \
+              across functions is a table a reader has to reassemble"
+)]
 const fn vector(opcode: Opcode) -> Option<VectorRule> {
     Some(match opcode {
-        Opcode::VectorCompareEq8X128 => VectorRule::lanes(VECTOR_EQUAL_BYTE),
-        Opcode::VectorAndX128 => VectorRule::lanes(VECTOR_AND),
-        Opcode::VectorOrX128 => VectorRule::lanes(VECTOR_OR),
-        Opcode::VectorSwizzle8X128 => VectorRule::lanes(VECTOR_SWIZZLE),
-        Opcode::VectorShiftLeft8X128 => {
-            VectorRule::shifted(VECTOR_SHIFT_LEFT_BYTE)
+        Opcode::VAddI8x16 => VectorRule::lanes(VECTOR_I8X16_ADD),
+        Opcode::VAddI16x8 => VectorRule::lanes(VECTOR_I16X8_ADD),
+        Opcode::VAddI32x4 => VectorRule::lanes(VECTOR_I32X4_ADD),
+        Opcode::VAddI64x2 => VectorRule::lanes(VECTOR_I64X2_ADD),
+        Opcode::VAddF32x4 => VectorRule::lanes(VECTOR_F32X4_ADD),
+        Opcode::VAddF64x2 => VectorRule::lanes(VECTOR_F64X2_ADD),
+        Opcode::VAddI8x16Sat => VectorRule::lanes(VECTOR_I8X16_ADD_SAT_S),
+        Opcode::VAddU8x16Sat => VectorRule::lanes(VECTOR_I8X16_ADD_SAT_U),
+        Opcode::VAddI16x8Sat => VectorRule::lanes(VECTOR_I16X8_ADD_SAT_S),
+        Opcode::VAddU16x8Sat => VectorRule::lanes(VECTOR_I16X8_ADD_SAT_U),
+        Opcode::VSubI8x16 => VectorRule::lanes(VECTOR_I8X16_SUB),
+        Opcode::VSubI16x8 => VectorRule::lanes(VECTOR_I16X8_SUB),
+        Opcode::VSubI32x4 => VectorRule::lanes(VECTOR_I32X4_SUB),
+        Opcode::VSubI64x2 => VectorRule::lanes(VECTOR_I64X2_SUB),
+        Opcode::Vsubf32x4 => VectorRule::lanes(VECTOR_F32X4_SUB),
+        Opcode::VSubF64x2 => VectorRule::lanes(VECTOR_F64X2_SUB),
+        Opcode::VSubI8x16Sat => VectorRule::lanes(VECTOR_I8X16_SUB_SAT_S),
+        Opcode::VSubU8x16Sat => VectorRule::lanes(VECTOR_I8X16_SUB_SAT_U),
+        Opcode::VSubI16x8Sat => VectorRule::lanes(VECTOR_I16X8_SUB_SAT_S),
+        Opcode::VSubU16x8Sat => VectorRule::lanes(VECTOR_I16X8_SUB_SAT_U),
+        Opcode::VMulI16x8 => VectorRule::lanes(VECTOR_I16X8_MUL),
+        Opcode::VMulI32x4 => VectorRule::lanes(VECTOR_I32X4_MUL),
+        Opcode::VMulI64x2 => VectorRule::lanes(VECTOR_I64X2_MUL),
+        Opcode::Vmulf32x4 => VectorRule::lanes(VECTOR_F32X4_MUL),
+        Opcode::VMulF64x2 => VectorRule::lanes(VECTOR_F64X2_MUL),
+        Opcode::Vdivf32x4 => VectorRule::lanes(VECTOR_F32X4_DIV),
+        Opcode::VDivF64x2 => VectorRule::lanes(VECTOR_F64X2_DIV),
+        Opcode::VQmulrsI16x8 => VectorRule::lanes(VECTOR_I16X8_Q15MULR_SAT_S),
+        Opcode::Vmin8x16S => VectorRule::lanes(VECTOR_I8X16_MIN_S),
+        Opcode::Vmin8x16U => VectorRule::lanes(VECTOR_I8X16_MIN_U),
+        Opcode::Vmax8x16S => VectorRule::lanes(VECTOR_I8X16_MAX_S),
+        Opcode::Vmax8x16U => VectorRule::lanes(VECTOR_I8X16_MAX_U),
+        Opcode::Vmin16x8S => VectorRule::lanes(VECTOR_I16X8_MIN_S),
+        Opcode::Vmin16x8U => VectorRule::lanes(VECTOR_I16X8_MIN_U),
+        Opcode::Vmax16x8S => VectorRule::lanes(VECTOR_I16X8_MAX_S),
+        Opcode::Vmax16x8U => VectorRule::lanes(VECTOR_I16X8_MAX_U),
+        Opcode::Vmin32x4S => VectorRule::lanes(VECTOR_I32X4_MIN_S),
+        Opcode::Vmin32x4U => VectorRule::lanes(VECTOR_I32X4_MIN_U),
+        Opcode::Vmax32x4S => VectorRule::lanes(VECTOR_I32X4_MAX_S),
+        Opcode::Vmax32x4U => VectorRule::lanes(VECTOR_I32X4_MAX_U),
+        Opcode::Vminimumf32x4 => VectorRule::lanes(VECTOR_F32X4_MIN),
+        Opcode::Vmaximumf32x4 => VectorRule::lanes(VECTOR_F32X4_MAX),
+        Opcode::Vminimumf64x2 => VectorRule::lanes(VECTOR_F64X2_MIN),
+        Opcode::Vmaximumf64x2 => VectorRule::lanes(VECTOR_F64X2_MAX),
+        Opcode::Vavground8x16 => VectorRule::lanes(VECTOR_I8X16_AVGR_U),
+        Opcode::Vavground16x8 => VectorRule::lanes(VECTOR_I16X8_AVGR_U),
+        Opcode::VBand128 => VectorRule::lanes(VECTOR_V128_AND),
+        Opcode::VBor128 => VectorRule::lanes(VECTOR_V128_OR),
+        Opcode::VBxor128 => VectorRule::lanes(VECTOR_V128_XOR),
+        Opcode::VectorAndX128 => VectorRule::lanes(VECTOR_V128_AND),
+        Opcode::VectorOrX128 => VectorRule::lanes(VECTOR_V128_OR),
+        Opcode::Veq8x16 => VectorRule::lanes(VECTOR_I8X16_EQ),
+        Opcode::Vneq8x16 => VectorRule::lanes(VECTOR_I8X16_NE),
+        Opcode::Vslt8x16 => VectorRule::lanes(VECTOR_I8X16_LT_S),
+        Opcode::Vult8x16 => VectorRule::lanes(VECTOR_I8X16_LT_U),
+        Opcode::Vslteq8x16 => VectorRule::lanes(VECTOR_I8X16_LE_S),
+        Opcode::Vulteq8x16 => VectorRule::lanes(VECTOR_I8X16_LE_U),
+        Opcode::Veq16x8 => VectorRule::lanes(VECTOR_I16X8_EQ),
+        Opcode::Vneq16x8 => VectorRule::lanes(VECTOR_I16X8_NE),
+        Opcode::Vslt16x8 => VectorRule::lanes(VECTOR_I16X8_LT_S),
+        Opcode::Vult16x8 => VectorRule::lanes(VECTOR_I16X8_LT_U),
+        Opcode::Vslteq16x8 => VectorRule::lanes(VECTOR_I16X8_LE_S),
+        Opcode::Vulteq16x8 => VectorRule::lanes(VECTOR_I16X8_LE_U),
+        Opcode::Veq32x4 => VectorRule::lanes(VECTOR_I32X4_EQ),
+        Opcode::Vneq32x4 => VectorRule::lanes(VECTOR_I32X4_NE),
+        Opcode::Vslt32x4 => VectorRule::lanes(VECTOR_I32X4_LT_S),
+        Opcode::Vult32x4 => VectorRule::lanes(VECTOR_I32X4_LT_U),
+        Opcode::Vslteq32x4 => VectorRule::lanes(VECTOR_I32X4_LE_S),
+        Opcode::Vulteq32x4 => VectorRule::lanes(VECTOR_I32X4_LE_U),
+        Opcode::Veq64x2 => VectorRule::lanes(VECTOR_I64X2_EQ),
+        Opcode::Vneq64x2 => VectorRule::lanes(VECTOR_I64X2_NE),
+        Opcode::Vslt64x2 => VectorRule::lanes(VECTOR_I64X2_LT_S),
+        Opcode::Vslteq64x2 => VectorRule::lanes(VECTOR_I64X2_LE_S),
+        Opcode::VeqF32x4 => VectorRule::lanes(VECTOR_F32X4_EQ),
+        Opcode::VneqF32x4 => VectorRule::lanes(VECTOR_F32X4_NE),
+        Opcode::VltF32x4 => VectorRule::lanes(VECTOR_F32X4_LT),
+        Opcode::VlteqF32x4 => VectorRule::lanes(VECTOR_F32X4_LE),
+        Opcode::VeqF64x2 => VectorRule::lanes(VECTOR_F64X2_EQ),
+        Opcode::VneqF64x2 => VectorRule::lanes(VECTOR_F64X2_NE),
+        Opcode::VltF64x2 => VectorRule::lanes(VECTOR_F64X2_LT),
+        Opcode::VlteqF64x2 => VectorRule::lanes(VECTOR_F64X2_LE),
+        Opcode::VectorCompareEq8X128 => VectorRule::lanes(VECTOR_I8X16_EQ),
+        Opcode::Vswizzlei8x16 => VectorRule::lanes(VECTOR_I8X16_SWIZZLE),
+        Opcode::VectorSwizzle8X128 => VectorRule::lanes(VECTOR_I8X16_SWIZZLE),
+        Opcode::Vnarrow16x8S => VectorRule::lanes(VECTOR_I8X16_NARROW_I16X8_S),
+        Opcode::Vnarrow16x8U => VectorRule::lanes(VECTOR_I8X16_NARROW_I16X8_U),
+        Opcode::Vnarrow32x4S => VectorRule::lanes(VECTOR_I16X8_NARROW_I32X4_S),
+        Opcode::Vnarrow32x4U => VectorRule::lanes(VECTOR_I16X8_NARROW_I32X4_U),
+
+        Opcode::VBnot128 => VectorRule::whole(VECTOR_V128_NOT),
+        Opcode::Vneg8x16 => VectorRule::whole(VECTOR_I8X16_NEG),
+        Opcode::Vneg16x8 => VectorRule::whole(VECTOR_I16X8_NEG),
+        Opcode::Vneg32x4 => VectorRule::whole(VECTOR_I32X4_NEG),
+        Opcode::Vneg64x2 => VectorRule::whole(VECTOR_I64X2_NEG),
+        Opcode::Vnegf32x4 => VectorRule::whole(VECTOR_F32X4_NEG),
+        Opcode::VnegF64x2 => VectorRule::whole(VECTOR_F64X2_NEG),
+        Opcode::Vabs8x16 => VectorRule::whole(VECTOR_I8X16_ABS),
+        Opcode::Vabs16x8 => VectorRule::whole(VECTOR_I16X8_ABS),
+        Opcode::Vabs32x4 => VectorRule::whole(VECTOR_I32X4_ABS),
+        Opcode::Vabs64x2 => VectorRule::whole(VECTOR_I64X2_ABS),
+        Opcode::Vabsf32x4 => VectorRule::whole(VECTOR_F32X4_ABS),
+        Opcode::Vabsf64x2 => VectorRule::whole(VECTOR_F64X2_ABS),
+        Opcode::VPopcnt8x16 => VectorRule::whole(VECTOR_I8X16_POPCNT),
+        Opcode::Vsqrt32x4 => VectorRule::whole(VECTOR_F32X4_SQRT),
+        Opcode::Vsqrt64x2 => VectorRule::whole(VECTOR_F64X2_SQRT),
+        Opcode::Vceil32x4 => VectorRule::whole(VECTOR_F32X4_CEIL),
+        Opcode::Vceil64x2 => VectorRule::whole(VECTOR_F64X2_CEIL),
+        Opcode::Vfloor32x4 => VectorRule::whole(VECTOR_F32X4_FLOOR),
+        Opcode::Vfloor64x2 => VectorRule::whole(VECTOR_F64X2_FLOOR),
+        Opcode::Vtrunc32x4 => VectorRule::whole(VECTOR_F32X4_TRUNC),
+        Opcode::Vtrunc64x2 => VectorRule::whole(VECTOR_F64X2_TRUNC),
+        Opcode::Vnearest32x4 => VectorRule::whole(VECTOR_F32X4_NEAREST),
+        Opcode::Vnearest64x2 => VectorRule::whole(VECTOR_F64X2_NEAREST),
+        Opcode::VF32x4FromI32x4S => {
+            VectorRule::whole(VECTOR_F32X4_CONVERT_I32X4_S)
         }
+        Opcode::VF32x4FromI32x4U => {
+            VectorRule::whole(VECTOR_F32X4_CONVERT_I32X4_U)
+        }
+        Opcode::VI32x4FromF32x4S => {
+            VectorRule::whole(VECTOR_I32X4_TRUNC_SAT_F32X4_S)
+        }
+        Opcode::VI32x4FromF32x4U => {
+            VectorRule::whole(VECTOR_I32X4_TRUNC_SAT_F32X4_U)
+        }
+        Opcode::VWidenLow8x16S => {
+            VectorRule::whole(VECTOR_I16X8_EXTEND_LOW_I8X16_S)
+        }
+        Opcode::VWidenLow8x16U => {
+            VectorRule::whole(VECTOR_I16X8_EXTEND_LOW_I8X16_U)
+        }
+        Opcode::VWidenHigh8x16S => {
+            VectorRule::whole(VECTOR_I16X8_EXTEND_HIGH_I8X16_S)
+        }
+        Opcode::VWidenHigh8x16U => {
+            VectorRule::whole(VECTOR_I16X8_EXTEND_HIGH_I8X16_U)
+        }
+        Opcode::VWidenLow16x8S => {
+            VectorRule::whole(VECTOR_I32X4_EXTEND_LOW_I16X8_S)
+        }
+        Opcode::VWidenLow16x8U => {
+            VectorRule::whole(VECTOR_I32X4_EXTEND_LOW_I16X8_U)
+        }
+        Opcode::VWidenHigh16x8S => {
+            VectorRule::whole(VECTOR_I32X4_EXTEND_HIGH_I16X8_S)
+        }
+        Opcode::VWidenHigh16x8U => {
+            VectorRule::whole(VECTOR_I32X4_EXTEND_HIGH_I16X8_U)
+        }
+        Opcode::VWidenLow32x4S => {
+            VectorRule::whole(VECTOR_I64X2_EXTEND_LOW_I32X4_S)
+        }
+        Opcode::VWidenLow32x4U => {
+            VectorRule::whole(VECTOR_I64X2_EXTEND_LOW_I32X4_U)
+        }
+        Opcode::VWidenHigh32x4S => {
+            VectorRule::whole(VECTOR_I64X2_EXTEND_HIGH_I32X4_S)
+        }
+        Opcode::VWidenHigh32x4U => {
+            VectorRule::whole(VECTOR_I64X2_EXTEND_HIGH_I32X4_U)
+        }
+        Opcode::VFpromoteLow => {
+            VectorRule::whole(VECTOR_F64X2_PROMOTE_LOW_F32X4)
+        }
+        Opcode::VFdemote => VectorRule::whole(VECTOR_F32X4_DEMOTE_F64X2_ZERO),
+        Opcode::VAddpairwiseI16x8S => {
+            VectorRule::whole(VECTOR_I16X8_EXTADD_PAIRWISE_I8X16_S)
+        }
+        Opcode::VAddpairwiseI32x4S => {
+            VectorRule::whole(VECTOR_I32X4_EXTADD_PAIRWISE_I16X8_S)
+        }
+
+        Opcode::VShlI8x16 => VectorRule::shifted(VECTOR_I8X16_SHL),
+        Opcode::VShlI16x8 => VectorRule::shifted(VECTOR_I16X8_SHL),
+        Opcode::VShlI32x4 => VectorRule::shifted(VECTOR_I32X4_SHL),
+        Opcode::VShlI64x2 => VectorRule::shifted(VECTOR_I64X2_SHL),
+        Opcode::VShrI8x16S => VectorRule::shifted(VECTOR_I8X16_SHR_S),
+        Opcode::VShrI16x8S => VectorRule::shifted(VECTOR_I16X8_SHR_S),
+        Opcode::VShrI32x4S => VectorRule::shifted(VECTOR_I32X4_SHR_S),
+        Opcode::VShrI64x2S => VectorRule::shifted(VECTOR_I64X2_SHR_S),
+        Opcode::VShrI8x16U => VectorRule::shifted(VECTOR_I8X16_SHR_U),
+        Opcode::VShrI16x8U => VectorRule::shifted(VECTOR_I16X8_SHR_U),
+        Opcode::VShrI32x4U => VectorRule::shifted(VECTOR_I32X4_SHR_U),
+        Opcode::VShrI64x2U => VectorRule::shifted(VECTOR_I64X2_SHR_U),
+        Opcode::VectorShiftLeft8X128 => VectorRule::shifted(VECTOR_I8X16_SHL),
         Opcode::VectorShiftRightSigned8X128 => {
-            VectorRule::shifted(VECTOR_SHIFT_RIGHT_SIGNED_BYTE)
+            VectorRule::shifted(VECTOR_I8X16_SHR_S)
         }
         Opcode::VectorShiftRightUnsigned8X128 => {
-            VectorRule::shifted(VECTOR_SHIFT_RIGHT_UNSIGNED_BYTE)
+            VectorRule::shifted(VECTOR_I8X16_SHR_U)
         }
-        Opcode::VectorSplat8X128 => VectorRule::splat(VECTOR_SPLAT_BYTE),
-        Opcode::VectorBitmask8X128 => VectorRule::bitmask(VECTOR_BITMASK_BYTE),
+
+        Opcode::VSplatX8 => VectorRule::splat(VECTOR_I8X16_SPLAT),
+        Opcode::VSplatX16 => VectorRule::splat(VECTOR_I16X8_SPLAT),
+        Opcode::VSplatX32 => VectorRule::splat(VECTOR_I32X4_SPLAT),
+        Opcode::VectorSplat8X128 => VectorRule::splat(VECTOR_I8X16_SPLAT),
+
+        Opcode::VSplatX64 => VectorRule::splat_wide(VECTOR_I64X2_SPLAT),
+
+        Opcode::VSplatF32 => {
+            VectorRule::splat_float(VECTOR_F32X4_SPLAT, Kind::F32)
+        }
+        Opcode::VSplatF64 => {
+            VectorRule::splat_float(VECTOR_F64X2_SPLAT, Kind::F64)
+        }
+
+        Opcode::Vbitmask8x16 => VectorRule::narrowed(VECTOR_I8X16_BITMASK),
+        Opcode::Vbitmask16x8 => VectorRule::narrowed(VECTOR_I16X8_BITMASK),
+        Opcode::Vbitmask32x4 => VectorRule::narrowed(VECTOR_I32X4_BITMASK),
+        Opcode::Vbitmask64x2 => VectorRule::narrowed(VECTOR_I64X2_BITMASK),
+        Opcode::VectorBitmask8X128 => {
+            VectorRule::narrowed(VECTOR_I8X16_BITMASK)
+        }
+        Opcode::Valltrue8x16 => VectorRule::narrowed(VECTOR_I8X16_ALL_TRUE),
+        Opcode::Valltrue16x8 => VectorRule::narrowed(VECTOR_I16X8_ALL_TRUE),
+        Opcode::Valltrue32x4 => VectorRule::narrowed(VECTOR_I32X4_ALL_TRUE),
+        Opcode::Valltrue64x2 => VectorRule::narrowed(VECTOR_I64X2_ALL_TRUE),
+        Opcode::Vanytrue8x16 => VectorRule::narrowed(VECTOR_V128_ANY_TRUE),
+        Opcode::Vanytrue16x8 => VectorRule::narrowed(VECTOR_V128_ANY_TRUE),
+        Opcode::Vanytrue32x4 => VectorRule::narrowed(VECTOR_V128_ANY_TRUE),
+        Opcode::Vanytrue64x2 => VectorRule::narrowed(VECTOR_V128_ANY_TRUE),
         _ => return None,
     })
 }
@@ -1692,15 +2089,27 @@ const fn vector(opcode: Opcode) -> Option<VectorRule> {
 ///
 /// Apart from [`access`] because that one filters to
 /// [`Value::Integer`], which is what keeps a sixteen-byte access from being
-/// written as an `i64.load`. The width is the vector's and is never read off
-/// the shape, because a `v128.load` moves one register whatever the shape
-/// says about lanes.
+/// written as an `i64.load`.
+///
+/// What the *lanes* mean is not read, because a `v128.load` moves one
+/// register whatever the lanes in it are. How many bytes the access moves is
+/// read, and has to be. `VectorLoadX256` and `VectorLoadX512` are the same
+/// shape at thirty-two and sixty-four bytes, and a filter that asked only
+/// whether the value was a vector admitted both and wrote a `v128.load` for
+/// each: the guest asked for two lanes' worth or four and got one, from a
+/// module a validator accepts and an engine runs, with the bytes past the
+/// first sixteen simply never moved. `simd128` is one width and this module
+/// declares one width of global, so an access of any other is refused here,
+/// which is what [`Capabilities::instructions`] already said by carrying
+/// [`::polytime_core::capability::Instructions::VECTOR128`] and neither of
+/// the wider flags.
 fn vector_access(opcode: Opcode) -> Option<bool> {
     let shape = ::polyasm_format::access::access(opcode).filter(|shape| {
         shape.atomic.is_none()
             && shape.address_bytes == ADDRESSED_BYTES
             && !matches!(shape.family, AddressFamily::Guarded)
             && matches!(shape.value, Value::Vector { .. })
+            && u32::from(shape.width) == VECTOR_BYTES
     })?;
     match shape.direction {
         Direction::Read => Some(true),
@@ -1728,6 +2137,7 @@ const fn selecting(opcode: Opcode) -> Option<Kind> {
         Opcode::XSelect64 => Kind::I64,
         Opcode::FSelect32 => Kind::F32,
         Opcode::FSelect64 => Kind::F64,
+        Opcode::Vselect => Kind::V128,
         _ => return None,
     })
 }
@@ -2544,8 +2954,12 @@ impl<'a> Assembler<'a> {
                  move"
             )
         }
-        self.push(source, from, Kind::I64)?;
-        self.pop(destination, into, Kind::I64)
+        let kind = match destination {
+            Bank::Vector => Kind::V128,
+            Bank::Float | Bank::Integer => Kind::I64,
+        };
+        self.push(source, from, kind)?;
+        self.pop(destination, into, kind)
     }
 
     pub(crate) fn emit_binary(
@@ -2609,6 +3023,10 @@ impl<'a> Assembler<'a> {
             }
             return self.vector_memory(opcode, true, into, base, offset);
         }
+        if let Some((direction, kind)) = float_access(opcode) {
+            return self
+                .float_memory(opcode, direction, kind, into, base, offset);
+        }
         let Some((load, width, signed)) = access(opcode) else {
             bail!(
                 Unsupported,
@@ -2645,6 +3063,10 @@ impl<'a> Assembler<'a> {
                 bail!(InvalidInput, "{opcode:?} is a load directed as a store")
             }
             return self.vector_memory(opcode, false, from, base, offset);
+        }
+        if let Some((direction, kind)) = float_access(opcode) {
+            return self
+                .float_memory(opcode, direction, kind, from, base, offset);
         }
         let Some((load, width, _)) = access(opcode) else {
             bail!(
@@ -2857,14 +3279,8 @@ impl<'a> Assembler<'a> {
             return self.emit_vector(operation, into, from, from);
         }
         match opcode {
-            Opcode::Xmov | Opcode::Fmov => {
-                let bank = if matches!(opcode, Opcode::Fmov) {
-                    Bank::Float
-                } else {
-                    Bank::Integer
-                };
-                self.push(bank, from, Kind::I64)?;
-                return self.pop(bank, into, Kind::I64);
+            Opcode::Xmov | Opcode::Fmov | Opcode::Vmov => {
+                return self.emit_move(operation, into, from);
             }
             Opcode::XAbs32 => return self.magnitude(Kind::I32, into, from),
             Opcode::XAbs64 => return self.magnitude(Kind::I64, into, from),
@@ -3345,7 +3761,7 @@ impl<'a> Assembler<'a> {
         self.push(Bank::of(opcode, SOURCE_SLOT)?, left, Kind::V128)?;
         self.push(Bank::of(opcode, SHUFFLE_RIGHT_SLOT)?, right, Kind::V128)?;
         self.put(OP_PREFIX_VECTOR)?;
-        self.put_unsigned(u64::from(VECTOR_SHUFFLE))?;
+        self.put_unsigned(u64::from(VECTOR_I8X16_SHUFFLE))?;
         for lane in 0..SHUFFLE_LANES {
             let shifted = mask >> (lane * SHUFFLE_LANE_BITS);
             let [index, ..] = shifted.to_le_bytes();
@@ -3359,6 +3775,59 @@ impl<'a> Assembler<'a> {
             self.put(index)?;
         }
         self.pop(destination, into, Kind::V128)
+    }
+
+    /// Writes one float out of or into memory.
+    ///
+    /// One instruction either way, with the same memory argument every other
+    /// access here carries. The register the value crosses through is read out
+    /// of the file the opcode's own first slot names, so a float load writes
+    /// the float bank and never the integer one that shares its numbering.
+    ///
+    /// The direction is the registry's and never the directive's. A store
+    /// directed as a load is a caller's mistake and answers as one, which is
+    /// the same separation the integer families make.
+    pub(crate) fn float_memory(
+        &mut self,
+        opcode: Opcode,
+        direction: Direction,
+        kind: Kind,
+        register: u8,
+        base: u8,
+        offset: i64,
+    ) -> Result<()> {
+        let bank = Bank::of(opcode, DESTINATION_SLOT)?;
+        let (width, load, store) = match kind {
+            Kind::F32 => {
+                (u32::from(FLOAT_NARROW_BYTES), OP_F32_LOAD, OP_F32_STORE)
+            }
+            Kind::F64 => {
+                (u32::from(FLOAT_WIDE_BYTES), OP_F64_LOAD, OP_F64_STORE)
+            }
+            _ => bail!(
+                InvalidData,
+                "{opcode:?} moves a {kind:?}, which is no floating-point width"
+            ),
+        };
+        match direction {
+            Direction::Read => {
+                let placed = self.address(base, offset)?;
+                self.put(load)?;
+                self.memory_argument(width, placed)?;
+                self.pop(bank, register, kind)
+            }
+            Direction::Write => {
+                let placed = self.address(base, offset)?;
+                self.push(bank, register, kind)?;
+                self.put(store)?;
+                self.memory_argument(width, placed)
+            }
+            Direction::ReadModifyWrite => bail!(
+                Unsupported,
+                "{opcode:?} reads and writes the same bytes indivisibly, and \
+                 this machine writes no threads-proposal instruction"
+            ),
+        }
     }
 
     /// Writes a whole vector out of or into memory.
@@ -3381,12 +3850,12 @@ impl<'a> Assembler<'a> {
             let placed = self.address(base, offset)?;
             self.push(bank, register, Kind::V128)?;
             self.put(OP_PREFIX_VECTOR)?;
-            self.put_unsigned(u64::from(VECTOR_STORE))?;
+            self.put_unsigned(u64::from(VECTOR_V128_STORE))?;
             return self.memory_argument(VECTOR_BYTES, placed);
         }
         let placed = self.address(base, offset)?;
         self.put(OP_PREFIX_VECTOR)?;
-        self.put_unsigned(u64::from(VECTOR_LOAD))?;
+        self.put_unsigned(u64::from(VECTOR_V128_LOAD))?;
         self.memory_argument(VECTOR_BYTES, placed)?;
         self.pop(bank, register, Kind::V128)
     }

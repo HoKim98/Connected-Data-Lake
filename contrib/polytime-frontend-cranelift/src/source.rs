@@ -234,17 +234,14 @@ fn open(reader: &mut Reader, name: &str, host: bool) -> Result<()> {
         bail!(InvalidInput, "a record name is declared twice")
     }
     reader.locals.clear();
-    let _ = reader.local(BASE_LOCAL);
+    let base = reader.local(BASE_LOCAL);
     reader.name = Some(String::from(name));
     reader.frames.push(Frame {
         body: Vec::new(),
         count: None,
     });
     if host {
-        let destination = reader.local(BASE_LOCAL);
-        reader.push(Statement::Return {
-            source: destination,
-        })?;
+        reader.push(Statement::Return { source: base })?;
         close(reader, host)?;
     }
     Ok(())

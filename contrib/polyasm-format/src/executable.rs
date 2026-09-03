@@ -23,11 +23,6 @@ use crate::{
         RELOCATION_HEADER_BYTES,
     },
     error::{Error, ErrorKind},
-    limits::{
-        MAX_EXECUTABLE_DATA, MAX_EXECUTABLE_FUNCTIONS,
-        MAX_EXECUTABLE_RELOCATIONS, MAX_NAME_BYTES, MAX_PARAMETERS,
-        MAX_RETURNS, MAX_SECTION_BYTES,
-    },
     result::Result,
 };
 
@@ -810,9 +805,6 @@ pub fn encode(image: &Image) -> Result<Section> {
     for data in image.data() {
         encode_data(&mut writer, data)?;
     }
-    if writer.0.len() > MAX_SECTION_BYTES {
-        return Err(Error::module(ErrorKind::LimitExceeded));
-    }
     Ok(Section::standardized(
         SectionKind::PolytimeExecutable,
         writer.0,
@@ -834,8 +826,8 @@ pub fn decode(section: &Section) -> Result<Image> {
     if cursor.take(PXE2_MAGIC.len())? != PXE2_MAGIC {
         return Err(cursor.error(ErrorKind::InvalidMagic));
     }
-    let function_count = cursor.count(MAX_EXECUTABLE_FUNCTIONS)?;
-    let data_count = cursor.count(MAX_EXECUTABLE_DATA)?;
+    let function_count = cursor.count(FUNCTION_HEADER_BYTES)?;
+    let data_count = cursor.count(DATA_HEADER_BYTES)?;
     let entry = cursor.u32()?;
     let entry = (entry != NO_ENTRY).then_some(entry);
     let mut functions = Vec::with_capacity(function_count);
@@ -923,7 +915,7 @@ fn decode_function(
     let alignment = cursor.u32()?;
     let code_len = cursor.len()?;
     let code_size = cursor.u32()?;
-    let relocation_count = cursor.count(MAX_EXECUTABLE_RELOCATIONS)?;
+    let relocation_count = cursor.count(RELOCATION_HEADER_BYTES)?;
     let syscall_id = cursor.u16()?;
     let name = cursor.string(name_len)?;
     let params = decode_params(cursor, param_count)?;
@@ -1017,7 +1009,7 @@ fn decode_data(cursor: &mut Cursor<'_>) -> Result<Data> {
         stated => Some(stated),
     };
     let bytes_len = cursor.len()?;
-    let relocation_count = cursor.count(MAX_EXECUTABLE_RELOCATIONS)?;
+    let relocation_count = cursor.count(RELOCATION_HEADER_BYTES)?;
     let name = cursor.string(name_len)?;
     let bytes = cursor.take(bytes_len)?.to_vec();
     let relocations = decode_relocations(cursor, relocation_count)?;
@@ -1240,11 +1232,6 @@ fn image_pointer_width(image: &Image) -> Option<crate::syscall::PointerWidth> {
 }
 
 fn verify(image: &Image) -> Result<()> {
-    if image.functions.len() > MAX_EXECUTABLE_FUNCTIONS
-        || image.data.len() > MAX_EXECUTABLE_DATA
-    {
-        return Err(Error::module(ErrorKind::LimitExceeded));
-    }
     if let Some(named) = image.entry {
         let entry = usize::try_from(named)
             .map_err(|_| Error::module(ErrorKind::InvalidEntry))?;
@@ -1262,11 +1249,6 @@ fn verify(image: &Image) -> Result<()> {
         .ok_or_else(|| Error::module(ErrorKind::InvalidType))?;
     for function in &image.functions {
         verify_alignment(Some(function.alignment))?;
-        if function.params.len() > MAX_PARAMETERS
-            || function.returns.len() > MAX_RETURNS
-        {
-            return Err(Error::module(ErrorKind::LimitExceeded));
-        }
         for param in function.params.iter().chain(&function.returns) {
             verify_param(*param)?;
         }
@@ -1385,14 +1367,9 @@ fn verify_relocations(
     image: &Image,
     data: bool,
 ) -> Result<()> {
-    if relocations.len() > MAX_EXECUTABLE_RELOCATIONS {
-        return Err(Error::module(ErrorKind::LimitExceeded));
-    }
     let mut previous_end = 0;
     for relocation in relocations {
-        if relocation.name.len() > MAX_NAME_BYTES
-            || relocation.name.as_bytes().contains(&0)
-        {
+        if relocation.name.as_bytes().contains(&0) {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
         let width = match (data, relocation.kind) {
@@ -1483,7 +1460,6 @@ fn verify_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
     let mut previous = None;
     for name in names {
         if name.is_empty()
-            || name.len() > MAX_NAME_BYTES
             || name.as_bytes().contains(&0)
             || previous.is_some_and(|previous| previous >= name)
         {
@@ -1494,8 +1470,15 @@ fn verify_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
     Ok(())
 }
 
+/// Answers a name's length in the field that precedes it.
+///
+/// A name is bounded by the `u16` before it, so the conversion is the whole
+/// bound and one number states it. The interior NUL is a separate refusal: a
+/// name is delimited by its length here and by a terminator wherever a loader
+/// hands it on, so a NUL inside one would name two different symbols in the
+/// two readings.
 fn name_len(name: &str) -> Result<u16> {
-    if name.len() > MAX_NAME_BYTES || name.as_bytes().contains(&0) {
+    if name.as_bytes().contains(&0) {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
     u16::try_from(name.len())

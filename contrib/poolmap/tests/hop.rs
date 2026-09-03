@@ -230,7 +230,6 @@ impl<K, V> fmt::Debug for HopscotchPartitions<K, V> {
 impl<K, V> HopscotchPartitions<K, V> {
     #[inline]
     fn with_capacity(capacity: usize) -> Self {
-        // Calculate the chunk size
         let unit_hash = size_of::<HashEntry>();
         let unit_data = size_of::<Entry<K, V>>();
         let unit_total = unit_hash + unit_data;
@@ -239,7 +238,6 @@ impl<K, V> HopscotchPartitions<K, V> {
             panic!("Too small capacity");
         }
 
-        // Calculate the capacity per partition
         let hash = {
             let capacity = unit_hash * chunk_size;
             let offset = 0;
@@ -285,17 +283,15 @@ where
 {
     #[inline]
     pub fn with_bdev_and_hasher(bdev: MemoryBlockDevice<A>, hasher: S) -> Self {
-        // Split into partitions
         let bdev_capacity = bdev.capacity();
         let partitions = HopscotchPartitions::with_capacity(bdev_capacity);
 
-        // Fill the hash partition with zero
         // SAFETY: Valid partition
         let partition =
             unsafe { bdev.partition_unchecked_mut(partitions.hash) };
         partition.fill(Default::default());
 
-        // The capacity should be a power of 2 for masking
+        // A power of two is what the masking below reads a capacity as.
         let min_capacity = partitions.hash.len;
         let capacity = ((min_capacity >> 1) + 1).next_power_of_two();
 
@@ -316,7 +312,6 @@ where
     ) -> Self {
         let capacity = capacity.next_power_of_two().max(2 * NEIGHBORHOOD_SIZE);
 
-        // Calculate the capacity
         let unit_hash = size_of::<HashEntry>();
         let unit_data = size_of::<Entry<K, V>>();
         let unit_total = unit_hash + unit_data;
@@ -325,7 +320,6 @@ where
         let bdev_capacity_paged =
             bdev_capacity.next_multiple_of(num_partitions * PAGE_SIZE);
 
-        // Create a new linear memory
         let bdev =
             MemoryBlockDevice::with_capacity_in(bdev_capacity_paged, alloc);
         Self::with_bdev_and_hasher(bdev, hasher)
@@ -448,10 +442,8 @@ where
         let capacity = self.capacity();
         let mask = self.mask();
         'relocate: while dist >= NEIGHBORHOOD_SIZE {
-            // Repeat while gradually reducing the stride
             let empty = home.wrapping_add(dist) & mask;
             for offset in 1..NEIGHBORHOOD_SIZE {
-                // Skip if the base is not relocatable
                 let i = NEIGHBORHOOD_SIZE - offset; // [1, N)
                 let base = empty.wrapping_add(capacity - i) & mask;
                 let hop = self.hop_info(base);
@@ -459,26 +451,21 @@ where
                     continue;
                 }
 
-                // Find candidates in the neighborhood
                 let i_mask = (1 << i) - 1;
                 let candidates = hop & i_mask;
                 if candidates == 0 {
                     continue;
                 }
 
-                // Select the nearest one to circulate the hop
-                let j = candidates.trailing_zeros().to_usize();
-                let next = base.wrapping_add(j) & mask; // [base, base+i)
+                let nearest = candidates.trailing_zeros().to_usize();
+                let next = base.wrapping_add(nearest) & mask; // [base, base+i)
 
-                // Advance the empty space
                 self.entry_swap(empty, next);
 
-                // Update the hops
                 let entry = self.hash_entry_mut(base);
-                entry.hop_info &= !(1 << j); // unset `j`
-                entry.hop_info |= 1 << i; // set `i`
+                entry.hop_info &= !(1 << nearest);
+                entry.hop_info |= 1 << i;
 
-                // Update the flags
                 {
                     let entry = self.hash_entry_mut(empty);
                     entry.is_occupied = true;
@@ -488,11 +475,9 @@ where
                     entry.is_occupied = false;
                 }
 
-                // Repeat this process
-                dist -= i - j;
+                dist -= i - nearest;
                 continue 'relocate;
             }
-            // No candidates at all;
             break;
         }
         dist
@@ -505,19 +490,15 @@ where
 
     #[inline]
     fn place_entry(&mut self, home: usize, dist: usize, key: K, value: V) {
-        // Store the entry
         let index = home.wrapping_add(dist) & self.mask();
         let entry = self.entry_uninit_mut(index);
         entry.write(Entry { key, value });
 
-        // Increment the counter
         self.len += 1;
 
-        // Update the hop
         let entry = self.hash_entry_mut(home);
         entry.hop_info |= 1 << dist;
 
-        // Update the flag
         let entry = self.hash_entry_mut(index);
         entry.is_occupied = true;
     }
@@ -551,13 +532,11 @@ where
         K: Borrow<Q>,
         Q: ?Sized + Eq + Hash,
     {
-        // Skip if empty
         let hop = self.hop_info(home);
         if hop == 0 {
             return None;
         }
 
-        // Visit the neighbors
         let mask = self.mask();
         for dist in 0..NEIGHBORHOOD_SIZE {
             if (hop & (1 << dist)) != 0 {
@@ -610,19 +589,15 @@ where
         let home = self.hash_index(key);
         let dist = self.find_in_neighborhood(home, key)?;
 
-        // Update the hop
         let entry = self.hash_entry_mut(home);
         entry.hop_info &= !(1 << dist);
 
-        // Update the flag
         let index = home.wrapping_add(dist) & self.mask();
         let entry = self.hash_entry_mut(index);
         entry.is_occupied = false;
 
-        // Decrement the counter
         self.len -= 1;
 
-        // Pop the entry
         // SAFETY: Valid entry
         let entry = unsafe { self.entry_uninit(index).assume_init_read() };
         Some(entry.value)
@@ -636,7 +611,6 @@ where
     S: BuildHasher + Clone,
 {
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
-        // Allocate the space ahead if needed
         if self.needs_resize() {
             self.resize();
         }
@@ -648,7 +622,6 @@ where
         let home = self.hash_index(&key);
         let mask = self.mask();
 
-        // Replace inline
         if let Some(dist) = self.find_in_neighborhood(home, &key) {
             let index = home.wrapping_add(dist) & mask;
             // SAFETY: Valid entry
@@ -658,7 +631,6 @@ where
             return Some(slot.value);
         }
 
-        // Find an empty space with linear probing
         let mut dist = 0;
         loop {
             let empty = home.wrapping_add(dist) & mask;
@@ -668,20 +640,17 @@ where
             dist += 1;
         }
 
-        // Place inline if in the neighborhood
         if dist < NEIGHBORHOOD_SIZE {
             self.place_entry(home, dist, key, value);
             return None;
         }
 
-        // Advance the empty space
         let dist = self.move_in(home, dist);
         if dist < NEIGHBORHOOD_SIZE {
             self.place_entry(home, dist, key, value);
             return None;
         }
 
-        // Resize and try again
         self.resize();
         self.insert_inner(key, value)
     }
@@ -733,27 +702,23 @@ fn test_hopscotch_hash_map() {
         }
     }
 
-    // Create
     for key in 0..(size - 1) {
         map.insert(key, Value::new(key));
     }
     assert_eq!(REFCNT.load(Ordering::SeqCst), size - 1);
 
-    // Read
     for key in 0..(size - 1) {
         let value = map.get(&key).unwrap();
         assert_eq!(key, value.0);
     }
     assert_eq!(REFCNT.load(Ordering::SeqCst), size - 1);
 
-    // Update
     for key in 0..(size - 1) {
         let value = map.insert(key, Value::new(size - key)).unwrap();
         assert_eq!(key, value.0);
     }
     assert_eq!(REFCNT.load(Ordering::SeqCst), size - 1);
 
-    // Delete
     for key in 0..(size - 1) {
         let value = map.remove(&key).unwrap();
         assert_eq!(size - key, value.0);
@@ -773,7 +738,6 @@ fn bench_hopscotch_hash_map(c: &mut Criterion) {
     // 할 듯 (상수 시간 탐색 기능은 유지, linear probing 에서 페이징을 고려해야
     // 함)
 
-    // Create
     c.bench_function("bench_hopscotch_hash_map_create", |b| {
         let routine = || {
             for value in 0..(size - 1) {
@@ -783,7 +747,6 @@ fn bench_hopscotch_hash_map(c: &mut Criterion) {
         b.iter(routine)
     });
 
-    // Read
     c.bench_function("bench_hopscotch_hash_map_read", |b| {
         let routine = || {
             for value in 0..(size - 1) {
@@ -800,7 +763,6 @@ fn bench_std_btree_map(c: &mut Criterion) {
     let mut map = BTreeMap::new();
     let state = RandomState::new();
 
-    // Create
     c.bench_function("bench_std_btree_map_create", |b| {
         let routine = || {
             for value in 0..(size - 1) {
@@ -811,7 +773,6 @@ fn bench_std_btree_map(c: &mut Criterion) {
         b.iter(routine)
     });
 
-    // Read
     c.bench_function("bench_std_btree_map_read", |b| {
         let routine = || {
             for value in 0..(size - 1) {
@@ -828,7 +789,6 @@ fn bench_std_hash_map(c: &mut Criterion) {
     let size = BENCHMARK_BATCH_SIZE;
     let mut map = HashMap::<_, _, HasherState>::with_capacity(size);
 
-    // Create
     c.bench_function("bench_std_hash_map_create", |b| {
         let routine = || {
             for value in 0..(size - 1) {
@@ -838,7 +798,6 @@ fn bench_std_hash_map(c: &mut Criterion) {
         b.iter(routine)
     });
 
-    // Read
     c.bench_function("bench_std_hash_map_read", |b| {
         let routine = || {
             for value in 0..(size - 1) {

@@ -2,7 +2,7 @@
 
 mod support;
 
-use ::wasm_direct_core::primitive::{Primitive, SignedPrimitive};
+use ::wasm_direct_core::primitive::SignedPrimitive;
 
 use ::polytime_frontend_c::{CFrontend, Frontend, Options, Shape};
 

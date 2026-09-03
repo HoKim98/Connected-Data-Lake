@@ -13,9 +13,7 @@ use ::polyasm_format::executable::{
 };
 use ::polytime_core::{
     Result,
-    portable::container::{
-        ExecutableContainer, decode as container_of,
-    },
+    portable::container::{ExecutableContainer, decode as container_of},
 };
 use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
@@ -107,12 +105,12 @@ impl ImageShape {
 /// table. Reading the payload as a table directly answers every guest this
 /// lane actually emits with "no section table", so what stood here could read
 /// back the fixtures written beside it and nothing else.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "llvm_shape",
     level = tracing::Level::INFO,
     skip(image),
     err(Display),
-)]
+))]
 pub fn shape(image: &[u8]) -> Result<ImageShape> {
     let ExecutableContainer { header, sections } = match container_of(image) {
         Err(error) => bail!(InvalidData, "not a container: {error}"),

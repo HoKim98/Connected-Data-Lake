@@ -16,26 +16,6 @@ use ::polytime_backend_jit::analysis::options::ShapeOptions;
 /// The policy one interpreted run is asked for.
 #[derive(Clone, Debug, ::clap::Args)]
 pub struct PulleyOptions {
-    /// How many steps one run may take before it is stopped, where a caller
-    /// bounds it.
-    ///
-    /// Absent by default, and absent is a run with no ceiling at all rather
-    /// than a run under a ceiling nothing reaches. A million stood here and
-    /// is the second: it is this crate's policy written as a number, and a
-    /// caller who wanted an unbounded run had no way to ask for one, because
-    /// every number is the number it says (zero included: a run allowed no
-    /// steps takes none) and no number spells absence. `None` spells it, and
-    /// the comparison it stands in disappears when nothing is named.
-    ///
-    /// A guest loop that never leaves is a guest loop and not a fault, so
-    /// bounding a run is a caller's decision about this run and never a
-    /// property of the body or of this backend.
-    #[arg(
-        long = "polytime-pulley-step-limit",
-        env = "POLYTIME_PULLEY_STEP_LIMIT"
-    )]
-    pub step_limit: Option<u64>,
-
     /// Where the guest's stack pointer stands when a run begins.
     ///
     /// The stack grows down from here, so this is an offset into the linear
@@ -60,7 +40,6 @@ impl Default for PulleyOptions {
         Self {
             shape: ShapeOptions::default(),
             stack_top: None,
-            step_limit: None,
         }
     }
 }

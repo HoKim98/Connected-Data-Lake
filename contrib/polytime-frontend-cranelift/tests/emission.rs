@@ -62,7 +62,7 @@ fn repeated(count: u64) -> String {
 #[test]
 fn every_scenario_translates_into_a_program_that_links() {
     let frontend = frontend();
-    for scenario in &SCENARIOS {
+    for scenario in SCENARIOS {
         let program = frontend
             .translate(scenario.source.as_bytes())
             .unwrap_or_else(|error| {
@@ -121,7 +121,7 @@ fn the_frontend_that_reads_nothing_answers_a_program_with_no_records() {
 
 #[test]
 fn no_scenario_ever_names_the_stack_pointer() {
-    for scenario in &SCENARIOS {
+    for scenario in SCENARIOS {
         let shape = shape_of(scenario.source);
         assert_eq!(
             shape.frame_instructions, 0,
@@ -134,7 +134,7 @@ fn no_scenario_ever_names_the_stack_pointer() {
 
 #[test]
 fn no_scenario_ever_calls_through_a_register() {
-    for scenario in &SCENARIOS {
+    for scenario in SCENARIOS {
         let shape = shape_of(scenario.source);
         assert_eq!(
             shape.calls_indirect, 0,
@@ -312,7 +312,7 @@ fn a_record_that_wants_more_registers_than_the_machine_carries_is_refused() {
 #[test]
 fn every_scenario_answers_a_shape_for_every_record_it_declares() {
     let frontend = frontend();
-    for scenario in &SCENARIOS {
+    for scenario in SCENARIOS {
         let image = frontend
             .compile(scenario.source.as_bytes())
             .expect("the frontend refused a scenario");

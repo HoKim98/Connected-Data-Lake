@@ -2,7 +2,7 @@ use polyasm::{
     AlwaysScope, AlwaysScopeKind, ByteOrder, DebugLocation, DebugProjection,
     DebugRange, DebugScope, DebugVariable, ErrorKind, Function, Hint, HintKind,
     Instruction, Module, Opcode, Source, SourceLanguage, Syscall, ValueType,
-    decode, disassemble, encode, limits::MAX_PATH_BYTES, verify,
+    decode, disassemble, encode, verify,
 };
 use polyasm_format::CONTAINER_HEADER_SIZE;
 
@@ -431,18 +431,23 @@ fn verifier_rejects_out_of_range_debug_references() {
     );
 }
 
+/// The encoder owns what a wire field can spell, and the verifier does not
+/// repeat it.
+///
+/// A source path is preceded by a `u16` length, so one byte past what that
+/// field spells is unencodable and the encoder answers so. The verifier says
+/// nothing about it: a count weighed against a ceiling is a policy, and a
+/// plugin owns every policy that refuses a module. The length here is taken
+/// from the field's own type, so the two move together by construction.
 #[test]
-fn encoder_and_verifier_share_public_limits() {
+fn only_the_encoder_answers_what_a_length_field_can_spell() {
     let mut module = module();
     let _ = module.push_source(Source::new(
         SourceLanguage::Rust,
-        "x".repeat(MAX_PATH_BYTES + 1),
+        "x".repeat(usize::from(u16::MAX) + 1),
         Vec::new(),
     ));
-    assert_eq!(
-        verify(&module).unwrap_err().kind(),
-        ErrorKind::LimitExceeded
-    );
+    assert_eq!(verify(&module), Ok(()));
     assert_eq!(
         encode(&module).unwrap_err().kind(),
         ErrorKind::LimitExceeded

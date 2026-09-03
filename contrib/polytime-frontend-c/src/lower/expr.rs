@@ -239,7 +239,7 @@ impl Body<'_, '_> {
             Place::Memory {
                 base,
                 offset,
-                owned,
+                owned: _,
                 shape,
             } => match shape {
                 Shape::Scalar(scalar) => {
@@ -248,7 +248,6 @@ impl Body<'_, '_> {
                     } else {
                         Bank::Integer
                     };
-                    let _ = owned;
                     let register = self.registers.take(bank)?;
                     self.load(register, base, offset, scalar)?;
                     Ok(Value {

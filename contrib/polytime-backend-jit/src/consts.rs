@@ -57,6 +57,22 @@ pub const MINIMUM_SWEEPS: usize = 1;
 /// reading alike, the same reason [`SAVES_NOTHING`] is named.
 pub const NO_FRAME_BYTES: u32 = 0;
 
+/// How many guest registers one record may offer a machine to keep resident.
+///
+/// A resident register is one a machine holds in a host register for the
+/// whole of a record instead of reading it out of the file wherever control
+/// can arrive: the assignment is the record's and not a point's, so every
+/// edge into a landing agrees about it by construction and the landing needs
+/// no write-back at all.
+///
+/// Four, because a machine has to keep enough of its cache free to spell a
+/// three-operand step out of registers nothing is holding, and every host
+/// this crate emits for has a held bank in the single digits. Offering more
+/// than a machine can take costs nothing (it takes what it can), and offering
+/// fewer than the hottest few would leave the write-backs this removes in
+/// place.
+pub const RESIDENT_BANK: usize = 4;
+
 /// The trap code a site the check would not admit is directed as by default.
 ///
 /// A refused site still emits a trap, and the guest is shown this code as the

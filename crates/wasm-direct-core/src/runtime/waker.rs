@@ -4,13 +4,33 @@ use core::{
 };
 
 use super::work_id::RawWorkId;
+use crate::primitive::{ShortPrimitive, SplitPrimitive, U64Primitive};
+
+/// Carries a work id into the data word a [`RawWaker`] holds.
+///
+/// That word is an opaque `*const ()` the standard library never
+/// dereferences, and what this runtime puts there is a work id rather than an
+/// address, so it carries no provenance and names no allocation. The pair
+/// below is one fact written forwards and backwards: the id widens to the
+/// word here and is read back at its own width there, and nothing but an id
+/// ever lives in between.
+#[inline]
+const fn into_waker_data(work_id: RawWorkId) -> *const () {
+    ptr::without_provenance(work_id.to_isize().cast_unsigned())
+}
+
+/// Reads back the work id [`into_waker_data`] put in the word.
+#[inline]
+fn from_waker_data(data: *const ()) -> RawWorkId {
+    data.addr().to_u64().low_half().cast_signed()
+}
 
 static LOCAL_TASK_VTABLE: RawWakerVTable = {
     unsafe fn clone(_: *const ()) -> RawWaker {
         // Copying creates a new kind of waker that contains
         // the current context information, since it can be called from
         // outside the current context.
-        let work_id = super::abi::id() as usize as *const ();
+        let work_id = into_waker_data(super::abi::id());
         RawWaker::new(work_id, &GLOBAL_TASK_VTABLE)
     }
 
@@ -35,13 +55,11 @@ static GLOBAL_TASK_VTABLE: RawWakerVTable = {
     }
 
     unsafe fn wake(work_id: *const ()) {
-        let work_id = work_id as usize as RawWorkId;
-        super::abi::wake(work_id)
+        super::abi::wake(from_waker_data(work_id))
     }
 
     unsafe fn wake_by_ref(work_id: *const ()) {
-        let work_id = work_id as usize as RawWorkId;
-        super::abi::wake(work_id)
+        super::abi::wake(from_waker_data(work_id))
     }
 
     unsafe fn drop(_: *const ()) {}

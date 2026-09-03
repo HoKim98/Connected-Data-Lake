@@ -1,10 +1,10 @@
-// Zero-copy delivery proxy: mmap a file and fold FNV-1a OVER THE MAPPING IN
-// PLACE (no read() copy into a user buffer). This faithfully models the CXL
-// transport's consumer, which V1 proved performs 0 boundary copies (reads the
-// shared slot in place). Compare against fnvfold.rs (read() + fold = the
-// copy-based delivery). Same fnv1a, so the checksum is identical; the only
-// difference is the delivery copy. Build: rustc -C opt-level=3 -C lto=fat
-// -C codegen-units=1 mmapfold.rs -o <out>
+//! Zero-copy delivery proxy: mmap a file and fold FNV-1a OVER THE MAPPING IN
+//! PLACE (no read() copy into a user buffer). This faithfully models the CXL
+//! transport's consumer, which V1 proved performs 0 boundary copies (reads the
+//! shared slot in place). Compare against fnvfold.rs (read() + fold = the
+//! copy-based delivery). Same fnv1a, so the checksum is identical; the only
+//! difference is the delivery copy. Build: rustc -C opt-level=3 -C lto=fat
+//! -C codegen-units=1 mmapfold.rs -o <out>
 use std::{
     fs::File,
     os::{raw::c_void, unix::io::AsRawFd},
@@ -28,7 +28,7 @@ const MAP_FAILED: isize = -1;
 #[inline]
 fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
-        h ^= b as u64;
+        h ^= u64::from(b);
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     h

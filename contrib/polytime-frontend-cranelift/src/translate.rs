@@ -188,6 +188,6 @@ impl<const REGISTERS: usize> Frontend for CraneliftFrontend<REGISTERS> {
         );
         let section = wire(encode(&compiled))?;
         let bytes = wire(encode_container(header, &[], &[section]))?;
-        ProgramImage::new(bytes)
+        ProgramImage::new(bytes, Some(self.options.memory_bytes))
     }
 }

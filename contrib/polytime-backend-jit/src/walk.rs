@@ -28,7 +28,7 @@ use ::polytime_core::{
     Result,
     capability::{Capabilities, Instructions},
     environment::Environment,
-    machine::{Emitter, Machine},
+    machine::{Emitter, Machine, Promoted},
     placement::{Demands, Needs, Placed},
     plugin::{Guard, Refusal},
 };
@@ -42,7 +42,8 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{
-        MATERIALISED_CONSTANT, NO_FRAME_BYTES, SAVES_NOTHING, VECTOR_OPERANDS,
+        ARGUMENT_WINDOW, MATERIALISED_CONSTANT, NO_FRAME_BYTES, RESIDENT_BANK,
+        SAVES_NOTHING, VECTOR_OPERANDS,
     },
     options::JitOptions,
 };
@@ -895,12 +896,12 @@ where
 /// It is read here rather than decided here on purpose. Which machine a body
 /// belongs on is a [`::polytime_core::placement::Placement`]'s answer, and a
 /// walk that chose for itself would be a backend naming targets.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "direct_record",
     level = tracing::Level::INFO,
     skip(bodies, body, options, plugin, machine, scratch),
     err(Display),
-)]
+))]
 pub fn direct<M, G>(
     bodies: &Bodies,
     body: &Body,
@@ -936,8 +937,18 @@ where
     let mut arriving = Vec::new();
     let mut leaving = Vec::new();
     self::liveness(bodies, scratch, M::REGISTERS, &mut arriving, &mut leaving)?;
+    let mut joined = Vec::new();
+    self::arrivals(bodies, scratch, &mut joined)?;
 
     machine.open(body.record)?;
+    let mut at_cell = Vec::new();
+    machine.promote(self::promotable(
+        bodies,
+        scratch,
+        M::REGISTERS,
+        &mut at_cell,
+    )?);
+    machine.resident(self::residents(bodies, scratch, M::REGISTERS)?)?;
     let mut directives = 0_u32;
     for (position, (index, shape)) in scratch.iter().enumerate() {
         let Some(step) = bodies.steps().get(index.to_usize()) else {
@@ -951,10 +962,15 @@ where
             machine.live(
                 arriving.get(position).copied().unwrap_or(EVERY_REGISTER),
             );
+            machine.joined(joined.get(position).copied().unwrap_or(true));
             machine.emit_label(ordinal)?;
             directives += 1;
         }
         machine.live(leaving.get(position).copied().unwrap_or(EVERY_REGISTER));
+        machine.reaching(
+            arriving.get(position).copied().unwrap_or(EVERY_REGISTER),
+        );
+        machine.at_cell(at_cell.get(position).copied().unwrap_or(false));
         let operation = u32::from(step.opcode.tag());
         match shape {
             Shape::Folded => {}
@@ -1889,6 +1905,859 @@ impl Emitter for Counting {
     fn emit_return(&mut self) -> Result<()> {
         self.one()
     }
+}
+
+/// What one guest register holds, wherever a walk can name it.
+///
+/// Three answers and not a lattice: a walk needs to know which registers form
+/// an address inside the record's own frame, and the only arithmetic that
+/// forms one is the stack pointer plus a number. Anything else is
+/// [`Known::Nothing`], which is the answer that promotes nothing.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Known {
+    /// Nothing this walk can name.
+    Nothing,
+    /// This number, and no address.
+    Number(i64),
+    /// This many bytes above the stack pointer the frame was opened at.
+    Stack(i64),
+}
+
+/// Answers whether one step hands the guest's memory to somebody else.
+///
+/// A call, a computed call, a host operation, an indivisible access and a
+/// fence all reach memory this walk cannot name, so a cell a host register
+/// stands for is written back before one and read again after it. Which is
+/// why what matters about them here is only whether a promoted access is
+/// reachable *from* one: everything else about them is the machine's to
+/// answer.
+const fn foreign(shape: &Shape) -> bool {
+    matches!(
+        shape,
+        Shape::Atomic
+            | Shape::Call(_)
+            | Shape::CallIndirect
+            | Shape::Fence
+            | Shape::HostCall
+    )
+}
+
+/// Answers the integer registers one step reads, for the escape question.
+///
+/// Apart from [`traffic`] because that answers `EVERY_REGISTER` wherever it
+/// cannot name a shape's operands, and a set that names every register would
+/// call every frame address escaped. The shapes it cannot name each read a
+/// bounded list, and a frame opening or closing reads the stack pointer
+/// without letting it out, which is why those two answer nothing at all.
+fn escapes_through(shape: &Shape, step: &Step, width: usize) -> u32 {
+    let bit = |slot: usize| integer_bit(step, slot, width);
+    match shape {
+        Shape::FrameOpen(_, _)
+        | Shape::FrameClose(_, _)
+        | Shape::Fence
+        | Shape::Refused
+        | Shape::Return
+        | Shape::Trap => 0,
+        Shape::Table(_) => bit(0),
+        Shape::AddWide | Shape::MultiplyWide => {
+            bit(0) | bit(1) | bit(2) | bit(3)
+        }
+        Shape::Call(carried) => {
+            let mut named = 0_u32;
+            for slot in 0..usize::from(*carried) {
+                named |= bit(slot);
+            }
+            named
+        }
+        Shape::CallIndirect => bit(0),
+        Shape::HostCall => {
+            let mut named = 0_u32;
+            for slot in 0..ARGUMENT_WINDOW {
+                named |= match u32::try_from_usize(slot) {
+                    Some(register) if slot < width => 1_u32 << register,
+                    _ => 0,
+                };
+            }
+            named
+        }
+        _ => traffic(shape, step, width).0,
+    }
+}
+
+/// Answers the integer registers one step writes, where the walk can name
+/// them.
+///
+/// A shape [`foreign`] answers for is left out: what it writes is the
+/// callee's answer, and no promoted access is reachable from one, so nothing
+/// a promotion rests on can read what it left.
+fn writes_of(shape: &Shape, step: &Step, width: usize) -> u32 {
+    let bit = |slot: usize| integer_bit(step, slot, width);
+    match shape {
+        Shape::AddWide | Shape::MultiplyWide => bit(0) | bit(1),
+        Shape::Fence
+        | Shape::Refused
+        | Shape::Return
+        | Shape::Table(_)
+        | Shape::Trap => 0,
+        Shape::Atomic
+        | Shape::Call(_)
+        | Shape::CallIndirect
+        | Shape::HostCall => 0,
+        Shape::FrameOpen(_, _) | Shape::FrameClose(_, _) => {
+            match ::polyasm_format::executable::STACK_POINTER.try_to_u8() {
+                Some(register) if usize::from(register) < width => {
+                    1_u32 << u32::from(register)
+                }
+                _ => 0,
+            }
+        }
+        _ => traffic(shape, step, width).1,
+    }
+}
+
+/// Answers which positions one step can reach.
+///
+/// The successors are the walk's own, not the guest's: a transfer names a
+/// step index and this answers the position that index was planned at, so a
+/// reachability question is asked in the same numbering everything else here
+/// uses.
+fn successors(
+    bodies: &Bodies,
+    plan: &[(u32, Shape)],
+    indices: &[u32],
+    position: usize,
+    into: &mut Vec<usize>,
+) -> Result<()> {
+    into.clear();
+    let Some((index, shape)) = plan.get(position) else {
+        bail!(InvalidData, "a planned position names no step")
+    };
+    let Some(step) = bodies.steps().get(index.to_usize()) else {
+        bail!(InvalidData, "a planned step names nothing in the arena")
+    };
+    let at = |target: Option<u32>| -> Option<usize> {
+        let resolved = bodies.live_at(target)?;
+        indices.binary_search(&resolved).ok()
+    };
+    match shape {
+        Shape::Refused | Shape::Return | Shape::Trap => {}
+        Shape::Jump => {
+            if let Some(there) = at(step.target) {
+                into.push(there);
+            }
+        }
+        Shape::Table(_) => {
+            for arm in bodies.table(step) {
+                if let Some(there) = at(*arm) {
+                    into.push(there);
+                }
+            }
+        }
+        Shape::Branch => {
+            if let Some(there) = at(step.target) {
+                into.push(there);
+            }
+            if position + 1 < plan.len() {
+                into.push(position + 1);
+            }
+        }
+        _ => {
+            if position + 1 < plan.len() {
+                into.push(position + 1);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Answers, for every planned position, whether more than one edge arrives.
+///
+/// One forward sweep over the plan, adding one to every position each
+/// position transfers to or falls into, with the record's own entry counted
+/// against its first position. Nothing here is a fixpoint: an edge is a fact
+/// about one step's shape and its target, and [`successors`] already answers
+/// both.
+///
+/// A position no edge reaches is answered as reached by one. Zero edges means
+/// the position is unreachable, and code nothing reaches is emitted whatever
+/// is said about it; answering it as joined would cost a write-back in a body
+/// that never runs.
+///
+/// Every transfer this backend plans names a step of the same record, so the
+/// count is exact rather than a lower bound. A shape whose target this walk
+/// could not resolve contributes no edge, which would make a landing look
+/// less joined than it is, so an unresolved target is refused rather than
+/// dropped: [`successors`] answers `Shape::Jump` and `Shape::Branch` with no
+/// target only where the plan holds no such step, and that is a body this
+/// backend already refuses to emit.
+fn arrivals(
+    bodies: &Bodies,
+    plan: &[(u32, Shape)],
+    into: &mut Vec<bool>,
+) -> Result<()> {
+    into.clear();
+    into.resize(plan.len(), false);
+    let mut indices = Vec::with_capacity(plan.len());
+    for (index, _) in plan {
+        indices.push(*index);
+    }
+    let mut counted = Vec::new();
+    counted.resize(plan.len(), 0_u32);
+    if let Some(slot) = counted.first_mut() {
+        *slot = slot.saturating_add(1);
+    }
+    let mut next = Vec::new();
+    for position in 0..plan.len() {
+        self::successors(bodies, plan, &indices, position, &mut next)?;
+        for there in next.iter() {
+            let Some(slot) = counted.get_mut(*there) else {
+                bail!(InvalidData, "a successor names no planned position")
+            };
+            *slot = slot.saturating_add(1);
+        }
+    }
+    for (position, slot) in into.iter_mut().enumerate() {
+        *slot = match counted.get(position) {
+            Some(edges) => *edges > 1,
+            None => true,
+        };
+    }
+    Ok(())
+}
+
+/// Answers which positions are reachable from a set of starting ones.
+///
+/// A plain worklist, because a record is a few hundred positions and the
+/// question is asked three times. `blocked` is the position a path may not
+/// pass through, which is what turns reachability into the domination
+/// question a promotion rests on: a definition dominates every use exactly
+/// when no use is reachable from the record's first position without passing
+/// it.
+fn reaches(
+    bodies: &Bodies,
+    plan: &[(u32, Shape)],
+    indices: &[u32],
+    from: &[usize],
+    blocked: Option<usize>,
+    seen: &mut Vec<bool>,
+) -> Result<()> {
+    seen.clear();
+    seen.resize(plan.len(), false);
+    let mut pending = Vec::new();
+    let mut next = Vec::new();
+    for start in from {
+        if Some(*start) == blocked {
+            continue;
+        }
+        if seen.get(*start).copied().unwrap_or(true) {
+            continue;
+        }
+        if let Some(slot) = seen.get_mut(*start) {
+            *slot = true;
+        }
+        pending.push(*start);
+    }
+    while let Some(position) = pending.pop() {
+        self::successors(bodies, plan, indices, position, &mut next)?;
+        for there in next.iter() {
+            if Some(*there) == blocked {
+                continue;
+            }
+            if seen.get(*there).copied().unwrap_or(true) {
+                continue;
+            }
+            if let Some(slot) = seen.get_mut(*there) {
+                *slot = true;
+            }
+            pending.push(*there);
+        }
+    }
+    Ok(())
+}
+
+/// One access of the guest's memory the walk placed inside the frame.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Reached {
+    /// Where the access sits in the plan.
+    position: usize,
+    /// The guest register that carries the address.
+    base: u8,
+    /// The displacement the access carries.
+    displacement: i64,
+    /// How far above the record's own stack pointer the access begins.
+    offset: i64,
+    /// How many bytes it touches.
+    bytes: u8,
+    /// Whether it writes rather than reads.
+    writes: bool,
+    /// Whether the value it carries belongs to the integer file.
+    integer: bool,
+    /// Whether a load through it fills the register with the sign it read.
+    signed: bool,
+}
+
+/// Answers the value one step leaves in every register it writes.
+///
+/// Read twice by the walk that promotes: once at every point of every path
+/// while a fixed point is reached, and once more over the states that fixed
+/// point settled on, while the accesses are read off them. One spelling
+/// because the two readings have to agree; two would be two chances to
+/// disagree.
+fn carries(
+    shape: &Shape,
+    step: &Step,
+    frame_bytes: i64,
+    known: &[Known],
+) -> Known {
+    let carried = |slot: usize| -> Known {
+        step.regs
+            .get(slot)
+            .copied()
+            .map(usize::from)
+            .and_then(|register| known.get(register).copied())
+            .unwrap_or(Known::Nothing)
+    };
+    match shape {
+        Shape::FrameOpen(_, _) => Known::Stack(0),
+        Shape::FrameClose(_, _) => Known::Nothing,
+        Shape::FramePointer => Known::Stack(frame_bytes),
+        Shape::Constant => match i64::try_from(self::constant_of(step)) {
+            Ok(value) => Known::Number(value),
+            Err(_) => Known::Nothing,
+        },
+        Shape::Move => carried(1),
+        Shape::Unary => match step.opcode {
+            Opcode::Zext32 => match carried(1) {
+                Known::Stack(offset) => Known::Stack(offset),
+                _ => Known::Nothing,
+            },
+            _ => Known::Nothing,
+        },
+        Shape::Binary => match (step.opcode, carried(1), carried(2)) {
+            (
+                Opcode::Xadd32 | Opcode::Xadd64,
+                Known::Stack(offset),
+                Known::Number(value),
+            )
+            | (
+                Opcode::Xadd32 | Opcode::Xadd64,
+                Known::Number(value),
+                Known::Stack(offset),
+            ) => match offset.checked_add(value) {
+                Some(sum) => Known::Stack(sum),
+                None => Known::Nothing,
+            },
+            _ => Known::Nothing,
+        },
+        Shape::BinaryConstant => match (step.opcode, carried(1)) {
+            (
+                Opcode::Xadd32U8
+                | Opcode::Xadd32U32
+                | Opcode::Xadd64U8
+                | Opcode::Xadd64U32,
+                Known::Stack(offset),
+            ) => match offset.checked_add(step.immediate) {
+                Some(sum) => Known::Stack(sum),
+                None => Known::Nothing,
+            },
+            (
+                Opcode::Xsub32U8
+                | Opcode::Xsub32U32
+                | Opcode::Xsub64U8
+                | Opcode::Xsub64U32,
+                Known::Stack(offset),
+            ) => match offset.checked_sub(step.immediate) {
+                Some(difference) => Known::Stack(difference),
+                None => Known::Nothing,
+            },
+            _ => Known::Nothing,
+        },
+        _ => Known::Nothing,
+    }
+}
+
+/// Answers what every register holds at every point a record can reach.
+///
+/// A single sweep down the plan would answer it only where a register is
+/// written once, because a second write it has not read yet would make the
+/// first answer a lie further down. The guest writes the address of its own
+/// local into whichever register was free, over and over, so that restriction
+/// throws away almost every address there is.
+///
+/// A fixed point asks instead. Each position carries the answer every path
+/// into it agrees on: an unreached position takes the first answer that
+/// arrives, and a reached one keeps a register's value where the arriving
+/// path agrees and forgets it where it does not. Forgetting is the only
+/// direction a value moves after the first arrival, so a register changes at
+/// most once per position and the worklist empties.
+///
+/// `visited` answers which positions a path reaches at all. A position no
+/// path reaches executes never, and reading an access off one would promote
+/// on the strength of a step nothing runs.
+fn settles(
+    bodies: &Bodies,
+    plan: &[(u32, Shape)],
+    indices: &[u32],
+    width: usize,
+    frame_bytes: i64,
+    states: &mut Vec<Vec<Known>>,
+    visited: &mut Vec<bool>,
+) -> Result<()> {
+    states.clear();
+    visited.clear();
+    for _ in plan.iter() {
+        states.push(alloc::vec![Known::Nothing; width]);
+        visited.push(false);
+    }
+    let Some(entry) = visited.first_mut() else {
+        return Ok(());
+    };
+    *entry = true;
+
+    let mut pending = alloc::vec![0_usize];
+    let mut leaving = Vec::new();
+    let mut carried = alloc::vec![Known::Nothing; width];
+    while let Some(position) = pending.pop() {
+        let Some((index, shape)) = plan.get(position) else {
+            bail!(InvalidData, "a planned position names no step")
+        };
+        let Some(step) = bodies.steps().get(index.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        let Some(state) = states.get(position) else {
+            bail!(InvalidData, "a reached position carries no state")
+        };
+        carried.clear();
+        carried.extend_from_slice(state);
+        let answer = self::carries(shape, step, frame_bytes, &carried);
+        let written = self::writes_of(shape, step, width);
+        for register in 0..width {
+            let named = u32::try_from_usize(register)
+                .is_some_and(|slot| written & (1_u32 << slot) != 0);
+            if !named {
+                continue;
+            }
+            if let Some(slot) = carried.get_mut(register) {
+                *slot = answer;
+            }
+        }
+        self::successors(bodies, plan, indices, position, &mut leaving)?;
+        for there in leaving.iter() {
+            let Some(seen) = visited.get(*there).copied() else {
+                bail!(InvalidData, "a transfer names a position off the plan")
+            };
+            let Some(state) = states.get_mut(*there) else {
+                bail!(InvalidData, "a reached position carries no state")
+            };
+            let mut moved = !seen;
+            for register in 0..width {
+                let (Some(before), Some(after)) = (
+                    state.get(register).copied(),
+                    carried.get(register).copied(),
+                ) else {
+                    continue;
+                };
+                let merged = match seen && before != after {
+                    true => Known::Nothing,
+                    false => after,
+                };
+                if merged != before {
+                    moved = true;
+                }
+                if let Some(slot) = state.get_mut(register) {
+                    *slot = merged;
+                }
+            }
+            if let Some(slot) = visited.get_mut(*there) {
+                *slot = true;
+            }
+            if moved {
+                pending.push(*there);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Answers the guest registers a machine may keep in host ones for the whole
+/// of this record.
+///
+/// The write-back a landing costs is the largest single thing in what this
+/// crate emits, and it is there for one reason: a host register standing for
+/// a guest one stands for it at a *point*, so an edge arriving from
+/// somewhere else finds the host register holding whatever its own path left.
+/// A landing therefore writes the file and empties the cache, and the loop
+/// behind it reads every value it carries back out of memory once a turn.
+///
+/// A register held for the whole record has no such point. The assignment is
+/// the record's, so every edge into every landing agrees about it by
+/// construction, and that is the fixpoint: not one computed over the edges,
+/// but one made true by refusing to let the placement vary. What it costs is
+/// a load where the record begins and a write-back wherever the file is
+/// handed to somebody else, which is a call, a host operation, a return and a
+/// trap, and the machine already stands at every one of those.
+///
+/// So the only question left is *which* registers pay for that, and the
+/// answer is the ones a record touches most. A count over the plan answers
+/// it: [`traffic`] names the integer registers each step reads and writes,
+/// and the steps it cannot name are left out of the count rather than
+/// answered as every register, because a step that surrenders the file is one
+/// of the points a resident register is written back at and never a reason to
+/// hold one.
+///
+/// Two things disqualify a record outright. One with no landing carries
+/// nothing around a loop, so residency would buy a write-back it never had.
+/// And an entry is what residency is *paid* for: every one of them writes the
+/// whole bank back and reads it again, which is two instructions per resident
+/// register per entry, so a register has to be touched more than four times
+/// an entry before holding it is cheaper than not. Measuring the weaker
+/// answer, twice an entry, put 25,615 more file reads into the emitted image
+/// than it took out, against 40,831 fewer writes, and grew it by 191,666
+/// bytes: the reads a bank owes at an entry are the whole cost and the count
+/// has to clear them.
+fn residents(
+    bodies: &Bodies,
+    plan: &[(u32, Shape)],
+    width: usize,
+) -> Result<u32> {
+    if width == 0 || width > u32::BITS.to_usize() {
+        return Ok(0);
+    }
+    let mut landings = 0_usize;
+    let mut entries = 0_usize;
+    let mut counts = Vec::new();
+    counts.resize(width, 0_usize);
+    for (index, shape) in plan.iter() {
+        let Some(step) = bodies.steps().get(index.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        if step.landed {
+            landings += 1;
+        }
+        if self::foreign(shape) {
+            entries += 1;
+            continue;
+        }
+        if self::surrenders(shape) {
+            continue;
+        }
+        let (reads, writes) = self::traffic(shape, step, width);
+        for register in 0..width {
+            let named = u32::try_from_usize(register)
+                .is_some_and(|slot| (reads | writes) & (1_u32 << slot) != 0);
+            if let (true, Some(count)) = (named, counts.get_mut(register)) {
+                *count += 1;
+            }
+        }
+    }
+    if landings == 0 {
+        return Ok(0);
+    }
+    let Some(floor) =
+        entries.checked_mul(4).and_then(|paid| paid.checked_add(2))
+    else {
+        return Ok(0);
+    };
+
+    let mut offered = 0_u32;
+    for _ in 0..RESIDENT_BANK {
+        let best = counts
+            .iter()
+            .enumerate()
+            .filter(|(register, count)| {
+                **count > floor
+                    && u32::try_from_usize(*register)
+                        .is_some_and(|slot| offered & (1_u32 << slot) == 0)
+            })
+            .max_by_key(|(_, count)| **count)
+            .map(|(register, _)| register);
+        let Some(register) = best.and_then(u32::try_from_usize) else {
+            break;
+        };
+        offered |= 1_u32 << register;
+    }
+    Ok(offered)
+}
+
+/// Answers the one cell of this record's frame a host register may stand for.
+///
+/// The whole of the reasoning is here rather than in the machine, because a
+/// machine emits one step at a time and cannot rewind: whether a cell may be
+/// held is a fact about the record as a whole, and it has to be settled
+/// before the first instruction of the body is written.
+///
+/// Four things are asked, and every one of them has to answer yes.
+///
+/// The address has to be one this walk formed. A frame is opened once, the
+/// stack pointer is the one register the opening writes, and an address
+/// formed from it and a number is the only way into the frame. [`settles`]
+/// answers what that arithmetic leaves in every register at every point every
+/// path agrees on, so an access reads the cell exactly where the answer at
+/// its own point says so, whatever the register holds elsewhere.
+///
+/// Which points those are is what `at_cell` carries out, because the point
+/// and not the register is what the machine has to recognise: the same
+/// register addresses the cell here and something else three steps down.
+///
+/// Nothing derived from the stack pointer may leave. A frame address that
+/// reaches a store's value or any arithmetic beyond the addition that formed
+/// it is an address somebody else may hold, and a cell somebody else may
+/// reach is a cell a register cannot stand for. Where nothing leaves, the
+/// frame this record opened is younger than every pointer that arrived in it,
+/// so no access this walk cannot name can reach it.
+///
+/// A call counts every frame address standing anywhere at all, and not the
+/// registers a convention would name. Which registers a callee reads is the
+/// convention's answer and this walk does not read conventions:
+/// [`Shape::Call`] carries how many arguments a step spells out and a call
+/// that spells none would otherwise let every address through. Counting all
+/// of them is the answer that is right without knowing the convention, and
+/// the cost of it is a body that hands its own frame to a callee and then
+/// makes an access this walk cannot place.
+///
+/// What is *not* asked is whether a promoted access is reachable from a call.
+/// The machine writes the cell back before entering one and reads it again
+/// after, so a callee that reads the cell reads what the body last wrote and
+/// one that writes it is seen; the value crosses a call already. What a call
+/// can still do is keep the address, and that is the escape above, not a
+/// reachability question. A frame *close* is a different matter and stays: it
+/// gives the window back to the guest stack, so a cell reached after one is a
+/// cell the record no longer owns.
+///
+/// What a frame preserves is *not* asked here. A frame that saves registers
+/// writes them into a window of its own storage, and where that window sits
+/// is the machine's layout and nothing a walk can compute: this one knows the
+/// frame's width and the cell's place in it, and neither says which end the
+/// preserved bank grows from. So the width and the saved set travel down in
+/// [`Promoted`] and the machine answers, which is the same division
+/// `at_cell` already draws between what the walk proves and what the machine
+/// recognises.
+fn promotable(
+    bodies: &Bodies,
+    plan: &[(u32, Shape)],
+    width: usize,
+    at_cell: &mut Vec<bool>,
+) -> Result<Option<Promoted>> {
+    at_cell.clear();
+    at_cell.resize(plan.len(), false);
+    if width == 0 || width > u32::BITS.to_usize() {
+        return Ok(None);
+    }
+
+    let mut indices = Vec::with_capacity(plan.len());
+    for (index, _) in plan {
+        indices.push(*index);
+    }
+
+    let mut opened = 0_u32;
+    let mut frame_width = NO_FRAME_BYTES;
+    let mut frame_bytes = 0_i64;
+    let mut preserved = SAVES_NOTHING;
+    for (index, shape) in plan.iter() {
+        if bodies.steps().get(index.to_usize()).is_none() {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        }
+        if let Shape::FrameOpen(bytes, saved) = shape {
+            opened += 1;
+            frame_width = *bytes;
+            frame_bytes = i64::from(*bytes);
+            preserved = *saved;
+        }
+    }
+    if opened != 1 || frame_bytes <= 0 {
+        return Ok(None);
+    }
+
+    let mut states = Vec::new();
+    let mut visited = Vec::new();
+    self::settles(
+        bodies,
+        plan,
+        &indices,
+        width,
+        frame_bytes,
+        &mut states,
+        &mut visited,
+    )?;
+
+    let mut escaped = false;
+    let mut reached: Vec<Reached> = Vec::new();
+    let mut alien = false;
+    for (position, (index, shape)) in plan.iter().enumerate() {
+        if !visited.get(position).copied().unwrap_or(false) {
+            continue;
+        }
+        let Some(step) = bodies.steps().get(index.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        let Some(known) = states.get(position) else {
+            bail!(InvalidData, "a reached position carries no state")
+        };
+        let read = self::escapes_through(shape, step, width);
+        let answer = self::carries(shape, step, frame_bytes, known);
+
+        if matches!(shape, Shape::Load | Shape::Store) {
+            let base = step.regs.get(1).copied().unwrap_or_default();
+            let inside = known
+                .get(usize::from(base))
+                .copied()
+                .unwrap_or(Known::Nothing);
+            let placed = ::polyasm_format::access::access(step.opcode).zip(
+                match inside {
+                    Known::Stack(offset) => offset.checked_add(step.immediate),
+                    _ => None,
+                },
+            );
+            match placed {
+                Some((access, begins)) => reached.push(Reached {
+                    position,
+                    base,
+                    displacement: step.immediate,
+                    offset: begins,
+                    bytes: access.width,
+                    writes: !matches!(access.direction, Direction::Read),
+                    integer: matches!(
+                        access.value,
+                        ::polyasm_format::access::Value::Integer { .. }
+                    ),
+                    signed: matches!(
+                        access.value,
+                        ::polyasm_format::access::Value::Integer {
+                            signed: true
+                        }
+                    ),
+                }),
+                None => alien = true,
+            }
+        }
+
+        for register in 0..width {
+            if !matches!(known.get(register), Some(Known::Stack(_))) {
+                continue;
+            }
+            if self::foreign(shape) {
+                escaped = true;
+                continue;
+            }
+            let named = u32::try_from_usize(register)
+                .is_some_and(|slot| read & (1_u32 << slot) != 0);
+            if !named {
+                continue;
+            }
+            let base = matches!(shape, Shape::Load | Shape::Store)
+                && step
+                    .regs
+                    .get(1)
+                    .copied()
+                    .is_some_and(|slot| usize::from(slot) == register);
+            if !base && !matches!(answer, Known::Stack(_)) {
+                escaped = true;
+            }
+        }
+    }
+    if escaped && alien {
+        return Ok(None);
+    }
+
+    let Some(candidate) = reached
+        .iter()
+        .filter(|access| {
+            let inside = access.offset >= 0
+                && access
+                    .offset
+                    .checked_add(i64::from(access.bytes))
+                    .is_some_and(|ends| ends <= frame_bytes);
+            access.integer
+                && access.writes
+                && inside
+                && matches!(access.bytes, 4 | 8)
+        })
+        .max_by_key(|access| {
+            reached
+                .iter()
+                .filter(|other| other.offset == access.offset)
+                .count()
+        })
+        .copied()
+    else {
+        return Ok(None);
+    };
+
+    let mut bases = 0_u32;
+    let mut touches = 0_usize;
+    let mut writes = 0_usize;
+    let mut positions = Vec::new();
+    for access in reached.iter() {
+        let overlaps = access.offset
+            < candidate.offset + i64::from(candidate.bytes)
+            && candidate.offset < access.offset + i64::from(access.bytes);
+        if !overlaps {
+            continue;
+        }
+        if access.offset != candidate.offset
+            || access.bytes != candidate.bytes
+            || access.displacement != candidate.displacement
+            || !access.integer
+        {
+            return Ok(None);
+        }
+        if access.signed && !access.writes && access.bytes != 8 {
+            return Ok(None);
+        }
+        let Some(named) = u32::try_from(access.base)
+            .ok()
+            .filter(|register| register.to_usize() < width)
+        else {
+            return Ok(None);
+        };
+        bases |= 1_u32 << named;
+        touches += 1;
+        if access.writes {
+            writes += 1;
+        }
+        positions.push(access.position);
+    }
+    if touches < 2 || writes == 0 {
+        return Ok(None);
+    }
+
+    let mut seen = Vec::new();
+    let mut sources = Vec::new();
+    for (position, (_, shape)) in plan.iter().enumerate() {
+        if matches!(shape, Shape::FrameClose(_, _)) {
+            sources.push(position);
+        }
+    }
+    if !sources.is_empty() {
+        let mut leaving = Vec::new();
+        let mut starts = Vec::new();
+        for position in sources.iter() {
+            self::successors(bodies, plan, &indices, *position, &mut leaving)?;
+            for there in leaving.iter() {
+                starts.push(*there);
+            }
+        }
+        self::reaches(bodies, plan, &indices, &starts, None, &mut seen)?;
+        for position in positions.iter() {
+            if seen.get(*position).copied().unwrap_or(true) {
+                return Ok(None);
+            }
+        }
+    }
+
+    for position in positions.iter() {
+        if let Some(slot) = at_cell.get_mut(*position) {
+            *slot = true;
+        }
+    }
+    Ok(Some(Promoted {
+        bases,
+        displacement: candidate.displacement,
+        offset: candidate.offset,
+        bytes: candidate.bytes,
+        frame: frame_width,
+        saved: preserved,
+    }))
 }
 
 /// This machine walks the program it is handed, and nothing else here reads

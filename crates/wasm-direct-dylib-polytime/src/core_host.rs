@@ -13,9 +13,7 @@ use polyasm_format::{
 use polytime_machine_host::{
     Host, PortableGuestMemory, PortableHost, SyscallBuffer, SyscallRequest,
 };
-use wasm_direct_core::{
-    error::bail, primitive::U64Primitive, result::Result as CoreResult,
-};
+use wasm_direct_core::{primitive::U64Primitive, result::Result as CoreResult};
 
 use crate::consts::CORE_IDS;
 
@@ -334,7 +332,7 @@ fn validate_inventory() -> CoreResult<()> {
         if syscall::by_id(id.to_byte()).is_none()
             || CORE_IDS.get(..index).is_some_and(|seen| seen.contains(&id))
         {
-            bail!(
+            refuse!(
                 InvalidData,
                 "invalid PolyASM numeric core inventory entry: {}",
                 id.to_byte()
@@ -351,10 +349,27 @@ fn validate_inventory() -> CoreResult<()> {
                 | Id::EpipeHostSubmit
         );
         if CORE_IDS.contains(&descriptor.id()) == is_transport {
-            bail!(
+            refuse!(
                 InvalidData,
                 "unclassified PolyASM numeric host call: {}",
                 descriptor.id().to_byte()
+            )
+        }
+        if !crate::publish::PUBLISHED.contains(&descriptor.id().to_byte()) {
+            refuse!(
+                InvalidData,
+                "this process publishes no entry symbol for PolyASM numeric \
+                 host call {}, so no lowered guest that reaches it opens",
+                descriptor.id().to_byte()
+            )
+        }
+    }
+    for named in crate::publish::PUBLISHED {
+        if Id::from_byte(*named).is_none() {
+            refuse!(
+                InvalidData,
+                "an entry symbol is published for PolyASM numeric host call \
+                 {named}, which the closed table registers nothing under"
             )
         }
     }

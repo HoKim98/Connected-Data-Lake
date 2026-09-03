@@ -25,6 +25,7 @@ extern "C" fn start(
     ::wasm_direct_core::entrypoint(|| match translate() {
         Ok(()) => EXIT_OK,
         Err(error) => {
+            #[cfg(feature = "tracing")]
             ::tracing::error!("the JIT lane refused: {error}");
             EXIT_REFUSED
         }

@@ -24,11 +24,18 @@ use crate::consts::{REGISTER_NAME_WIDTH, VECTOR_BYTES, WORD_BYTES};
 /// number, and a hand-written `match` between the two is a second statement of
 /// the same table that can disagree with the first.
 ///
-/// [`Self::low`] and [`Self::high`] are the whole reason this is a type. An
-/// instruction names a register in two places, three bits in the operand
-/// byte and one in the prefix, and every site that formed them shifted a
-/// bare integer. A shift on an integer is a shift on anything; a shift on this
-/// is a shift on a register.
+/// [`Self::low`] and [`Self::high`] are what this type exists to offer. An
+/// instruction names a register in two places, three bits in the operand byte
+/// and one in the prefix, and a site that forms them out of a bare integer is
+/// shifting anything at all, while a site that forms them out of this is
+/// shifting a register.
+///
+/// The offer stands unaccepted. [`crate::encode`] still spells both halves as
+/// shifts and masks on bare integers, at twelve sites, and nothing outside
+/// this module's own assertions calls either method. So this is what the
+/// encoder should reach for and not yet what it reaches for, and saying that
+/// plainly is the difference between a claim and a plan: a doc that reads as
+/// though the sites already came across is one nobody goes and moves.
 #[derive(
     Copy,
     Clone,
@@ -77,11 +84,41 @@ pub enum HostRegister {
     Fifteenth = 15,
 }
 
+/// How many bits of a register's name one operand byte carries.
+///
+/// Three, which is the operand byte's own field width and not a choice this
+/// crate makes: a register past the first eight is named by those three bits
+/// and by one more the prefix carries, which is the whole reason
+/// [`HostRegister::high`] exists. It is said once here and both halves of the
+/// split are read from it, so there is no second number to disagree with.
+pub const fn operand_byte_name_bits() -> u32 {
+    3
+}
+
+/// The bits of a register's name one operand byte carries.
+///
+/// Derived from [`operand_byte_name_bits`] rather than written beside it. A
+/// mask written as its own number is a second statement of the field width,
+/// and the two are free to drift apart into a mask that keeps a bit the
+/// prefix also names.
+pub const fn operand_byte_name_mask() -> u8 {
+    (1 << operand_byte_name_bits()) - 1
+}
+
 impl HostRegister {
     /// The three bits an operand byte names this register by.
+    ///
+    /// The number comes through the derived conversion and not through a
+    /// cast, which is what the type's own doc says the derive is there for: a
+    /// cast keeps answering the number a variant had before it was
+    /// renumbered, while the derive changes both directions at once. That is
+    /// also why this is not a `const fn`. A derived conversion is not
+    /// const-callable, so a `const` here could only be spelled with the cast
+    /// the type exists to avoid, and nothing in this tree asks for either of
+    /// these in a constant.
     #[inline]
-    pub const fn low(self) -> u8 {
-        (self as u8) & 7
+    pub fn low(self) -> u8 {
+        u8::from(self) & operand_byte_name_mask()
     }
 
     /// The bit a prefix names this register's upper half by.
@@ -91,8 +128,8 @@ impl HostRegister {
     /// instruction that forgot it names a different register and still
     /// assembles.
     #[inline]
-    pub const fn high(self) -> u8 {
-        (self as u8) >> 3
+    pub fn high(self) -> u8 {
+        u8::from(self) >> operand_byte_name_bits()
     }
 }
 
@@ -141,11 +178,11 @@ impl Region {
     /// How many bytes this region occupies.
     #[inline]
     pub const fn bytes(self) -> usize {
-        let registers = REGISTER_NAME_WIDTH as usize;
-        let word = WORD_BYTES as usize;
+        let registers = usize::from(REGISTER_NAME_WIDTH);
+        let word = usize::from(WORD_BYTES);
         match self {
             Self::Integer | Self::Floating => registers * word,
-            Self::Vector => registers * (VECTOR_BYTES as usize),
+            Self::Vector => registers * usize::from(VECTOR_BYTES),
             Self::IndirectDispatch => word,
         }
     }
@@ -176,9 +213,21 @@ impl Region {
     /// The dispatch pointer is named to a machine by a slot rather than by a
     /// byte offset, because that is what the instruction reaching it
     /// carries.
+    ///
+    /// The slot is narrowed here rather than cast. A file that outgrew the
+    /// numbering an instruction carries a slot in would otherwise be
+    /// truncated into a slot naming some other region, and the machine would
+    /// reach it without a word; narrowing at compile time stops the build
+    /// instead.
     #[inline]
     pub const fn slot(self) -> u32 {
-        (self.offset() / (WORD_BYTES as usize)) as u32
+        match u32::try_from(self.offset() / usize::from(WORD_BYTES)) {
+            Ok(slot) => slot,
+            Err(_) => panic!(
+                "the register file outgrew the slot numbering an instruction \
+                 names a region by"
+            ),
+        }
     }
 }
 
@@ -243,7 +292,10 @@ mod tests {
             let register = HostRegister::try_from(number)
                 .expect("sixteen registers are named");
             assert_eq!(u8::from(register), number);
-            assert_eq!(register.low() | (register.high() << 3), number);
+            assert_eq!(
+                register.low() | (register.high() << operand_byte_name_bits()),
+                number,
+            );
         }
         assert!(HostRegister::try_from(16).is_err());
     }

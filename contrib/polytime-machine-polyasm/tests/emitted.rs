@@ -17,7 +17,7 @@ use ::polyasm_format::executable::{
     Instruction, InstructionRecord, InstructionStream, Opcode,
 };
 use ::polyasm_format::ir::{STEP_REGISTERS, Step};
-use ::polyasm_format::register::{Register, named};
+use ::polyasm_format::register::Register;
 use ::polytime_core::{
     capability::{Arch, Instructions},
     environment::Environment,

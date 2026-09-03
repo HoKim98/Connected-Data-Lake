@@ -33,16 +33,30 @@
 //!   pointer the kernel verifier proved, and that proof is not something the
 //!   trait can carry or this machine can make.
 //!
-//! Two more are limits, and both are stated in
-//! [`Capabilities`]: a program may hold no more instructions than the
-//! verifier's budget, and every loop must be shown to end. Neither can be
-//! decided at this boundary (a machine is directed one step at a time and never
-//! sees the shape of the body it is writing), which is exactly why they are
-//! declared rather than discovered. A placement reads `instruction_limit` and
-//! `bounded_loops` before a record is walked, so a body the loader would reject
-//! is not sent here at all, and the second of them is checked against a *proof*
-//! over the record's steps and never against what the image claimed about
-//! itself.
+//! One refusal is this crate's and is a property of a road rather than of the
+//! target. eBPF spells a call into another body of the same program as a
+//! displacement from the calling instruction to the callee's first slot, and
+//! where that slot lies is a fact about every record. The directive family
+//! writes the call and records a [`Relocation`] naming the record, so a link
+//! step fills the displacement in; a selection is handed one record's steps
+//! and `finish` answers a byte count, so it has neither the fact nor anywhere
+//! to defer it, and it refuses. [`select::unresolved`] answers the ordinal
+//! the refusal was about, because an error here is a category and carries no
+//! text a caller could read the record out of.
+//!
+//! One more is a demand rather than an absence, and it is stated in
+//! [`Capabilities`]: the loader takes a body only where every loop is shown
+//! to end. It cannot be decided at this boundary, because a machine is
+//! directed one step at a time and never sees the shape of the body it is
+//! writing, which is exactly why it is declared rather than discovered. It is
+//! declared as [`consts::REQUIRES`], the plugin roles this emission stands
+//! on, and naming `loops` there *is* the demand: a placement assembles the
+//! chain, reads the verdict that plugin reached over the record's own steps,
+//! and never sends a body the loader would reject. A second field beside the
+//! name would be a second answer to one question. What the verifier will hold
+//! a program *to* (how many instructions it may carry, how deep it may call)
+//! is a ceiling, so it is a check's and a plugin's and no field of this
+//! machine's.
 //!
 //! # It allocates nothing
 //!
@@ -80,8 +94,8 @@ pub use ::polytime_core::{
 
 pub use self::{
     emit::{
-        BpfMachine, CALL_DEPTH_LIMIT, Fixup, INSTRUCTION_BYTES, Insn,
-        MAX_STACK_BYTES, Opened, Relocation,
+        BpfMachine, Fixup, INSTRUCTION_BYTES, Insn, MAX_STACK_BYTES, Opened,
+        Relocation,
     },
     options::BpfMachineOptions,
     select::{Assembler, Bytes, Counted, Selected, Sink, Slots},

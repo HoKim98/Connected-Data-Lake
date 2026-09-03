@@ -54,7 +54,7 @@ use ::polyasm_format::{
     register::Register,
     result::Result as WireResult,
 };
-use ::wasm_direct_core::{error::bail, primitive::Primitive};
+use ::wasm_direct_core::primitive::Primitive;
 
 use crate::Result;
 
@@ -111,6 +111,18 @@ pub struct Image {
     /// index, and handing that straight through would name a step of some
     /// other record. An arm that cannot be rebased is `None`.
     tables: Vec<Vec<Option<u32>>>,
+
+    /// The wide immediate each step carries, parallel to [`Image::steps`].
+    ///
+    /// Held apart from the step for the reason the tables are: a lane order
+    /// is a hundred and twenty-eight bits and three rows of the registry
+    /// carry one, so widening [`Step`] to hold it would cost every step in
+    /// every program the width of an operand almost none of them name.
+    ///
+    /// A step whose schema names no order keeps zero here and is never asked:
+    /// zero is a lane order and not an absence, so what tells the two apart
+    /// is the schema and never the value.
+    masks: Vec<u128>,
 }
 
 /// Rebases a resolved program-wide step index onto the record that holds it.
@@ -144,17 +156,37 @@ impl Image {
     /// produced was therefore refused here as `InvalidData` while the loader
     /// opened the same bytes. That is the second opinion the sentence above
     /// says there is none of, and it was three lines below the sentence.
-    pub fn new(bytes: Vec<u8>) -> Result<Self> {
+    ///
+    /// `heap_end` is the extent the heap boundary records are placed against,
+    /// and it is asked for rather than assumed for the same reason
+    /// `Runtime::image` asks for it: the two names are placed by a linker and
+    /// nobody else knows what they are placed against. It was `None` here,
+    /// and `None` is not a permissive default but a refusal: an image
+    /// carrying either boundary record is turned away, which is every image a
+    /// frontend of this tree emits for a guest that reaches its allocator.
+    /// The read-back this constructor exists for therefore refused exactly the
+    /// modules it was written to walk, and said `invalid data` while doing it.
+    ///
+    /// A caller that lends no memory still knows the extent it compiled
+    /// against, and that is what it hands: a frontend states
+    /// `options.memory_bytes`, which is the linear memory the image it just
+    /// wrote asks for. That is not the header's own claim being trusted --
+    /// nothing here reads `Header::memory_bytes` -- it is the caller stating
+    /// what it built, which is the one thing it can answer for.
+    ///
+    /// An image carrying no boundary record is placed the same either way,
+    /// so a caller that has genuinely nothing to state may still say so.
+    pub fn new(bytes: Vec<u8>, heap_end: Option<u64>) -> Result<Self> {
         let Ok(crate::portable::container::ExecutableContainer {
             header,
             sections,
         }) = crate::portable::container::decode(&bytes)
         else {
-            bail!(InvalidData, "not a container")
+            refuse!(InvalidData, "not a container")
         };
-        let linked = match link(&sections, header, None) {
+        let linked = match link(&sections, header, heap_end) {
             Err(error) => {
-                bail!(InvalidData, "the image does not link: {error}")
+                refuse!(InvalidData, "the image does not link: {error}")
             }
             Ok(linked) => linked,
         };
@@ -162,7 +194,7 @@ impl Image {
         let constants = linked.data;
         let program = match decode(&raw) {
             Err(error) => {
-                bail!(InvalidData, "the image does not decode: {error}")
+                refuse!(InvalidData, "the image does not decode: {error}")
             }
             Ok(program) => program,
         };
@@ -175,10 +207,10 @@ impl Image {
         for held in &raw {
             let ordinal = held.record;
             let Some(function) = program.function_by_record(ordinal) else {
-                bail!(InvalidData, "a record decoded to no body");
+                refuse!(InvalidData, "a record decoded to no body");
             };
             let Ok(first) = u32::try_from(image.steps.len()) else {
-                bail!(
+                refuse!(
                     OutOfMemory,
                     "an image carries more steps than a program"
                 );
@@ -190,7 +222,10 @@ impl Image {
                     .checked_add(step)
                     .and_then(|at| program.at(at))
                 else {
-                    bail!(InvalidData, "a record names a step it has not got");
+                    refuse!(
+                        InvalidData,
+                        "a record names a step it has not got"
+                    );
                 };
                 let mut registers = [Register::ZERO; STEP_REGISTERS];
                 for (slot, value) in
@@ -225,6 +260,7 @@ impl Image {
                         })
                         .collect(),
                 );
+                image.masks.push(decoded.mask);
                 image.callees.push(callee);
             }
             image.records.push(Record {
@@ -389,14 +425,29 @@ impl Program for Image {
         held.len()
     }
 
-    /// Answers no wide immediate, because this program carries none.
+    /// Answers the wide immediate one step carries.
     ///
-    /// Nothing that builds one emits a byte shuffle, so no step here is ever
-    /// asked for a mask. A program that gains one has to gain somewhere to
-    /// keep it, and this is the accessor that would read it.
+    /// Read off the column the decode filled when this image is built, the
+    /// way the jump-table arms beside it are, so the answer costs one index
+    /// and agrees with the bytes by construction.
+    ///
+    /// An index naming no step answers zero, which is the same answer a step
+    /// whose schema names no order gives. That is not the two being confused:
+    /// a step naming no order is never asked, so the only reader who sees
+    /// this zero is one asking about a step that does not exist.
     #[inline]
-    fn mask(&self, _record: u32, _index: u32) -> u128 {
-        0
+    fn mask(&self, record: u32, index: u32) -> u128 {
+        let Some(first) = self.first(record) else {
+            return 0;
+        };
+        let Ok(index) = usize::try_from(index) else {
+            return 0;
+        };
+        first
+            .checked_add(index)
+            .and_then(|at| self.masks.get(at))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Answers the read-only data the image carries.

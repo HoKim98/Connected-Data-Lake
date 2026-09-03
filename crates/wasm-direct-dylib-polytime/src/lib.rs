@@ -45,6 +45,63 @@ macro_rules! portable_host_override {
     };
 }
 
+/// Answers what every host operation of an emitted guest is named under,
+/// as the one literal both sides of the boundary are spelled from.
+///
+/// A `macro_rules!` and not a constant, because the defining side spells the
+/// name inside `#[unsafe(export_name = ...)]`, which takes a literal and never
+/// a `const`. The importing side reads
+/// [`crate::consts::HOST_CALL_SYMBOL_PREFIX`], which is this call, so the
+/// undefined symbol an object leaves and the symbol this process defines are
+/// one text.
+///
+/// It stands here for the reason [`portable_host_override`] does: a
+/// `macro_rules!` is in scope only after its own declaration, and both
+/// `consts` and `publish` are declared below.
+macro_rules! host_call_symbol_prefix {
+    () => {
+        "wasm-direct::polytime::host-call::"
+    };
+}
+
+/// Breaks the procedure with a refusal that states its words and its place.
+///
+/// The one place forty-one refusals of this crate are stated from. It answers
+/// `wasm_direct_core::error::bail!` and nothing else: that macro now hands its
+/// words to a `tracing` event where one is linked, to standard error where
+/// `std` is linked and `tracing` is not, and to a named-but-unsaid binding
+/// where neither is, so a measurement build states the words and the source
+/// coordinate without this crate saying them a second time.
+///
+/// It stays as a name of its own rather than being spelled away at the forty
+/// call sites, because what a refusal says is a property of this crate and
+/// the day it has to say something the common macro does not, one body
+/// changes and no call site does. That is the whole of what it bought when
+/// the words were dropped and the whole of what it buys now that they are
+/// not.
+macro_rules! refuse {
+    ($($arg:tt)*) => {
+        return ::core::result::Result::Err(refused!($($arg)*))
+    };
+}
+
+/// Answers a refusal that states its words and its place, without returning.
+///
+/// The half of [`refuse`] that a caller holds rather than propagates: a
+/// `map_err`, an `ok_or_else`, a branch that answers a refusal into a field.
+/// The two are one macro and one text so a refusal cannot say one thing where
+/// it is returned and another where it is held.
+///
+/// The coordinate is the call site's own: `wasm_direct_core::error::error!`
+/// reaches a `#[track_caller]` constructor, and this macro expands where it is
+/// written, so [`::core::panic::Location::caller`] there names the branch that
+/// refused and not one line every branch shares.
+macro_rules! refused {
+    ($($arg:tt)*) => {
+        ::wasm_direct_core::error::error!($($arg)*)
+    };
+}
+
 mod abi;
 mod consts;
 mod core_host;
@@ -52,6 +109,7 @@ mod dispatch;
 mod emitter;
 mod global;
 mod object;
+mod publish;
 mod stub;
 mod work;
 
@@ -73,6 +131,8 @@ pub use ::polyasm_format::syscall;
 pub use ::polyasm_format::work::Work;
 use wasm_direct_core::{default::TryDefault, result::Result};
 
+#[cfg(feature = "std")]
+pub use self::publish::unresolved_imports;
 /// Where this process maps the guest's linear memory.
 ///
 /// Re-exported so that the binary publishing the symbol an emitted library
@@ -152,20 +212,17 @@ pub fn compile_shared_object(
 pub fn reserve_aot_guest_memory(
     poly: &Path,
 ) -> Result<::polytime_machine_host::virtual_memory::GuestMapping> {
-    use ::wasm_direct_core::primitive::{BigPrimitive, Primitive};
+    use ::wasm_direct_core::primitive::Primitive;
 
     let bytes_read = fs::read(poly)?;
     let container =
         map_result(::polytime_core::portable::container::decode(&bytes_read))?;
-    let stack = ::polytime_machine_host::portable::memory::PORTABLE_STACK_BASE
-        .checked_add(u64::from_usize(
-            ::polytime_machine_host::portable::memory::PORTABLE_STACK_BYTES,
-        ));
+    let stack = ::polytime_machine_host::portable::memory::stack_top();
     let Some(bytes) = stack
         .map(|stack| container.header.memory_bytes().max(stack))
         .and_then(Primitive::try_to_usize)
     else {
-        ::wasm_direct_core::error::bail!(
+        refuse!(
             OutOfMemory,
             "the image asks for more guest memory than this host addresses"
         )
@@ -178,7 +235,7 @@ pub fn reserve_aot_guest_memory(
     let reserved =
         ::polytime_machine_host::virtual_memory::GuestMapping::map(bytes)
             .map_err(|_| {
-                ::wasm_direct_core::error::error!(
+                refused!(
                     OutOfMemory,
                     "the kernel places no reservation of {bytes} guest bytes"
                 )
@@ -187,13 +244,16 @@ pub fn reserve_aot_guest_memory(
     // SAFETY: the reservation is just made at this address for this length.
     unsafe { ::polytime_machine_host::virtual_memory::commit_at(base, bytes) }
         .map_err(|_| {
-            ::wasm_direct_core::error::error!(
+            refused!(
                 OutOfMemory,
                 "the kernel commits none of the {bytes} reserved guest bytes"
             )
         })?;
     let runtime = ::polytime::Runtime::<(), (), (), ()>::default();
-    let artifact = map_result(runtime.image(&bytes_read))?;
+    let artifact = map_result(runtime.image(
+        &bytes_read,
+        ::polytime_machine_host::portable::memory::stack_base(),
+    ))?;
     let image = artifact.data();
     // SAFETY: the reservation covers the whole guest address space and the
     // image is smaller than it by construction.
@@ -287,7 +347,7 @@ impl PolytimeEngineBuilder {
             interpreter,
         } = self;
         if interpreter && !cfg!(feature = "runtime-interpreter") {
-            ::wasm_direct_core::error::bail!(
+            refuse!(
                 Unsupported,
                 "this build compiled no stepping backend, so the interpreted \
                  lane cannot be offered",
@@ -353,7 +413,7 @@ impl PolytimeEngine {
     /// Creates a new [`PolytimeWorkModule`] from exact loaded bytes.
     #[inline]
     pub fn load_bytes(&self, bytes: &[u8]) -> Result<PolytimeWorkModule> {
-        self::work::load(*self, bytes)
+        self::work::load(bytes)
     }
 }
 

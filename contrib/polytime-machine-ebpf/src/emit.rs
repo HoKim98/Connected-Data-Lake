@@ -43,7 +43,7 @@ use ::wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive},
 };
 
-pub use crate::consts::{CALL_DEPTH_LIMIT, INSTRUCTION_BYTES, MAX_STACK_BYTES};
+pub use crate::consts::{INSTRUCTION_BYTES, MAX_STACK_BYTES};
 use crate::{
     consts::{FRAME_POINTER, NIBBLE, NO_FRAME_BYTES, UNRESOLVED_TRANSFER},
     select::{self, Assembler, Bytes, Selected, Slots},
@@ -110,6 +110,36 @@ impl Insn {
             immediate[2],
             immediate[3],
         ]
+    }
+
+    /// Reads one instruction back out of the eight bytes it was written as.
+    ///
+    /// The inverse of [`Insn::bytes`] and beside it, so the field layout is
+    /// stated once and a reader cannot drift from the writer. It exists
+    /// because the two roads into this machine answer different things: a
+    /// directive stream leaves its record in an arena of these, and a
+    /// selection leaves it in a caller's bytes, so anything that wants to
+    /// read a selection back (a runtime that executes it, a walk that counts
+    /// what kinds of word a body holds) had nothing to read it with and had
+    /// to restate the layout to get one.
+    #[inline]
+    pub const fn from_bytes(bytes: [u8; INSTRUCTION_BYTES]) -> Self {
+        let [
+            opcode,
+            registers,
+            offset,
+            offset_high,
+            first,
+            second,
+            third,
+            fourth,
+        ] = bytes;
+        Self {
+            opcode,
+            registers,
+            offset: i16::from_le_bytes([offset, offset_high]),
+            immediate: i32::from_le_bytes([first, second, third, fourth]),
+        }
     }
 
     /// Answers the register this instruction writes.
@@ -402,10 +432,11 @@ impl<const REGISTERS: usize, const STEPS: usize> Environment
     /// access a program makes is either inside the frame the kernel lends or
     /// through a pointer the verifier proved, and neither is something an
     /// emission can establish. `cost` and `fuel` are a caller's policy rather
-    /// than this machine's correctness. `loops` is named because
-    /// [`Capabilities::bounded_loops`] is a *demand*, and a machine that
-    /// demanded a proof while naming nothing to produce it could never be
-    /// satisfied.
+    /// than this machine's correctness. `loops` is named because the kernel
+    /// verifier takes a body only where every loop is shown to end, and
+    /// naming the plugin *is* the demand: a placement refuses a record whose
+    /// loops the chain proved nothing about, and a machine that demanded a
+    /// proof while naming nothing to produce it could never be satisfied.
     ///
     /// # What may take a body away
     ///
@@ -424,10 +455,8 @@ impl<const REGISTERS: usize, const STEPS: usize> Environment
             .set(Instructions::INTEGER_DIVIDE, self.options.signed_division);
         Capabilities {
             arch: Arch::Bpf,
-            bounded_loops: crate::consts::BOUNDED_LOOPS,
             requires: crate::consts::REQUIRES,
             held_registers: u32::from(FRAME_POINTER),
-            instruction_limit: self.options.instruction_limit,
             instructions,
             ordering: Ordering::Sequential,
             windows: Windows {
@@ -442,7 +471,6 @@ impl<const REGISTERS: usize, const STEPS: usize> Environment
                         u32::from_usize_unchecked(::core::mem::size_of::<u64>())
                     }
                 },
-                call_depth_limit: Some(CALL_DEPTH_LIMIT),
             },
             ..Capabilities::BPF
         }
@@ -523,6 +551,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
     /// index into this record's own selection, and what a call reaches is a
     /// whole other record; carrying it would let a resolution read a landing
     /// that is not in the selection at all.
+    ///
+    /// Where it goes is carried all the same, on `callee` and not on
+    /// `target`, because the two are different facts and only one of them is
+    /// an index into these emits. Nothing on this road can resolve it, so
+    /// [`Machine::finish`] refuses a direct call and names the record it
+    /// refused; a selection that dropped the ordinal here would leave that
+    /// refusal with nothing to say.
     fn select(&self, step: Step, into: &mut [Self::Emit]) -> Result<usize> {
         let Some(slot) = into.first_mut() else {
             bail!(
@@ -542,6 +577,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             } else {
                 step.target
             },
+            callee: step.callee,
             pc: step.pc,
         };
         Ok(1)
@@ -580,12 +616,12 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             .saturating_mul(INSTRUCTION_BYTES))
     }
 
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "ebpf_open",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
             bail!(InvalidInput, "a record opened while one is already open")
@@ -611,12 +647,12 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
     }
 
     /// Writes every displacement the record now knows and answers its bytes.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "ebpf_close",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     fn close(&mut self) -> Result<usize> {
         let Some(record) = self.open.take() else {
             bail!(InvalidInput, "a record closed with none open")
@@ -756,12 +792,22 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         record: u32,
         machine: ::polytime_core::placement::Placed,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "record {record} is placed on another machine, and eBPF reaches \
-             out of a program only through a helper the running kernel \
-             publishes; no helper number means `enter a record elsewhere`"
-        )
+        match machine.machine() {
+            Some(index) => bail!(
+                Unsupported,
+                "record {record} is placed on machine {index}, and eBPF \
+                 reaches out of a program only through a helper the running \
+                 kernel publishes; no helper number means `enter a record \
+                 elsewhere`"
+            ),
+            None => bail!(
+                Unsupported,
+                "record {record} is stepped rather than emitted here, and \
+                 eBPF reaches out of a program only through a helper the \
+                 running kernel publishes; no helper number means `enter a \
+                 record elsewhere`"
+            ),
+        }
     }
 
     /// Directs a conditional move.

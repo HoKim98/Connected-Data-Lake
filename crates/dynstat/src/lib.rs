@@ -35,7 +35,7 @@ pub struct TrialTiming {
 /// # fn main() -> std::io::Result<()> {
 /// let timer = dynstat::TrialTimer::start()?;
 /// let _first = timer.stop()?;
-/// let _second = timer.stop()?; // `timer` was consumed by the first stop.
+/// let _second = timer.stop()?; // the first stop consumes `timer`.
 /// # Ok(())
 /// # }
 /// ```
@@ -71,6 +71,20 @@ impl TrialTimer {
             elapsed_ns,
         })
     }
+}
+
+/// Returns this crate's own source as the linked binary carries it.
+///
+/// Reading the file from disk answers what the tree holds at the moment of
+/// the read, which is a separate fact from the text the timing authority
+/// inside the running binary carries. A campaign that pins a trial to a timer
+/// has to know both, because a rebuild that changes this file leaves a binary
+/// whose measurements belong to the text it compiles. Answering the
+/// compiled-in copy lets the two be compared and a run whose timer and whose
+/// source disagree be refused.
+#[inline]
+pub const fn embedded_source_bytes() -> &'static [u8] {
+    include_bytes!("lib.rs")
 }
 
 /// Returns the kernel-reported resolution of [`CLOCK_ID`] in nanoseconds.
@@ -274,5 +288,19 @@ mod tests {
             timespec_to_ns(value).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    /// A campaign compares this crate's compiled-in copy against the file it
+    /// reads from the repository, so the two have to name one file. A path
+    /// that names anything else still compiles and answers bytes that never
+    /// match, which a campaign reads as a mutated tree; the run it then
+    /// refuses is a sound one.
+    #[test]
+    fn embedded_source_is_the_file_the_repository_holds() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs");
+        let disk =
+            std::fs::read(path).expect("this crate's own source is readable");
+
+        assert_eq!(super::embedded_source_bytes(), disk.as_slice());
     }
 }

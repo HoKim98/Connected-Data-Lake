@@ -42,7 +42,6 @@ use ::polytime_machine_host::{
 };
 use ::std::{fs, path::Path, process::Command};
 use ::wasm_direct_core::{
-    error::{bail, error},
     primitive::{Primitive, ShortPrimitive},
     result::Result,
 };
@@ -154,7 +153,7 @@ pub(crate) fn write(
     let mut reserved: Vec<String> = Vec::new();
     for work in image.lifecycle.works() {
         let Some((namespace, name)) = self::named(work) else {
-            bail!(
+            refuse!(
                 InvalidData,
                 "a work carries no namespace and name to be entered under"
             )
@@ -173,7 +172,10 @@ pub(crate) fn write(
     for placed in image.placed {
         self::frames_balance(image.code, image.map, placed)?;
         let Some(value) = start.checked_add(u64::from(placed.code)) else {
-            bail!(InvalidData, "a body sits past the section it is written to")
+            refuse!(
+                InvalidData,
+                "a body sits past the section it is written to"
+            )
         };
         let label = match names
             .iter()
@@ -244,7 +246,7 @@ pub(crate) fn write(
             .and_then(|held| u64::try_from_usize(held))
             .and_then(|held| at.checked_add(held))
         else {
-            bail!(InvalidData, "an index longer than this host addresses")
+            refuse!(InvalidData, "an index longer than this host addresses")
         };
         self::bind(
             &mut object,
@@ -257,7 +259,7 @@ pub(crate) fn write(
     }
 
     let Some(records) = u32::try_from_usize(index.len()) else {
-        bail!(InvalidData, "an image of more records than an index counts")
+        refuse!(InvalidData, "an image of more records than an index counts")
     };
     let shim = crate::stub::indirect(records, image.options)?;
     let (dispatcher, base) = self::place(
@@ -270,7 +272,7 @@ pub(crate) fn write(
     for &Patch { offset, reach } in &shim.patches {
         let (Some(field), Reach::Index) = (base.checked_add(offset), reach)
         else {
-            bail!(InvalidData, "the indirect shim reaches something else")
+            refuse!(InvalidData, "the indirect shim reaches something else")
         };
         self::bind(
             &mut object,
@@ -300,7 +302,7 @@ pub(crate) fn write(
     let Some(width) =
         u64::try_from_usize(self::register_file_bytes(image.options)?)
     else {
-        bail!(
+        refuse!(
             InvalidData,
             "a register file wider than this host addresses"
         )
@@ -358,14 +360,14 @@ pub(crate) fn write(
             .try_to_usize()
             .and_then(|entry| image.map.get(entry))
         else {
-            bail!(NotFound, "a body enters through no written instruction")
+            refuse!(NotFound, "a body enters through no written instruction")
         };
         let symbol = match site.entered {
             Entered::Host(named) => {
                 let Some((_, symbol)) =
                     operations.iter().find(|(held, _)| *held == named).copied()
                 else {
-                    bail!(
+                    refuse!(
                         NotFound,
                         "a body enters host operation {named}, which the \
                          closed table does not register"
@@ -410,7 +412,7 @@ pub(crate) fn write(
         let read_only = object.section_id(StandardSection::ReadOnlyData);
         object.add_symbol_data(held, read_only, carried, MANIFEST_ALIGNMENT);
         let Some(length) = u32::try_from_usize(carried.len()) else {
-            bail!(InvalidData, "a manifest longer than a length can count")
+            refuse!(InvalidData, "a manifest longer than a length can count")
         };
         for (kind, reader) in [
             (MANIFEST_POINTER_KIND, crate::stub::manifest_pointer()),
@@ -429,7 +431,7 @@ pub(crate) fn write(
                 let (Some(field), Reach::Manifest) =
                     (at.checked_add(offset), reach)
                 else {
-                    bail!(InvalidData, "a manifest reader reaches elsewhere")
+                    refuse!(InvalidData, "a manifest reader reaches elsewhere")
                 };
                 self::bind(
                     &mut object,
@@ -480,7 +482,7 @@ pub(crate) fn write(
     let bytes = match object.write() {
         Ok(bytes) => bytes,
         Err(failure) => {
-            bail!(InvalidData, "the object refused to be written: {failure}")
+            refuse!(InvalidData, "the object refused to be written: {failure}")
         }
     };
     let relocatable = out.with_extension(OBJECT_EXTENSION);
@@ -492,7 +494,7 @@ pub(crate) fn write(
         .arg(&relocatable)
         .status()?;
     if !status.success() {
-        bail!(
+        refuse!(
             InvalidData,
             "{LINKER_PROGRAM} refused {}: {status}",
             relocatable.display(),
@@ -558,7 +560,7 @@ fn register_file_bytes(options: NativeMachineOptions) -> Result<usize> {
         .and_then(|slot| slot.checked_add(1))
         .and_then(|slots| slots.checked_mul(word))
     else {
-        bail!(
+        refuse!(
             InvalidData,
             "a register file wider than this host addresses"
         )
@@ -611,7 +613,7 @@ fn frames_balance(code: &[u8], map: &[Entry], placed: &Placed) -> Result<()> {
         .checked_add(placed.map_len.to_usize())
         .and_then(|end| map.get(first..end))
     else {
-        bail!(InvalidData, "a record names instructions nothing wrote")
+        refuse!(InvalidData, "a record names instructions nothing wrote")
     };
     let mut borrowed = 0_usize;
     let mut returned = 0_usize;
@@ -631,7 +633,7 @@ fn frames_balance(code: &[u8], map: &[Entry], placed: &Placed) -> Result<()> {
         }
     }
     if borrowed > 1 {
-        bail!(
+        refuse!(
             InvalidData,
             "record {} borrows the frame register {borrowed} times and can \
              give it back only once",
@@ -640,7 +642,7 @@ fn frames_balance(code: &[u8], map: &[Entry], placed: &Placed) -> Result<()> {
     }
     let owed = if borrowed == 0 { 0 } else { exits };
     if returned != owed {
-        bail!(
+        refuse!(
             InvalidData,
             "record {} borrows the frame register {borrowed} time(s), leaves \
              by {exits} exit(s) and gives it back {returned} time(s)",
@@ -671,7 +673,7 @@ fn field_of(start: u64, entry: &Entry) -> Result<u64> {
                 .and_then(|width| end.checked_sub(width))
         })
     else {
-        bail!(InvalidData, "a transfer with no room for its distance")
+        refuse!(InvalidData, "a transfer with no room for its distance")
     };
     Ok(field)
 }
@@ -691,7 +693,7 @@ fn patch(
 ) -> Result<()> {
     for &Patch { offset, reach } in &stub.patches {
         let Some(at) = base.checked_add(offset) else {
-            bail!(InvalidData, "an entry point reaches past its own section")
+            refuse!(InvalidData, "an entry point reaches past its own section")
         };
         let addend = CALL_DISPLACEMENT;
         let (symbol, kind) = match reach {
@@ -699,11 +701,11 @@ fn patch(
             Reach::Resolver => (resolver, RELOCATION_ENTERED),
             Reach::Dispatch => (dispatcher, RELOCATION_RELATIVE),
             Reach::Manifest => {
-                bail!(InvalidData, "an entry point reaches a manifest")
+                refuse!(InvalidData, "an entry point reaches a manifest")
             }
             Reach::MemoryBase => (memory, RELOCATION_TLS_GENERAL_DYNAMIC),
             Reach::Index => {
-                bail!(InvalidData, "an entry point reaches the record index")
+                refuse!(InvalidData, "an entry point reaches the record index")
             }
             Reach::Record(record) => (
                 self::body_of(bodies, record).unwrap_or(refusal),
@@ -735,7 +737,7 @@ fn bind(
             },
         )
         .map_err(|failure| {
-            error!(InvalidData, "a call site refused to be bound: {failure}")
+            refused!(InvalidData, "a call site refused to be bound: {failure}")
         })
 }
 

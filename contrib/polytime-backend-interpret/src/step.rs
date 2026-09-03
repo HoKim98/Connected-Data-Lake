@@ -8,17 +8,27 @@
 //! machine would have to be handed one; this one cannot be, and the signature
 //! is where that is stated.
 //!
-//! # What it does not do
+//! # Which file a step's operand comes from
 //!
-//! Two absences are the trait boundary showing through rather than work left
-//! undone.
+//! PolyASM names three register files and
+//! [`::polyasm_format::executable::Opcode::banks`] declares, slot by slot,
+//! which one each operand names. That declaration is the only thing consulted
+//! here: [`read_slot`] and [`write_slot`] ask it for every operand, so
+//! `Fadd64` reaches [`Environment::floats`] and `Feq64` writes the integer
+//! file, and neither is settled by how the opcode is spelled.
 //!
-//! There is no float bank. PolyASM names two register files and
-//! [`Environment::registers`] answers one, so a float step has nowhere to
-//! read its operands from and is refused by name.
+//! The access path reaches the same two, which is what a float load needs. It
+//! read and wrote the integer file directly once, and every `Fload` then put
+//! a whole word into the integer register numbered the same as the floating
+//! one the guest named. A decode round trip cannot tell that apart, and
+//! neither can a run whose fixture never loads a float.
 //!
-//! There is no vector step, for the same reason and one more: a vector
-//! register is wider than the file's element.
+//! The vector file is reached through [`crate::vector`] and never through
+//! [`read_slot`], because a vector register is wider than the word that
+//! answers. A slot the registry names [`::polyasm_format::bank::Bank::Vector`]
+//! is still refused by name here, and that refusal is now the one a step
+//! outside the settled thirty-six meets rather than the one every vector step
+//! met.
 
 extern crate alloc;
 
@@ -35,7 +45,11 @@ use ::polytime_backend_jit::analysis::{
     Bodies, passes,
     steps::{Body, Step},
 };
-use ::polytime_core::{Result, environment::Environment};
+use ::polytime_core::{
+    Result,
+    environment::Environment,
+    plugin::{Guard, Refusal},
+};
 use ::wasm_direct_core::{
     error::{bail, error},
     primitive::{
@@ -46,10 +60,11 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{
-        ARGUMENT_WINDOW, BYTE_WIDTH, HALF_WORD_WIDTH, LOW_WORD_MASK,
-        WIDEST_HOST_CALL, WORD_WIDTH,
+        ADDRESS_SLOT, ARGUMENT_WINDOW, BYTE_WIDTH, HALF_WORD_WIDTH,
+        LOW_WORD_MASK, VALUE_SLOT, WIDEST_HOST_CALL, WORD_WIDTH,
     },
     options::InterpretOptions,
+    vector,
 };
 
 /// Where one run is when it entered a body.
@@ -78,20 +93,22 @@ pub struct Ran {
 /// whole of a step's work monomorphises into the caller's environment.
 /// Naming the bound `?Sized` costs nothing and lets a caller that does hold
 /// its environment behind a pointer pass exactly that.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "interpret_run",
     level = tracing::Level::INFO,
     skip(bodies, environment, options),
     err(Display),
-)]
-pub fn run<E>(
+))]
+pub fn run<E, G>(
     bodies: &Bodies,
     record: u32,
     environment: &mut E,
     options: &InterpretOptions,
+    plugin: &G,
 ) -> Result<Ran>
 where
     E: Environment + ?Sized,
+    G: Guard + ?Sized,
 {
     let windows = environment.capabilities().windows;
     let mut stack = windows.stack_base.saturating_add(windows.stack_bytes);
@@ -100,16 +117,17 @@ where
     let mut here = entered(bodies, record)?;
     let mut index = 0_u32;
     loop {
-        if options.step_limit == Some(answer.steps) {
+        let Some(body) = bodies.bodies().get(here) else {
+            bail!(InvalidData, "a run entered a body that is not here")
+        };
+        if !plugin.admits_steps(answer.steps) {
+            plugin.refuse(body.record, index, Refusal::Steps)?;
             bail!(
                 Interrupted,
                 "a run took {} steps without returning",
                 answer.steps
             )
         }
-        let Some(body) = bodies.bodies().get(here) else {
-            bail!(InvalidData, "a run entered a body that is not here")
-        };
         if index >= body.count {
             bail!(InvalidData, "a run walked off the end of a record")
         }
@@ -130,22 +148,19 @@ where
             Next::Onward => index += 1,
             Next::At(target) => index = landing(bodies, body, target)?,
             Next::Enter(record) => {
-                if options
-                    .call_depth_limit
-                    .is_some_and(|limit| frames.len() == limit.to_usize())
-                {
-                    bail!(
-                        Interrupted,
-                        "a run called deeper than {} frames",
-                        frames.len()
-                    )
-                }
                 frames.push(Frame {
                     record: body.record,
                     index: index + 1,
                     stack,
                 });
                 let reached = u32::from_usize_or_max(frames.len());
+                if !plugin.admits_depth(reached) {
+                    plugin.refuse(body.record, index, Refusal::Depth)?;
+                    bail!(
+                        Interrupted,
+                        "a run called deeper than {reached} frames"
+                    )
+                }
                 if reached > answer.depth {
                     answer.depth = reached;
                 }
@@ -227,9 +242,13 @@ where
     E: Environment + ?Sized,
 {
     held(step, environment.registers().len())?;
+    if let Some(shape) = vector::named(step.opcode) {
+        vector::performed::<E>(shape, bodies, step, environment)?;
+        return Ok(Next::Onward);
+    }
     if let Some(access) = passes::access(step.opcode) {
         let width = u32::from(access.width);
-        let base = read(environment, step.regs[1])?;
+        let base = read_slot::<E>(environment, step, ADDRESS_SLOT)?;
         let at = base.wrapping_add(unsigned(step.immediate));
         if matches!(access.direction, Direction::Read) {
             let value = load::<E>(environment, at, width)?;
@@ -239,9 +258,9 @@ where
                 } else {
                     value
                 };
-            write(environment, step.regs[0], value)?;
+            write_slot::<E>(environment, step, VALUE_SLOT, value)?;
         } else {
-            let value = read(environment, step.regs[0])?;
+            let value = read_slot::<E>(environment, step, VALUE_SLOT)?;
             store::<E>(environment, at, width, value)?;
         }
         return Ok(Next::Onward);
@@ -299,7 +318,7 @@ where
 /// spells `call2 arg1, arg2` for "the first argument is in `arg1`, the second
 /// in `arg2`, now enter", and a reader that entered without moving them hands
 /// the callee whatever the argument registers last held. Plain `Call` names
-/// none and moves nothing, which is what a caller that already placed them
+/// none and moves nothing, which is what a caller holding them in place
 /// writes.
 ///
 /// Every source is read before any destination is written, and that is not a
@@ -1608,25 +1627,33 @@ where
     let register = *step.regs.get(slot).ok_or_else(|| {
         error!(InvalidInput, "a step names no operand {slot}")
     })?;
-    if !names_float(step.opcode, slot) {
-        return read(environment, register);
-    }
-    let Some(file) = environment.floats() else {
-        bail!(
+    match named(step.opcode, slot) {
+        Some(Bank::Vector) => bail!(
             Unsupported,
-            "{:?} reads its operand {slot} from the floating file, which \
-             this environment does not carry",
+            "{:?} reads its operand {slot} from the vector file, whose \
+             registers are wider than the word this answers",
             step.opcode
-        )
-    };
-    let Some(value) = file.get(usize::from(register)) else {
-        bail!(
-            InvalidInput,
-            "a step reads floating register {register}, which is past the \
-             end of the file this environment carries"
-        )
-    };
-    Ok(*value)
+        ),
+        Some(Bank::Float) => {
+            let Some(file) = environment.floats() else {
+                bail!(
+                    Unsupported,
+                    "{:?} reads its operand {slot} from the floating file, \
+                     which this environment does not carry",
+                    step.opcode
+                )
+            };
+            let Some(value) = file.get(usize::from(register)) else {
+                bail!(
+                    InvalidInput,
+                    "a step reads floating register {register}, which is \
+                     past the end of the file this environment carries"
+                )
+            };
+            Ok(*value)
+        }
+        Some(Bank::Integer) | None => read(environment, register),
+    }
 }
 
 /// Writes one answer into the file the opcode declares for its slot.
@@ -1646,38 +1673,45 @@ where
     let register = *step.regs.get(slot).ok_or_else(|| {
         error!(InvalidInput, "a step names no operand {slot}")
     })?;
-    if !names_float(step.opcode, slot) {
-        return write(environment, register, value);
-    }
-    let Some(file) = environment.floats() else {
-        bail!(
+    match named(step.opcode, slot) {
+        Some(Bank::Vector) => bail!(
             Unsupported,
-            "{:?} writes its operand {slot} into the floating file, which \
-             this environment does not carry",
+            "{:?} writes its operand {slot} into the vector file, whose \
+             registers are wider than the word this carries",
             step.opcode
-        )
-    };
-    let Some(cell) = file.get_mut(usize::from(register)) else {
-        bail!(
-            InvalidInput,
-            "a step writes floating register {register}, which is past the \
-             end of the file this environment carries"
-        )
-    };
-    *cell = value;
-    Ok(())
+        ),
+        Some(Bank::Float) => {
+            let Some(file) = environment.floats() else {
+                bail!(
+                    Unsupported,
+                    "{:?} writes its operand {slot} into the floating file, \
+                     which this environment does not carry",
+                    step.opcode
+                )
+            };
+            let Some(cell) = file.get_mut(usize::from(register)) else {
+                bail!(
+                    InvalidInput,
+                    "a step writes floating register {register}, which is \
+                     past the end of the file this environment carries"
+                )
+            };
+            *cell = value;
+            Ok(())
+        }
+        Some(Bank::Integer) | None => write(environment, register, value),
+    }
 }
 
-/// Whether one slot of one opcode names the floating file.
+/// Answers which register file one slot of one opcode names.
 ///
-/// A slot the registry leaves unnamed is not a register at all, and a slot it
-/// names as anything but [`Bank::Float`] is read out of the integer file, so
-/// both answer `false` and the caller reaches [`read`] for them.
-fn names_float(opcode: Opcode, slot: usize) -> bool {
-    matches!(
-        opcode.banks().slots().get(slot).copied().flatten(),
-        Some(Bank::Float)
-    )
+/// A delegation to [`::polyasm_format::executable::Opcode::banks`], narrowed
+/// to the one slot the caller holds. A slot past the width a step carries and
+/// a slot the registry leaves unnamed both answer nothing, and a caller reads
+/// that as the integer file: an unnamed slot carries a plain number, and
+/// every number a step carries is a whole one.
+fn named(opcode: Opcode, slot: usize) -> Option<Bank> {
+    opcode.banks().slots().get(slot).copied().flatten()
 }
 
 /// Writes one guest register.
@@ -1779,9 +1813,9 @@ fn held_by(holds: bool) -> u64 {
 
 /// The lowest byte of a register.
 ///
-/// The narrowing is spelled through the bytes the value already has rather
-/// than through a truncating conversion, so what is kept and what is dropped
-/// is written down instead of implied.
+/// The narrowing is spelled through the bytes the value holds, and never
+/// through a truncating conversion, so what is kept and what is dropped is
+/// written down instead of implied.
 #[inline]
 const fn lowest_byte(value: u64) -> u8 {
     let [first, ..] = value.to_le_bytes();
@@ -1844,18 +1878,24 @@ fn wide(value: u32) -> u64 {
     value.to_u64()
 }
 
-/// Refuses a step naming a register the file does not carry.
+/// Refuses a step naming an integer register the file does not carry.
 ///
-/// Only the slots [`::polyasm_format::bank::Banks`] declares to be registers
-/// are checked, because the rest are not register numbers at all: a
-/// `PackedU6` shift carries its amount in the third slot as a number, and a
-/// step naming fewer registers than a slot array holds leaves the slots after
-/// them empty. Reading those as registers refused every sixty-four-bit shift
-/// by thirty-two or more, which is a legal amount and not a register.
+/// Only the slots [`::polyasm_format::bank::Banks`] declares to name the
+/// integer file are checked, and for two separate reasons. The slots it
+/// declares to be no register at all are not register numbers: a `PackedU6`
+/// shift carries its amount in the third slot as a number, and reading it as
+/// a register refused every sixty-four-bit shift by thirty-two or more, which
+/// is a legal amount. The slots it declares to name the floating or vector
+/// file are register numbers, but numbers in *those* files, and the width of
+/// each is that file's own; holding a vector register number against the
+/// integer file's length refuses a legal register whenever the two files
+/// differ in width, and admits one whenever the integer file is the wider.
+/// Each file refuses its own out-of-range register against its own length.
 fn held(step: &Step, registers: usize) -> Result<()> {
     if step.regs.iter().zip(step.opcode.banks().slots()).any(
         |(register, bank)| {
-            bank.is_some() && usize::from(*register) >= registers
+            matches!(bank, Some(Bank::Integer))
+                && usize::from(*register) >= registers
         },
     ) {
         bail!(

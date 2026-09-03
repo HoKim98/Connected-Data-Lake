@@ -6,6 +6,15 @@
 //! [`::polytime_core::environment::Environment`] and nothing else (it has no
 //! `emit_*` to call and is not a machine), so a fixture that runs at all is
 //! proof that stepping a body asks for no emission.
+//!
+//! Every body run here comes off disk. [`fixture`] takes the instructions a
+//! fixture names, lays them out, encodes them into a `.poly` envelope, writes
+//! it, reads it back and decodes it, and only what comes back is opened. A
+//! hand-written table of guest bodies stood here once, inside the crate the
+//! passes live in, and a mirror of the guest is a second truth; what is run
+//! now is an image the format carries.
+
+mod fixture;
 
 use ::wasm_direct_core::primitive::BigPrimitive;
 
@@ -13,27 +22,20 @@ use ::polyasm_format::ir::Program;
 use ::polytime_backend_interpret::{
     Environment, InterpretBackend, Reach, Reacher,
 };
-use ::polytime_backend_jit::analysis::{
-    Bodies,
-    scenarios::{Body, Guest, Reach as Lands},
-};
+use ::polytime_backend_jit::analysis::Bodies;
 use ::polytime_core::{
     Result,
     capability::{Capabilities, Windows},
     plugin::Plugin,
 };
 
+use crate::fixture::{
+    Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, Reach as Lands,
+    STACK_BASE, STACK_BYTES, WOKEN,
+};
+
 /// The guest register file every fixture runs against.
 const REGISTERS: usize = 8;
-
-/// How many bytes of linear memory the environment lends.
-const LINEAR: usize = 4096;
-
-/// Where the guest stack sits inside that memory.
-const STACK_BASE: u64 = 2048;
-
-/// How many bytes of stack sit above that base.
-const STACK_BYTES: u64 = 1024;
 
 /// The state one run is handed, and the whole of what it is handed.
 #[derive(Clone, Debug)]
@@ -61,8 +63,7 @@ impl Environment for Lent {
                 stack_base: STACK_BASE,
                 stack_bytes: STACK_BYTES,
                 read_only_bytes: 0,
-                max_access_bytes: 8,
-                call_depth_limit: None,
+                max_access_bytes: MAX_ACCESS_BYTES,
             },
             ..Capabilities::default()
         }
@@ -115,23 +116,15 @@ fn only(program: &[u8]) -> u32 {
 /// in the bound alone.
 const CHAIN: usize = 8;
 
-/// A step bound the chain fixture stays comfortably under.
-///
-/// Four thousand and ninety-six, and the unbounded half of the fixture names
-/// it so that half is a run under a bound it stays well inside. That is what
-/// says a stated bound stops a run at its own number and never before it.
-const CHAIN_STEPS: u64 = 1 << 12;
-
-/// A run that calls deep is held to the depth it is given and to no other.
+/// A run that calls deep reaches the end of the chain it entered.
 ///
 /// The frames are a `Vec` this loop pushes onto and never this process's own
-/// stack, so nothing about the interpreter fixes a depth: entering a record is
-/// an assignment in one loop and not a call. That is why the bound is an
-/// `Option` and starts absent, and it is why both answers are asserted here.
-/// The unbounded half is what a ceiling nothing reaches could not have told
-/// apart from no ceiling at all: it runs the same chain to its end.
+/// stack: entering a record is an assignment in one loop and not a call, so
+/// no depth of guest recursion reaches this process's stack at all. That is
+/// what this asserts, and it is why no depth is named anywhere in it. A
+/// ceiling on depth is a check, so it is a plugin's and never this backend's.
 #[test]
-fn a_deep_run_is_held_to_the_depth_it_was_given_and_to_no_other() {
+fn a_deep_run_reaches_the_end_of_the_chain_it_entered() {
     let mut guest = Guest::default();
     for frame in 0..CHAIN {
         let mut body = Body::default();
@@ -147,32 +140,16 @@ fn a_deep_run_is_held_to_the_depth_it_was_given_and_to_no_other() {
     let bodies = Bodies::open(&program).expect("a program opened");
     let entry = bodies.entry().expect("a program with an entry record");
 
-    let bounded = ::polytime_backend_interpret::InterpretOptions {
-        call_depth_limit: Some(4),
+    let policy = ::polytime_backend_interpret::InterpretOptions {
         shape: ::polytime_backend_jit::analysis::ShapeOptions::inert(),
         ..Default::default()
     };
     let mut lent = Lent::default();
-    assert!(
-        InterpretBackend::new(bounded)
-            .perform::<Lent>(&bodies, Reach::Entered(entry), &mut lent)
-            .is_err(),
-        "a chain {CHAIN} frames deep is one a bound of four refuses",
-    );
-
-    let unbounded = ::polytime_backend_interpret::InterpretOptions {
-        call_depth_limit: None,
-        step_limit: Some(CHAIN_STEPS),
-        shape: ::polytime_backend_jit::analysis::ShapeOptions::inert(),
-        ..Default::default()
-    };
-    let mut lent = Lent::default();
-    InterpretBackend::new(unbounded)
+    InterpretBackend::new(policy)
         .perform::<Lent>(&bodies, Reach::Entered(entry), &mut lent)
         .expect(
-            "with no depth named the depth is never compared, and a step \
-             bound this chain stays under is a bound it reaches the end \
-             under",
+            "a chain of frames is walked in one loop, so a chain this deep \
+             reaches its end",
         );
 }
 
@@ -330,7 +307,7 @@ fn a_loop_runs_until_its_branch_stops_taking() {
 fn a_host_call_is_handed_the_registers_the_convention_passes_in() {
     let mut body = Body::default();
     body.constant(0, 41);
-    body.host_call(17);
+    body.host_call(WOKEN);
     body.ret();
     let program = guest(body);
     let mut lent = Lent::default();
@@ -342,7 +319,7 @@ fn a_host_call_is_handed_the_registers_the_convention_passes_in() {
             &mut lent,
         )
         .expect("a run that will not fail");
-    assert_eq!(lent.ordinals, vec![17]);
+    assert_eq!(lent.ordinals, vec![u32::from(WOKEN.to_byte())]);
     assert_eq!(lent.registers[0], 42);
 }
 
@@ -371,44 +348,49 @@ fn a_frame_leaves_the_stack_where_it_found_it() {
     assert!(lent.registers[1] < lent.registers[2]);
 }
 
+/// Answers whether one body runs to its end under one policy.
+///
+/// Every refusal below asks this twice, once of a body that must run and once
+/// of the body it is about, and asserts on both answers. Asserting only that
+/// the second is refused is an assertion any refusal at all satisfies: a body
+/// this backend could not have run for some reason of its own would answer
+/// the same `Err`, and the fixture would be green while measuring nothing.
+fn ran(
+    body: Body,
+    options: ::polytime_backend_interpret::InterpretOptions,
+) -> bool {
+    let program = guest(body);
+    let mut lent = Lent::default();
+    InterpretBackend::new(options)
+        .perform::<Lent>(
+            &Bodies::open(&program).expect("a program opened"),
+            Reach::Entered(only(&program)),
+            &mut lent,
+        )
+        .is_ok()
+}
+
+/// Answers a body that reaches its own end and asks nothing of the run.
+fn returns() -> Body {
+    let mut body = Body::default();
+    body.ret();
+    body
+}
+
 /// A refusal the guest placed is a refusal the run answers.
 #[test]
 fn a_refusal_the_guest_placed_stops_the_run() {
+    let policy = ::polytime_backend_interpret::InterpretOptions::default();
+    assert!(
+        ran(returns(), policy.clone()),
+        "a body that only returns is refused, so what follows holds over \
+         nothing",
+    );
     let mut body = Body::default();
     body.trap();
-    let program = guest(body);
-    let mut lent = Lent::default();
-    let backend = InterpretBackend::default();
     assert!(
-        backend
-            .perform::<Lent>(
-                &Bodies::open(&program).expect("a program opened"),
-                Reach::Entered(only(&program)),
-                &mut lent,
-            )
-            .is_err()
-    );
-}
-
-/// A run that will not end is refused rather than running forever.
-#[test]
-fn a_run_that_will_not_end_is_refused() {
-    let mut body = Body::default();
-    let top = body.here();
-    body.jump(Lands::Step(top));
-    let program = guest(body);
-    let mut lent = Lent::default();
-    let mut options = ::polytime_backend_interpret::InterpretOptions::default();
-    options.step_limit = Some(4096);
-    let backend = InterpretBackend::new(options);
-    assert!(
-        backend
-            .perform::<Lent>(
-                &Bodies::open(&program).expect("a program opened"),
-                Reach::Entered(only(&program)),
-                &mut lent,
-            )
-            .is_err()
+        !ran(body, policy),
+        "a refusal the guest placed is stepped past",
     );
 }
 

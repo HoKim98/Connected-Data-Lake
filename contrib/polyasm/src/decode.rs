@@ -19,12 +19,6 @@ use crate::{
         DEBUG_RANGE_SIZE, DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE,
         HINT_SIZE, LOCATION_SIZE,
     },
-    limits::{
-        MAX_ALWAYS_SCOPES, MAX_CODE, MAX_DEBUG_PROJECTIONS, MAX_DEBUG_RANGES,
-        MAX_DEBUG_SCOPES, MAX_DEBUG_VARIABLES, MAX_FUNCTIONS, MAX_HINTS,
-        MAX_LOCATIONS, MAX_PARAMETERS, MAX_REGISTERS, MAX_SOURCE_BYTES,
-        MAX_SOURCES,
-    },
     result::Result,
 };
 
@@ -57,9 +51,6 @@ impl<'a> Decoder<'a> {
             .map_err(|_| Error::at_offset(ErrorKind::LimitExceeded, 28))?;
         let source_count = usize::try_from(header.source_count())
             .map_err(|_| Error::at_offset(ErrorKind::LimitExceeded, 32))?;
-        if function_count > MAX_FUNCTIONS || source_count > MAX_SOURCES {
-            return Err(Error::at_offset(ErrorKind::LimitExceeded, 28));
-        }
         let mut cursor =
             Cursor::new(container.payload(), CONTAINER_HEADER_SIZE);
         let mut module = Module::new(memory_bytes);
@@ -74,9 +65,6 @@ impl<'a> Decoder<'a> {
             let path_len = usize::from(cursor.u16()?);
             let contents_len = usize::try_from(cursor.u32()?)
                 .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
-            if contents_len > MAX_SOURCE_BYTES {
-                return Err(cursor.error(ErrorKind::LimitExceeded));
-            }
             let path = String::from_utf8(cursor.take(path_len)?.to_vec())
                 .map_err(|_| cursor.error(ErrorKind::InvalidSource))?;
             let contents = cursor.take(contents_len)?.to_vec();
@@ -145,17 +133,6 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
     let debug_variable_count = usize::try_from(cursor.u32()?)
         .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
 
-    if always_scope_count > MAX_ALWAYS_SCOPES
-        || code_count > MAX_CODE
-        || debug_scope_count > MAX_DEBUG_SCOPES
-        || debug_variable_count > MAX_DEBUG_VARIABLES
-        || hint_count > MAX_HINTS
-        || location_count > MAX_LOCATIONS
-        || param_count > MAX_PARAMETERS
-        || register_count > MAX_REGISTERS
-    {
-        return Err(cursor.error(ErrorKind::LimitExceeded));
-    }
     let required = function_body_size(&[
         (name_len, 1),
         (param_count, 1),
@@ -248,10 +225,7 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         };
         let scope = cursor.u32()?;
         let local = cursor.u32()?;
-        if cursor.u32()? != 0
-            || projection_count > MAX_DEBUG_PROJECTIONS
-            || range_count > MAX_DEBUG_RANGES
-        {
+        if cursor.u32()? != 0 {
             return Err(cursor.error(ErrorKind::InvalidDebugInfo));
         }
         let dynamic_size = name_len
@@ -393,39 +367,32 @@ mod tests {
     /// alone, before anything is reserved for it. A decoder that allocated
     /// first and discovered the truncation afterwards would be a memory
     /// bomb with a valid header.
-    /// The code count that is exactly the limit, in the header's own width.
-    ///
-    /// The limit is declared as a `usize` because it bounds a slice, and the
-    /// header field is a `u32`, so the two meet here in the one place a test
-    /// writes a count into a header.
-    fn over_code_limit() -> u32 {
-        u32::try_from(MAX_CODE).expect("the code limit fits the header field")
-    }
-
+    /// The bound is the bytes that are present, not a number written down.
+    /// A count is refused when the body it declares cannot fit what the
+    /// container carries, so the widest count the header can spell and one
+    /// short of it are refused alike, and both before a reservation.
     #[test]
-    fn rejects_limit_and_impossible_body_before_allocation() {
+    fn rejects_an_impossible_body_before_allocation() {
         let mut module = Module::new(1);
-        let _ = module.push_function(Function::new(
-            "empty",
-            vec![],
-            None,
-            vec![],
-            vec![Instruction::return_void()],
-        ));
+        assert_eq!(
+            module.push_function(Function::new(
+                "empty",
+                vec![],
+                None,
+                vec![],
+                vec![Instruction::return_void()],
+            )),
+            Some(0)
+        );
         let mut bytes = encode(&module).unwrap();
         let code_len = CONTAINER_HEADER_SIZE + 8..CONTAINER_HEADER_SIZE + 12;
-        bytes[code_len.clone()]
-            .copy_from_slice(&(over_code_limit() + 1).to_le_bytes());
-        assert_eq!(
-            decode(&bytes).unwrap_err().kind(),
-            ErrorKind::LimitExceeded
-        );
-
-        bytes[code_len].copy_from_slice(&over_code_limit().to_le_bytes());
-        assert_eq!(
-            decode(&bytes).unwrap_err().kind(),
-            ErrorKind::UnexpectedEnd
-        );
+        for declared in [u32::MAX, u32::MAX - 1] {
+            bytes[code_len.clone()].copy_from_slice(&declared.to_le_bytes());
+            assert_eq!(
+                decode(&bytes).unwrap_err().kind(),
+                ErrorKind::UnexpectedEnd
+            );
+        }
     }
 
     /// Pins the strictness of the projection decoder: reserved bytes and unused
@@ -450,7 +417,7 @@ mod tests {
             vec![DebugProjection::Deref],
             vec![DebugRange::new(0, 1)],
         ));
-        let _ = module.push_function(function);
+        assert_eq!(module.push_function(function), Some(0));
         let bytes = encode(&module).unwrap();
         assert_eq!(
             &bytes[CONTAINER_HEADER_SIZE + 28..CONTAINER_HEADER_SIZE + 32],

@@ -172,7 +172,11 @@ impl<F, G, B, L> Runtime<F, G, B, L> {
     #[inline]
     #[cfg_attr(
         feature = "tracing",
-        ::tracing::instrument(name = "runtime_image", level = "debug", skip_all)
+        ::tracing::instrument(
+            name = "runtime_image",
+            level = "debug",
+            skip_all
+        )
     )]
     pub fn image(
         &self,
@@ -556,7 +560,7 @@ fn guest_pages(bytes: u64) -> Option<u32> {
     use ::wasm_direct_core::primitive::{BigPrimitive, Primitive};
 
     let page_bytes =
-        u64::from_usize(::polytime_machine_host::fixed::GUEST_PAGE_BYTES);
+        u64::from_usize(::polytime_machine_host::fixed::guest_page_bytes());
     bytes.div_ceil(page_bytes).try_to_u32()
 }
 
@@ -578,7 +582,7 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
         let runtime = Runtime::<(), (), (), ()>::default();
         let image = runtime.image(
             bytes,
-            Some(::polytime_machine_host::consts::PORTABLE_STACK_BASE),
+            ::polytime_machine_host::portable::memory::stack_base(),
         )?;
         if image.lifecycle().is_none() {
             return Err(refusal(ErrorKind::InvalidModule));
@@ -802,7 +806,7 @@ where
             .ok_or_else(|| refusal(ErrorKind::NumericOverflow))?;
         let bytes =
             ::wasm_direct_core::primitive::ShortPrimitive::to_usize(pages)
-                .checked_mul(::polytime_machine_host::fixed::GUEST_PAGE_BYTES)
+                .checked_mul(::polytime_machine_host::fixed::guest_page_bytes())
                 .ok_or_else(|| refusal(ErrorKind::NumericOverflow))?;
         let linear: ::alloc::boxed::Box<[u8]> =
             ::alloc::vec![0_u8; bytes].into_boxed_slice();

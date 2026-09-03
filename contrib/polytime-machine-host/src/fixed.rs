@@ -8,8 +8,8 @@
 use ::polyasm_format::limits::MAX_MEMORY_BYTES;
 use ::wasm_direct_core::primitive::{BigPrimitive, Primitive};
 
-pub use crate::consts::GUEST_PAGE_BYTES;
 use crate::global::linear_memory_base;
+pub use ::polytime_core::geometry::guest_page_bytes;
 
 /// A linear guest-memory provider whose allocation cannot grow or move.
 ///
@@ -221,7 +221,7 @@ fn memory_len(pages: u32) -> Option<usize> {
         return None;
     }
     let bytes =
-        u64::from(pages).checked_mul(u64::from_usize(GUEST_PAGE_BYTES))?;
+        u64::from(pages).checked_mul(u64::from_usize(guest_page_bytes()))?;
     if bytes > MAX_MEMORY_BYTES {
         return None;
     }

@@ -59,6 +59,7 @@ members = [
     "contrib/polytime-plugin-fuel",
     "contrib/polytime-plugin-loops",
     "contrib/poolmap",
+    "contrib/staging-mem2reg",
     "contrib/transcriber-rt",
     "crates/*",
     "ebpf/*",
@@ -114,6 +115,11 @@ repository = "https://github.com/SmartX-Team/Connected-Data-Lake"
 version = "0.0.0" # A placeholder
 
 [workspace.lints.clippy]
+# A cast that truncates or reinterprets says nothing about which it does, so
+# every one of them is a conversion whose failure has no name. The rule has
+# stood without a judge, and a rule the tree never asks about is one the tree
+# does not have: this is what asks.
+as_conversions = "warn"
 blocks_in_conditions = "allow" # opentelemetry tracing macro would be noisy
 
 [workspace.lints.rust]

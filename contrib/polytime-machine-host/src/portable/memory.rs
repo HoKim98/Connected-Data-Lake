@@ -10,15 +10,14 @@ use wasm_direct_core::{
 };
 
 use crate::consts::STACK_RESET_WINDOW;
-pub use crate::consts::{
-    GUEST_ADDRESS_BYTES, PORTABLE_MAX_MEMORY_PAGES, PORTABLE_STACK_BASE,
-    PORTABLE_STACK_BYTES,
+pub use ::polytime_core::geometry::{
+    guest_address_bytes, max_memory_pages, stack_base, stack_bytes, stack_top,
 };
 use ::polytime_core::portable::error::{Error, ErrorKind, Result};
 use ::polytime_core::portable::site::Site;
 
 use crate::{
-    consts::{ATOMIC_ALIGNMENT, PORTABLE_STACK_TOP, SEQ_CST},
+    consts::{ATOMIC_ALIGNMENT, SEQ_CST},
     fixed::{FixedMemory, MemoryLayout},
 };
 
@@ -105,12 +104,12 @@ impl StackStore {
     }
 
     fn placed(layout: MemoryLayout, bytes: usize) -> Option<Self> {
-        if !layout.is_reserved() || bytes != PORTABLE_STACK_BYTES {
+        if !layout.is_reserved() || stack_bytes() != Some(bytes) {
             return None;
         }
         let address = layout
             .address()
-            .checked_add(PORTABLE_STACK_BASE.try_to_usize()?)?;
+            .checked_add(stack_base()?.try_to_usize()?)?;
         let ptr = ::core::ptr::without_provenance_mut::<u8>(address);
         // SAFETY: a reserved layout heads the guest address-space
         // reservation, and this window of it is the one the private stack's
@@ -176,8 +175,13 @@ pub fn read_only_hull(read_only: &[Range<usize>]) -> Option<Range<usize>> {
 
 /// Returns whether one fixed linear extent leaves the 32-bit stack namespace
 /// disjoint. The global format limit remains larger for stackless engines.
-pub const fn private_stack_pages(pages: u32) -> bool {
-    pages != 0 && pages <= PORTABLE_MAX_MEMORY_PAGES
+///
+/// A method and no `const fn`, because the page the two windows meet at is
+/// this run's and not this build's: the stack the host lends decides how many
+/// pages are left below it. A host that lends none states no boundary, and
+/// then no extent leaves the namespace disjoint.
+pub fn private_stack_pages(pages: u32) -> bool {
+    pages != 0 && max_memory_pages().is_some_and(|most| pages <= most)
 }
 
 /// A permission-checked view of fixed PolyASM guest memory.
@@ -512,12 +516,12 @@ where
     /// [`ATOMIC_ALIGNMENT`]. `observe` re-proves both pointers against exactly
     /// the values checked here, so `atomic_slot` decides on the guest address
     /// and never on where the host placed the memory.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "build_memory",
         level = tracing::Level::INFO,
         skip(linear, initialized, read_only),
         err(Display),
-    )]
+    ))]
     fn build(
         linear: M,
         pages: u32,
@@ -543,10 +547,11 @@ where
                 ::core::ptr::without_provenance_mut::<u8>(layout.address());
             // SAFETY: the layout heads a live reservation and the window is
             // the extent it captured.
-            let committed = unsafe {
+            let _committed = unsafe {
                 crate::virtual_memory::commit_at(base, layout.bytes())
             };
-            if committed.is_err() {
+            #[cfg(feature = "tracing")]
+            if _committed.is_err() {
                 ::tracing::error!(
                     bytes = layout.bytes(),
                     "a reserved guest window did not commit",
@@ -563,7 +568,12 @@ where
         head.copy_from_slice(initialized);
         let read_only_enforced = protect_read_only(layout, read_only);
 
-        let stack_bytes = if with_stack { PORTABLE_STACK_BYTES } else { 0 };
+        let stack_bytes = if with_stack {
+            self::stack_bytes()
+                .ok_or_else(|| Error::in_module(ErrorKind::MemoryUnavailable))?
+        } else {
+            0
+        };
         let stack = StackStore::new(layout, stack_bytes)?;
         let stack_address = stack.as_ptr().addr();
         if !layout.address().is_multiple_of(ATOMIC_ALIGNMENT)
@@ -615,7 +625,7 @@ where
     pub fn check_identity(&mut self, site: Option<Site>) -> Result<()> {
         self.check_linear_identity(site)?;
         if self.stack.as_ptr().addr() != self.stack_address
-            || self.stack.len() != PORTABLE_STACK_BYTES
+            || Some(self.stack.len()) != stack_bytes()
         {
             return Err(failure(ErrorKind::MemoryUnavailable, site));
         }
@@ -699,9 +709,14 @@ where
             .map_or(0, |base| u64::from_usize(base))
     }
 
+    /// Answers the guest address a fresh stack pointer starts at.
+    ///
+    /// The top of the private stack window, because PolyASM pushes downward.
+    /// Nothing where this host states no stack to place a guest on, which is
+    /// the same absence every other figure of the window answers with.
     #[inline]
-    pub const fn stack_pointer(&self) -> u64 {
-        PORTABLE_STACK_TOP
+    pub fn stack_pointer(&self) -> Option<u64> {
+        stack_top()
     }
 
     /// Returns the host address of byte zero of the private stack.
@@ -894,7 +909,7 @@ where
 
     /// Re-proves both extents against exactly what is captured.
     ///
-    /// The captured stack extent is [`PORTABLE_STACK_BYTES`] where the
+    /// The captured stack extent is what [`stack_bytes`] answered where the
     /// instance owns the private stack and zero where it does not, so a domain
     /// built without one serves its linear memory while a stack that moved or
     /// changed length still fails closed.
@@ -925,7 +940,8 @@ where
         {
             return Ok(Region::Linear(range));
         }
-        if let Some(offset) = address.checked_sub(PORTABLE_STACK_BASE)
+        if let Some(base) = stack_base()
+            && let Some(offset) = address.checked_sub(base)
             && let Some(range) = offset_range(offset, len, self.stack.len())
         {
             return Ok(Region::Stack(range));
@@ -999,7 +1015,8 @@ where
         {
             return Ok(held);
         }
-        if let Some(offset) = address.checked_sub(PORTABLE_STACK_BASE)
+        if let Some(base) = stack_base()
+            && let Some(offset) = address.checked_sub(base)
             && let Some(range) = offset_range(offset, len, self.stack.len())
             && let Some(held) = self.stack.get(range)
         {
@@ -1015,7 +1032,8 @@ where
         len: usize,
         site: Option<Site>,
     ) -> Result<&mut [u8]> {
-        if let Some(offset) = address.checked_sub(PORTABLE_STACK_BASE)
+        if let Some(base) = stack_base()
+            && let Some(offset) = address.checked_sub(base)
             && let Some(range) = offset_range(offset, len, self.stack.len())
         {
             self.stack_dirty = self.stack_dirty.min(range.start);
@@ -1109,7 +1127,7 @@ mod tests {
 
     use alloc::{vec, vec::Vec};
 
-    use crate::consts::GUEST_PAGE_BYTES as PAGE_SIZE;
+    use ::wasm_direct_core::page::PAGE_SIZE;
 
     use super::*;
 
@@ -1184,43 +1202,30 @@ mod tests {
             &[1, 2, 3, 4, 4, 3, 2, 1]
         );
         assert_eq!(memory.linear_base_ptr(), base);
-        assert_eq!(
-            memory.stack_pointer(),
-            PORTABLE_STACK_BASE + u64::from_usize(PORTABLE_STACK_BYTES)
-        );
+        assert_eq!(memory.stack_pointer(), stack_top());
         memory.check_identity(Some(Site::new(1, 7))).unwrap();
     }
 
     #[test]
     fn private_stack_namespace_has_one_exact_linear_page_limit() {
-        assert!(private_stack_pages(PORTABLE_MAX_MEMORY_PAGES));
+        let most = max_memory_pages().expect("this host lends no stack");
+        let base = stack_base().expect("this host lends no stack");
+        let top = stack_top().expect("this host lends no stack");
+        let bytes = stack_bytes().expect("this host lends no stack");
+        assert!(private_stack_pages(most));
         assert!(!private_stack_pages(0));
-        assert!(!private_stack_pages(PORTABLE_MAX_MEMORY_PAGES + 1));
-        assert_eq!(
-            u64::from(PORTABLE_MAX_MEMORY_PAGES) * u64::from_usize(PAGE_SIZE),
-            PORTABLE_STACK_BASE,
-        );
-        assert_eq!(
-            PORTABLE_STACK_BASE + u64::from_usize(PORTABLE_STACK_BYTES),
-            PORTABLE_STACK_TOP,
-        );
+        assert!(!private_stack_pages(most + 1));
+        assert_eq!(u64::from(most) * u64::from_usize(PAGE_SIZE), base);
+        assert_eq!(base + u64::from_usize(bytes), top);
 
         let memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
-        assert!(
-            memory
-                .read(PORTABLE_STACK_BASE, 1, Some(Site::new(1, 8)))
-                .is_ok()
-        );
-        assert!(
-            memory
-                .read(PORTABLE_STACK_TOP - 1, 1, Some(Site::new(1, 9)))
-                .is_ok()
-        );
+        assert!(memory.read(base, 1, Some(Site::new(1, 8))).is_ok());
+        assert!(memory.read(top - 1, 1, Some(Site::new(1, 9))).is_ok());
         for address in [
             u64::from_usize(PAGE_SIZE),
-            PORTABLE_STACK_BASE - 1,
-            PORTABLE_STACK_TOP,
-            u64::from(u32::MAX),
+            base - 1,
+            top,
+            guest_address_bytes() - 1,
         ] {
             assert_eq!(
                 memory
@@ -1328,6 +1333,7 @@ mod tests {
     /// stack answers the same way as linear memory.
     #[test]
     fn atomic_alignment_follows_the_guest_address_not_the_host_base() {
+        let stack = stack_base().expect("this host lends no stack");
         for residue in 1..ATOMIC_ALIGNMENT {
             let Err(error) = Memory::new(Skewed::new(residue), 1, &[], &[])
             else {
@@ -1409,30 +1415,17 @@ mod tests {
             );
             assert_eq!(
                 memory
-                    .atomic_load_little(
-                        PORTABLE_STACK_BASE + 1,
-                        len,
-                        Some(Site::new(1, 9))
-                    )
+                    .atomic_load_little(stack + 1, len, Some(Site::new(1, 9)))
                     .unwrap_err()
                     .kind(),
                 ErrorKind::MemoryOutOfBounds
             );
             memory
-                .atomic_store_big(
-                    PORTABLE_STACK_BASE + width,
-                    len,
-                    9,
-                    Some(Site::new(1, 10)),
-                )
+                .atomic_store_big(stack + width, len, 9, Some(Site::new(1, 10)))
                 .unwrap();
             assert_eq!(
                 memory
-                    .atomic_load_big(
-                        PORTABLE_STACK_BASE + width,
-                        len,
-                        Some(Site::new(1, 11))
-                    )
+                    .atomic_load_big(stack + width, len, Some(Site::new(1, 11)))
                     .unwrap(),
                 9
             );

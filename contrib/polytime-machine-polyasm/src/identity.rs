@@ -36,12 +36,12 @@ use ::wasm_direct_core::error::bail;
 /// refused here rather than quietly walked, because a caller reaching for the
 /// identity path is asking for the bytes and not for an equivalent image: only
 /// the bytes are byte-for-byte what the frontend produced.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "polyasm_identity",
     level = tracing::Level::INFO,
     skip(program, into),
     err(Display),
-)]
+))]
 pub fn identity<P>(program: &P, into: &mut [u8]) -> Result<usize>
 where
     P: Program + ?Sized,

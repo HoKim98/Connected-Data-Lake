@@ -21,9 +21,9 @@ use ::wasm_direct_core::{
 
 pub use crate::consts::{
     DISPLACEMENT_BYTES, FILE, FLOAT_MASK, FLOAT_OPERAND, FLOAT_SCRATCH,
-    FLOATING_BANK_OFFSET, FRAME, GUEST_STACK_POINTER, HELD, HOST_CALL_ORDINAL,
-    INDIRECT_ARGUMENT, MEMORY, SCRATCH, STACK, VECTOR_BANK_OFFSET,
-    VECTOR_BYTES, WORD_BYTES,
+    FLOATING_BANK_OFFSET, FRAME, GUEST_STACK_POINTER, HELD, HELD_PRESERVED,
+    HELD_VOLATILE, HOST_CALL_ORDINAL, INDIRECT_ARGUMENT, MEMORY, SCRATCH,
+    STACK, VECTOR_BANK_OFFSET, VECTOR_BYTES, WORD_BYTES,
 };
 
 /// One packed operation this host performs over a whole vector.
@@ -178,6 +178,19 @@ pub enum Kind {
     /// One host register is taken back off this host's own stack after the
     /// entry that did not answer for it.
     Recovered = 18,
+    /// One host register a record holds for its whole length is put on this
+    /// host's own stack at the record's opening.
+    ///
+    /// Apart from [`Self::Preserved`], which surrounds a single entry this
+    /// body makes: this surrounds the whole body and answers this body's own
+    /// caller. It is apart for a second reason, which is that a transfer
+    /// naming the record's first step must not reach it: the saving is the
+    /// record's and not the step's, and a loop that closed on the first step
+    /// would push a second time on every turn.
+    Saved = 19,
+    /// One host register a record holds for its whole length is taken back
+    /// off this host's own stack at each of the record's exits.
+    Restored = 20,
 }
 
 /// One indivisible read-modify-write this host performs in one instruction.
@@ -478,12 +491,22 @@ impl<'a> Assembler<'a> {
     /// The scan is linear and answers the earliest such entry, which is the
     /// right one because a record's entries are written in order and a step
     /// ordinal never decreases across them.
+    ///
+    /// A record's own saving is passed over. Those pushes stand at the head
+    /// of the record and carry its first step ordinal because they are
+    /// written before anything else is, but they belong to the record and not
+    /// to that step: a transfer that reached them would push a second copy of
+    /// every register the record holds throughout, once per turn of whatever
+    /// loop closed on the first step, and the pops at the exit would answer
+    /// with the wrong words.
     #[inline]
     pub fn step_at(&self, first: u32, step: u32) -> Option<u32> {
         self.map
             .get(first.to_usize()..self.entries.to_usize())?
             .iter()
-            .find(|entry| entry.step >= step)
+            .find(|entry| {
+                entry.step >= step && !matches!(entry.kind, Kind::Saved)
+            })
             .map(|entry| entry.offset)
     }
 
@@ -691,6 +714,29 @@ impl<'a> Assembler<'a> {
         self.rex(false, 0, 0, host)?;
         self.put(&[0x58 | (host & 7)])?;
         self.close(at, Kind::Recovered, None)
+    }
+
+    /// Puts one host register a record holds throughout on this host's stack.
+    ///
+    /// The same bytes [`Self::preserve`] writes under a different name, so
+    /// that a reader of the map can tell a record's own saving from the two
+    /// registers an entry is surrounded by, and so that [`Self::step_at`]
+    /// can refuse to answer with one.
+    #[inline]
+    pub fn save(&mut self, host: u8) -> Result<u32> {
+        let at = self.here();
+        self.rex(false, 0, 0, host)?;
+        self.put(&[0x50 | (host & 7)])?;
+        self.close(at, Kind::Saved, None)
+    }
+
+    /// Takes one host register a record holds throughout back off the stack.
+    #[inline]
+    pub fn restore(&mut self, host: u8) -> Result<u32> {
+        let at = self.here();
+        self.rex(false, 0, 0, host)?;
+        self.put(&[0x58 | (host & 7)])?;
+        self.close(at, Kind::Restored, None)
     }
 
     /// Fetches one guest register out of the file.

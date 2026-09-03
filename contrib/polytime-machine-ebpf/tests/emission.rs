@@ -74,34 +74,16 @@ fn full() -> Box<Full> {
     Box::new(Full::new(BpfMachineOptions::default()))
 }
 
-/// The two answers a stated ceiling and an absent one give.
+/// This machine states no ceiling and holds a program to none.
 ///
-/// The verifier's million is a number because the kernel enforces it, and a
-/// caller running these words in its own process has no verifier and
-/// therefore no ceiling at all. Those are different claims and `None` is the
-/// second: a run with no ceiling has no comparison to fail, which is not the
-/// same as a ceiling so large nothing reaches it.
+/// A ceiling on how many instructions a body holds is a check, so it is a
+/// plugin's and never a field of this machine's. What this asserts is that
+/// nothing here refuses on a count: eight constants are written and every one
+/// of them is taken.
 #[test]
-fn a_program_is_held_to_the_ceiling_it_was_given_and_to_no_other() {
-    let bounded = BpfMachineOptions {
-        instruction_limit: Some(2),
-        ..BpfMachineOptions::default()
-    };
-    let mut machine = Box::new(BpfMachine::<8, 256>::new(bounded));
-    Emitter::open(&mut machine, 0).expect("the record opens");
-    let refusal = (0..8).try_for_each(|register| {
-        Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), register, 1)
-    });
-    assert!(
-        refusal.is_err(),
-        "a ceiling of two instructions is reached by the third",
-    );
-
-    let unbounded = BpfMachineOptions {
-        instruction_limit: None,
-        ..BpfMachineOptions::default()
-    };
-    let mut machine = Box::new(BpfMachine::<8, 256>::new(unbounded));
+fn a_program_is_held_to_no_ceiling_this_machine_states() {
+    let mut machine =
+        Box::new(BpfMachine::<8, 256>::new(BpfMachineOptions::default()));
     Emitter::open(&mut machine, 0).expect("the record opens");
     (0..8)
         .try_for_each(|register| {
@@ -113,12 +95,6 @@ fn a_program_is_held_to_the_ceiling_it_was_given_and_to_no_other() {
             )
         })
         .expect("a run under no ceiling has none to reach");
-    assert_eq!(
-        machine.capabilities().instruction_limit,
-        None,
-        "a machine under no ceiling states none, so a placement reads the \
-         absence itself and never a very large number",
-    );
 }
 
 /// Answers every opcode byte one machine wrote.
@@ -528,7 +504,6 @@ fn states_the_limits_the_target_has_rather_than_the_ones_it_would_like() {
     assert_eq!(capabilities.held_registers, 10);
     assert_eq!(capabilities.windows.linear_bytes, 0);
     assert_eq!(capabilities.windows.stack_bytes, u64::from(MAX_STACK_BYTES));
-    assert_eq!(capabilities.windows.call_depth_limit, Some(8));
     capabilities
         .checked()
         .expect("this machine answered a geometry that cannot hold");
@@ -629,6 +604,31 @@ const DISASSEMBLER: &str = "llvm-mc";
 /// Little-endian, which is the byte order [`Insn::bytes`] writes.
 const TRIPLE: &str = "-triple=bpfel";
 
+/// The instruction set revision the disassembler is told to read.
+///
+/// # A decoder told nothing decodes for the first revision
+///
+/// This stood without it, and a judge reading an older instruction set than
+/// the one under test is a judge that agrees with whatever it cannot see. Two
+/// things went wrong at once and both are silent.
+///
+/// It **refuses words that are correct**. A four-byte atomic exchange and a
+/// four-byte compare-and-swap arrived in the third revision, so the first
+/// revision's decoder answers `invalid instruction encoding` for two words
+/// eBPF has had for years. A fixture reading that would report a fault in
+/// this machine that is a fault in how the decoder was called.
+///
+/// And it **accepts words that are wrong**. A four-byte *fetching* add comes
+/// back as the plain `lock ... +=` that answers nothing, because the bit
+/// saying the old value is returned is not a bit the first revision knows to
+/// look at. Two different words, one text: a machine that dropped the fetch
+/// bit entirely would read identically here.
+///
+/// So the revision is named. It is the one whose instructions this machine
+/// writes, and naming it is what makes the disassembler a judge of them
+/// rather than of an older set they happen to overlap.
+const REVISION: &str = "-mcpu=v3";
+
 /// What the disassembler says about a word outside the instruction set.
 ///
 /// It answers a warning and still exits zero, so the exit status alone would
@@ -656,6 +656,7 @@ fn disassembled(written: &[Insn]) -> String {
 
     let mut child = Command::new(DISASSEMBLER)
         .arg(TRIPLE)
+        .arg(REVISION)
         .arg("-disassemble")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -692,6 +693,12 @@ fn disassembled(written: &[Insn]) -> String {
 /// and an exit. What is asserted is the text the decoder answered, so a
 /// register nibble written into the wrong half names a different register
 /// here and a word outside the instruction set is a refusal.
+///
+/// The four-byte store reads back as `w2` and not `r2`. That is the same
+/// register, named at the width the instruction actually moves, and it is a
+/// distinction the decoder only draws once it is told which instruction set
+/// revision to read. Told nothing it says `r2` for both widths, which is one
+/// more thing this fixture could not have seen.
 #[test]
 fn every_word_this_machine_writes_is_one_an_ebpf_disassembler_reads() {
     let mut machine = narrow();
@@ -731,7 +738,7 @@ fn every_word_this_machine_writes_is_one_an_ebpf_disassembler_reads() {
     assert!(read.contains("r2 = 81985529216486895 ll"), "{read}");
     assert!(read.contains("r1 += r2"), "{read}");
     assert!(read.contains("r3 = *(u64 *)(r2 - 8)"), "{read}");
-    assert!(read.contains("*(u32 *)(r3 + 12) = r2"), "{read}");
+    assert!(read.contains("*(u32 *)(r3 + 12) = w2"), "{read}");
     assert!(read.contains("if r1 == r2 goto"), "{read}");
     assert!(read.contains("exit"), "{read}");
 }

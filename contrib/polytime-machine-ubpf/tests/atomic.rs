@@ -30,7 +30,7 @@
 
 use polyasm_format::executable::Opcode;
 use polytime_machine_ubpf::{
-    Emitter, Environment, Machine, UbpfMachine, UbpfMachineOptions,
+    Emitter, Environment, UbpfMachine, UbpfMachineOptions,
 };
 
 /// How wide a register file these fixtures direct.
@@ -84,8 +84,7 @@ fn planted(
     linear: &mut [u8],
     operand: u128,
 ) -> UbpfMachine<'_, REGISTERS, STEPS, DEPTH> {
-    let mut user =
-        UbpfMachine::new(linear, UbpfMachineOptions::default());
+    let mut user = UbpfMachine::new(linear, UbpfMachineOptions::default());
     Emitter::open(&mut user, 0).expect("the record opens");
     Emitter::emit_frame_pointer(&mut user, 1).expect("the frame pointer");
     Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 3, PLANTED)
@@ -103,8 +102,9 @@ fn cell(user: &mut UbpfMachine<'_, REGISTERS, STEPS, DEPTH>) -> u64 {
     let end = linear.len();
     let start = end.checked_sub(8).expect("the window holds a cell");
     let mut bytes = [0_u8; 8];
-    for (slot, byte) in
-        bytes.iter_mut().zip(linear.get(start..end).expect("the cell"))
+    for (slot, byte) in bytes
+        .iter_mut()
+        .zip(linear.get(start..end).expect("the cell"))
     {
         *slot = *byte;
     }
@@ -281,11 +281,11 @@ fn a_big_endian_atomic_is_refused_rather_than_spelled_the_other_way_round() {
 /// step never names: `r0` holds it and `r0` receives the answer, which is the
 /// eBPF rule and the reason this spelling names no destination of its own.
 #[test]
-fn a_compare_and_swap_stores_only_when_the_cell_still_holds_what_it_expected()
-{
-    for (expected, stored) in
-        [(FETCHED, u64::from(u32::MAX) + 1), (0, PLANTED_LOW_ELSEWHERE)]
-    {
+fn a_compare_and_swap_stores_only_when_the_cell_still_holds_what_it_expected() {
+    for (expected, stored) in [
+        (FETCHED, u64::from(u32::MAX) + 1),
+        (0, PLANTED_LOW_ELSEWHERE),
+    ] {
         let mut linear = vec![0_u8; LINEAR];
         let mut user = planted(&mut linear, u128::from(u32::MAX) + 1);
         Emitter::emit_const(

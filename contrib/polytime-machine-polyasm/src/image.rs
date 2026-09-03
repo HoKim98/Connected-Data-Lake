@@ -106,12 +106,12 @@ pub fn record_name(
 /// tree answers bytes in. The container is built once and copied, which costs
 /// one pass and keeps `polyasm-format`'s own encoders (the only correct writers
 /// of this format) as the things that produce it.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "polyasm_container",
     level = tracing::Level::INFO,
     skip(machine, into),
     err(Display),
-)]
+))]
 pub fn container<
     const REGISTERS: usize,
     const CODE: usize,

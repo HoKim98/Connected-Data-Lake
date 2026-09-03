@@ -96,9 +96,31 @@ pub enum MmapPaging {
 }
 
 impl MmapPaging {
+    /// Answers the `mmap` flag bits this paging asks the kernel for.
+    ///
+    /// Each arm names the `::libc` constant the variant was declared from, so
+    /// the bits leave here through the same name they entered by. Reading the
+    /// discriminant instead would answer whatever the layout happens to put
+    /// there and would keep answering after a variant gained a value the
+    /// kernel does not know.
     #[inline]
     const fn bits(self) -> i32 {
-        self as _
+        match self {
+            Self::Default => 0,
+            Self::Huge64KB => ::libc::MAP_HUGE_64KB,
+            Self::Huge512KB => ::libc::MAP_HUGE_512KB,
+            Self::Huge1MB => ::libc::MAP_HUGE_1MB,
+            Self::Huge2MB => ::libc::MAP_HUGE_2MB,
+            Self::Huge8MB => ::libc::MAP_HUGE_8MB,
+            Self::Huge16MB => ::libc::MAP_HUGE_16MB,
+            Self::Huge32MB => ::libc::MAP_HUGE_32MB,
+            Self::Huge256MB => ::libc::MAP_HUGE_256MB,
+            Self::Huge512MB => ::libc::MAP_HUGE_512MB,
+            Self::Huge1GB => ::libc::MAP_HUGE_1GB,
+            Self::Huge2GB => ::libc::MAP_HUGE_2GB,
+            Self::Huge16GB => ::libc::MAP_HUGE_16GB,
+            Self::HugeTLB => ::libc::MAP_HUGETLB,
+        }
     }
 }
 
@@ -371,7 +393,7 @@ impl MmapBuilder {
             ::libc::mmap64(addr, len, prot, flags, fd, offset)
         };
 
-        if ptr as isize == -1 && paging != MmapPaging::Default {
+        if ptr == ::libc::MAP_FAILED && paging != MmapPaging::Default {
             len = capacity.next_power_of_two().max(PAGE_SIZE);
             ptr = unsafe {
                 let prot = prot.bits();
@@ -379,7 +401,7 @@ impl MmapBuilder {
                 ::libc::mmap64(addr, len, prot, flags, fd, offset)
             };
         }
-        if ptr as isize == -1 {
+        if ptr == ::libc::MAP_FAILED {
             return Err(Error::last_os_error());
         }
 
@@ -415,7 +437,7 @@ impl MmapBuilder {
         {
             const ALIGNMENT_WORD: usize = mem::size_of::<usize>();
             const ALIGNMENT_WORD_EXP: usize =
-                ALIGNMENT_WORD.lowest_one().unwrap() as _;
+                ALIGNMENT_WORD.lowest_one().unwrap().to_usize();
 
             const ALIGNMENT: usize = PAGE_EXP - ALIGNMENT_WORD_EXP;
             const MASK: usize = 0x007F_FFFF_FFFF_FFFF;
@@ -432,7 +454,7 @@ impl MmapBuilder {
 
             let phys = usize::from_ne_bytes(bytes);
             let phys = (phys & MASK) * PAGE_SIZE + addr % PAGE_SIZE;
-            crate::mem::PhyAddr::new(phys as _)
+            crate::mem::PhyAddr::new(ptr::with_exposed_provenance_mut(phys))
         } else {
             crate::mem::PhyAddr::null()
         };

@@ -10,6 +10,7 @@ use crate::{
     dylib::abi::GuestSlice,
     error::bail,
     future::requeue,
+    primitive::Primitive,
     result::Result,
     sys::{
         bus::pci::{PciBusAddr, PciDevice},
@@ -74,7 +75,13 @@ impl StaticElement for NvmeCmd {
         let queue_size = queue_size
             .max(default_queue_size())
             .as_u64()
-            .next_power_of_two() as u16;
+            .next_power_of_two();
+        let Some(queue_size) = queue_size.try_to_u16() else {
+            bail!(
+                InvalidInput,
+                "queue size beyond an NVMe queue: {queue_size}"
+            )
+        };
 
         // open a device
         let device = PciDevice::open(pci_addr).await?;

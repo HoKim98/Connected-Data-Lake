@@ -133,28 +133,27 @@ impl Selected {
 /// would write `FConst32` as an integer constant and answer that it had
 /// emitted the step.
 ///
-/// # Why the vector file is absent, and it is not that the part lacks one
+/// # Why the packed file needs a division, and it is not that the part lacks
+/// one
 ///
 /// The part has NEON and NEON spells every packed row the registry carries.
 /// What it does not have is a *second* register file. `v0` through `v31` are
-/// the whole of it, and [`crate::float`] already spells the floating bank as
-/// the `s` and `d` views of exactly those registers. PolyASM declares
+/// the whole of it, and [`crate::float`] spells the floating bank as the `s`
+/// and `d` views of exactly those registers. PolyASM declares
 /// [`Bank::Float`] and [`Bank::Vector`] as two banks that a guest indexes
 /// independently, so a machine writing both onto one physical file has to
-/// partition thirty-two registers between them, and nothing says how: the
-/// capabilities carry one
-/// [`::polytime_core::capability::Capabilities::held_registers`]
-/// and no per-bank width, so there is no way to answer how wide either bank
-/// is or to refuse a guest that named more of one than the split left.
+/// partition thirty-two registers between them, and the partition has to be
+/// stated: [`::polytime_core::capability::Capabilities::held_registers`]
+/// counts the integer file and answers nothing about how wide either of these
+/// two is.
 ///
-/// That absence is closed now.
 /// [`::polytime_core::capability::Banks::vector_over_floating`] is where a
-/// machine says the division, [`crate::options::DpuMachineOptions::vector_registers`]
-/// is where a caller decides it, and [`crate::vector::admits`] is where it is
-/// added to every packed register written. What is left here is the refusal a
-/// caller who asked for no packed bank still gets, and it names the option
-/// rather than the capability, because the bank is now a thing that can be
-/// had.
+/// machine states the division,
+/// [`crate::options::DpuMachineOptions::vector_registers`] is where a caller
+/// decides it, and [`crate::vector::admits`] is where it reaches every packed
+/// register written. What stands here is the refusal a caller who asks for no
+/// packed bank receives, and it names the option and never the capability,
+/// because the bank is a thing a caller can have.
 pub fn banked(opcode: Opcode, options: &DpuMachineOptions) -> Result<()> {
     for bank in opcode.banks().slots().iter().flatten() {
         match bank {
@@ -169,10 +168,10 @@ pub fn banked(opcode: Opcode, options: &DpuMachineOptions) -> Result<()> {
                     bail!(
                         Unsupported,
                         "{opcode:?} names the packed bank, and this machine \
-                         was asked for none of it: `v0`-`v31` are the same \
-                         registers its floating bank is the `s` and `d` \
-                         views of, so a packed bank exists only where a \
-                         caller says how many of them it takes"
+                         holds none of it: `v0`-`v31` are the same registers \
+                         its floating bank is the `s` and `d` views of, so a \
+                         packed bank stands only where a caller says how \
+                         many of them it takes"
                     )
                 }
                 if !vector::spells(opcode) {
@@ -336,8 +335,8 @@ fn framed(selected: &Selected, opcode: Opcode) -> u32 {
 /// Answers whether some transfer in the selection lands on one index.
 ///
 /// What decides where a label is written. Counted by reading the targets the
-/// selection already carries rather than by keeping a second list beside it,
-/// so a landing exists exactly where a transfer names one and the assembler
+/// selection itself carries and never by keeping a second list beside it,
+/// so a landing stands exactly where a transfer names one and the assembler
 /// never sees a label nothing reaches or a name nothing defines.
 pub fn landed(emits: &[Selected], index: u32) -> bool {
     emits.iter().any(|emit| emit.target == Some(index))

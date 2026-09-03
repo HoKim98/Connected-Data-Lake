@@ -11,7 +11,6 @@ use crate::{
     Section, SectionKind,
     consts::{WORK_HEADER_SIZE, WORK_TABLE_HEADER_SIZE},
     error::{Error, ErrorKind},
-    limits::{MAX_SECTION_BYTES, MAX_WORKS},
     result::Result,
 };
 
@@ -200,7 +199,6 @@ pub fn encode(table: &Table) -> Result<Section> {
             .try_fold(WORK_TABLE_HEADER_SIZE, |len, work| {
                 len.checked_add(WORK_HEADER_SIZE)
                     .and_then(|len| len.checked_add(work.manifest.len()))
-                    .filter(|len| *len <= MAX_SECTION_BYTES)
                     .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))
             })?;
     let mut writer = Writer::with_capacity(capacity)?;
@@ -243,7 +241,7 @@ pub fn decode(section: &Section) -> Result<Table> {
     let mut cursor = Cursor::new(section.contents(), 0);
     let heap_alloc = cursor.u32()?;
     let heap_dealloc = cursor.u32()?;
-    let work_count = cursor.count(MAX_WORKS)?;
+    let work_count = cursor.count(WORK_HEADER_SIZE)?;
     let mut table = Table::new(heap_alloc, heap_dealloc);
     table
         .works
@@ -293,7 +291,6 @@ pub fn decode_for_module(
     if let Some(table) = &lifecycle {
         verify_functions(table, function_count)?;
     }
-    let _ = function_count;
     Ok(lifecycle)
 }
 
@@ -305,7 +302,7 @@ pub fn decode_for_module(
     err(Display),
 ))]
 pub fn verify(table: &Table) -> Result<()> {
-    if table.works.is_empty() || table.works.len() > MAX_WORKS {
+    if table.works.is_empty() {
         return Err(Error::module(ErrorKind::LimitExceeded));
     }
     verify_function(table.heap_alloc)?;
@@ -330,10 +327,10 @@ pub fn verify(table: &Table) -> Result<()> {
         encoded_len = encoded_len
             .checked_add(WORK_HEADER_SIZE)
             .and_then(|len| len.checked_add(work.manifest.len()))
-            .filter(|len| *len <= MAX_SECTION_BYTES)
             .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))?;
     }
-    let _ = encoded_len;
+    u32::try_from(encoded_len)
+        .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
     Ok(())
 }
 
@@ -564,18 +561,22 @@ mod tests {
         );
     }
 
+    /// A declared count is weighed against the bytes that follow it and
+    /// nothing else, so the refusal comes from the section's own length and
+    /// there is no number to exceed. It still lands before the reservation,
+    /// which is what the test is really about.
     #[test]
     fn count_overflow_fails_before_record_allocation() {
         let section = encode(&table()).unwrap();
         let mut contents = section.contents().to_vec();
-        let over =
-            u32::try_from(MAX_WORKS).expect("the work limit fits a count") + 1;
+        let over = u32::try_from(contents.len())
+            .expect("the fixture is far smaller than a count field");
         contents[8..12].copy_from_slice(&over.to_le_bytes());
         let section =
             Section::standardized(SectionKind::WorkLifecycle, contents);
         assert_eq!(
             decode(&section).unwrap_err().kind(),
-            ErrorKind::LimitExceeded
+            ErrorKind::UnexpectedEnd
         );
     }
 

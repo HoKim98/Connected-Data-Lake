@@ -25,7 +25,20 @@
 //! The other two are these. [`options`] is the one
 //! place a tuning decision is spelled, as a `clap` struct with a long name,
 //! an environment variable and a default.
+//!
+//! # Why `const_convert`
+//!
+//! Every number this crate holds is held at the width that names it: a
+//! register file is thirty-two names wide and a name fits a byte, while the
+//! bytes that file occupies are a length. Those two widths meet inside
+//! `const fn`, where a conversion has to be const-callable, and without this
+//! feature the only const-callable one is a cast. A cast does not say which
+//! way it is going, so a widening and a truncation read the same and only one
+//! of them is safe. With it, [`From`] carries the widenings that cannot fail
+//! and [`TryFrom`] answers the narrowings that can, at compile time, where a
+//! narrowing that would not fit stops the build instead of reaching a guest.
 
+#![feature(const_convert)]
 #![feature(const_trait_impl)]
 #![feature(thread_local)]
 #![no_std]

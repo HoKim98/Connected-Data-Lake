@@ -196,12 +196,12 @@ where
     /// The sum over every record, because that is what the walk opens. The
     /// widest is a maximum: a caller sizing one record's scratch needs the
     /// largest body and not the total.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "aot_extent",
         level = tracing::Level::INFO,
         skip(self, program, plugin, capabilities),
         err(Display),
-    )]
+    ))]
     fn extent<G>(
         &self,
         program: &[u8],
@@ -239,12 +239,12 @@ where
     /// asymmetry is the definition of eagerness:
     /// a caller that enters a record after this ran finds a body already
     /// there.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "aot_reach",
         level = tracing::Level::INFO,
         skip(self, program, plugin, machine),
         err(Display),
-    )]
+    ))]
     fn reach<G, D>(
         &self,
         program: &[u8],
@@ -269,6 +269,7 @@ where
                 machine,
             )?;
         }
+        #[cfg(feature = "tracing")]
         ::tracing::debug!(opened, "every record of an image is opened");
         Ok(opened)
     }
@@ -305,12 +306,12 @@ where
     /// how many bytes those emits become is the encoding's answer and not a
     /// number anything can give beforehand, so the byte ceiling is the
     /// caller's to state.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "aot_compile",
         level = tracing::Level::INFO,
         skip(self, program, machines, placement),
         err(Display),
-    )]
+    ))]
     fn compile(
         &self,
         program: &P,
@@ -327,6 +328,7 @@ where
             &mut placed,
         )?;
         let mut object = Vec::new();
+        #[cfg(feature = "tracing")]
         let mut compiled = 0;
         let mut scratch = vec![0_u8; self.options.record_scratch];
         for record in self.ordinals(program)? {
@@ -357,8 +359,13 @@ where
                 )
             };
             object.extend_from_slice(body);
-            compiled += 1;
+            #[cfg(feature = "tracing")]
+            {
+                compiled += 1;
+            }
         }
+
+        #[cfg(feature = "tracing")]
         ::tracing::debug!(
             records = program.records(),
             compiled,
@@ -370,12 +377,12 @@ where
     }
 
     /// Answers what [`Self::reach_ir`] would ask of a machine.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "aot_extent_ir",
         level = tracing::Level::INFO,
         skip(self, program, plugin, capabilities),
         err(Display),
-    )]
+    ))]
     fn extent_ir<G>(
         &self,
         program: &P,
@@ -410,12 +417,12 @@ where
     /// The path a frontend that never encoded anything takes. What the walk
     /// does is the same walk `Reach` names above; only where the records are
     /// read from differs, and this backend cannot tell the two apart.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "aot_reach_ir",
         level = tracing::Level::INFO,
         skip(self, program, plugin, machine),
         err(Display),
-    )]
+    ))]
     fn reach_ir<G, D>(
         &self,
         program: &P,
@@ -439,6 +446,7 @@ where
                 machine,
             )?;
         }
+        #[cfg(feature = "tracing")]
         ::tracing::debug!(opened, "every record of an IR is opened");
         Ok(opened)
     }

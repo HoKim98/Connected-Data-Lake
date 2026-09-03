@@ -4,12 +4,18 @@
 //! points at, so a caller that wants another says so on the command line and
 //! a refusal names a number the caller chose.
 
-/// How many bytes one byte-wide memory access moves.
+/// Which slot of a memory access names the address it reaches.
 ///
-/// The access widths PolyASM names are counted in bytes, and this is the
-/// narrowest of them. Named because the widths are read in a `match`, where
-/// a pattern can only be a constant and a bare `1` would say nothing about
-/// which unit it counts.
+/// The second, in every one of the three address families.
+/// `polyasm_format::bank`'s
+/// `an_access_names_its_value_in_the_file_the_value_belongs_to` is where that
+/// is held true for all eighty-nine of them, and it is what makes this a
+/// reading of the registry, and no number this crate settled on its own. A
+/// guarded access names its bound and its guest address in the two slots after
+/// this one; the base stays here, so a reader never has to know which family it
+/// is holding to find it.
+pub const ADDRESS_SLOT: usize = 1;
+
 /// How many registers the widest call that carries its own arguments names.
 ///
 /// Four, which is the widest `RegistersTarget` the format spells for a call.
@@ -18,6 +24,12 @@
 /// this only says how many the array holding them has room for.
 pub const ARGUMENT_WINDOW: usize = 4;
 
+/// How many bytes one byte-wide memory access moves.
+///
+/// The access widths PolyASM names are counted in bytes, and this is the
+/// narrowest of them. Named because the widths are read in a `match`, where
+/// a pattern can only be a constant and a bare `1` would say nothing about
+/// which unit it counts.
 pub const BYTE_WIDTH: u32 = 1;
 
 /// How many bytes one half-word memory access moves.
@@ -33,6 +45,17 @@ pub const HALF_WORD_WIDTH: u32 = 2;
 /// writes its answers back over them, which is the convention spelled rather
 /// than a marshalling this crate invented.
 pub const HOST_ARGUMENTS: u32 = 8;
+
+/// Which slot of a memory access names the value it moves.
+///
+/// The first, and the file that value lives in is whichever
+/// [`::polyasm_format::executable::Opcode::banks`] declares for that slot: an
+/// integer access names the integer file there, a floating one the floating
+/// file and a vector one the vector file. Reading this slot out of the integer
+/// file unconditionally is what made every floating load write a whole number
+/// into the register beside the one the guest meant, so the slot is named here
+/// and the bank is asked of the registry.
+pub const VALUE_SLOT: usize = 0;
 
 /// The bits of a register a 32-bit step reads.
 ///

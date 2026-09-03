@@ -48,12 +48,12 @@ impl Bodies {
     /// [`Program::record`] is indexed by. An ordinal that names no record is
     /// skipped rather than refused: a program with a gap in its numbering is
     /// one this crate can still shape.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "open_bodies_from_ir",
         level = tracing::Level::INFO,
         skip(program),
         err(Display),
-    )]
+    ))]
     pub fn from_ir(program: &(impl Program + ?Sized)) -> Result<Self> {
         let mut opened = Self::empty(program.entry(), program.constants());
         let mut arms = [None; TABLE_ARMS];

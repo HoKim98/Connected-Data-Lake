@@ -44,11 +44,11 @@ impl Default for HostMachineOptions {
 impl HostMachineOptions {
     /// Reads every option from the environment alone.
     #[inline]
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "host_machine_from_env",
         level = tracing::Level::INFO,
         skip(),
-    )]
+    ))]
     pub fn from_env() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }
@@ -127,6 +127,55 @@ pub struct NativeMachineOptions {
     )]
     pub hold_across_branch: bool,
 
+    /// Whether a landing one edge reaches keeps what the cache holds.
+    ///
+    /// A landing is where control can arrive from somewhere else, so the
+    /// register file is written and the cache emptied at every one of them.
+    /// The emptying is what costs: every read after a landing is a load, and
+    /// on the bodies this machine is measured against most of the loads sit
+    /// within ten instructions of one.
+    ///
+    /// A landing only one edge reaches has nobody to agree with. The walk
+    /// answers how many edges arrive; where the answer is one, the edge is
+    /// either the one that falls into the landing, and then what the cache
+    /// holds is exactly what arrives, or a transfer, and then nothing falls
+    /// in and the step before it left the cache empty. Neither needs a
+    /// write-back and neither needs an emptying.
+    ///
+    /// A walk that says nothing leaves every landing joined, which makes the
+    /// two answers identical rather than one of them wrong. The two differ in
+    /// the emitted body and in nothing else, so one build measures both.
+    #[arg(
+        long = "machine-native-hold-across-landing",
+        env = "POLYTIME_MACHINE_NATIVE_HOLD_ACROSS_LANDING",
+        default_value_t = false,
+        action = ::clap::ArgAction::Set
+    )]
+    pub hold_across_landing: bool,
+
+    /// Whether the held bank reaches this host's callee-saved registers.
+    ///
+    /// Six host registers are caller-saved and a body owes nothing for them,
+    /// which is why the bank was those six and no more. What that width
+    /// cannot do is keep a record's hottest guest registers resident and
+    /// still leave four free for the widest step: one resident slot is all
+    /// six admit, and one slot pays a load at every entry for a store it does
+    /// not save.
+    ///
+    /// Turning this on adds the callee-saved half, which a body pays for with
+    /// a push at its opening and a pop at each of its exits, and which
+    /// survives an entry into anything written to this host's own convention.
+    ///
+    /// The two answers differ in the emitted body and in nothing else, so one
+    /// build measures both.
+    #[arg(
+        long = "machine-native-preserved-bank",
+        env = "POLYTIME_MACHINE_NATIVE_PRESERVED_BANK",
+        default_value_t = false,
+        action = ::clap::ArgAction::Set
+    )]
+    pub preserved_bank: bool,
+
     /// Whether a write-back is narrowed to the registers a reader exists for.
     ///
     /// A walk that reaches this machine answers, at every point control can
@@ -154,6 +203,74 @@ pub struct NativeMachineOptions {
         action = ::clap::ArgAction::Set
     )]
     pub live_write_back: bool,
+
+    /// Whether one cell of a record's own frame is held in a host register
+    /// for as long as the record lasts.
+    ///
+    /// A walk answers which cell, and answers nothing wherever it cannot show
+    /// that the record is the cell's only reader: the frame is opened once,
+    /// every address into it is the stack pointer and a number, and nothing
+    /// formed that way leaves the body. With that shown, a host register
+    /// stands for the cell and every read of it is a register read and every
+    /// write a register write, so a counter a loop carries costs no memory at
+    /// all between the points where control leaves the body.
+    ///
+    /// It is written back before every one of those points, an entry, a
+    /// return and a trap, and read again after an entry, because the callee
+    /// owns the register it stood in. It is *not* written back at a landing
+    /// or a branch, which is what makes a loop carry it: the register stands
+    /// for the cell on every path of the record, so an arriving edge finds it
+    /// holding what the cell holds whichever way it came.
+    ///
+    /// The register comes out of the held bank, which is one fewer for guest
+    /// registers while the record lasts. The two answers differ in the
+    /// emitted body and in nothing else, so one build measures both.
+    ///
+    /// The default is on. `copy-8-1000-x` of `demo-guest-yield` measures
+    /// 3.0923 µs with it off and 2.4770 µs with it on inside one run of one
+    /// binary, and 3.2719 µs against 2.4827 µs in the next, every other flag
+    /// held; the body it answers for grows from 171 instructions to 179 and
+    /// from 825 bytes to 852, because the two instructions it takes out sit
+    /// in the loop and the eight it puts in sit at the entry, the write-backs
+    /// and the reads that follow them. All twenty-nine works answer what they
+    /// answer with it off.
+    #[arg(
+        long = "machine-native-promote-frame-cell",
+        env = "POLYTIME_MACHINE_NATIVE_PROMOTE_FRAME_CELL",
+        default_value_t = true,
+        action = ::clap::ArgAction::Set
+    )]
+    pub promote_frame_cell: bool,
+
+    /// Whether a record keeps its hottest guest registers in host ones
+    /// throughout.
+    ///
+    /// A held register stands for a guest one at a *point*, so a landing has
+    /// to write the file and empty the cache: an edge arriving from somewhere
+    /// else finds the host register holding whatever its own path left. That
+    /// write-back is the largest single thing this machine emits, and the
+    /// loop behind every landing reads back out of memory once a turn
+    /// everything it carries.
+    ///
+    /// A register held for the whole record has no such point. The placement
+    /// is the record's, so every edge into every landing agrees about it
+    /// without anything computing the agreement, and the landing owes the
+    /// file nothing at all. What it still owes is a write-back wherever
+    /// somebody else reads the file, which is a call, a computed call, a host
+    /// operation, a return and a trap, and a read back after the ones control
+    /// returns from.
+    ///
+    /// The bank comes out of the held registers, so the record has that many
+    /// fewer to allocate from point to point, and it is bounded by the floor
+    /// a three-operand step needs. The two answers differ in the emitted body
+    /// and in nothing else, so one build measures both.
+    #[arg(
+        long = "machine-native-resident-bank",
+        env = "POLYTIME_MACHINE_NATIVE_RESIDENT_BANK",
+        default_value_t = false,
+        action = ::clap::ArgAction::Set
+    )]
+    pub resident_bank: bool,
 }
 
 impl Default for NativeMachineOptions {
@@ -168,11 +285,11 @@ impl Default for NativeMachineOptions {
 impl NativeMachineOptions {
     /// Reads every option from the environment alone.
     #[inline]
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "native_machine_from_env",
         level = tracing::Level::INFO,
         skip(),
-    )]
+    ))]
     pub fn from_env() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }

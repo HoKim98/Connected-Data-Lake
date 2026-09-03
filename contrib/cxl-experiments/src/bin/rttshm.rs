@@ -1,28 +1,28 @@
-// Shared-memory STAGING round-trip baseline — the one-copy-per-hop
-// shared-window class (ivshmem/XenSocket/HydraRPC staging discipline) with no
-// kernel crossing per message. It separates the two effects the socket
-// baseline conflates: against `exp-rttbaseline` (copies + system calls) it
-// isolates the kernel-crossing cost, and against the in-place handoff (no
-// copies, no system calls) it isolates the staging-copy cost.
-//
-// Two threads share an anonymous MAP_SHARED window holding one request slot
-// and one response slot, each with a publish flag. Per round trip:
-//   requester: generate the pattern into a PRIVATE buffer (folding the same
-//              32-bit FNV-1a the transport folds), copy it into the request
-//              slot, publish; wait for the response, copy it OUT into a
-//              private buffer, verify the pattern there.
-//   responder: wait for the request, copy it OUT into a private buffer,
-//              verify its checksum there, copy the private buffer into the
-//              response slot, publish.
-// Verification semantics (pattern generation, FNV-1a fold, byte-wise pattern
-// verify) match the in-place transport's, so the comparison against it is
-// verification-symmetric; the only deltas are the staging copies. Waits are
-// bounded in-memory polling, as in the transport. Payload size and count come
-// from the command line; the window is sized at runtime — no compiled-in cap.
-//
-// Usage: exp-rttshm <payload_bytes> <count>
-// Output: "<seconds> <us_per_roundtrip> <payload> <count>" (same as
-// rttbaseline)
+//! Shared-memory STAGING round-trip baseline — the one-copy-per-hop
+//! shared-window class (ivshmem/XenSocket/HydraRPC staging discipline) with no
+//! kernel crossing per message. It separates the two effects the socket
+//! baseline conflates: against `exp-rttbaseline` (copies + system calls) it
+//! isolates the kernel-crossing cost, and against the in-place handoff (no
+//! copies, no system calls) it isolates the staging-copy cost.
+//!
+//! Two threads share an anonymous MAP_SHARED window holding one request slot
+//! and one response slot, each with a publish flag. Per round trip:
+//!   requester: generate the pattern into a PRIVATE buffer (folding the same
+//!              32-bit FNV-1a the transport folds), copy it into the request
+//!              slot, publish; wait for the response, copy it OUT into a
+//!              private buffer, verify the pattern there.
+//!   responder: wait for the request, copy it OUT into a private buffer,
+//!              verify its checksum there, copy the private buffer into the
+//!              response slot, publish.
+//! Verification semantics (pattern generation, FNV-1a fold, byte-wise pattern
+//! verify) match the in-place transport's, so the comparison against it is
+//! verification-symmetric; the only deltas are the staging copies. Waits are
+//! bounded in-memory polling, as in the transport. Payload size and count come
+//! from the command line; the window is sized at runtime — no compiled-in cap.
+//!
+//! Usage: exp-rttshm <payload_bytes> <count>
+//! Output: "<seconds> <us_per_roundtrip> <payload> <count>" (same as
+//! rttbaseline)
 use std::{
     sync::atomic::{AtomicU64, Ordering},
     thread,
@@ -39,7 +39,7 @@ fn pattern_byte(seq: u64, i: usize) -> u8 {
 fn fnv1a32(bytes: &[u8]) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
     for &b in bytes {
-        h ^= b as u32;
+        h ^= u32::from(b);
         h = h.wrapping_mul(0x0100_0193);
     }
     h
@@ -143,7 +143,7 @@ fn main() {
             // folds over the unchanged buffer from being merged).
             unsafe { copy_in(w.resp.body, &staging) };
             let stamped = fnv1a32(::std::hint::black_box(&staging));
-            w.resp.checksum.store(stamped as u64, Ordering::Release);
+            w.resp.checksum.store(u64::from(stamped), Ordering::Release);
             w.resp.publish.store(seq + 1, Ordering::Release);
             wait_for(&w.resp.consumed, seq + 1);
         }
@@ -158,12 +158,12 @@ fn main() {
         for (i, b) in private.iter_mut().enumerate() {
             let v = pattern_byte(seq, i);
             *b = v;
-            h ^= v as u32;
+            h ^= u32::from(v);
             h = h.wrapping_mul(0x0100_0193);
         }
         // staging copy INTO the window
         unsafe { copy_in(window.req.body, &private) };
-        window.req.checksum.store(h as u64, Ordering::Release);
+        window.req.checksum.store(u64::from(h), Ordering::Release);
         window.req.publish.store(seq + 1, Ordering::Release);
         wait_for(&window.req.consumed, seq + 1);
         // response: staging copy OUT, verify the pattern privately

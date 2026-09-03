@@ -101,7 +101,6 @@ impl Environment for Lent {
                 stack_bytes: STACK_BYTES,
                 read_only_bytes: 0,
                 max_access_bytes: MAX_ACCESS_BYTES,
-                call_depth_limit: None,
             },
             ..Capabilities::default()
         }
@@ -134,15 +133,31 @@ fn machine() -> Box<Fixture> {
     Box::new(Fixture::new(PolyasmMachineOptions::plain()))
 }
 
+/// How many files this process has saved.
+///
+/// `name` alone tells two assertions of one run apart and nothing else: two
+/// runs of this binary at once, which is what a retried or a parallel
+/// measurement is, name the same file for the same assertion. One reads what
+/// the other overwrote and a third finds no file at all. The process
+/// identifier and this counter together give every write its own name, which
+/// is the shape the tools beside this file already carry.
+static SAVED: ::std::sync::atomic::AtomicU64 =
+    ::std::sync::atomic::AtomicU64::new(0);
+
 /// Saves one file under the extension its loaders name and reads it back.
 ///
 /// The bytes make the trip through the filesystem, so what a run steps is a
 /// `.poly` on disk and never a buffer that stayed in this process.
 fn saved(bytes: &[u8], name: &str) -> Vec<u8> {
-    let path = std::env::temp_dir()
-        .join(format!("polytime-machine-polyasm-run-{name}.poly"));
+    let path = std::env::temp_dir().join(format!(
+        "polytime-machine-polyasm-run-{name}-{}-{}.poly",
+        std::process::id(),
+        SAVED.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed),
+    ));
     std::fs::write(&path, bytes).expect("the file reaches the disk");
-    std::fs::read(&path).expect("the file is read back")
+    let read = std::fs::read(&path).expect("the file is read back");
+    std::fs::remove_file(&path).expect("the file is taken away again");
+    read
 }
 
 /// Runs one file this machine wrote and answers the state it left.
@@ -156,21 +171,11 @@ fn ran(machine: &Fixture, name: &str) -> Lent {
     let bodies = Bodies::open(&bytes).expect("the file opens as a program");
     let entry = bodies.entry().expect("the file names an entry record");
     let mut lent = Lent::default();
-    InterpretBackend::new(InterpretOptions {
-        step_limit: Some(STEP_CEILING),
-        ..Default::default()
-    })
-    .perform::<Lent>(&bodies, Reach::Entered(entry), &mut lent)
-    .expect("the file this machine wrote does not run");
+    InterpretBackend::new(InterpretOptions::default())
+        .perform::<Lent>(&bodies, Reach::Entered(entry), &mut lent)
+        .expect("the file this machine wrote does not run");
     lent
 }
-
-/// How many steps a fixture run is allowed.
-///
-/// Four thousand and ninety-six, which every body here reaches its return
-/// well inside. A run that hits the ceiling has a landing written wrong, and
-/// no body here is long enough for length to be the reason.
-const STEP_CEILING: u64 = 1 << 12;
 
 /// Answers what one register holds after a run.
 fn held(lent: &Lent, register: usize) -> u64 {

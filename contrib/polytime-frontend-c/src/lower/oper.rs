@@ -96,17 +96,22 @@ impl Body<'_, '_> {
 
     /// Lowers one unary operator.
     ///
+    /// The result type is shaped before any arm runs. No arm needs the shape
+    /// itself, so the call is kept for the refusal alone: an operator whose
+    /// result PolyASM has no shape for is turned away before an arm has spent
+    /// a register on it.
+    ///
     /// # Errors
     ///
-    /// Answers `Err` for an operator with no PolyASM spelling.
+    /// Answers `Err` for an operator with no PolyASM spelling, and where the
+    /// result type has no PolyASM shape.
     pub fn unary(&mut self, cursor: Cursor) -> Result<Value> {
         let operator = self.lowering.unit.unary_operator(cursor);
         let parts = self.lowering.unit.parts(cursor);
         let Some(operand) = parts.first().copied() else {
             bail!(InvalidData, "a unary operator with no operand")
         };
-        let answer =
-            shape_of(self.lowering.unit, self.lowering.unit.ty(cursor))?;
+        shape_of(self.lowering.unit, self.lowering.unit.ty(cursor))?;
         match operator {
             UnaryOperator::Plus | UnaryOperator::Extension => {
                 self.value(operand)
@@ -184,7 +189,6 @@ impl Body<'_, '_> {
                     operator,
                     UnaryOperator::PreIncrement | UnaryOperator::PreDecrement
                 );
-                let _ = answer;
                 self.step_by_one(operand, adding, after)
             }
             other => bail!(

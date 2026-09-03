@@ -559,7 +559,7 @@ fn failure(kind: ErrorKind, site: Option<Site>) -> Error {
 mod tests {
     use ::wasm_direct_core::primitive::BigPrimitive;
 
-    use crate::consts::GUEST_PAGE_BYTES as PAGE_SIZE;
+    use ::wasm_direct_core::page::PAGE_SIZE;
 
     use super::*;
     use crate::portable::memory::Memory;

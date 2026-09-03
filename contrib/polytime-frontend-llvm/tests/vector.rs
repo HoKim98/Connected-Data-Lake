@@ -1,0 +1,1126 @@
+//! What this frontend makes of a value that lives in the third register file.
+//!
+//! Every other running judge in this crate lends an environment carrying two
+//! register files, so a body reaching the vector file is refused by name
+//! before it computes anything and the refusal is green whatever the lowering
+//! did. This lends the third file and asks what the lowered body leaves in
+//! guest memory, which is the only question a wrong splat, a wrong width or a
+//! swapped pair of sources cannot answer correctly by accident.
+//!
+//! # Why the memory and not a register
+//!
+//! A vector answer never reaches register zero: the answer file is a separate
+//! one and the ABI hands nothing out of it. So every fixture here writes what
+//! it computed into linear memory and the judge reads those bytes back. That
+//! makes the store part of every claim, which is right: a lowering that
+//! computed a correct vector and wrote sixty-four bits of it is a lowering
+//! that is wrong in exactly the way a register comparison would miss.
+//!
+//! # Why the width is a parameter
+//!
+//! The interpreter refuses a step naming a register wider or narrower than
+//! the file it is lent, rather than serving part of one. So the file's width
+//! is the fixture's width, passed in, and a lowering that emitted a
+//! hundred-and-twenty-eight bit step where the fixture says two hundred and
+//! fifty-six is refused by the run rather than quietly answering the low half.
+
+#![feature(const_trait_impl)]
+
+use ::core::num::NonZeroUsize;
+
+use ::polyasm_format::{
+    decode_container, decode_sections,
+    executable::{Opcode, decode as decode_executable, instructions},
+    ir::Program,
+};
+use ::polytime_backend_interpret::{
+    Environment, InterpretBackend, Reach, Result, Vectors,
+};
+use ::polytime_core::{
+    capability::{Capabilities, Windows},
+    portable::{abi::REGISTER_SET_WIDTH, link::link},
+};
+use ::polytime_frontend_llvm::{
+    Frontend, LlvmFrontend, options::LlvmFrontendOptions,
+};
+use ::wasm_direct_core::primitive::Primitive as _;
+
+/// A byte splatted across a whole register, and the same byte masking a load.
+const SPLAT: &str = include_str!("fixtures/vector-splat.ll");
+
+/// Two vectors read out of memory, combined bit by bit, and written back.
+const BITWISE: &str = include_str!("fixtures/vector-bitwise.ll");
+
+/// The same splat at the two widths above the narrowest.
+const WIDE: &str = include_str!("fixtures/vector-wide.ll");
+
+/// A lane order that reverses a register, at the narrowest width.
+const REVERSED: &str = include_str!("fixtures/vector-reversed.ll");
+
+/// The same reversal at a width where a lane order names part of a register.
+const REVERSED_WIDE: &str = include_str!("fixtures/vector-reversed-wide.ll");
+
+/// A whole register of lanes that are not bytes.
+const HALF_LANES: &str = include_str!("fixtures/vector-half-lanes.ll");
+
+/// One lane read back out of a register.
+const LANE_OUT: &str = include_str!("fixtures/vector-lane-out.ll");
+
+/// A register of a width no vector row in the registry names.
+const NINETY_SIX: &str = include_str!("fixtures/vector-ninety-six.ll");
+
+/// An insertion into the lowest lane, spread by an order that reverses.
+const INSERT_THEN_REVERSE: &str =
+    include_str!("fixtures/vector-insert-then-reverse.ll");
+
+/// The same, spread by an order that takes one lane from somewhere else.
+const ALMOST_BROADCAST: &str =
+    include_str!("fixtures/vector-almost-broadcast.ll");
+
+/// The same, spread by an order that leaves one lane undefined.
+const UNDEFINED_LANE: &str = include_str!("fixtures/vector-undefined-lane.ll");
+
+/// An insertion into a lane above the lowest, spread by a broadcast.
+const HIGHER_LANE: &str = include_str!("fixtures/vector-higher-lane.ll");
+
+/// A broadcast of the lowest lane of a register no insertion wrote.
+const LANE_ELSEWHERE: &str = include_str!("fixtures/vector-lane-elsewhere.ll");
+
+/// Lane-wise equality at each of the three widths, and one masked by it.
+const COMPARE: &str = include_str!("fixtures/vector-compare.ll");
+
+/// An ordering comparison, which the vector registry carries no row for.
+const COMPARE_ORDERING: &str =
+    include_str!("fixtures/vector-compare-ordering.ll");
+
+/// The one comparison there is, widened with zeroes instead of its sign.
+const COMPARE_WIDENED: &str =
+    include_str!("fixtures/vector-compare-widened.ll");
+
+/// Each lane's high bit gathered into an integer, at the three widths.
+const BITMASK: &str = include_str!("fixtures/vector-bitmask.ll");
+
+/// A bitmask taken of a comparison that asks for no high bit.
+const BITMASK_EQUAL: &str = include_str!("fixtures/vector-bitmask-equal.ll");
+
+/// Two lane orders over a pair of registers, at the narrowest width.
+const SHUFFLE: &str = include_str!("fixtures/vector-shuffle.ll");
+
+/// The three shift directions, by a constant count and by a broadcast one.
+const SHIFT: &str = include_str!("fixtures/vector-shift.ll");
+
+/// A shift counting each lane apart, which PolyASM states once and not once
+/// per lane.
+const SHIFT_APART: &str = include_str!("fixtures/vector-shift-apart.ll");
+
+/// A lane order held in a register rather than in the instruction.
+const SWIZZLE: &str = include_str!("fixtures/vector-swizzle.ll");
+
+/// More live vector registers than the file this frontend allocates holds.
+const CROWDED: &str = include_str!("fixtures/vector-crowded.ll");
+
+/// Bytes of linear memory a run is lent.
+const LINEAR_WIDTH: u64 = 4096;
+
+/// The same count, as the length of the array that holds it.
+const LINEAR: usize = match LINEAR_WIDTH.try_to_usize() {
+    Some(bytes) => bytes,
+    None => 0,
+};
+
+/// Where the guest stack sits inside that memory.
+const STACK_BASE: u64 = 2048;
+
+/// Bytes of stack above that base.
+const STACK_BYTES: u64 = 1024;
+
+/// Read-only bytes a run is lent, which is none: no fixture holds a constant.
+const READ_ONLY_BYTES: u64 = 0;
+
+/// What entering a record answers when nothing had to be done to enter it.
+const ENTERED_UNCHANGED: u32 = 0;
+
+/// How many values a host call leaves behind, which is none: none is reached.
+const NO_ANSWERS: usize = 0;
+
+/// Where a fixture's first operand buffer begins.
+///
+/// Past nothing this run places and short of the stack, and a whole multiple
+/// of the widest register the file below carries, so no fixture's buffer is
+/// ever the reason an access is refused.
+const FIRST_BUFFER: u64 = 256;
+
+/// How far apart two of a fixture's buffers are placed.
+const BUFFER_STRIDE: u64 = 256;
+
+/// The bytes one guest run is lent, and what it leaves in them.
+#[derive(Clone, Debug)]
+struct Lent {
+    linear: [u8; LINEAR],
+    registers: [u64; REGISTER_SET_WIDTH],
+    vectors: Vec<u8>,
+    width: NonZeroUsize,
+}
+
+impl Lent {
+    /// Lends zeroed memory, a zeroed file, and a vector file of this width.
+    fn new(width: NonZeroUsize) -> Self {
+        Self {
+            linear: [0; LINEAR],
+            registers: [0; REGISTER_SET_WIDTH],
+            vectors: ::std::vec![0; REGISTER_SET_WIDTH * width.get()],
+            width,
+        }
+    }
+}
+
+impl Environment for Lent {
+    /// Declares the memory, the stack and the widest access this lends.
+    ///
+    /// The widest access is the vector register's own width, because a vector
+    /// load moves a whole register and an environment declaring less would
+    /// refuse the fixture rather than judge it.
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            windows: Windows {
+                linear_bytes: LINEAR_WIDTH,
+                stack_base: STACK_BASE,
+                stack_bytes: STACK_BYTES,
+                read_only_bytes: READ_ONLY_BYTES,
+                max_access_bytes: u32::try_from(self.width.get())
+                    .unwrap_or(u32::MAX),
+            },
+            ..Capabilities::default()
+        }
+    }
+
+    /// Answers the memory a guest addresses.
+    fn linear(&mut self) -> &mut [u8] {
+        &mut self.linear
+    }
+
+    /// Answers the register file a guest holds its integers in.
+    fn registers(&mut self) -> &mut [u64] {
+        &mut self.registers
+    }
+
+    /// Answers the third register file, which is what this judge lends for.
+    fn vectors(&mut self) -> Option<Vectors<'_>> {
+        Vectors::new(&mut self.vectors, self.width)
+    }
+
+    /// Enters every record where it stands, ordering no relocation.
+    fn enter(&mut self, _record: u32) -> Result<u32> {
+        Ok(ENTERED_UNCHANGED)
+    }
+
+    /// Answers nothing, because no fixture here reaches the host.
+    fn call(
+        &mut self,
+        _ordinal: u32,
+        _arguments: &[u64],
+        _answers: &mut [u64],
+    ) -> Result<usize> {
+        Ok(NO_ANSWERS)
+    }
+}
+
+/// Answers the tuning every fixture here is lowered under.
+///
+/// Optimization is off so that what the fixture spells is what the selection
+/// meets: the idiom this judge is about is one LLVM's own folder rewrites,
+/// and a judge reading a folded module would be judging the folder.
+fn tuning(entry: &str) -> LlvmFrontendOptions {
+    LlvmFrontendOptions {
+        entry: entry.into(),
+        opt_level: 0,
+        ..LlvmFrontendOptions::default()
+    }
+}
+
+/// Answers the bytes a loader places in guest memory before a run.
+fn linked_data<P: Program>(program: &P) -> Vec<u8> {
+    let bytes = Program::encoded(program)
+        .expect("the program carries its own encoding")
+        .to_vec();
+    let view = decode_container(&bytes).expect("the container decodes");
+    let sections =
+        decode_sections(view.payload()).expect("the section table decodes");
+    link(&sections, view.header(), None)
+        .expect("the image links")
+        .data
+}
+
+/// Answers where one fixture's `index`th buffer begins.
+fn buffer(index: u64) -> u64 {
+    FIRST_BUFFER + index * BUFFER_STRIDE
+}
+
+/// Lowers one record, runs it over the buffers named, and answers memory.
+///
+/// `placed` is what each buffer holds before the run, in the order the record
+/// takes its pointer arguments; `leading` is whatever integer arguments come
+/// before them. The buffers are handed to the guest as addresses, so a
+/// fixture reads and writes them exactly as a caller would.
+fn ran(
+    source: &str,
+    entry: &str,
+    width: usize,
+    leading: &[u64],
+    placed: &[&[u8]],
+) -> Vec<u8> {
+    let Some(width) = NonZeroUsize::new(width) else {
+        panic!("a vector register carries bytes");
+    };
+    let frontend = LlvmFrontend::new(tuning(entry));
+    let program = frontend
+        .translate(source.as_bytes())
+        .expect("the scenario lowers");
+    let mut lent = Lent::new(width);
+    let data = linked_data(&program);
+    match lent.linear.get_mut(..data.len()) {
+        Some(window) => window.copy_from_slice(&data),
+        None => panic!("a fixture's constants outgrow the lent memory"),
+    }
+    for (index, held) in leading.iter().enumerate() {
+        lent.registers[index] = *held;
+    }
+    for (index, bytes) in placed.iter().enumerate() {
+        let at = buffer(u64::try_from(index).unwrap_or(0));
+        let start = at.try_to_usize().unwrap_or(0);
+        match lent.linear.get_mut(start..start + bytes.len()) {
+            Some(window) => window.copy_from_slice(bytes),
+            None => panic!("a fixture's buffer outgrows the lent memory"),
+        }
+        lent.registers[leading.len() + index] = at;
+    }
+    let backend = InterpretBackend::default();
+    backend
+        .perform::<Lent>(&program, Reach::Loaded, &mut lent)
+        .expect("the run stands");
+    lent.linear.to_vec()
+}
+
+/// Answers the `index`th buffer's first `width` bytes after a run.
+fn read(memory: &[u8], index: u64, width: usize) -> Vec<u8> {
+    let start = buffer(index).try_to_usize().unwrap_or(0);
+    memory
+        .get(start..start + width)
+        .map(<[u8]>::to_vec)
+        .unwrap_or_default()
+}
+
+/// Answers every framed instruction of one record in an emitted image.
+fn frames(source: &str, entry: &str) -> Vec<Opcode> {
+    let frontend = LlvmFrontend::new(tuning(entry));
+    let program = frontend
+        .translate(source.as_bytes())
+        .expect("the scenario lowers");
+    let image = Program::encoded(&program)
+        .expect("the program carries its own encoding")
+        .to_vec();
+    let view = decode_container(&image).expect("the image is a container");
+    let sections =
+        decode_sections(view.payload()).expect("the image has a section table");
+    for section in &sections {
+        let Ok(decoded) = decode_executable(section) else {
+            continue;
+        };
+        for function in decoded.functions() {
+            if function.name() != entry {
+                continue;
+            }
+            let held = instructions(function.code(), function.code_size())
+                .expect("the record frames");
+            return held.map(|frame| frame.opcode()).collect();
+        }
+    }
+    panic!("the image defines no record named {entry}");
+}
+
+/// Whether one module lowers at all, with no stub standing in for it.
+///
+/// Stubbing is on by default, and a stubbed body is a trap that lowers
+/// without complaint, so a refusal this judge is about would be invisible
+/// under it. Turning it off is what makes the refusal reach the caller.
+///
+/// The question is asked of a whole module and never of one record in it,
+/// because a translation refuses on the first body it cannot spell whatever
+/// the entry names. That is why every refused shape below is a module of its
+/// own: two of them in one file would answer the same refusal, and a test
+/// naming either would pass without the shape it names ever being read.
+fn lowers(source: &str) -> bool {
+    let mut options = tuning("");
+    options.stub_unlowerable = false;
+    LlvmFrontend::new(options)
+        .translate(source.as_bytes())
+        .is_ok()
+}
+
+/// What one module is refused with, or nothing where it lowers.
+///
+/// The words and not the bit, because a body that outgrows the register file
+/// and one that names a step this frontend has no spelling for are two
+/// different answers and `lowers` gives them the same one.
+fn refusal(source: &str) -> Option<String> {
+    let mut options = tuning("");
+    options.stub_unlowerable = false;
+    LlvmFrontend::new(options)
+        .translate(source.as_bytes())
+        .err()
+        .map(|error| ::std::format!("{error}"))
+}
+
+/// The bytes one sixteen-lane fixture is handed, chosen so no two agree.
+fn distinct() -> Vec<u8> {
+    (0..16u8)
+        .map(|lane| lane.wrapping_mul(17).wrapping_add(3))
+        .collect()
+}
+
+/// A second sixteen-lane pattern, chosen so `and` and `or` differ everywhere.
+fn masked() -> Vec<u8> {
+    (0..16u8)
+        .map(|lane| lane.wrapping_mul(29).wrapping_add(101))
+        .collect()
+}
+
+#[test]
+fn a_splatted_byte_reaches_every_lane_of_the_register() {
+    for seed in [0x00u64, 0x01, 0x7f, 0x80, 0xff, 0x1ff] {
+        let memory = ran(SPLAT, "splat_bytes", 16, &[seed], &[&[0u8; 16]]);
+        let lane = u8::try_from(seed & 0xff).unwrap_or(0);
+
+        assert_eq!(
+            read(&memory, 0, 16),
+            ::std::vec![lane; 16],
+            "a splat of {seed:#x} fills every lane with {lane:#x}"
+        );
+    }
+}
+
+#[test]
+fn a_splat_of_zero_is_told_apart_from_a_register_nobody_wrote() {
+    let memory = ran(SPLAT, "splat_bytes", 16, &[0], &[&[0xabu8; 16]]);
+
+    assert_eq!(
+        read(&memory, 0, 16),
+        ::std::vec![0u8; 16],
+        "a splat of zero overwrites what the buffer held"
+    );
+}
+
+#[test]
+fn a_splatted_mask_keeps_exactly_the_bits_the_byte_names() {
+    let held = distinct();
+    for seed in [0x0fu64, 0xf0, 0x55, 0xff] {
+        let memory = ran(
+            SPLAT,
+            "splat_then_conjoin",
+            16,
+            &[seed],
+            &[&held, &[0u8; 16]],
+        );
+        let lane = u8::try_from(seed & 0xff).unwrap_or(0);
+        let expected: Vec<u8> = held.iter().map(|byte| byte & lane).collect();
+
+        assert_eq!(
+            read(&memory, 1, 16),
+            expected,
+            "masking by {lane:#x} keeps the bits it names"
+        );
+    }
+}
+
+#[test]
+fn a_vector_conjunction_is_lane_by_lane_and_not_a_word_of_it() {
+    let left = distinct();
+    let right = masked();
+    let memory = ran(BITWISE, "conjoin", 16, &[], &[&left, &right, &[0u8; 16]]);
+    let expected: Vec<u8> = left
+        .iter()
+        .zip(&right)
+        .map(|(first, second)| first & second)
+        .collect();
+
+    assert_eq!(read(&memory, 2, 16), expected);
+}
+
+#[test]
+fn a_vector_disjunction_is_lane_by_lane_and_never_the_conjunction() {
+    let left = distinct();
+    let right = masked();
+    let memory = ran(BITWISE, "disjoin", 16, &[], &[&left, &right, &[0u8; 16]]);
+    let expected: Vec<u8> = left
+        .iter()
+        .zip(&right)
+        .map(|(first, second)| first | second)
+        .collect();
+    let conjunction: Vec<u8> = left
+        .iter()
+        .zip(&right)
+        .map(|(first, second)| first & second)
+        .collect();
+
+    assert_ne!(expected, conjunction, "the two fixtures differ everywhere");
+    assert_eq!(read(&memory, 2, 16), expected);
+}
+
+#[test]
+fn a_whole_register_moves_through_memory_with_every_byte_kept() {
+    let held = distinct();
+    let memory = ran(BITWISE, "copy_through", 16, &[], &[&held, &[0u8; 16]]);
+
+    assert_eq!(read(&memory, 1, 16), held, "all sixteen bytes moved");
+}
+
+#[test]
+fn a_splat_at_two_hundred_and_fifty_six_bits_fills_thirty_two_lanes() {
+    let memory = ran(WIDE, "splat_thirty_two", 32, &[0x5a], &[&[0u8; 32]]);
+
+    assert_eq!(read(&memory, 0, 32), ::std::vec![0x5au8; 32]);
+}
+
+#[test]
+fn a_splat_at_five_hundred_and_twelve_bits_fills_sixty_four_lanes() {
+    let memory = ran(WIDE, "splat_sixty_four", 64, &[0xa5], &[&[0u8; 64]]);
+
+    assert_eq!(read(&memory, 0, 64), ::std::vec![0xa5u8; 64]);
+}
+
+#[test]
+fn every_width_reaches_the_step_its_own_width_names() {
+    for (source, entry, splat, store) in [
+        (
+            SPLAT,
+            "splat_bytes",
+            Opcode::VectorSplat8X128,
+            Opcode::VectorStoreX128,
+        ),
+        (
+            WIDE,
+            "splat_thirty_two",
+            Opcode::VectorSplat8X256,
+            Opcode::VectorStoreX256,
+        ),
+        (
+            WIDE,
+            "splat_sixty_four",
+            Opcode::VectorSplat8X512,
+            Opcode::VectorStoreX512,
+        ),
+    ] {
+        let held = frames(source, entry);
+
+        assert!(
+            held.contains(&splat),
+            "{entry} reaches {splat:?}, and emitted {held:?}"
+        );
+        assert!(
+            held.contains(&store),
+            "{entry} reaches {store:?}, and emitted {held:?}"
+        );
+    }
+}
+
+#[test]
+fn the_bitwise_pair_reaches_two_different_steps() {
+    let conjoined = frames(BITWISE, "conjoin");
+    let disjoined = frames(BITWISE, "disjoin");
+
+    assert!(conjoined.contains(&Opcode::VectorAndX128), "{conjoined:?}");
+    assert!(!conjoined.contains(&Opcode::VectorOrX128), "{conjoined:?}");
+    assert!(disjoined.contains(&Opcode::VectorOrX128), "{disjoined:?}");
+    assert!(!disjoined.contains(&Opcode::VectorAndX128), "{disjoined:?}");
+}
+
+#[test]
+fn a_vector_load_and_store_never_become_a_word_at_a_time() {
+    let held = frames(BITWISE, "copy_through");
+
+    assert!(held.contains(&Opcode::VectorLoadX128), "{held:?}");
+    assert!(held.contains(&Opcode::VectorStoreX128), "{held:?}");
+    assert!(
+        !held.contains(&Opcode::XLoad64LeO32),
+        "{held:?} moved no word by hand"
+    );
+    assert!(
+        !held.contains(&Opcode::XStore64LeO32),
+        "{held:?} moved no word by hand"
+    );
+}
+
+#[test]
+fn the_shapes_this_judge_refuses_are_told_apart_from_a_module_it_accepts() {
+    assert!(
+        lowers(SPLAT) && lowers(BITWISE) && lowers(WIDE),
+        "the question this judge asks has a yes as well as a no"
+    );
+}
+
+#[test]
+fn a_lane_order_naming_fewer_lanes_than_the_register_holds_is_refused() {
+    assert!(
+        lowers(REVERSED),
+        "an order naming every lane of the register is one this spells"
+    );
+    assert!(
+        !lowers(REVERSED_WIDE),
+        "a two-hundred-and-fifty-six bit lane order is unsettled"
+    );
+}
+
+#[test]
+fn a_lane_order_that_is_almost_a_broadcast_is_not_one() {
+    assert!(
+        !lowers(INSERT_THEN_REVERSE),
+        "an order over a lane an insertion wrote is still an order"
+    );
+    assert!(
+        !lowers(ALMOST_BROADCAST),
+        "one lane taken from anywhere else makes it no broadcast"
+    );
+    assert!(
+        !lowers(UNDEFINED_LANE),
+        "a lane LLVM leaves undefined is a lane this answers nothing for"
+    );
+}
+
+#[test]
+fn a_broadcast_of_a_lane_above_the_lowest_is_refused() {
+    assert!(
+        !lowers(HIGHER_LANE),
+        "the splat step reads the low byte and never a higher lane"
+    );
+}
+
+#[test]
+fn a_broadcast_of_a_lane_no_insertion_wrote_is_refused() {
+    assert!(
+        !lowers(LANE_ELSEWHERE),
+        "a splat reads an integer register and never a vector's own lane"
+    );
+}
+
+#[test]
+fn a_lane_that_is_not_a_byte_is_refused() {
+    assert!(
+        !lowers(HALF_LANES),
+        "every settled vector step names byte lanes"
+    );
+}
+
+#[test]
+fn reading_one_lane_out_of_a_register_is_refused() {
+    assert!(
+        !lowers(LANE_OUT),
+        "the extracting rows carry no operand schema"
+    );
+}
+
+#[test]
+fn a_width_no_vector_register_carries_is_refused() {
+    assert!(
+        !lowers(NINETY_SIX),
+        "the registry names three widths and ninety-six is none of them"
+    );
+}
+
+/// A pattern of `bytes` lanes in which no two neighbours agree.
+fn spanning(bytes: usize, stride: u8, offset: u8) -> Vec<u8> {
+    (0..bytes)
+        .map(|lane| {
+            u8::try_from(lane)
+                .unwrap_or(0)
+                .wrapping_mul(stride)
+                .wrapping_add(offset)
+        })
+        .collect()
+}
+
+/// A second pattern agreeing with `held` on every third lane and nowhere
+/// else.
+///
+/// Both answers a comparison can give are in one run, so a lowering that
+/// answered all ones everywhere and one that answered nothing anywhere are
+/// two different failures rather than one.
+fn partly_agreeing(held: &[u8]) -> Vec<u8> {
+    held.iter()
+        .enumerate()
+        .map(|(lane, byte)| if lane % 3 == 0 { *byte } else { byte ^ 0x5a })
+        .collect()
+}
+
+/// The mask one run of lanes gathers, the lowest lane in the lowest bit.
+fn gathered(held: &[u8]) -> u64 {
+    held.iter()
+        .enumerate()
+        .filter(|(_lane, byte)| **byte & 0x80 != 0)
+        .filter_map(|(lane, _byte)| u32::try_from(lane).ok())
+        .filter_map(|lane| 1_u64.checked_shl(lane))
+        .fold(0_u64, |gathered, bit| gathered | bit)
+}
+
+/// Answers the little-endian word one buffer's first eight bytes spell.
+fn word(memory: &[u8], index: u64) -> u64 {
+    let held = read(memory, index, 8);
+    <[u8; 8]>::try_from(held.as_slice())
+        .map(u64::from_le_bytes)
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_byte_comparison_answers_a_whole_lane_or_none_of_it() {
+    for (entry, bytes) in [
+        ("compare_bytes", 16_usize),
+        ("compare_thirty_two", 32),
+        ("compare_sixty_four", 64),
+    ] {
+        let left = spanning(bytes, 17, 3);
+        let right = partly_agreeing(&left);
+        let expected: Vec<u8> = left
+            .iter()
+            .zip(&right)
+            .map(|(first, second)| if first == second { 0xff } else { 0x00 })
+            .collect();
+        assert!(
+            expected.contains(&0xff) && expected.contains(&0x00),
+            "{entry} is asked a comparison with both answers in it"
+        );
+
+        let memory = ran(
+            COMPARE,
+            entry,
+            bytes,
+            &[],
+            &[&left, &right, &::std::vec![0u8; bytes]],
+        );
+
+        assert_eq!(read(&memory, 2, bytes), expected, "{entry}");
+    }
+}
+
+#[test]
+fn a_comparison_reaches_the_step_its_own_width_names() {
+    for (entry, opcode) in [
+        ("compare_bytes", Opcode::VectorCompareEq8X128),
+        ("compare_thirty_two", Opcode::VectorCompareEq8X256),
+        ("compare_sixty_four", Opcode::VectorCompareEq8X512),
+    ] {
+        let held = frames(COMPARE, entry);
+
+        assert!(held.contains(&opcode), "{entry} emitted {held:?}");
+    }
+}
+
+#[test]
+fn a_comparison_and_the_mask_it_feeds_are_two_steps_and_not_a_branch() {
+    let left = spanning(16, 17, 3);
+    let right = partly_agreeing(&left);
+    let kept = spanning(16, 29, 101);
+    let expected: Vec<u8> = kept
+        .iter()
+        .zip(left.iter().zip(&right))
+        .map(
+            |(held, (first, second))| {
+                if first == second { *held } else { 0x00 }
+            },
+        )
+        .collect();
+
+    let memory = ran(
+        COMPARE,
+        "compare_then_mask",
+        16,
+        &[],
+        &[&left, &right, &kept, &[0u8; 16]],
+    );
+
+    assert_eq!(read(&memory, 3, 16), expected);
+    let held = frames(COMPARE, "compare_then_mask");
+    assert!(held.contains(&Opcode::VectorCompareEq8X128), "{held:?}");
+    assert!(held.contains(&Opcode::VectorAndX128), "{held:?}");
+}
+
+#[test]
+fn a_comparison_the_vector_registry_carries_no_row_for_is_refused() {
+    assert!(
+        !lowers(COMPARE_ORDERING),
+        "the registry carries an equality and no ordering"
+    );
+}
+
+#[test]
+fn a_comparison_widened_with_zeroes_is_not_the_one_that_is_carried() {
+    assert!(
+        !lowers(COMPARE_WIDENED),
+        "the equality answers all of a lane and a zero extension answers one"
+    );
+}
+
+#[test]
+fn a_bitmask_gathers_each_lane_high_bit_with_the_lowest_lane_lowest() {
+    for (entry, bytes) in [
+        ("bitmask_bytes", 16_usize),
+        ("bitmask_thirty_two", 32),
+        ("bitmask_sixty_four", 64),
+    ] {
+        let held = spanning(bytes, 17, 3);
+        let expected = gathered(&held);
+        assert_ne!(expected, 0, "{entry} is asked lanes that set the bit");
+
+        let memory = ran(BITMASK, entry, bytes, &[], &[&held, &[0u8; 8]]);
+
+        assert_eq!(word(&memory, 1), expected, "{entry}");
+    }
+}
+
+#[test]
+fn a_bitmask_of_lanes_that_carry_no_high_bit_is_told_apart_from_a_failure() {
+    let held = ::std::vec![0x7fu8; 16];
+
+    let memory = ran(BITMASK, "bitmask_bytes", 16, &[], &[&held, &[0xffu8; 8]]);
+
+    assert_eq!(
+        word(&memory, 1),
+        0,
+        "no lane carries the bit, and the buffer held ones before the run"
+    );
+}
+
+#[test]
+fn a_bitmask_reaches_the_step_its_own_width_names() {
+    for (entry, opcode) in [
+        ("bitmask_bytes", Opcode::VectorBitmask8X128),
+        ("bitmask_thirty_two", Opcode::VectorBitmask8X256),
+        ("bitmask_sixty_four", Opcode::VectorBitmask8X512),
+    ] {
+        let held = frames(BITMASK, entry);
+
+        assert!(held.contains(&opcode), "{entry} emitted {held:?}");
+    }
+}
+
+#[test]
+fn a_bitmask_of_a_comparison_that_asks_for_no_high_bit_is_refused() {
+    assert!(
+        !lowers(BITMASK_EQUAL),
+        "a bitmask gathers the bit its comparison put there"
+    );
+}
+
+#[test]
+fn a_lane_order_counts_the_left_register_first_and_the_right_after_it() {
+    let left = spanning(16, 17, 3);
+    let right = spanning(16, 29, 101);
+    let expected: Vec<u8> = (0..16)
+        .map(|lane| {
+            if lane % 2 == 0 {
+                left[lane / 2]
+            } else {
+                right[lane / 2]
+            }
+        })
+        .collect();
+
+    let memory = ran(
+        SHUFFLE,
+        "interleave_low",
+        16,
+        &[],
+        &[&left, &right, &[0u8; 16]],
+    );
+
+    assert_eq!(read(&memory, 2, 16), expected);
+    let held = frames(SHUFFLE, "interleave_low");
+    assert!(held.contains(&Opcode::VectorShuffle8X128), "{held:?}");
+}
+
+#[test]
+fn an_order_naming_only_the_second_register_never_answers_the_first() {
+    let left = spanning(16, 17, 3);
+    let right = spanning(16, 29, 101);
+    let mut expected = right.clone();
+    expected.reverse();
+    assert_ne!(expected, left, "the two registers hold different bytes");
+
+    let memory = ran(
+        SHUFFLE,
+        "take_the_right",
+        16,
+        &[],
+        &[&left, &right, &[0u8; 16]],
+    );
+
+    assert_eq!(read(&memory, 2, 16), expected);
+}
+
+#[test]
+fn a_reversal_of_one_register_is_the_order_it_spells() {
+    let held = spanning(16, 17, 3);
+    let mut expected = held.clone();
+    expected.reverse();
+
+    let memory = ran(REVERSED, "reversed", 16, &[], &[&held, &[0u8; 16]]);
+
+    assert_eq!(read(&memory, 1, 16), expected);
+}
+
+#[test]
+fn a_lane_wise_shift_moves_every_lane_and_never_the_register_as_a_word() {
+    let held = spanning(16, 17, 3);
+    for (entry, expected) in [
+        (
+            "shift_left",
+            held.iter().map(|byte| byte << 3).collect::<Vec<u8>>(),
+        ),
+        (
+            "shift_right_unsigned",
+            held.iter().map(|byte| byte >> 3).collect(),
+        ),
+        (
+            "shift_right_signed",
+            held.iter()
+                .map(|byte| (byte.cast_signed() >> 3).cast_unsigned())
+                .collect(),
+        ),
+    ] {
+        let memory = ran(SHIFT, entry, 16, &[], &[&held, &[0u8; 16]]);
+
+        assert_eq!(read(&memory, 0 + 1, 16), expected, "{entry}");
+    }
+}
+
+#[test]
+fn the_three_shift_directions_reach_three_different_steps() {
+    for (entry, opcode) in [
+        ("shift_left", Opcode::VectorShiftLeft8X128),
+        (
+            "shift_right_unsigned",
+            Opcode::VectorShiftRightUnsigned8X128,
+        ),
+        ("shift_right_signed", Opcode::VectorShiftRightSigned8X128),
+        ("shift_left_thirty_two", Opcode::VectorShiftLeft8X256),
+        ("shift_left_sixty_four", Opcode::VectorShiftLeft8X512),
+    ] {
+        let held = frames(SHIFT, entry);
+
+        assert!(held.contains(&opcode), "{entry} emitted {held:?}");
+    }
+}
+
+#[test]
+fn a_shift_at_the_two_wider_widths_moves_every_lane_it_holds() {
+    for (entry, bytes, opcode) in [
+        (
+            "shift_left_thirty_two",
+            32_usize,
+            Opcode::VectorShiftLeft8X256,
+        ),
+        ("shift_left_sixty_four", 64, Opcode::VectorShiftLeft8X512),
+        (
+            "shift_right_unsigned_thirty_two",
+            32,
+            Opcode::VectorShiftRightUnsigned8X256,
+        ),
+        (
+            "shift_right_unsigned_sixty_four",
+            64,
+            Opcode::VectorShiftRightUnsigned8X512,
+        ),
+        (
+            "shift_right_signed_thirty_two",
+            32,
+            Opcode::VectorShiftRightSigned8X256,
+        ),
+        (
+            "shift_right_signed_sixty_four",
+            64,
+            Opcode::VectorShiftRightSigned8X512,
+        ),
+    ] {
+        let held = spanning(bytes, 17, 3);
+        let expected: Vec<u8> =
+            held.iter()
+                .map(|byte| match opcode {
+                    Opcode::VectorShiftLeft8X256
+                    | Opcode::VectorShiftLeft8X512 => byte << 3,
+                    Opcode::VectorShiftRightUnsigned8X256
+                    | Opcode::VectorShiftRightUnsigned8X512 => byte >> 3,
+                    _ => (byte.cast_signed() >> 3).cast_unsigned(),
+                })
+                .collect();
+
+        let memory =
+            ran(SHIFT, entry, bytes, &[], &[&held, &::std::vec![0u8; bytes]]);
+
+        assert_eq!(read(&memory, 1, bytes), expected, "{entry}");
+        assert!(frames(SHIFT, entry).contains(&opcode), "{entry}");
+    }
+}
+
+#[test]
+fn a_count_broadcast_across_the_lanes_is_the_byte_it_was_broadcast_from() {
+    let held = spanning(16, 17, 3);
+    for count in [0_u64, 1, 3, 7] {
+        let expected: Vec<u8> = held.iter().map(|byte| byte << count).collect();
+
+        let memory =
+            ran(SHIFT, "shift_left_by", 16, &[count], &[&held, &[0u8; 16]]);
+
+        assert_eq!(read(&memory, 1, 16), expected, "a shift by {count}");
+    }
+}
+
+#[test]
+fn a_broadcast_read_only_as_a_count_never_becomes_a_register_of_its_own() {
+    let held = frames(SHIFT, "shift_left_by");
+
+    assert!(held.contains(&Opcode::VectorShiftLeft8X128), "{held:?}");
+    assert!(
+        !held.contains(&Opcode::VectorSplat8X128),
+        "{held:?} spread no count across lanes it never reads"
+    );
+}
+
+#[test]
+fn a_signed_shift_by_a_broadcast_count_keeps_each_lane_own_sign() {
+    let held = spanning(16, 17, 3);
+    let count = 2_u64;
+    let expected: Vec<u8> = held
+        .iter()
+        .map(|byte| (byte.cast_signed() >> count).cast_unsigned())
+        .collect();
+
+    let memory = ran(
+        SHIFT,
+        "shift_right_signed_by",
+        16,
+        &[count],
+        &[&held, &[0u8; 16]],
+    );
+
+    assert_eq!(read(&memory, 1, 16), expected);
+}
+
+#[test]
+fn a_shift_counting_each_lane_apart_is_refused() {
+    assert!(
+        !lowers(SHIFT_APART),
+        "PolyASM counts one shift for the register and not one per lane"
+    );
+}
+
+#[test]
+fn a_lane_order_held_in_a_register_answers_zero_where_it_names_no_lane() {
+    let held = spanning(16, 17, 3);
+    let order: Vec<u8> = (0..16u8)
+        .map(|lane| {
+            if lane % 4 == 3 {
+                0x80 | lane
+            } else {
+                15 - lane
+            }
+        })
+        .collect();
+    let expected: Vec<u8> = order
+        .iter()
+        .map(|byte| {
+            if byte & 0x80 != 0 {
+                0
+            } else {
+                held[usize::from(byte % 16)]
+            }
+        })
+        .collect();
+    assert!(
+        expected.contains(&0),
+        "the order names lanes that answer zero"
+    );
+
+    let memory = ran(
+        SWIZZLE,
+        "swizzle_bytes",
+        16,
+        &[],
+        &[&held, &order, &[0u8; 16]],
+    );
+
+    assert_eq!(read(&memory, 2, 16), expected);
+    let framed = frames(SWIZZLE, "swizzle_bytes");
+    assert!(framed.contains(&Opcode::VectorSwizzle8X128), "{framed:?}");
+}
+
+#[test]
+fn a_body_holding_more_vectors_than_the_file_evicts_them_to_the_frame() {
+    assert_eq!(
+        refusal(CROWDED),
+        None,
+        "a body that outgrows the file is evicted and not refused"
+    );
+}
+
+#[test]
+fn an_evicted_vector_comes_back_whole_and_never_as_its_low_half() {
+    let bytes: Vec<u8> = (0..256u32)
+        .map(|byte| u8::try_from(byte % 251).unwrap_or(0).wrapping_add(1))
+        .collect();
+    let expected: Vec<u8> = (0..16usize)
+        .map(|lane| {
+            (0..16usize)
+                .fold(0u8, |held, block| held | bytes[block * 16 + lane])
+        })
+        .collect();
+
+    let memory = ran(CROWDED, "crowded", 16, &[], &[&bytes, &[0u8; 16]]);
+
+    assert_eq!(read(&memory, 1, 16), expected);
+}
+
+#[test]
+fn the_widths_this_frontend_reaches_are_the_ones_the_registry_settles() {
+    for opcode in [
+        Opcode::VectorSplat8X128,
+        Opcode::VectorSplat8X256,
+        Opcode::VectorSplat8X512,
+        Opcode::VectorLoadX128,
+        Opcode::VectorLoadX256,
+        Opcode::VectorLoadX512,
+        Opcode::VectorStoreX128,
+        Opcode::VectorStoreX256,
+        Opcode::VectorStoreX512,
+        Opcode::VectorAndX128,
+        Opcode::VectorAndX256,
+        Opcode::VectorAndX512,
+        Opcode::VectorOrX128,
+        Opcode::VectorOrX256,
+        Opcode::VectorOrX512,
+        Opcode::VectorCompareEq8X128,
+        Opcode::VectorCompareEq8X256,
+        Opcode::VectorCompareEq8X512,
+        Opcode::VectorBitmask8X128,
+        Opcode::VectorBitmask8X256,
+        Opcode::VectorBitmask8X512,
+        Opcode::VectorShiftLeft8X128,
+        Opcode::VectorShiftLeft8X256,
+        Opcode::VectorShiftLeft8X512,
+        Opcode::VectorShiftRightUnsigned8X128,
+        Opcode::VectorShiftRightUnsigned8X256,
+        Opcode::VectorShiftRightUnsigned8X512,
+        Opcode::VectorShiftRightSigned8X128,
+        Opcode::VectorShiftRightSigned8X256,
+        Opcode::VectorShiftRightSigned8X512,
+        Opcode::VectorSwizzle8X128,
+        Opcode::VectorSwizzle8X256,
+        Opcode::VectorSwizzle8X512,
+        Opcode::VectorShuffle8X128,
+        Opcode::VectorShuffle8X256,
+        Opcode::VectorShuffle8X512,
+    ] {
+        assert_ne!(
+            opcode.operand_layout(),
+            ::polyasm_format::executable::OperandLayout::Unsupported,
+            "{opcode:?} carries a settled operand schema"
+        );
+    }
+}

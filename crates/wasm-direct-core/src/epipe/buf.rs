@@ -380,7 +380,7 @@ impl<const MODE: AccessMode> EPipeBufQueue<MODE> {
         use crate::{dylib::abi::CURRENT_GUEST, primitive::U64Primitive};
 
         // build a context
-        let pool = Box::new(()) as Box<dyn Any>;
+        let pool: Box<dyn Any> = Box::new(());
 
         // wrap
         let pool = unsafe {
@@ -518,7 +518,7 @@ impl<const MODE: AccessMode> EPipeBufQueue<MODE> {
             raw.as_ref_unchecked()
         };
 
-        let pool = Box::new(()) as Box<dyn Any>;
+        let pool: Box<dyn Any> = Box::new(());
         // SAFETY: `raw` is valid and lives as long as `region`.
         let mut pool = unsafe {
             SlabAlloc::from_raw_rebased(
@@ -561,7 +561,7 @@ impl<const MODE: AccessMode> EPipeBufQueue<MODE> {
         // SAFETY: `raw` points at a `RawSlabAlloc` published by `create_in`.
         let raw = unsafe { raw.as_ref_unchecked() };
 
-        let pool = Box::new(()) as Box<dyn Any>;
+        let pool: Box<dyn Any> = Box::new(());
         // SAFETY: `raw` is valid and lives as long as `region`; no reformat.
         // `from_raw_rebased` derives pointers from this local `pool_region` and
         // accepts the shared header only when its immutable geometry agrees.

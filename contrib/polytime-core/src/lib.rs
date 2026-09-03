@@ -55,6 +55,88 @@
 #![no_std]
 
 extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
+
+/// Answers a refusal that states its words and its place, without returning.
+///
+/// `wasm_direct_core::error::bail!` states its own words now: to a `tracing`
+/// event where one is linked, to standard error where `std` is linked and
+/// `tracing` is not. This does not defer to it, and that is a decision the
+/// feature graph makes rather than a preference.
+///
+/// Which arm that macro takes follows `wasm-direct-core`'s own `std`, and the
+/// `std` of *this* crate does not name it: `polytime-core/std` is
+/// `polyasm-format/std` and `wasm-direct-core/foreign-lang-items`, so a
+/// `cargo tree -p polytime-core --features std -e features -i
+/// wasm-direct-core` finds `wasm-direct-core feature "std"` zero times. A
+/// hosted build of this crate on its own would therefore take the silent arm.
+/// Deferring here would trade a refusal that speaks in every hosted build for
+/// one that speaks only where some other crate happened to ask for it.
+///
+/// Its sibling in `wasm-direct-dylib-polytime` defers, because that crate's
+/// `std` names `wasm-direct-core/std` outright and the arm follows its own
+/// feature. Two crates, two answers, and the graph decides which.
+///
+/// Nothing is said twice: the value is built with `Error::from_kind`, which
+/// is the constructor that states nothing, and never with the one that does.
+///
+/// [`::core::panic::Location::caller`] is read at the expansion site rather
+/// than through a `#[track_caller]` helper, so the coordinate names the branch
+/// that refused and not one line every branch shares.
+///
+/// A build with no `std` states nothing, because there is no stream to state
+/// it on. The words are still written at the call site and still checked by
+/// the compiler, so the two builds cannot drift into refusing for different
+/// reasons.
+macro_rules! refused {
+    ($kind:ident, $($arg:tt)*) => {{
+        $crate::stated(
+            ::core::format_args!($($arg)*),
+            ::core::panic::Location::caller(),
+        );
+        ::wasm_direct_core::error::Error::from_kind(
+            ::wasm_direct_core::error::ErrorKind::$kind,
+        )
+    }};
+}
+
+/// Breaks the procedure with a refusal that states its words and its place.
+///
+/// The propagating half of [`refused`], and the same text: a refusal cannot
+/// say one thing where it is returned and another where it is held.
+macro_rules! refuse {
+    ($($arg:tt)*) => {
+        return ::core::result::Result::Err(refused!($($arg)*))
+    };
+}
+
+/// States the words and the place of one refusal.
+///
+/// The stream is standard error, which is what every caller of a build driver
+/// captures, and the words never reach a `tracing` subscriber that a
+/// measurement build installs none of.
+#[cfg(feature = "std")]
+#[inline]
+pub(crate) fn stated(
+    words: ::core::fmt::Arguments<'_>,
+    origin: &'static ::core::panic::Location<'static>,
+) {
+    ::std::eprintln!("polytime-core: {words}, refused at {origin}");
+}
+
+/// Answers the same call on a build that has no stream to state them on.
+///
+/// The words are still written at the call site and still type-checked, so a
+/// `no_std` build and a hosted one refuse in the same places for the same
+/// stated reasons, and only one of them has somewhere to say it.
+#[cfg(not(feature = "std"))]
+#[inline]
+pub(crate) fn stated(
+    _words: ::core::fmt::Arguments<'_>,
+    _origin: &'static ::core::panic::Location<'static>,
+) {
+}
 
 pub mod consts;
 mod global;
@@ -63,6 +145,7 @@ pub mod backend;
 pub mod capability;
 pub mod environment;
 pub mod frontend;
+pub mod geometry;
 pub mod ir;
 pub mod machine;
 pub mod placement;

@@ -28,7 +28,7 @@ fn narrow() -> BoundsPlugin {
         stack_base: 1 << 20,
         stack_bytes: 256,
         read_only_bytes: 1024,
-        ..BoundsPlugin::default()
+        ..BoundsPlugin::over(4096)
     }
 }
 

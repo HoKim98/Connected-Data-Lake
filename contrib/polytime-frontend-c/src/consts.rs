@@ -266,14 +266,6 @@ pub const PREDICATE: Scalar = Scalar::Integer {
     signed: true,
 };
 
-/// The most steps one record may carry before the unit is refused.
-///
-/// A million, which no C function a person wrote reaches and which an
-/// unrolled initialiser can pass in one line. It is a guard against building
-/// a record no machine could lay out, refused at the site rather than
-/// discovered by a machine much later.
-pub const RECORD_STEP_LIMIT: u32 = 1_000_000;
-
 /// The bytes one PolyASM register holds.
 ///
 /// Eight. It is the width every scalar is widened to on the way into a

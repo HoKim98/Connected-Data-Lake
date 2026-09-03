@@ -86,11 +86,6 @@ pub enum Status {
         /// The step the refusal stood at.
         step: u32,
     },
-    /// The run reached the step limit it is given.
-    ///
-    /// Only a run a caller bounded answers this. A run given no bound has no
-    /// count to reach and ends by returning or by refusing.
-    Exhausted,
 }
 
 /// What one step did to the run it sits in.
@@ -163,7 +158,6 @@ pub struct Interpreter<'a, const REGISTERS: usize, const DEPTH: usize> {
     /// field takes part in is exactly `at + 1`.
     at: Option<u32>,
     taken: u64,
-    limit: Option<u64>,
 }
 
 impl<'a, const REGISTERS: usize, const DEPTH: usize>
@@ -190,7 +184,6 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
             stack: top,
             at: None,
             taken: 0,
-            limit: options.step_limit,
         }
     }
 
@@ -263,9 +256,6 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
         self.depth = 0;
         self.taken = 0;
         loop {
-            if self.limit == Some(self.taken) {
-                return Ok(Status::Exhausted);
-            }
             let Some(at) = self.at else {
                 bail!(InvalidData, "a run is at no step at all")
             };

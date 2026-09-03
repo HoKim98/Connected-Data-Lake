@@ -187,14 +187,6 @@ impl<'a, 'u> Body<'a, 'u> {
         let frame = self.frame.bytes();
         self.lowering.ir.set_frame(frame);
         self.lowering.ir.set_calls(self.calls);
-        let steps = self.lowering.ir.pending();
-        if steps > self.lowering.options.record_step_limit {
-            bail!(
-                OutOfMemory,
-                "`{}` lowered to {steps} steps, past the record limit",
-                function.name,
-            )
-        }
         Ok(())
     }
 

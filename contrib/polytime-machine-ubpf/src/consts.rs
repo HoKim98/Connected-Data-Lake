@@ -10,15 +10,6 @@
 
 /// Whether every loop in a body must be shown to end before it is taken.
 ///
-/// False. There is no verifier above a userspace run, so nothing has to be
-/// proved before a body is admitted, and a loop that never ends is a question
-/// the `loops` plugin answers rather than this machine. It is the
-/// counterpart of `polytime-machine-ebpf`'s answer of `true`, and the two
-/// answers are now the whole of that difference: both are read into
-/// [`::polytime_core::capability::Capabilities::bounded_loops`], so nothing
-/// downstream has to know which of the two machines it is looking at.
-pub const BOUNDED_LOOPS: bool = false;
-
 /// How many registers one eBPF program holds, counting the frame pointer.
 ///
 /// Eleven, which is the instruction set's number and not this machine's: the
@@ -118,15 +109,6 @@ pub const SOURCE: u8 = 0x08;
 /// leaves its answer in, which is the whole of the calling convention eBPF
 /// has.
 pub const STATUS: u8 = 0;
-
-/// How many steps one userspace run may retire before it is given up on.
-///
-/// Sixteen million. Userspace BPF admits an unbounded loop, so nothing proves
-/// a run ends and something has to stop one that does not. It is a ceiling on
-/// the run rather than on the program, which is why it is not
-/// [`::polytime_machine_ebpf::consts::INSTRUCTION_LIMIT`]: that number bounds
-/// how many instructions can be *written*, and this one bounds how many may
-/// be *taken*.
 
 /// How many bits one word byte-order conversion turns.
 pub const WORD_BITS: u32 = u32::BITS;

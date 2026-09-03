@@ -38,13 +38,10 @@ fn create_samples() -> Samples {
 }
 
 fn bench_simple_pool_map(c: &mut Criterion) {
-    // Create a new map
     let map = SimplePoolMap::new(CAPACITY);
 
-    // Create a new samples
     let samples = create_samples();
 
-    // Store the samples into the map
     c.bench_function("bench_simple_pool_map_insert", |b| {
         let setup = || samples.clone();
         let routine = |samples: Samples| {
@@ -56,7 +53,6 @@ fn bench_simple_pool_map(c: &mut Criterion) {
         b.iter_batched(setup, routine, size)
     });
 
-    // Get the samples from the map
     c.bench_function("bench_simple_pool_map_get", |b| {
         let setup = || samples.clone();
         let routine = |samples: Samples| {
@@ -69,7 +65,6 @@ fn bench_simple_pool_map(c: &mut Criterion) {
         b.iter_batched(setup, routine, size)
     });
 
-    // Remove the samples from the map
     c.bench_function("bench_simple_pool_map_remove", |b| {
         let setup = || samples.clone();
         let routine = |samples: Samples| {
@@ -83,13 +78,10 @@ fn bench_simple_pool_map(c: &mut Criterion) {
 }
 
 fn bench_std_hashmap(c: &mut Criterion) {
-    // Create a new map
     let mut map = HashMap::with_capacity(CAPACITY);
 
-    // Create a new samples
     let samples = create_samples();
 
-    // Store an entry into the map
     c.bench_function("bench_std_hashmap_insert", |b| {
         let setup = || samples.clone();
         let routine = |samples: Samples| {
@@ -101,7 +93,6 @@ fn bench_std_hashmap(c: &mut Criterion) {
         b.iter_batched(setup, routine, size)
     });
 
-    // Get the samples from the map
     c.bench_function("bench_std_hashmap_get", |b| {
         let setup = || samples.clone();
         let routine = |samples: Samples| {
@@ -114,7 +105,6 @@ fn bench_std_hashmap(c: &mut Criterion) {
         b.iter_batched(setup, routine, size)
     });
 
-    // Remove the samples from the map
     c.bench_function("bench_std_hashmap_remove", |b| {
         let setup = || samples.clone();
         let routine = |samples: Samples| {

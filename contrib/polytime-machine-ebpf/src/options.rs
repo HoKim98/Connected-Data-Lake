@@ -14,29 +14,6 @@ use ::std::string::String;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
 #[command(next_help_heading = "Polytime eBPF machine")]
 pub struct BpfMachineOptions {
-    /// How many instructions one program may hold before it is refused.
-    ///
-    /// The kernel verifier walks every reachable path and gives up at a
-    /// complexity budget; one million instructions is the ceiling it enforces
-    /// on a privileged program. A machine that emitted past it would produce
-    /// a program the loader rejects, so it is refused here where the refusal
-    /// can say which record overran. That is why the default is a number and
-    /// not an absence: the kernel enforces it whether or not anyone states
-    /// it, so the number is the answer.
-    ///
-    /// It is still an [`Option`] because this policy is what
-    /// `polytime-machine-ubpf` hands the shared emitter, and a userspace run
-    /// has no verifier and therefore no ceiling at all. `None` is that run.
-    /// It stood as a plain `u32` and the userspace machine filled the absence
-    /// with `u32::MAX`, which is a ceiling nothing reaches written where no
-    /// ceiling is meant.
-    #[arg(
-        long = "machine-ebpf-instruction-limit",
-        env = "POLYTIME_MACHINE_EBPF_INSTRUCTION_LIMIT",
-        default_value = crate::consts::INSTRUCTION_LIMIT_TEXT,
-    )]
-    pub instruction_limit: Option<u32>,
-
     /// Whether a signed divide or remainder can be spelled at all.
     ///
     /// Base eBPF has only an unsigned divide, so a signed one has to be
@@ -92,11 +69,11 @@ impl Default for BpfMachineOptions {
 impl BpfMachineOptions {
     /// Reads every option from the environment alone.
     #[inline]
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "ebpf_machine_from_env",
         level = tracing::Level::INFO,
         skip(),
-    )]
+    ))]
     pub fn from_env() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }
@@ -109,7 +86,6 @@ impl BpfMachineOptions {
     #[inline]
     pub const fn literal() -> Self {
         Self {
-            instruction_limit: Some(crate::consts::INSTRUCTION_LIMIT),
             signed_division: crate::consts::SIGNED_DIVISION,
             stack_bytes: crate::consts::MAX_STACK_BYTES,
             synthesise_compares: false,

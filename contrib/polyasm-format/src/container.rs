@@ -13,7 +13,6 @@ pub use crate::consts::{CONTAINER_HEADER_SIZE, NO_ENTRY, SECTION_HEADER_SIZE};
 use crate::{
     POLY_MAGIC, Section, SectionKind,
     error::{Error, ErrorKind},
-    limits::{MAX_PAYLOAD_BYTES, MAX_SECTION_BYTES, MAX_SECTIONS},
     result::Result,
 };
 
@@ -123,7 +122,6 @@ pub fn encode_container(
     let payload_len = domain
         .len()
         .checked_add(section_table.len())
-        .filter(|len| *len <= MAX_PAYLOAD_BYTES)
         .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))?;
     let payload_len = u32::try_from(payload_len)
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
@@ -193,18 +191,12 @@ pub fn decode_container(bytes: &[u8]) -> Result<View<'_>> {
     err(Display),
 ))]
 pub fn encode_sections(sections: &[Section]) -> Result<Vec<u8>> {
-    if sections.len() > MAX_SECTIONS {
-        return Err(Error::module(ErrorKind::LimitExceeded));
-    }
     let mut writer = Writer::default();
     writer.u32(
         u32::try_from(sections.len())
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?,
     );
     for section in sections {
-        if section.contents().len() > MAX_SECTION_BYTES {
-            return Err(Error::module(ErrorKind::LimitExceeded));
-        }
         let len = u32::try_from(section.contents().len())
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
         let start = writer.0.len();
@@ -227,7 +219,7 @@ pub fn encode_sections(sections: &[Section]) -> Result<Vec<u8>> {
 ))]
 pub fn decode_sections(bytes: &[u8]) -> Result<Vec<Section>> {
     let mut cursor = Cursor::new(bytes, 0);
-    let section_count = cursor.count(MAX_SECTIONS)?;
+    let section_count = cursor.count(SECTION_HEADER_SIZE)?;
     let mut sections = Vec::new();
     sections
         .try_reserve_exact(section_count)
@@ -238,9 +230,6 @@ pub fn decode_sections(bytes: &[u8]) -> Result<Vec<Section>> {
             return Err(cursor.error(ErrorKind::InvalidSection));
         };
         let len = cursor.len()?;
-        if len > MAX_SECTION_BYTES {
-            return Err(cursor.error(ErrorKind::LimitExceeded));
-        }
         let contents = cursor.take(len)?;
         sections.push(Section::standardized(kind, contents.to_vec()));
     }

@@ -321,6 +321,32 @@ impl Body {
         self.push(opcode, [destination, left, right].into(), None)
     }
 
+    /// Emits a three-register instruction carrying a constant lane order.
+    ///
+    /// The order is a hundred and twenty-eight bits and rides in the operands
+    /// rather than in a register, which is what separates this schema from
+    /// [`Body::ternary`]. It is written little end first, so the lowest lane's
+    /// index is the first order byte, which is the reading
+    /// [`::polyasm_format::executable`] makes of the same field.
+    pub fn shuffle(
+        &mut self,
+        opcode: Opcode,
+        destination: u8,
+        left: u8,
+        right: u8,
+        order: u128,
+    ) -> Result<()> {
+        let destination = self.register(destination)?;
+        let left = self.register(left)?;
+        let right = self.register(right)?;
+        let mut operands = Vec::with_capacity(3 + size_of::<u128>());
+        operands.push(destination);
+        operands.push(left);
+        operands.push(right);
+        operands.extend_from_slice(&order.to_le_bytes());
+        self.push(opcode, operands, None)
+    }
+
     /// Emits a two-register instruction carrying an unsigned byte immediate.
     #[inline]
     pub fn binary_byte(

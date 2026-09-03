@@ -5,10 +5,34 @@
 //! This crate binds `fio`'s engine ABI through `fio-sys`, whose build script
 //! generates the bindings from `fio`'s own headers. It answers
 //! "`fio` source code not found" and stops where it locates no source tree,
-//! so `FIO_SRC` names one for a build that has it elsewhere. A host without
-//! that tree builds nothing here, which is why this crate stands outside the
-//! set of builds that judge the workspace.
+//! so `FIO_SRC` names one for a build that has it elsewhere.
+//!
+//! Two things are needed and only one of them was written down. This tree
+//! carries `fio`'s sources at `3rd/fio`, so naming them is the first:
+//!
+//! ```sh
+//! FIO_SRC=$PWD/3rd/fio LIBCLANG_PATH=/usr/lib/llvm-18/lib cargo check -p wasm-direct-fio
+//! ```
+//!
+//! The second is that `LIBCLANG_PATH`. `bindgen` loads the newest `libclang`
+//! it finds, and `fio`'s `arch/arch.h` reaches `atomic_load_explicit` and the
+//! memory orders beside it without including `<stdatomic.h>`: every one of
+//! `fio`'s own translation units reaches `os/os.h` first, which includes it
+//! for them, and this header set does not. A `libclang` that answers an
+//! implicit function declaration as a warning parses that anyway; one that
+//! answers it as an error refuses the whole file, and the newest one on a
+//! host is usually the second kind. Naming `<stdatomic.h>` ahead of the
+//! headers does not answer it, through the build script or through
+//! `BINDGEN_EXTRA_CLANG_ARGS`; naming the older `libclang` does, and the same
+//! headers parse under that `clang` driver directly.
+//!
+//! So this crate is not one a host cannot build. It is one that no build in
+//! this tree names those two things for, which is a different fact and the
+//! reason nothing here judges it: `cargo check --workspace` reaches it with
+//! neither set and stops at the build script, so the Rust below has never
+//! been read by anything but a build that was told where to look.
 
+#![feature(const_convert)]
 #![feature(const_default)]
 #![feature(const_trait_impl)]
 
@@ -52,6 +76,22 @@ struct WasmDirectOptions {
     nsid: u32,
 }
 
+/// Where the namespace field stands inside the option block `fio` fills.
+///
+/// `fio` reads an option's destination as a displacement from the block's own
+/// start and carries it in four bytes, while the language answers a
+/// displacement as a `usize`. The narrowing answers rather than truncating,
+/// and it answers here, in a constant, so an option block that outgrew four
+/// bytes stops this crate from building instead of handing `fio` a
+/// displacement into somewhere else.
+const NSID_DISPLACEMENT: u32 =
+    match u32::try_from(mem::offset_of!(WasmDirectOptions, nsid)) {
+        Ok(displacement) => displacement,
+        Err(_) => panic!(
+            "the option block outgrew the displacement `fio` reads it by"
+        ),
+    };
+
 impl IoEngineOptions for WasmDirectOptions {
     const OPTIONS: &'static [fio_option] = {
         &[
@@ -59,11 +99,11 @@ impl IoEngineOptions for WasmDirectOptions {
                 name: c"nsid".as_ptr(),
                 lname: c"nsid".as_ptr(),
                 type_: fio_opt_type::FIO_OPT_STR,
-                off1: mem::offset_of!(WasmDirectOptions, nsid) as u32,
+                off1: NSID_DISPLACEMENT,
                 help: c"NVMe Namespace ID".as_ptr(),
                 def: c"1".as_ptr(),
-                category: opt_category::FIO_OPT_C_ENGINE as u64,
-                group: opt_category_group::FIO_OPT_G_INVALID as u64,
+                category: u64::from(opt_category::FIO_OPT_C_ENGINE),
+                group: opt_category_group::FIO_OPT_G_INVALID,
                 ..Default::default()
             },
             fio_option {
@@ -113,7 +153,7 @@ impl IoEngine for WasmDirect {
 
         // validate options
         let nsid = nsid.max(1);
-        if o.iodepth > MAX_IODEPTH as u32 {
+        if o.iodepth > u32::from(MAX_IODEPTH) {
             bail!(InvalidInput, "too large iodepth (must be <= {MAX_IODEPTH})")
         }
         if o.use_thread != 1 {
@@ -178,12 +218,24 @@ impl IoEngine for WasmDirect {
             .saturating_sub(2)
             .max(1);
 
-        // limit the maximum number of completions per operation by 25%
-        let batch_size_poll =
-            (o.iodepth.next_power_of_two() >> 2).max(1) as u16;
+        let Ok(batch_size_poll) =
+            u16::try_from((o.iodepth.next_power_of_two() >> 2).max(1))
+        else {
+            bail!(
+                InvalidInput,
+                "an iodepth of {} names more completions per operation than \
+                 a queue index carries",
+                o.iodepth
+            )
+        };
 
-        // create a queue pair
-        let queue_size = o.iodepth as u16;
+        let Ok(queue_size) = u16::try_from(o.iodepth) else {
+            bail!(
+                InvalidInput,
+                "an iodepth of {} names a deeper queue than an index carries",
+                o.iodepth
+            )
+        };
         let queue_capacity = (queue_size + 1).next_power_of_two().max(512);
         let mut queue = rt.block_on(device.create_queue(queue_capacity))?;
         rt.block_on(queue.alloc_namespace(nsid))?;
@@ -343,8 +395,12 @@ impl IoEngineInstance for WasmDirectInstance {
         let block_size = self.ns.block_size();
         let mut lba = io_u.offset / block_size;
 
-        // calculate the number of LBAs
-        let mut nlb_remaining = (io_u.xfer_buflen / block_size) as u16;
+        let Ok(mut nlb_remaining) =
+            u16::try_from(io_u.xfer_buflen / block_size)
+        else {
+            io_u.error = i32::from(error!(InvalidInput)).to_unsigned();
+            return fio_q_status::FIO_Q_COMPLETED;
+        };
         let nlb_unit: u16 = 1 << self.batch_size_lba;
         let nlb_unit_bytes = (u64::from(nlb_unit) * block_size).to_usize();
 

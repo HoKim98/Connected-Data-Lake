@@ -77,12 +77,6 @@ pub(crate) const CONSTANT_REGISTERS: u8 = 4;
 /// change.
 pub(crate) const DEFAULT_HOST_MODULE: &str = "env";
 
-/// Bytes one evicted value occupies in the frame.
-///
-/// Every slot is one machine word so the evictor need not record a width to
-/// find the next slot.
-pub(crate) const EVICTION_SLOT_BYTES: u32 = 8;
-
 /// The record an image is entered through when it names no other.
 ///
 /// An image with neither an entry nor a lifecycle table is refused by the

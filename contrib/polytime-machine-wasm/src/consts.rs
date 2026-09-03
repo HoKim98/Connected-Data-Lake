@@ -124,6 +124,15 @@ pub(crate) const DECIMAL_RADIX: u32 = 10;
 /// factor in the product.
 pub(crate) const DEFAULT_LINEAR_PAGES: u64 = 16;
 
+/// How many bytes a single-precision float occupies.
+///
+/// The width `f32.load` and `f32.store` move, so a floating-point access the
+/// registry declares at this width is the one they spell.
+pub(crate) const FLOAT_NARROW_BYTES: u8 = 4;
+
+/// How many bytes a double-precision float occupies.
+pub(crate) const FLOAT_WIDE_BYTES: u8 = 8;
+
 /// The export kind that names a function.
 pub(crate) const EXPORT_FUNC: u8 = 0x00;
 
@@ -463,6 +472,9 @@ pub(crate) const OP_F32_FLOOR: u8 = 0x8e;
 /// The instruction that answers a thirty-two-bit float less-or-equal.
 pub(crate) const OP_F32_LE: u8 = 0x5f;
 
+/// The instruction that reads a thirty-two-bit float from memory.
+pub(crate) const OP_F32_LOAD: u8 = 0x2a;
+
 /// The instruction that answers a thirty-two-bit float less-than.
 pub(crate) const OP_F32_LT: u8 = 0x5d;
 
@@ -490,6 +502,9 @@ pub(crate) const OP_F32_REINTERPRET_I32: u8 = 0xbe;
 
 /// The instruction that answers the square root of a thirty-two-bit float.
 pub(crate) const OP_F32_SQRT: u8 = 0x91;
+
+/// The instruction that writes a thirty-two-bit float into memory.
+pub(crate) const OP_F32_STORE: u8 = 0x38;
 
 /// The instruction that answers a thirty-two-bit float difference.
 pub(crate) const OP_F32_SUB: u8 = 0x93;
@@ -537,6 +552,9 @@ pub(crate) const OP_F64_FLOOR: u8 = 0x9c;
 /// The instruction that answers a sixty-four-bit float less-or-equal.
 pub(crate) const OP_F64_LE: u8 = 0x65;
 
+/// The instruction that reads a sixty-four-bit float from memory.
+pub(crate) const OP_F64_LOAD: u8 = 0x2b;
+
 /// The instruction that answers a sixty-four-bit float less-than.
 pub(crate) const OP_F64_LT: u8 = 0x63;
 
@@ -568,6 +586,9 @@ pub(crate) const OP_F64_REINTERPRET_I64: u8 = 0xbf;
 
 /// The instruction that answers the square root of a sixty-four-bit float.
 pub(crate) const OP_F64_SQRT: u8 = 0x9f;
+
+/// The instruction that writes a sixty-four-bit float into memory.
+pub(crate) const OP_F64_STORE: u8 = 0x39;
 
 /// The instruction that answers a sixty-four-bit float difference.
 pub(crate) const OP_F64_SUB: u8 = 0xa1;
@@ -1014,50 +1035,529 @@ pub(crate) const TYPE_FUNCTION: u8 = 0x60;
 pub(crate) const OP_PREFIX_VECTOR: u8 = 0xfd;
 
 /// The selector that reads a whole vector out of memory.
-pub(crate) const VECTOR_LOAD: u32 = 0;
+pub(crate) const VECTOR_V128_LOAD: u32 = 0;
 
 /// The selector that writes a whole vector into memory.
-pub(crate) const VECTOR_STORE: u32 = 11;
+pub(crate) const VECTOR_V128_STORE: u32 = 11;
 
 /// The selector that places a vector constant.
 ///
 /// Followed by sixteen bytes and no LEB128 length: a `v128` literal is fixed
 /// width, which is what lets a global of this type be initialised without a
 /// section that carries a size.
-pub(crate) const VECTOR_CONST: u32 = 12;
+pub(crate) const VECTOR_V128_CONST: u32 = 12;
 
 /// The selector that permutes bytes by a constant naming every lane.
-pub(crate) const VECTOR_SHUFFLE: u32 = 13;
+pub(crate) const VECTOR_I8X16_SHUFFLE: u32 = 13;
 
 /// The selector that permutes bytes by a second vector naming every lane.
-pub(crate) const VECTOR_SWIZZLE: u32 = 14;
+pub(crate) const VECTOR_I8X16_SWIZZLE: u32 = 14;
 
-/// The selector that repeats one byte into every lane.
-pub(crate) const VECTOR_SPLAT_BYTE: u32 = 15;
+/// The selector that repeats the low byte of an integer into every one of
+/// sixteen lanes.
+pub(crate) const VECTOR_I8X16_SPLAT: u32 = 15;
 
-/// The selector that compares lanes of bytes for equality.
-pub(crate) const VECTOR_EQUAL_BYTE: u32 = 35;
+/// The selector that repeats the low two bytes of an integer into every one of
+/// eight lanes.
+pub(crate) const VECTOR_I16X8_SPLAT: u32 = 16;
+
+/// The selector that repeats the low four bytes of an integer into every one
+/// of four lanes.
+pub(crate) const VECTOR_I32X4_SPLAT: u32 = 17;
+
+/// The selector that repeats a whole integer into both lanes.
+pub(crate) const VECTOR_I64X2_SPLAT: u32 = 18;
+
+/// The selector that repeats one single-precision float into every one of four
+/// lanes.
+pub(crate) const VECTOR_F32X4_SPLAT: u32 = 19;
+
+/// The selector that repeats one double-precision float into both lanes.
+pub(crate) const VECTOR_F64X2_SPLAT: u32 = 20;
+
+/// The selector that compares sixteen byte lanes for equality.
+pub(crate) const VECTOR_I8X16_EQ: u32 = 35;
+
+/// The selector that compares sixteen byte lanes for difference.
+pub(crate) const VECTOR_I8X16_NE: u32 = 36;
+
+/// The selector that compares sixteen signed byte lanes for less-than.
+pub(crate) const VECTOR_I8X16_LT_S: u32 = 37;
+
+/// The selector that compares sixteen unsigned byte lanes for less-than.
+pub(crate) const VECTOR_I8X16_LT_U: u32 = 38;
+
+/// The selector that compares sixteen signed byte lanes for less-or-equal.
+pub(crate) const VECTOR_I8X16_LE_S: u32 = 41;
+
+/// The selector that compares sixteen unsigned byte lanes for less-or-equal.
+pub(crate) const VECTOR_I8X16_LE_U: u32 = 42;
+
+/// The selector that compares eight halfword lanes for equality.
+pub(crate) const VECTOR_I16X8_EQ: u32 = 45;
+
+/// The selector that compares eight halfword lanes for difference.
+pub(crate) const VECTOR_I16X8_NE: u32 = 46;
+
+/// The selector that compares eight signed halfword lanes for less-than.
+pub(crate) const VECTOR_I16X8_LT_S: u32 = 47;
+
+/// The selector that compares eight unsigned halfword lanes for less-than.
+pub(crate) const VECTOR_I16X8_LT_U: u32 = 48;
+
+/// The selector that compares eight signed halfword lanes for less-or-equal.
+pub(crate) const VECTOR_I16X8_LE_S: u32 = 51;
+
+/// The selector that compares eight unsigned halfword lanes for less-or-equal.
+pub(crate) const VECTOR_I16X8_LE_U: u32 = 52;
+
+/// The selector that compares four word lanes for equality.
+pub(crate) const VECTOR_I32X4_EQ: u32 = 55;
+
+/// The selector that compares four word lanes for difference.
+pub(crate) const VECTOR_I32X4_NE: u32 = 56;
+
+/// The selector that compares four signed word lanes for less-than.
+pub(crate) const VECTOR_I32X4_LT_S: u32 = 57;
+
+/// The selector that compares four unsigned word lanes for less-than.
+pub(crate) const VECTOR_I32X4_LT_U: u32 = 58;
+
+/// The selector that compares four signed word lanes for less-or-equal.
+pub(crate) const VECTOR_I32X4_LE_S: u32 = 61;
+
+/// The selector that compares four unsigned word lanes for less-or-equal.
+pub(crate) const VECTOR_I32X4_LE_U: u32 = 62;
+
+/// The selector that compares four single-precision lanes for equality.
+pub(crate) const VECTOR_F32X4_EQ: u32 = 65;
+
+/// The selector that compares four single-precision lanes for difference.
+pub(crate) const VECTOR_F32X4_NE: u32 = 66;
+
+/// The selector that compares four single-precision lanes for less-than.
+pub(crate) const VECTOR_F32X4_LT: u32 = 67;
+
+/// The selector that compares four single-precision lanes for less-or-equal.
+pub(crate) const VECTOR_F32X4_LE: u32 = 69;
+
+/// The selector that compares two double-precision lanes for equality.
+pub(crate) const VECTOR_F64X2_EQ: u32 = 71;
+
+/// The selector that compares two double-precision lanes for difference.
+pub(crate) const VECTOR_F64X2_NE: u32 = 72;
+
+/// The selector that compares two double-precision lanes for less-than.
+pub(crate) const VECTOR_F64X2_LT: u32 = 73;
+
+/// The selector that compares two double-precision lanes for less-or-equal.
+pub(crate) const VECTOR_F64X2_LE: u32 = 75;
+
+/// The selector that inverts a vector bit for bit.
+pub(crate) const VECTOR_V128_NOT: u32 = 77;
 
 /// The selector that ands two vectors bit for bit.
-pub(crate) const VECTOR_AND: u32 = 78;
+pub(crate) const VECTOR_V128_AND: u32 = 78;
 
 /// The selector that ors two vectors bit for bit.
-pub(crate) const VECTOR_OR: u32 = 80;
+pub(crate) const VECTOR_V128_OR: u32 = 80;
 
-/// The selector that reads the top bit of every byte lane into an integer.
-pub(crate) const VECTOR_BITMASK_BYTE: u32 = 100;
+/// The selector that exclusive-ors two vectors bit for bit.
+pub(crate) const VECTOR_V128_XOR: u32 = 81;
 
-/// The selector that shifts every byte lane left.
-pub(crate) const VECTOR_SHIFT_LEFT_BYTE: u32 = 107;
+/// The selector that answers whether any bit of a vector is set.
+pub(crate) const VECTOR_V128_ANY_TRUE: u32 = 83;
 
-/// The selector that shifts every byte lane right, keeping the sign.
-pub(crate) const VECTOR_SHIFT_RIGHT_SIGNED_BYTE: u32 = 108;
+/// The selector that narrows two double-precision lanes into the low two of
+/// four single-precision ones.
+pub(crate) const VECTOR_F32X4_DEMOTE_F64X2_ZERO: u32 = 94;
 
-/// The selector that shifts every byte lane right, filling with zeroes.
-pub(crate) const VECTOR_SHIFT_RIGHT_UNSIGNED_BYTE: u32 = 109;
+/// The selector that widens the low two single-precision lanes into two
+/// double-precision ones.
+pub(crate) const VECTOR_F64X2_PROMOTE_LOW_F32X4: u32 = 95;
+
+/// The selector that answers the magnitude of sixteen signed byte lanes.
+pub(crate) const VECTOR_I8X16_ABS: u32 = 96;
+
+/// The selector that negates sixteen byte lanes.
+pub(crate) const VECTOR_I8X16_NEG: u32 = 97;
+
+/// The selector that counts the set bits of every one of sixteen byte lanes.
+pub(crate) const VECTOR_I8X16_POPCNT: u32 = 98;
+
+/// The selector that answers whether every one of sixteen byte lanes is
+/// nonzero.
+pub(crate) const VECTOR_I8X16_ALL_TRUE: u32 = 99;
+
+/// The selector that reads the top bit of every one of sixteen byte lanes into
+/// an integer.
+pub(crate) const VECTOR_I8X16_BITMASK: u32 = 100;
+
+/// The selector that packs eight halfword lanes from each of two vectors into
+/// sixteen signed byte lanes.
+pub(crate) const VECTOR_I8X16_NARROW_I16X8_S: u32 = 101;
+
+/// The selector that packs eight halfword lanes from each of two vectors into
+/// sixteen unsigned byte lanes.
+pub(crate) const VECTOR_I8X16_NARROW_I16X8_U: u32 = 102;
+
+/// The selector that rounds four single-precision lanes upward.
+pub(crate) const VECTOR_F32X4_CEIL: u32 = 103;
+
+/// The selector that rounds four single-precision lanes downward.
+pub(crate) const VECTOR_F32X4_FLOOR: u32 = 104;
+
+/// The selector that rounds four single-precision lanes toward zero.
+pub(crate) const VECTOR_F32X4_TRUNC: u32 = 105;
+
+/// The selector that rounds four single-precision lanes to the nearest even.
+pub(crate) const VECTOR_F32X4_NEAREST: u32 = 106;
+
+/// The selector that shifts sixteen byte lanes left.
+pub(crate) const VECTOR_I8X16_SHL: u32 = 107;
+
+/// The selector that shifts sixteen byte lanes right, keeping the sign.
+pub(crate) const VECTOR_I8X16_SHR_S: u32 = 108;
+
+/// The selector that shifts sixteen byte lanes right, filling with zeroes.
+pub(crate) const VECTOR_I8X16_SHR_U: u32 = 109;
+
+/// The selector that adds sixteen byte lanes.
+pub(crate) const VECTOR_I8X16_ADD: u32 = 110;
+
+/// The selector that adds sixteen signed byte lanes, clamping at the extremes.
+pub(crate) const VECTOR_I8X16_ADD_SAT_S: u32 = 111;
+
+/// The selector that adds sixteen unsigned byte lanes, clamping at the
+/// extremes.
+pub(crate) const VECTOR_I8X16_ADD_SAT_U: u32 = 112;
+
+/// The selector that subtracts sixteen byte lanes.
+pub(crate) const VECTOR_I8X16_SUB: u32 = 113;
+
+/// The selector that subtracts sixteen signed byte lanes, clamping at the
+/// extremes.
+pub(crate) const VECTOR_I8X16_SUB_SAT_S: u32 = 114;
+
+/// The selector that subtracts sixteen unsigned byte lanes, clamping at the
+/// extremes.
+pub(crate) const VECTOR_I8X16_SUB_SAT_U: u32 = 115;
+
+/// The selector that rounds two double-precision lanes upward.
+pub(crate) const VECTOR_F64X2_CEIL: u32 = 116;
+
+/// The selector that rounds two double-precision lanes downward.
+pub(crate) const VECTOR_F64X2_FLOOR: u32 = 117;
+
+/// The selector that answers the lesser of sixteen signed byte lanes.
+pub(crate) const VECTOR_I8X16_MIN_S: u32 = 118;
+
+/// The selector that answers the lesser of sixteen unsigned byte lanes.
+pub(crate) const VECTOR_I8X16_MIN_U: u32 = 119;
+
+/// The selector that answers the greater of sixteen signed byte lanes.
+pub(crate) const VECTOR_I8X16_MAX_S: u32 = 120;
+
+/// The selector that answers the greater of sixteen unsigned byte lanes.
+pub(crate) const VECTOR_I8X16_MAX_U: u32 = 121;
+
+/// The selector that rounds two double-precision lanes toward zero.
+pub(crate) const VECTOR_F64X2_TRUNC: u32 = 122;
+
+/// The selector that answers the rounded mean of sixteen unsigned byte lanes.
+pub(crate) const VECTOR_I8X16_AVGR_U: u32 = 123;
+
+/// The selector that adds adjacent pairs of sixteen signed byte lanes into
+/// eight halfword lanes.
+pub(crate) const VECTOR_I16X8_EXTADD_PAIRWISE_I8X16_S: u32 = 124;
+
+/// The selector that adds adjacent pairs of eight signed halfword lanes into
+/// four word lanes.
+pub(crate) const VECTOR_I32X4_EXTADD_PAIRWISE_I16X8_S: u32 = 126;
+
+/// The selector that answers the magnitude of eight signed halfword lanes.
+pub(crate) const VECTOR_I16X8_ABS: u32 = 128;
+
+/// The selector that negates eight halfword lanes.
+pub(crate) const VECTOR_I16X8_NEG: u32 = 129;
+
+/// The selector that multiplies eight signed halfword lanes in fixed point,
+/// rounding and clamping.
+pub(crate) const VECTOR_I16X8_Q15MULR_SAT_S: u32 = 130;
+
+/// The selector that answers whether every one of eight halfword lanes is
+/// nonzero.
+pub(crate) const VECTOR_I16X8_ALL_TRUE: u32 = 131;
+
+/// The selector that reads the top bit of every one of eight halfword lanes
+/// into an integer.
+pub(crate) const VECTOR_I16X8_BITMASK: u32 = 132;
+
+/// The selector that packs four word lanes from each of two vectors into eight
+/// signed halfword lanes.
+pub(crate) const VECTOR_I16X8_NARROW_I32X4_S: u32 = 133;
+
+/// The selector that packs four word lanes from each of two vectors into eight
+/// unsigned halfword lanes.
+pub(crate) const VECTOR_I16X8_NARROW_I32X4_U: u32 = 134;
+
+/// The selector that widens the low eight signed byte lanes into eight
+/// halfword lanes.
+pub(crate) const VECTOR_I16X8_EXTEND_LOW_I8X16_S: u32 = 135;
+
+/// The selector that widens the high eight signed byte lanes into eight
+/// halfword lanes.
+pub(crate) const VECTOR_I16X8_EXTEND_HIGH_I8X16_S: u32 = 136;
+
+/// The selector that widens the low eight unsigned byte lanes into eight
+/// halfword lanes.
+pub(crate) const VECTOR_I16X8_EXTEND_LOW_I8X16_U: u32 = 137;
+
+/// The selector that widens the high eight unsigned byte lanes into eight
+/// halfword lanes.
+pub(crate) const VECTOR_I16X8_EXTEND_HIGH_I8X16_U: u32 = 138;
+
+/// The selector that shifts eight halfword lanes left.
+pub(crate) const VECTOR_I16X8_SHL: u32 = 139;
+
+/// The selector that shifts eight halfword lanes right, keeping the sign.
+pub(crate) const VECTOR_I16X8_SHR_S: u32 = 140;
+
+/// The selector that shifts eight halfword lanes right, filling with zeroes.
+pub(crate) const VECTOR_I16X8_SHR_U: u32 = 141;
+
+/// The selector that adds eight halfword lanes.
+pub(crate) const VECTOR_I16X8_ADD: u32 = 142;
+
+/// The selector that adds eight signed halfword lanes, clamping at the
+/// extremes.
+pub(crate) const VECTOR_I16X8_ADD_SAT_S: u32 = 143;
+
+/// The selector that adds eight unsigned halfword lanes, clamping at the
+/// extremes.
+pub(crate) const VECTOR_I16X8_ADD_SAT_U: u32 = 144;
+
+/// The selector that subtracts eight halfword lanes.
+pub(crate) const VECTOR_I16X8_SUB: u32 = 145;
+
+/// The selector that subtracts eight signed halfword lanes, clamping at the
+/// extremes.
+pub(crate) const VECTOR_I16X8_SUB_SAT_S: u32 = 146;
+
+/// The selector that subtracts eight unsigned halfword lanes, clamping at the
+/// extremes.
+pub(crate) const VECTOR_I16X8_SUB_SAT_U: u32 = 147;
+
+/// The selector that rounds two double-precision lanes to the nearest even.
+pub(crate) const VECTOR_F64X2_NEAREST: u32 = 148;
+
+/// The selector that multiplies eight halfword lanes.
+pub(crate) const VECTOR_I16X8_MUL: u32 = 149;
+
+/// The selector that answers the lesser of eight signed halfword lanes.
+pub(crate) const VECTOR_I16X8_MIN_S: u32 = 150;
+
+/// The selector that answers the lesser of eight unsigned halfword lanes.
+pub(crate) const VECTOR_I16X8_MIN_U: u32 = 151;
+
+/// The selector that answers the greater of eight signed halfword lanes.
+pub(crate) const VECTOR_I16X8_MAX_S: u32 = 152;
+
+/// The selector that answers the greater of eight unsigned halfword lanes.
+pub(crate) const VECTOR_I16X8_MAX_U: u32 = 153;
+
+/// The selector that answers the rounded mean of eight unsigned halfword
+/// lanes.
+pub(crate) const VECTOR_I16X8_AVGR_U: u32 = 155;
+
+/// The selector that answers the magnitude of four signed word lanes.
+pub(crate) const VECTOR_I32X4_ABS: u32 = 160;
+
+/// The selector that negates four word lanes.
+pub(crate) const VECTOR_I32X4_NEG: u32 = 161;
+
+/// The selector that answers whether every one of four word lanes is nonzero.
+pub(crate) const VECTOR_I32X4_ALL_TRUE: u32 = 163;
+
+/// The selector that reads the top bit of every one of four word lanes into an
+/// integer.
+pub(crate) const VECTOR_I32X4_BITMASK: u32 = 164;
+
+/// The selector that widens the low four signed halfword lanes into four word
+/// lanes.
+pub(crate) const VECTOR_I32X4_EXTEND_LOW_I16X8_S: u32 = 167;
+
+/// The selector that widens the high four signed halfword lanes into four word
+/// lanes.
+pub(crate) const VECTOR_I32X4_EXTEND_HIGH_I16X8_S: u32 = 168;
+
+/// The selector that widens the low four unsigned halfword lanes into four
+/// word lanes.
+pub(crate) const VECTOR_I32X4_EXTEND_LOW_I16X8_U: u32 = 169;
+
+/// The selector that widens the high four unsigned halfword lanes into four
+/// word lanes.
+pub(crate) const VECTOR_I32X4_EXTEND_HIGH_I16X8_U: u32 = 170;
+
+/// The selector that shifts four word lanes left.
+pub(crate) const VECTOR_I32X4_SHL: u32 = 171;
+
+/// The selector that shifts four word lanes right, keeping the sign.
+pub(crate) const VECTOR_I32X4_SHR_S: u32 = 172;
+
+/// The selector that shifts four word lanes right, filling with zeroes.
+pub(crate) const VECTOR_I32X4_SHR_U: u32 = 173;
+
+/// The selector that adds four word lanes.
+pub(crate) const VECTOR_I32X4_ADD: u32 = 174;
+
+/// The selector that subtracts four word lanes.
+pub(crate) const VECTOR_I32X4_SUB: u32 = 177;
+
+/// The selector that multiplies four word lanes.
+pub(crate) const VECTOR_I32X4_MUL: u32 = 181;
+
+/// The selector that answers the lesser of four signed word lanes.
+pub(crate) const VECTOR_I32X4_MIN_S: u32 = 182;
+
+/// The selector that answers the lesser of four unsigned word lanes.
+pub(crate) const VECTOR_I32X4_MIN_U: u32 = 183;
+
+/// The selector that answers the greater of four signed word lanes.
+pub(crate) const VECTOR_I32X4_MAX_S: u32 = 184;
+
+/// The selector that answers the greater of four unsigned word lanes.
+pub(crate) const VECTOR_I32X4_MAX_U: u32 = 185;
+
+/// The selector that answers the magnitude of two signed doubleword lanes.
+pub(crate) const VECTOR_I64X2_ABS: u32 = 192;
+
+/// The selector that negates both doubleword lanes.
+pub(crate) const VECTOR_I64X2_NEG: u32 = 193;
+
+/// The selector that answers whether both doubleword lanes are nonzero.
+pub(crate) const VECTOR_I64X2_ALL_TRUE: u32 = 195;
+
+/// The selector that reads the top bit of both doubleword lanes into an
+/// integer.
+pub(crate) const VECTOR_I64X2_BITMASK: u32 = 196;
+
+/// The selector that widens the low two signed word lanes into two doubleword
+/// lanes.
+pub(crate) const VECTOR_I64X2_EXTEND_LOW_I32X4_S: u32 = 199;
+
+/// The selector that widens the high two signed word lanes into two doubleword
+/// lanes.
+pub(crate) const VECTOR_I64X2_EXTEND_HIGH_I32X4_S: u32 = 200;
+
+/// The selector that widens the low two unsigned word lanes into two
+/// doubleword lanes.
+pub(crate) const VECTOR_I64X2_EXTEND_LOW_I32X4_U: u32 = 201;
+
+/// The selector that widens the high two unsigned word lanes into two
+/// doubleword lanes.
+pub(crate) const VECTOR_I64X2_EXTEND_HIGH_I32X4_U: u32 = 202;
+
+/// The selector that shifts both doubleword lanes left.
+pub(crate) const VECTOR_I64X2_SHL: u32 = 203;
+
+/// The selector that shifts both doubleword lanes right, keeping the sign.
+pub(crate) const VECTOR_I64X2_SHR_S: u32 = 204;
+
+/// The selector that shifts both doubleword lanes right, filling with zeroes.
+pub(crate) const VECTOR_I64X2_SHR_U: u32 = 205;
+
+/// The selector that adds both doubleword lanes.
+pub(crate) const VECTOR_I64X2_ADD: u32 = 206;
+
+/// The selector that subtracts both doubleword lanes.
+pub(crate) const VECTOR_I64X2_SUB: u32 = 209;
+
+/// The selector that multiplies both doubleword lanes.
+pub(crate) const VECTOR_I64X2_MUL: u32 = 213;
+
+/// The selector that compares both doubleword lanes for equality.
+pub(crate) const VECTOR_I64X2_EQ: u32 = 214;
+
+/// The selector that compares both doubleword lanes for difference.
+pub(crate) const VECTOR_I64X2_NE: u32 = 215;
+
+/// The selector that compares both signed doubleword lanes for less-than.
+pub(crate) const VECTOR_I64X2_LT_S: u32 = 216;
+
+/// The selector that compares both signed doubleword lanes for less-or-equal.
+pub(crate) const VECTOR_I64X2_LE_S: u32 = 218;
+
+/// The selector that answers the magnitude of four single-precision lanes.
+pub(crate) const VECTOR_F32X4_ABS: u32 = 224;
+
+/// The selector that negates four single-precision lanes.
+pub(crate) const VECTOR_F32X4_NEG: u32 = 225;
+
+/// The selector that answers the square root of four single-precision lanes.
+pub(crate) const VECTOR_F32X4_SQRT: u32 = 227;
+
+/// The selector that adds four single-precision lanes.
+pub(crate) const VECTOR_F32X4_ADD: u32 = 228;
+
+/// The selector that subtracts four single-precision lanes.
+pub(crate) const VECTOR_F32X4_SUB: u32 = 229;
+
+/// The selector that multiplies four single-precision lanes.
+pub(crate) const VECTOR_F32X4_MUL: u32 = 230;
+
+/// The selector that divides four single-precision lanes.
+pub(crate) const VECTOR_F32X4_DIV: u32 = 231;
+
+/// The selector that answers the lesser of four single-precision lanes.
+pub(crate) const VECTOR_F32X4_MIN: u32 = 232;
+
+/// The selector that answers the greater of four single-precision lanes.
+pub(crate) const VECTOR_F32X4_MAX: u32 = 233;
+
+/// The selector that answers the magnitude of two double-precision lanes.
+pub(crate) const VECTOR_F64X2_ABS: u32 = 236;
+
+/// The selector that negates two double-precision lanes.
+pub(crate) const VECTOR_F64X2_NEG: u32 = 237;
+
+/// The selector that answers the square root of two double-precision lanes.
+pub(crate) const VECTOR_F64X2_SQRT: u32 = 239;
+
+/// The selector that adds two double-precision lanes.
+pub(crate) const VECTOR_F64X2_ADD: u32 = 240;
+
+/// The selector that subtracts two double-precision lanes.
+pub(crate) const VECTOR_F64X2_SUB: u32 = 241;
+
+/// The selector that multiplies two double-precision lanes.
+pub(crate) const VECTOR_F64X2_MUL: u32 = 242;
+
+/// The selector that divides two double-precision lanes.
+pub(crate) const VECTOR_F64X2_DIV: u32 = 243;
+
+/// The selector that answers the lesser of two double-precision lanes.
+pub(crate) const VECTOR_F64X2_MIN: u32 = 244;
+
+/// The selector that answers the greater of two double-precision lanes.
+pub(crate) const VECTOR_F64X2_MAX: u32 = 245;
+
+/// The selector that reads four single-precision lanes as signed word lanes,
+/// clamping.
+pub(crate) const VECTOR_I32X4_TRUNC_SAT_F32X4_S: u32 = 248;
+
+/// The selector that reads four single-precision lanes as unsigned word lanes,
+/// clamping.
+pub(crate) const VECTOR_I32X4_TRUNC_SAT_F32X4_U: u32 = 249;
+
+/// The selector that reads four signed word lanes as single-precision lanes.
+pub(crate) const VECTOR_F32X4_CONVERT_I32X4_S: u32 = 250;
+
+/// The selector that reads four unsigned word lanes as single-precision lanes.
+pub(crate) const VECTOR_F32X4_CONVERT_I32X4_U: u32 = 251;
 
 /// How many bytes one vector register holds.
-pub(crate) const VECTOR_BYTES: u32 = 16;
+pub const VECTOR_BYTES: u32 = 16;
 
 /// How many lanes a byte shuffle names.
 ///

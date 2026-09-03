@@ -1,8 +1,8 @@
-// Standalone hardware-accelerated CRC32C folder — the "cheaper/HW-accelerated
-// integrity function" counterpart to exp-fnvfold. Uses the x86-64 SSE4.2 CRC32
-// instruction (`_mm_crc32_u64`) so the fold ceiling reflects a realistic
-// hardware checksum rather than a single-thread byte-wise FNV. Standalone,
-// std+core::arch only, no deps (matches the harness convention).
+//! Standalone hardware-accelerated CRC32C folder — the "cheaper/HW-accelerated
+//! integrity function" counterpart to exp-fnvfold. Uses the x86-64 SSE4.2 CRC32
+//! instruction (`_mm_crc32_u64`) so the fold ceiling reflects a realistic
+//! hardware checksum rather than a single-thread byte-wise FNV. Standalone,
+//! std+core::arch only, no deps (matches the harness convention).
 use std::io::Read;
 
 #[cfg(target_arch = "x86_64")]
@@ -11,7 +11,7 @@ fn crc32c(mut crc: u32, bytes: &[u8]) -> u32 {
     use std::arch::x86_64::{_mm_crc32_u64, _mm_crc32_u8};
     // SAFETY: SSE4.2 is checked at runtime below; on this host it is present.
     unsafe {
-        let mut c = crc as u64;
+        let mut c = u64::from(crc);
         let mut chunks = bytes.chunks_exact(8);
         for w in &mut chunks {
             let v = u64::from_le_bytes(w.try_into().unwrap());

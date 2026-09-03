@@ -43,6 +43,14 @@ fn machine() -> Box<Fixture> {
     Box::new(Fixture::new(PolyasmMachineOptions::plain()))
 }
 
+/// Where a heap this image never names would end.
+///
+/// Absent, and absence is what these fixtures mean: a body here addresses the
+/// memory the header declares and asks the linker for no boundary above it.
+/// The linker gained this parameter and the fixtures below did not follow, so
+/// every test target of this crate stopped building and nothing said so.
+const NAMES_NO_HEAP: Option<u64> = None;
+
 /// Loads one container the way the runtime loads one, and answers what it
 /// saw.
 ///
@@ -54,7 +62,8 @@ fn loaded(bytes: &[u8]) -> (LinkedImage, Program) {
     let header = view.header();
     let sections =
         decode_sections(view.payload()).expect("the payload has sections");
-    let linked = link(&sections, header).expect("the image links");
+    let linked =
+        link(&sections, header, NAMES_NO_HEAP).expect("the image links");
     let program = decode(&linked.functions).expect("the image decodes");
     (linked, program)
 }

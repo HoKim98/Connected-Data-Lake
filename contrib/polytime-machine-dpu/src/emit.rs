@@ -1084,6 +1084,24 @@ pub fn call_indirect(
 }
 
 /// Writes one atomic read-modify-write.
+/// Answers the architecture extension the atomic instructions this machine
+/// writes stand behind.
+///
+/// A call and never a constant, because it is a fact about
+/// [`atomic`]'s mnemonic table and belongs beside it: `ldaddal`, `ldclral`,
+/// `ldsetal`, `ldeoral`, `swpal` and `casal` are all ARMv8.1-A large-system
+/// extension instructions, and an assembler pointed at the base architecture
+/// answers `instruction requires: lse` for every one of them.
+///
+/// Whoever assembles this machine's text has to name it. A judge that names
+/// only the triple accepts every body holding no atomic and would refuse
+/// every body holding one, which is a judge that reports nothing as long as
+/// nothing puts an atomic to it.
+#[inline]
+pub fn atomic_extension() -> &'static str {
+    "lse"
+}
+
 pub fn atomic(
     sink: &mut Sink<'_>,
     operation: u32,

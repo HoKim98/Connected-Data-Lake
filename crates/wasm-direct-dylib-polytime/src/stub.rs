@@ -33,7 +33,6 @@ use ::polytime_machine_host::{
     options::NativeMachineOptions,
 };
 use ::wasm_direct_core::{
-    error::bail,
     primitive::{BigPrimitive, Primitive},
     result::Result,
 };
@@ -355,7 +354,7 @@ impl Stub {
             .try_to_i32()
             .and_then(|slot| slot.checked_mul(i32::from(WORD_BYTES)))
         else {
-            bail!(InvalidInput, "a file slot no displacement reaches")
+            refuse!(InvalidInput, "a file slot no displacement reaches")
         };
         self.prefix(true, from, 0, FILE);
         self.code.push(0x89);
@@ -471,14 +470,14 @@ impl Stub {
                 .and_then(|end| i64::try_from(end).map_err(|_| ())),
             i64::try_from(target),
         ) else {
-            bail!(InvalidData, "a transfer that reaches nowhere")
+            refuse!(InvalidData, "a transfer that reaches nowhere")
         };
         let (Some(distance), Some(slot)) = (
             target.checked_sub(after).and_then(|held| held.try_to_i32()),
             from.checked_add(width)
                 .and_then(|end| self.code.get_mut(from..end)),
         ) else {
-            bail!(InvalidData, "a shim reaches further than a transfer can")
+            refuse!(InvalidData, "a shim reaches further than a transfer can")
         };
         slot.copy_from_slice(&distance.to_le_bytes());
         Ok(())
@@ -663,7 +662,7 @@ pub(crate) fn entry(
         u32::try_from_usize(::polytime_core::consts::guest_layout_bytes(width)),
         u32::try_from_usize(::polytime_core::consts::guest_layout_align(width)),
     ) else {
-        bail!(
+        refuse!(
             InvalidData,
             "the guest stack or its layout record is wider than a guest \
              address"
@@ -673,7 +672,7 @@ pub(crate) fn entry(
         u8::try_from(::polytime_core::consts::GUEST_LAYOUT_FIELDS),
         u8::try_from(::polytime_core::consts::guest_layout_field_bytes(width)),
     ) else {
-        bail!(
+        refuse!(
             InvalidData,
             "a layout record of more fields than a displacement counts"
         )
@@ -720,7 +719,7 @@ pub(crate) fn entry(
                     field.checked_mul(guest_field),
                     field.checked_mul(HOST_LAYOUT_FIELD_BYTES),
                 ) else {
-                    bail!(
+                    refuse!(
                         InvalidData,
                         "a layout record no displacement reaches"
                     )
@@ -797,6 +796,7 @@ mod tests {
             indirect_dispatch_slot: 129,
             status_returned: 0,
             status_trapped: 1,
+            ..NativeMachineOptions::default()
         };
         let stub = refused(options);
         assert_eq!(
@@ -823,6 +823,7 @@ mod tests {
             indirect_dispatch_slot: 129,
             status_returned: 0,
             status_trapped: 1,
+            ..NativeMachineOptions::default()
         };
         for role in ::polyasm_format::work::Work::roles() {
             let stub = entry(
@@ -883,6 +884,7 @@ mod tests {
             indirect_dispatch_slot: 129,
             status_returned: 0,
             status_trapped: 1,
+            ..NativeMachineOptions::default()
         };
         let shim = indirect(4096, options).expect("a shim that will not build");
         assert_eq!(
@@ -917,6 +919,7 @@ mod tests {
             indirect_dispatch_slot: 129,
             status_returned: 0,
             status_trapped: 1,
+            ..NativeMachineOptions::default()
         };
         let shim = indirect(4096, options).expect("a shim that will not build");
         let tail = refused(options).code;

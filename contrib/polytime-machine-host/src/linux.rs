@@ -127,12 +127,12 @@ pub fn monotonic_ns() -> Result<u64> {
 }
 
 /// Reads the complete contents of a Linux host file.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "read_file",
     level = tracing::Level::INFO,
     skip(),
     err(Display),
-)]
+))]
 pub fn read(path: &str) -> Result<Vec<u8>> {
     let descriptor = Descriptor::open(path, O_RDONLY | O_CLOEXEC, 0)?;
     let mut output = Vec::new();
@@ -177,12 +177,12 @@ pub fn read_to_string(path: &str) -> Result<String> {
 }
 
 /// Replaces a Linux host file with `bytes`.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "write_file",
     level = tracing::Level::INFO,
     skip(bytes),
     err(Display),
-)]
+))]
 pub fn write(path: &str, bytes: &[u8]) -> Result<()> {
     let descriptor = Descriptor::open(
         path,
@@ -217,10 +217,14 @@ pub fn exit(status: i32) -> ! {
     loop {
         // SAFETY: `exit_group` reads no pointer argument and accepts every
         // low eight-bit process status.
-        let refused = unsafe {
+        let _refused = unsafe {
             syscall::call(syscall::EXIT_GROUP, [argument, 0, 0, 0, 0, 0])
         };
-        ::tracing::error!(refused, "the kernel refused to end this process");
+        #[cfg(feature = "tracing")]
+        ::tracing::error!(
+            refused = _refused,
+            "the kernel refused to end this process",
+        );
     }
 }
 

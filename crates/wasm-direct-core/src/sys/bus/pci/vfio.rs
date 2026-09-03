@@ -1,7 +1,7 @@
 extern crate alloc;
 
 use alloc::format;
-use core::{ffi::c_void, fmt};
+use core::{ffi::c_void, fmt, ptr};
 
 use bitflags::bitflags;
 
@@ -13,11 +13,11 @@ use crate::{
     fs,
     mem::PhyAddr,
     path::PathBuf,
-    primitive::{ShortPrimitive, U64Primitive},
+    primitive::{Primitive, ShortPrimitive, U64Primitive},
     result::Result,
 };
 
-const VFIO_TYPE: u32 = b';' as _;
+const VFIO_TYPE: u32 = u32::from(b';');
 const VFIO_BASE: u32 = 100;
 
 const VFIO_API_VERSION: i32 = 0;
@@ -87,7 +87,9 @@ const impl Default for VfioGroupStatus {
     #[inline]
     fn default() -> Self {
         Self {
-            argsz: size_of::<Self>() as _,
+            // SAFETY: A VFIO argument struct is a handful of words, so its
+            // size is a value the `u32` the ABI declares names whole.
+            argsz: unsafe { size_of::<Self>().to_u32_unchecked() },
             flags: VFIOGroupFlags::empty(),
         }
     }
@@ -138,7 +140,9 @@ impl VfioRegionInfo {
     #[inline]
     const fn new(index: VfioRegionIndex) -> Self {
         Self {
-            argsz: size_of::<Self>() as _,
+            // SAFETY: A VFIO argument struct is a handful of words, so its
+            // size is a value the `u32` the ABI declares names whole.
+            argsz: unsafe { size_of::<Self>().to_u32_unchecked() },
             flags: VfioRegionFlags::empty(),
             index,
             resv: 0,
@@ -172,7 +176,9 @@ impl VfioIommuType1DmaMap {
     #[inline]
     fn new(vaddr: *mut c_void, iova: u64, len: usize) -> Self {
         Self {
-            argsz: size_of::<Self>() as _,
+            // SAFETY: A VFIO argument struct is a handful of words, so its
+            // size is a value the `u32` the ABI declares names whole.
+            argsz: unsafe { size_of::<Self>().to_u32_unchecked() },
             flags: VfioIommuType1DmaFlags::Read | VfioIommuType1DmaFlags::Write,
             vaddr: vaddr.expose_provenance().to_u64(),
             iova,
@@ -330,7 +336,9 @@ impl VfioDevice {
         // Update the IOVA
         // SAFETY: Valid IOVA
         self.iova = self.iova.strict_add(len);
-        unsafe { addr.set(iova.to_usize() as _) };
+        unsafe {
+            addr.set(ptr::with_exposed_provenance_mut(iova.to_usize()))
+        };
         Ok(())
     }
 

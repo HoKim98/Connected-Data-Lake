@@ -122,6 +122,8 @@ pub enum Refusal {
     Unmetered,
     /// [`Guard::admits_depth`] refused an unguarded call.
     Depth,
+    /// [`Guard::admits_steps`] refused another step of a run.
+    Steps,
     /// [`Guard::admits_write`] refused an unguarded store.
     Write,
     /// [`Guard::admits_division`] refused an untested division.
@@ -223,6 +225,19 @@ pub trait Guard {
     /// Whether one call can be entered at the depth it would reach.
     #[inline]
     fn admits_depth(&self, _depth: u32) -> bool {
+        true
+    }
+
+    /// Whether a run that has taken `taken` steps may take another.
+    ///
+    /// A ceiling on a run belongs here and nowhere else. A machine states what
+    /// it can do and a backend states how it does it; how long a run is
+    /// allowed to be is a policy about this run, so a build that assembles no
+    /// check has no ceiling and pays no comparison. That is why the default
+    /// admits everything: a measurement assembles nothing and the branch
+    /// folds away.
+    #[inline]
+    fn admits_steps(&self, _taken: u64) -> bool {
         true
     }
 
@@ -464,6 +479,12 @@ impl<T1: Guard, T2: Guard> Guard for ChainPlugin<T1, T2> {
         self.first.admits_depth(depth) && self.second.admits_depth(depth)
     }
 
+    /// Both must admit the step, as with every other question a chain asks.
+    #[inline]
+    fn admits_steps(&self, taken: u64) -> bool {
+        self.first.admits_steps(taken) && self.second.admits_steps(taken)
+    }
+
     /// Both must admit the write. Kept separate from
     /// [`Self::admits_access`] so a guard can be read-permissive and
     /// write-restrictive, which a single predicate could not express.
@@ -613,6 +634,12 @@ impl<T: Guard + ?Sized> Guard for &mut T {
         (**self).admits_depth(depth)
     }
 
+    /// Forwarded rather than inherited, for the reason above.
+    #[inline]
+    fn admits_steps(&self, taken: u64) -> bool {
+        (**self).admits_steps(taken)
+    }
+
     /// Forwarded rather than inherited. The trait supplies a default for this
     /// method, so a blanket implementation that left it out would answer the
     /// default while the value it wraps answers its own override, the borrow
@@ -745,6 +772,12 @@ impl<T: Guard + ?Sized> Guard for Box<T> {
     #[inline]
     fn admits_depth(&self, depth: u32) -> bool {
         (**self).admits_depth(depth)
+    }
+
+    /// Forwarded rather than inherited, for the reason above.
+    #[inline]
+    fn admits_steps(&self, taken: u64) -> bool {
+        (**self).admits_steps(taken)
     }
 
     /// Forwarded rather than inherited. The trait supplies a default for this

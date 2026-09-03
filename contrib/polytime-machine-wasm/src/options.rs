@@ -127,11 +127,11 @@ impl Default for WasmMachineOptions {
 impl WasmMachineOptions {
     /// Reads every option from the environment alone.
     #[inline]
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "wasm_machine_from_env",
         level = tracing::Level::INFO,
         skip(),
-    )]
+    ))]
     pub fn from_env() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }

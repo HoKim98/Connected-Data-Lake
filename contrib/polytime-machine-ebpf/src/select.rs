@@ -28,7 +28,7 @@ use ::polyasm_format::{
     bank::Bank,
     executable::{AtomicOperation, ByteOrder, Opcode, OperandLayout},
     ir::STEP_REGISTERS,
-    transfer::{branches, calls},
+    transfer::{branches, calls, calls_direct},
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::{
@@ -92,6 +92,17 @@ pub struct Selected {
     /// instructions the steps between here and there become is not known
     /// until every one of them is lowered.
     pub target: Option<u32>,
+
+    /// The record a direct call enters, absent where this is no direct call.
+    ///
+    /// A different thing from [`Selected::target`] and it has to be: a
+    /// target indexes this selection, and a record is a body the selection
+    /// does not contain. Nothing on this road can turn it into a
+    /// displacement, because the callee's first slot is a fact about every
+    /// record and not about this one; it is carried so the refusal in
+    /// [`Assembler::lower`] can say which record went unwritten instead of
+    /// handing the caller back the step it already had.
+    pub callee: Option<u32>,
 
     /// The program counter the guest's own image gave the step.
     ///
@@ -303,6 +314,47 @@ pub fn integral(opcode: Opcode) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Answers the record one direct call enters.
+///
+/// Refuses a direct call carrying none rather than reading an absence as a
+/// record: record zero is a record like any other, and a call that reached it
+/// because nothing filled the field in would be a call to whichever body
+/// happened to be placed first.
+fn entered(selected: &Selected) -> Result<u32> {
+    let Some(record) = selected.callee else {
+        bail!(
+            InvalidData,
+            "a direct call at pc {} carries no record to enter, and this \
+             machine has no record it enters by default",
+            selected.pc
+        )
+    };
+    Ok(record)
+}
+
+/// Answers the record a selection asks this road to enter and cannot be told.
+///
+/// The reader beside the refusal. An error in this tree is a category and
+/// holds no words: `Display` answers the kind alone, so the ordinal
+/// [`crate::emit::BpfMachine::finish`] names when it refuses a direct call
+/// reaches a log and never the caller that has to act on it. This answers it
+/// as a value, off the same selection and the same field
+/// [`::polyasm_format::ir::Step::callee`] filled, so a caller holding an
+/// `Unsupported` from `finish` learns which body went unwritten instead of
+/// being handed back the steps it already had.
+///
+/// The absence says the selection holds no direct call at all, which is a
+/// different answer from a direct call naming no record: that one is refused
+/// here exactly as `finish` refuses it.
+pub fn unresolved(emits: &[Selected]) -> Result<Option<u32>> {
+    for emit in emits {
+        if calls_direct(emit.opcode()?) {
+            return entered(emit).map(Some);
+        }
+    }
+    Ok(None)
 }
 
 /// The frame one reservation leaves open, and the peak it sets.
@@ -675,17 +727,6 @@ impl<'a, S: Sink> Assembler<'a, S> {
 
     /// Writes one instruction and answers the slot it took.
     pub fn put(&mut self, insn: Insn) -> Result<u32> {
-        if self
-            .options
-            .instruction_limit
-            .is_some_and(|limit| self.written >= limit)
-        {
-            bail!(
-                OutOfMemory,
-                "this program passed the verifier's limit of {} instructions",
-                self.written
-            )
-        }
         let at = self.written;
         self.sink.put(at, insn)?;
         let Some(next) = at.checked_add(1) else {
@@ -1718,9 +1759,10 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// because a sixty-four-bit atomic against a frame slot is a perfectly
     /// good program. It is simply not the program the guest asked for, and
     /// the four bytes above the ones it meant to touch belong to whatever the
-    /// guest put there. The width comes off [`::polyasm_format::access::Access`]
-    /// now, which is the registry's own declaration, and the two widths eBPF
-    /// has not got are refused where they used to be silently widened.
+    /// guest put there. The width comes off
+    /// [`::polyasm_format::access::Access`] now, which is the registry's
+    /// own declaration, and the two widths eBPF has not got are refused
+    /// where they used to be silently widened.
     pub fn atomic(
         &mut self,
         operation: u32,
@@ -1923,8 +1965,20 @@ impl<'a, S: Sink> Assembler<'a, S> {
                 ),
                 Opcode::CallIndirectHost => self.host_call(selected.auxiliary),
                 _ => {
-                    self.call()?;
-                    Ok(())
+                    let record = entered(selected)?;
+                    bail!(
+                        Unsupported,
+                        "a direct call at pc {} enters record {record}, and \
+                         eBPF spells that as a displacement from this \
+                         instruction to the record's first slot; where that \
+                         slot lies is a fact about every record and this \
+                         selection holds one, so the displacement cannot be \
+                         computed and a zero left in the word is a call to \
+                         the instruction after it. The directive road writes \
+                         the call and records a relocation naming the \
+                         record; this road has nowhere to put one",
+                        selected.pc
+                    )
                 }
             };
         }

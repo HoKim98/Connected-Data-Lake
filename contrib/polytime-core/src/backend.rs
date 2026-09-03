@@ -21,10 +21,6 @@
 //! [`Backend::Machines`] is what makes which machines a compilation holds a
 //! fact about its type.
 
-use ::alloc::boxed::Box;
-use ::polyasm_format::ir::Program;
-use ::wasm_direct_core::error::bail;
-
 use crate::{
     Result,
     capability::Capabilities,
@@ -32,6 +28,8 @@ use crate::{
     placement::Placement,
     plugin::Guard,
 };
+use ::alloc::boxed::Box;
+use ::polyasm_format::ir::Program;
 
 /// The moment a backend is asked to make a body runnable.
 ///
@@ -187,7 +185,7 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
         G: Guard + ?Sized,
     {
         let Some(encoded) = program.encoded() else {
-            bail!(
+            refuse!(
                 Unsupported,
                 "this backend reads encoded PolyASM, and is handed an IR \
                  that has no bytes"
@@ -220,7 +218,7 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
         M: Machine + ?Sized,
     {
         let Some(encoded) = program.encoded() else {
-            bail!(
+            refuse!(
                 Unsupported,
                 "this backend reads encoded PolyASM, and is handed an IR \
                  that has no bytes"

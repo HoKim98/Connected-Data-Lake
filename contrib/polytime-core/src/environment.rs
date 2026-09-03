@@ -30,8 +30,90 @@
 //! for it.
 
 use ::alloc::boxed::Box;
+use ::core::num::NonZeroUsize;
 
 use crate::{Result, capability::Capabilities};
+
+/// A guest's vector register file, and the width of one of its registers.
+///
+/// The third file [`::polyasm_format::bank::Bank`] names, and the one that
+/// cannot be a `&mut [u64]` the way the other two are: a vector register is
+/// sixteen, thirty-two or sixty-four bytes wide, so the element a slice of the
+/// file would carry is not a word and its width is the machine's own property.
+/// A pair of accessors, one answering the bytes and one answering the width,
+/// would let a machine state two numbers that disagree; this carries both, and
+/// [`Vectors::new`] is the one place they are held to each other.
+///
+/// The bytes are the whole file laid end to end, register zero first, each
+/// register [`Vectors::width`] bytes wide and little end first, which is the
+/// order every PolyASM vector access moves them in.
+#[derive(Debug)]
+pub struct Vectors<'a> {
+    /// Every register's bytes, laid end to end.
+    file: &'a mut [u8],
+
+    /// How many bytes one register carries.
+    width: NonZeroUsize,
+}
+
+impl<'a> Vectors<'a> {
+    /// Reads a file of `width`-byte registers out of `file`, or refuses.
+    ///
+    /// The refusal is what makes the two numbers one statement. A `file` whose
+    /// length is no whole multiple of `width` has a final register that runs
+    /// off its end, and every answer this could give about that register is a
+    /// wrong one: a short slice would let a machine read fewer bytes than the
+    /// opcode moves, and rounding the count down would silently shrink the
+    /// file a machine declared. So it is refused here, once, and the accessors
+    /// below never have to say it again.
+    ///
+    /// A zero-length `file` is accepted and is a file of no registers, which
+    /// is what a machine carrying the vector bank with nothing in it holds.
+    /// That is a different answer from [`Environment::vectors`] naming no file
+    /// at all, and the two stay different: this one has a width and refuses
+    /// every register as out of range, and the other refuses every vector step
+    /// by name.
+    #[inline]
+    pub fn new(file: &'a mut [u8], width: NonZeroUsize) -> Option<Self> {
+        (file.len() % width.get() == 0).then_some(Self { file, width })
+    }
+
+    /// Answers how many registers this file carries.
+    #[inline]
+    pub const fn count(&self) -> usize {
+        self.file.len() / self.width.get()
+    }
+
+    /// Answers one register's bytes, or nothing where the file is narrower.
+    #[inline]
+    pub fn read(&self, register: usize) -> Option<&[u8]> {
+        self.file.get(self.span(register)?)
+    }
+
+    /// Answers where one register's bytes begin and end.
+    ///
+    /// Checked throughout, so a register number a decode could hold answers
+    /// nothing here rather than forming a span that wraps.
+    #[inline]
+    fn span(&self, register: usize) -> Option<::core::ops::Range<usize>> {
+        let width = self.width.get();
+        let start = register.checked_mul(width)?;
+        Some(start..start.checked_add(width)?)
+    }
+
+    /// Answers how many bytes one register carries.
+    #[inline]
+    pub const fn width(&self) -> NonZeroUsize {
+        self.width
+    }
+
+    /// Borrows one register's bytes to be written, or answers nothing.
+    #[inline]
+    pub fn write(&mut self, register: usize) -> Option<&mut [u8]> {
+        let span = self.span(register)?;
+        self.file.get_mut(span)
+    }
+}
 
 /// Where a guest's state lives while it runs.
 pub trait Environment {
@@ -74,6 +156,28 @@ pub trait Environment {
     /// keeps the meaning it carries.
     #[inline]
     fn floats(&mut self) -> Option<&mut [u64]> {
+        None
+    }
+
+    /// Answers the guest's vector register file, where it carries one.
+    ///
+    /// The third of the files [`::polyasm_format::bank::Bank`] names, and the
+    /// one that needs a shape of its own: a vector register is wider than the
+    /// word the other two files are sliced into, so the width is carried
+    /// beside the bytes and [`Vectors`] is where the two are held to each
+    /// other. A walk over a step naming a vector slot reads it out of this and
+    /// refuses by name where it is absent, exactly as it does for a floating
+    /// slot, and never out of the integer file at the same number.
+    ///
+    /// An `Option` for the reason [`Environment::floats`] is one: a machine
+    /// carrying the vector bank with no register in it and a machine carrying
+    /// no vector bank at all are different, and a walk has to be able to tell
+    /// a refusal from a register that is out of range.
+    ///
+    /// The default is absence, so an environment that names no vector file
+    /// keeps the meaning it carries.
+    #[inline]
+    fn vectors(&mut self) -> Option<Vectors<'_>> {
         None
     }
 
@@ -168,6 +272,26 @@ impl<T: Environment + ?Sized> Environment for &mut T {
     }
 
     /// Forwards to the value borrowed.
+    ///
+    /// Written out rather than left to the trait's default, because the
+    /// default is absence: a borrow that inherited it would answer "no
+    /// floating file" for a value that carries one, and every floating step
+    /// reached through a borrow would be refused by name while the same step
+    /// on the value itself ran. A default that is a legitimate answer is one
+    /// a forwarding implementation can never leave alone.
+    #[inline]
+    fn floats(&mut self) -> Option<&mut [u64]> {
+        (**self).floats()
+    }
+
+    /// Forwards to the value borrowed, for the reason [`Environment::floats`]
+    /// is forwarded.
+    #[inline]
+    fn vectors(&mut self) -> Option<Vectors<'_>> {
+        (**self).vectors()
+    }
+
+    /// Forwards to the value borrowed.
     #[inline]
     fn enter(&mut self, record: u32) -> Result<u32> {
         (**self).enter(record)
@@ -209,6 +333,20 @@ impl<T: Environment + ?Sized> Environment for Box<T> {
         (**self).registers()
     }
 
+    /// Forwards to the value held, for the reason the borrowing
+    /// implementation above forwards it.
+    #[inline]
+    fn floats(&mut self) -> Option<&mut [u64]> {
+        (**self).floats()
+    }
+
+    /// Forwards to the value held, for the reason the borrowing
+    /// implementation above forwards it.
+    #[inline]
+    fn vectors(&mut self) -> Option<Vectors<'_>> {
+        (**self).vectors()
+    }
+
     /// Forwards to the value held.
     #[inline]
     fn enter(&mut self, record: u32) -> Result<u32> {
@@ -224,5 +362,186 @@ impl<T: Environment + ?Sized> Environment for Box<T> {
         answers: &mut [u64],
     ) -> Result<usize> {
         (**self).call(ordinal, arguments, answers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many bytes one register of the file these tests lend carries.
+    const WIDTH: usize = 16;
+
+    /// An environment that carries all three files.
+    struct Lent {
+        floats: [u64; 4],
+        registers: [u64; 4],
+        vectors: [u8; WIDTH * 4],
+    }
+
+    /// Written out because an array this wide names no `Default` of its own.
+    impl Default for Lent {
+        fn default() -> Self {
+            Self {
+                floats: [0; 4],
+                registers: [0; 4],
+                vectors: [0; WIDTH * 4],
+            }
+        }
+    }
+
+    impl Environment for Lent {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::default()
+        }
+
+        fn linear(&mut self) -> &mut [u8] {
+            &mut []
+        }
+
+        fn registers(&mut self) -> &mut [u64] {
+            &mut self.registers
+        }
+
+        fn floats(&mut self) -> Option<&mut [u64]> {
+            Some(&mut self.floats)
+        }
+
+        fn vectors(&mut self) -> Option<Vectors<'_>> {
+            Vectors::new(&mut self.vectors, width())
+        }
+
+        fn enter(&mut self, _record: u32) -> Result<u32> {
+            Ok(0)
+        }
+
+        fn call(
+            &mut self,
+            _ordinal: u32,
+            _arguments: &[u64],
+            _answers: &mut [u64],
+        ) -> Result<usize> {
+            Ok(0)
+        }
+    }
+
+    /// The width these tests lend, as the type the file takes.
+    fn width() -> NonZeroUsize {
+        match NonZeroUsize::new(WIDTH) {
+            Some(width) => width,
+            None => unreachable!(),
+        }
+    }
+
+    /// A borrow and a box answer the files the value they carry answers.
+    ///
+    /// The two forwarding implementations inherit every method they leave
+    /// alone, and the defaults for the two optional files are *absence*, which
+    /// is itself a legitimate answer. So a forwarding
+    /// implementation that omits them compiles, passes every test that names
+    /// the value directly, and answers "this machine has no floating file"
+    /// for a machine that has one. This is what costs that omission a
+    /// failure, and it is checked through the trait so no call site is
+    /// resolving the method on the inner value by deref.
+    #[test]
+    fn a_forwarding_environment_answers_the_files_it_forwards_to() {
+        fn files<E: Environment + ?Sized>(
+            environment: &mut E,
+        ) -> (usize, Option<usize>, Option<usize>) {
+            (
+                environment.registers().len(),
+                environment.floats().map(|file| file.len()),
+                environment.vectors().map(|file| file.count()),
+            )
+        }
+
+        let mut lent = Lent::default();
+        let direct = files(&mut lent);
+        assert_eq!(direct, (4, Some(4), Some(4)));
+
+        let mut borrowed: &mut Lent = &mut lent;
+        assert_eq!(files(&mut borrowed), direct, "a borrow lost a file");
+
+        let mut boxed: Box<dyn Environment> = Box::new(Lent::default());
+        assert_eq!(files(&mut boxed), direct, "a box lost a file");
+    }
+
+    /// An environment that names no file answers nothing for all three.
+    ///
+    /// The unit type is the whole of that statement, and the point is that
+    /// absence survives: nothing here turns a missing file into an empty one.
+    #[test]
+    fn the_environment_that_holds_nothing_names_no_file_at_all() {
+        let mut nothing = ();
+        assert_eq!(nothing.registers().len(), 0);
+        assert!(nothing.floats().is_none());
+        assert!(nothing.vectors().is_none());
+    }
+
+    /// A file of no registers is a file, and refuses every register.
+    ///
+    /// This is the distinction the `Option` exists to carry. An environment
+    /// that answers this and one that answers nothing at all are different,
+    /// and a walk reading a vector slot tells them apart: one refuses the
+    /// register as out of range and the other refuses the step by name.
+    #[test]
+    fn a_file_of_no_registers_is_not_the_absence_of_a_file() {
+        let mut empty: [u8; 0] = [];
+        let file = Vectors::new(&mut empty, width()).expect("a whole multiple");
+        assert_eq!(file.count(), 0);
+        assert_eq!(file.width(), width());
+        assert!(file.read(0).is_none());
+    }
+
+    /// A file whose length is no whole multiple of its width is refused.
+    ///
+    /// The two numbers are one statement, and this is where they are held to
+    /// each other. Accepting it would leave a last register running off the
+    /// end of the bytes, and every answer about that register is wrong.
+    #[test]
+    fn a_file_that_does_not_divide_into_registers_is_refused() {
+        let mut ragged = [0u8; WIDTH + 1];
+        assert!(Vectors::new(&mut ragged, width()).is_none());
+    }
+
+    /// A register past the end answers nothing, and no arithmetic wraps.
+    ///
+    /// The largest register number a decode could carry multiplied by any
+    /// width overflows, and an unchecked span would wrap to a low address and
+    /// answer some other register's bytes. So the whole span is checked and
+    /// the answer is absence.
+    #[test]
+    fn a_register_past_the_file_answers_nothing_rather_than_wrapping() {
+        let mut bytes = [0u8; WIDTH * 2];
+        let mut file =
+            Vectors::new(&mut bytes, width()).expect("a whole multiple");
+        assert_eq!(file.read(1).map(<[u8]>::len), Some(WIDTH));
+        assert!(file.read(2).is_none());
+        assert!(file.read(usize::MAX).is_none());
+        assert!(file.write(usize::MAX).is_none());
+    }
+
+    /// What one register is written is what that register reads back, and
+    /// nothing beside it moves.
+    #[test]
+    fn a_written_register_reads_back_and_leaves_its_neighbours_alone() {
+        let mut bytes = [0u8; WIDTH * 3];
+        let mut file =
+            Vectors::new(&mut bytes, width()).expect("a whole multiple");
+        let written = file.write(1).expect("register one is in range");
+        for (at, cell) in written.iter_mut().enumerate() {
+            *cell = u8::try_from(at).unwrap_or(u8::MAX);
+        }
+
+        assert_eq!(
+            file.read(1).and_then(|bytes| bytes.first().copied()),
+            Some(0)
+        );
+        assert_eq!(
+            file.read(1).and_then(|bytes| bytes.last().copied()),
+            Some(15)
+        );
+        assert_eq!(file.read(0), Some([0u8; WIDTH].as_slice()));
+        assert_eq!(file.read(2), Some([0u8; WIDTH].as_slice()));
     }
 }

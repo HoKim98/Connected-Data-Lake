@@ -13,37 +13,6 @@ use ::std::string::String;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
 #[command(next_help_heading = "Polytime userspace BPF machine")]
 pub struct UbpfMachineOptions {
-    /// Whether a body's loops must be shown to end before it is admitted.
-    ///
-    /// Off. There is no verifier above this machine, so nothing has to be
-    /// proved before a body runs, and a loop that never ends is a question the
-    /// `loops` plugin answers. Naming it on is what
-    /// [`Self::as_the_kernel_would`] does, and with this field stated the
-    /// difference between the two machines that share this instruction set is
-    /// carried entirely by [`::polytime_core::capability::Capabilities`],
-    /// nothing downstream branches on which machine it is looking at.
-    #[arg(
-        long = "machine-ubpf-bounded-loops",
-        env = "POLYTIME_MACHINE_UBPF_BOUNDED_LOOPS",
-        default_value_t = crate::consts::BOUNDED_LOOPS,
-        action = ::clap::ArgAction::Set
-    )]
-    pub bounded_loops: bool,
-
-    /// How many instructions one program may hold, where a caller caps it.
-    ///
-    /// Absent by default, and absent is not "a ceiling nothing reaches": it is
-    /// this machine stating no ceiling at all, which is the honest answer when
-    /// there is no verifier to have a complexity budget. It is an `Option` for
-    /// that reason and because
-    /// [`::polytime_core::capability::Capabilities::instruction_limit`] is
-    /// one, so the two claims stay distinguishable all the way to a placement.
-    #[arg(
-        long = "machine-ubpf-instruction-limit",
-        env = "POLYTIME_MACHINE_UBPF_INSTRUCTION_LIMIT"
-    )]
-    pub instruction_limit: Option<u32>,
-
     /// How many bytes of frame one record reserves.
     ///
     /// The kernel's frame is five hundred and twelve bytes because the
@@ -84,11 +53,11 @@ impl Default for UbpfMachineOptions {
 impl UbpfMachineOptions {
     /// Reads every option from the environment alone.
     #[inline]
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "ubpf_machine_from_env",
         level = tracing::Level::INFO,
         skip(),
-    )]
+    ))]
     pub fn from_env() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }
@@ -103,11 +72,7 @@ impl UbpfMachineOptions {
     #[inline]
     pub const fn as_the_kernel_would() -> Self {
         Self {
-            bounded_loops: ::polytime_machine_ebpf::consts::BOUNDED_LOOPS,
             frame_bytes: ::polytime_machine_ebpf::MAX_STACK_BYTES,
-            instruction_limit: Some(
-                ::polytime_machine_ebpf::consts::INSTRUCTION_LIMIT,
-            ),
             signed_division: false,
         }
     }
@@ -121,7 +86,6 @@ impl UbpfMachineOptions {
     #[inline]
     pub const fn emission(&self) -> ::polytime_machine_ebpf::BpfMachineOptions {
         ::polytime_machine_ebpf::BpfMachineOptions {
-            instruction_limit: self.instruction_limit,
             signed_division: self.signed_division,
             stack_bytes: self.frame_bytes,
             synthesise_compares: true,

@@ -237,9 +237,6 @@ const WIDEST_ACCESS: u32 = 8;
 /// Read-only bytes a run is lent, which is none.
 const READ_ONLY_BYTES: u64 = 0;
 
-/// Frames a run may nest, which the interpreter reads from its own options.
-const CALL_DEPTH_LIMIT: u32 = 0;
-
 /// What entering a record answers when nothing had to be done to enter it.
 const ENTERED_UNCHANGED: u32 = 0;
 
@@ -277,7 +274,6 @@ impl Environment for Lent {
                 stack_bytes: STACK_BYTES,
                 read_only_bytes: READ_ONLY_BYTES,
                 max_access_bytes: WIDEST_ACCESS,
-                call_depth_limit: Some(CALL_DEPTH_LIMIT),
             },
             ..Capabilities::default()
         }
@@ -473,6 +469,14 @@ fn lli_answer(subject: &Subject, case: &[u64]) -> u64 {
 /// answers differently at one of them: zero and one for the ordinary case, a
 /// bit pattern that fills all thirty-two bits, and, where a body takes two
 /// numbers of the same width, two that are never equal to each other.
+///
+/// `through_memory` is the one floating body here that reaches memory. Every
+/// other keeps its value in the floating file from entry to return, which
+/// left the walk that moves a float between that file and linear memory
+/// judged by nothing: it read and wrote the *integer* register numbered the
+/// same as the floating one the guest named, so a stored double came back as
+/// whatever whole number sat beside it. Its accesses are volatile so the
+/// mid-end leaves both of them standing to be performed.
 const SUBJECTS: &[Subject] = &[
     Subject {
         source: NARROW_UNSIGNED_MULTIPLY,
@@ -887,6 +891,23 @@ const SUBJECTS: &[Subject] = &[
     },
     Subject {
         source: FLOATING,
+        entry: "through_memory",
+        widths: &[Width::Double],
+        answer: Width::Double,
+        cases: &[
+            &[0],
+            &[ONE],
+            &[TWO_AND_A_HALF],
+            &[MINUS_THREE],
+            &[MINUS_ZERO],
+            &[INFINITE],
+            &[NOT_A_NUMBER],
+            &[HUGE],
+            &[MINUS_HUGE],
+        ],
+    },
+    Subject {
+        source: FLOATING,
         entry: "sum",
         widths: &[Width::Double, Width::Double],
         answer: Width::Double,
@@ -1132,20 +1153,20 @@ const SUBJECTS: &[Subject] = &[
         entry: "magnitude_only",
         widths: &[Width::Double],
         answer: Width::Double,
-        cases: &[
-            &[0],
-            &[MINUS_ZERO],
-            &[ONE],
-            &[MINUS_THREE],
-            &[INFINITE],
-        ],
+        cases: &[&[0], &[MINUS_ZERO], &[ONE], &[MINUS_THREE], &[INFINITE]],
     },
     Subject {
         source: FLOATING,
         entry: "narrowed_signed",
         widths: &[Width::Double],
         answer: Width::Wide,
-        cases: &[&[0], &[ONE], &[MINUS_THREE], &[TWO_AND_A_HALF], &[MINUS_ZERO]],
+        cases: &[
+            &[0],
+            &[ONE],
+            &[MINUS_THREE],
+            &[TWO_AND_A_HALF],
+            &[MINUS_ZERO],
+        ],
     },
     Subject {
         source: FLOATING,
@@ -1159,7 +1180,13 @@ const SUBJECTS: &[Subject] = &[
         entry: "widened_signed",
         widths: &[Width::Double],
         answer: Width::Wide,
-        cases: &[&[0], &[ONE], &[MINUS_THREE], &[TWO_AND_A_HALF], &[MINUS_ZERO]],
+        cases: &[
+            &[0],
+            &[ONE],
+            &[MINUS_THREE],
+            &[TWO_AND_A_HALF],
+            &[MINUS_ZERO],
+        ],
     },
     Subject {
         source: FLOATING,

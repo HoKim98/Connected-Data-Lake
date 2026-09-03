@@ -228,12 +228,12 @@ impl Bodies {
     /// `InvalidData` while the emitter, which reads the envelope both ways,
     /// opened the same bytes without complaint. Two readers of one format
     /// disagreed, and the one nothing measured is the one that was wrong.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "open_bodies",
         level = tracing::Level::INFO,
         skip(program),
         err(Display),
-    )]
+    ))]
     pub fn open(program: &[u8]) -> Result<Self> {
         let Ok(container::ExecutableContainer { header, sections }) =
             container::decode(program)

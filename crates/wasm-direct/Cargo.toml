@@ -20,7 +20,15 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["bench", "dylib-full", "runtime-jit", "tracing"]
+# `tracing` is deliberately not here. The measurement build is
+# `cargo build --profile profile -p wasm-direct`, which takes the defaults, so
+# a default that named `tracing` is the one thing that links the subscriber
+# machinery into the binary the numbers come from. Every call site in this
+# workspace already stands behind `cfg(feature = "tracing")`, so leaving it out
+# here is what makes `cargo tree -i tracing -p wasm-direct` answer nothing.
+# `full` still names it through `opentelemetry-otlp`, and `--features tracing`
+# turns it back on for a run that wants to be watched rather than timed.
+default = ["bench", "dylib-full", "runtime-jit"]
 full = [
     "bench",
     "builtins-extra",

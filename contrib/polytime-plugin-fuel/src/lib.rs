@@ -84,6 +84,25 @@ pub struct FuelPlugin {
     )]
     pub turn_depth_limit: Option<u32>,
 
+    /// How many steps a run may take and still be the one turn it is charged
+    /// for.
+    ///
+    /// A run reaching this count is refused, so a body that never leaves its
+    /// own jump is stopped rather than stepped forever. Absence is [`None`]
+    /// rather than the widest value, for the same reason the depth is: the
+    /// widest value is a count a run can genuinely reach, and reading it as
+    /// "no limit" makes that one real count unrepresentable.
+    ///
+    /// A backend asks through [`Guard::admits_steps`], which every build that
+    /// assembles no check answers `true` to without a comparison. So a run
+    /// under no plugin pays nothing for this, which is why a ceiling belongs
+    /// here and never in the backend that steps.
+    #[arg(
+        long = "fuel-turn-step-limit",
+        env = "POLYTIME_FUEL_TURN_STEP_LIMIT"
+    )]
+    pub turn_step_limit: Option<u64>,
+
     /// Whether a charged body may still be opened into its caller.
     ///
     /// A body opened into its caller does not reach the charge that would
@@ -110,6 +129,7 @@ impl Default for FuelPlugin {
         Self {
             metered: false,
             turn_depth_limit: None,
+            turn_step_limit: None,
             inline_metered: false,
         }
     }
@@ -199,6 +219,14 @@ impl Guard for FuelPlugin {
         self.depth_admitted(depth)
     }
 
+    #[inline]
+    fn admits_steps(&self, taken: u64) -> bool {
+        match self.turn_step_limit {
+            Some(limit) => taken < limit,
+            None => true,
+        }
+    }
+
     /// Answers a refusal for the two questions this check answers.
     ///
     /// A refusal of anything else is some other check's, and answering it
@@ -212,7 +240,7 @@ impl Guard for FuelPlugin {
     ))]
     fn refuse(&self, record: u32, pc: u32, refusal: Refusal) -> Result<()> {
         match refusal {
-            Refusal::Unmetered | Refusal::Depth => bail!(
+            Refusal::Unmetered | Refusal::Depth | Refusal::Steps => bail!(
                 InvalidInput,
                 "{name} refused {refusal:?} in record {record} at pc {pc}",
                 name = Guard::name(self),

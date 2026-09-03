@@ -22,7 +22,7 @@ pub mod sys;
 
 use ::alloc::{ffi::CString, string::String, vec::Vec};
 use ::core::ffi::{c_uint, c_void};
-use ::wasm_direct_core::{error::bail, result::Result};
+use ::wasm_direct_core::{error::bail, primitive::Primitive, result::Result};
 
 use self::sys::{
     CXCursor, CXFile, CXSourceLocation, CXString, CXType, CXUnsavedFile,
@@ -1427,11 +1427,5 @@ fn hexadecimal(byte: u8) -> Option<u32> {
 /// somebody chose.
 #[inline]
 fn widened_to_double(value: i64) -> f64 {
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "C converts an integer constant to the floating type it \
-                  initialises"
-    )]
-    let widened = value as f64;
-    widened
+    value.to_f64_rounded()
 }

@@ -160,8 +160,13 @@ pub(crate) const GUEST_SECOND_ARGUMENT: u8 = 1;
 /// ordinal pays for on every call: a library naming an operation the process
 /// does not serve refuses to load at all, so nothing downstream has to ask
 /// whether a number names something.
-pub(crate) const HOST_CALL_SYMBOL_PREFIX: &str =
-    "wasm-direct::polytime::host-call::";
+///
+/// The text is a call and not a literal written here, because
+/// [`crate::publish`] has to spell the same prefix inside an
+/// `#[unsafe(export_name = ...)]`, which admits a literal and never a
+/// constant. One `macro_rules!` answers both, so the name a library imports
+/// and the name this process defines cannot part.
+pub(crate) const HOST_CALL_SYMBOL_PREFIX: &str = host_call_symbol_prefix!();
 
 /// Bytes one field of the host's copy of a layout record occupies.
 ///

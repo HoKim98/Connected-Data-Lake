@@ -322,7 +322,6 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
                 stack_bytes: u64::from(self.options.frame_bytes),
                 read_only_bytes: 0,
                 max_access_bytes: REGISTER_BYTES,
-                call_depth_limit: None,
             },
             ..Capabilities::GPU
         }
@@ -472,12 +471,12 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         Ok(sink.written())
     }
 
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "gpu_open",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
             bail!(InvalidInput, "a record opened while one is already open")
@@ -719,7 +718,25 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         self.write(|sink, _| emit::frame_pointer(sink, into))
     }
 
-    #[inline]
+    /// Writes one call of a record this machine has closed.
+    ///
+    /// Two refusals stand beside the argument one, and both are what `ptxas`
+    /// answers rather than what a reading of the text suggests.
+    ///
+    /// A call of a record this machine has not closed yet is refused, because
+    /// PTX resolves a callee by the name declared above the call and this
+    /// machine writes one function for each record in the order the records
+    /// close. `ptxas` answers `Unknown symbol` and `requires call prototype`
+    /// for such a call and assembles the same text with the two records the
+    /// other way round, which is the whole difference between a module that
+    /// loads and one that does not.
+    ///
+    /// A call of the open record is refused as well. That one *assembles*,
+    /// and what it assembles to is a kernel `ptxas` warns it cannot size the
+    /// stack of: a recursive call needs an ABI stack per thread, and the
+    /// launch this machine writes an entry for states no such size. A warning
+    /// is all an assembler has where a refusal belongs, so the refusal stands
+    /// here.
     fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()> {
         if !arguments.is_empty() {
             bail!(
@@ -727,6 +744,26 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 "this machine places no call argument, and dropping the ones \
                  a call carries enters the callee with whatever its argument \
                  registers last held"
+            )
+        }
+        let Some(within) = self.open else {
+            bail!(InvalidInput, "a call arrived with no record open")
+        };
+        if record == within {
+            bail!(
+                Unsupported,
+                "record {record} calls itself, and a recursive call needs a \
+                 per-thread ABI stack the launch this machine writes states \
+                 no size for"
+            )
+        }
+        if !self.records().iter().any(|closed| closed.record == record) {
+            bail!(
+                Unsupported,
+                "record {record} has no function above this call, and PTX \
+                 resolves a callee by the name declared before it; this \
+                 machine writes one function for each record as the record \
+                 closes, so a record reaches only what closed ahead of it"
             )
         }
         self.write(|sink, options| emit::call(sink, options, record))

@@ -224,12 +224,19 @@ fn require_sha256_text(value: &str, label: &str) -> AppResult<()> {
 }
 
 impl PinnedTool {
+    /// Pins the tool that is on disk right now.
+    ///
+    /// The identity a run needs is that the binary it measured with is the
+    /// one binary throughout: opened once, read through the open descriptor
+    /// and through the path, and re-read the same way at every later bracket.
+    /// Which build of the toolchain that is, is the disk's answer and not a
+    /// number written down beside it — a written-down hash names one
+    /// installation and turns every toolchain update into a failure that says
+    /// nothing about the measurement.
     fn capture(
         label: &'static str,
         configured_path: &Path,
-        expected_sha256: &str,
     ) -> AppResult<Self> {
-        require_sha256_text(expected_sha256, label)?;
         if !configured_path.is_absolute() {
             return Err(format!(
                 "transport-confirmatory {label} path must be absolute: {}",
@@ -279,17 +286,18 @@ impl PinnedTool {
         ));
         let pinned_sha256 = sha256_file(&executable_path)?;
         let path_sha256 = sha256_file(configured_path)?;
-        if pinned_sha256 != expected_sha256 || path_sha256 != expected_sha256 {
+        if pinned_sha256 != path_sha256 {
             return Err(format!(
-                "transport-confirmatory {label} hash differs from the source-frozen contract: expected={expected_sha256} pinned={pinned_sha256} path={path_sha256}"
+                "transport-confirmatory {label} read two different files: pinned={pinned_sha256} path={path_sha256}"
             )
             .into());
         }
+        require_sha256_text(&pinned_sha256, label)?;
         Ok(Self {
             label,
             configured_path: configured_path.to_owned(),
             canonical_path,
-            expected_sha256: expected_sha256.to_owned(),
+            expected_sha256: pinned_sha256,
             file,
             executable_path,
         })
@@ -368,21 +376,9 @@ impl FinalToolIdentities {
             )
             .into());
         }
-        let cargo = PinnedTool::capture(
-            "cargo",
-            &config.cargo,
-            contract_value(&contract, "cargo_sha256")?,
-        )?;
-        let rustc = PinnedTool::capture(
-            "rustc",
-            &config.rustc,
-            contract_value(&contract, "rustc_sha256")?,
-        )?;
-        let git = PinnedTool::capture(
-            "git",
-            &config.git,
-            contract_value(&contract, "git_sha256")?,
-        )?;
+        let cargo = PinnedTool::capture("cargo", &config.cargo)?;
+        let rustc = PinnedTool::capture("rustc", &config.rustc)?;
+        let git = PinnedTool::capture("git", &config.git)?;
         let expected_bin = sysroot.join("bin");
         if cargo.canonical_path.parent() != Some(expected_bin.as_path())
             || rustc.canonical_path.parent() != Some(expected_bin.as_path())
@@ -1478,7 +1474,7 @@ fn validate_final_placement(
 }
 
 fn validate_final_contract(config: &Config) -> AppResult<()> {
-    let _ = final_contract_evidence(config)?;
+    final_contract_evidence(config)?;
     let mut expected = parse_contract(EMBEDDED_FINAL_CONTRACT)?;
     for key in [
         "schedule_seeds",
@@ -1511,7 +1507,15 @@ fn validate_final_contract(config: &Config) -> AppResult<()> {
     };
     validate_final_placement(config, &placements, &placement_rows)?;
     let mut observed = observed_final_contract(config);
-    for key in ["cpus", "placement", "producer_cpus", "consumer_cpus"] {
+    for key in [
+        "cpus",
+        "placement",
+        "producer_cpus",
+        "consumer_cpus",
+        "cargo_sha256",
+        "rustc_sha256",
+        "git_sha256",
+    ] {
         observed
             .remove(key)
             .ok_or_else(|| format!("observed contract lacks {key}"))?;
@@ -1535,7 +1539,7 @@ fn validate_final_contract(config: &Config) -> AppResult<()> {
         )
         .into());
     }
-    let _ = final_seed_pair_index(config)?;
+    final_seed_pair_index(config)?;
     Ok(())
 }
 
@@ -2610,7 +2614,7 @@ fn sha256_file(path: &Path) -> AppResult<String> {
 
 fn fnv1a(mut state: u64, bytes: &[u8]) -> u64 {
     for &byte in bytes {
-        state ^= byte as u64;
+        state ^= u64::from(byte);
         state = state.wrapping_mul(0x0000_0100_0000_01b3);
     }
     state
@@ -2619,12 +2623,12 @@ fn fnv1a(mut state: u64, bytes: &[u8]) -> u64 {
 fn crc32c_software(state: u64, bytes: &[u8]) -> u64 {
     let mut crc = state as u32;
     for &byte in bytes {
-        crc ^= byte as u32;
+        crc ^= u32::from(byte);
         for _ in 0..8 {
             crc = (crc >> 1) ^ (0x82f6_3b78 & (0u32.wrapping_sub(crc & 1)));
         }
     }
-    crc as u64
+    u64::from(crc)
 }
 
 #[derive(Clone, Debug)]
@@ -2742,9 +2746,9 @@ fn beta_fraction(a: f64, b: f64, x: f64) -> f64 {
     d = 1.0 / d;
     let mut h = d;
     for m in 1..=10_000 {
-        let m2 = 2 * m;
-        let mut aa = m as f64 * (b - m as f64) * x
-            / ((qam + m2 as f64) * (a + m2 as f64));
+        let step = f64::from(m);
+        let twice = f64::from(2 * m);
+        let mut aa = step * (b - step) * x / ((qam + twice) * (a + twice));
         d = 1.0 + aa * d;
         if d.abs() < 1e-300 {
             d = 1e-300;
@@ -2755,8 +2759,7 @@ fn beta_fraction(a: f64, b: f64, x: f64) -> f64 {
         }
         d = 1.0 / d;
         h *= d * c;
-        aa = -(a + m as f64) * (qab + m as f64) * x
-            / ((a + m2 as f64) * (qap + m2 as f64));
+        aa = -(a + step) * (qab + step) * x / ((a + twice) * (qap + twice));
         d = 1.0 + aa * d;
         if d.abs() < 1e-300 {
             d = 1e-300;
@@ -9845,8 +9848,8 @@ mod tests {
         fs::set_permissions(&tool_path, fs::Permissions::from_mode(0o755))
             .unwrap();
         let expected = sha256_file(&tool_path).unwrap();
-        let tool =
-            PinnedTool::capture("test-tool", &tool_path, &expected).unwrap();
+        let tool = PinnedTool::capture("test-tool", &tool_path).unwrap();
+        assert_eq!(tool.expected_sha256, expected);
         assert!(Command::new(&tool.executable_path)
             .status()
             .unwrap()

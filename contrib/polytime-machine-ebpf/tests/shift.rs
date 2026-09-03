@@ -29,11 +29,7 @@
 //! reached the table while reading slot two as a register would spell a word
 //! for all six and get every amount wrong.
 
-use ::polyasm_format::{
-    executable::Opcode,
-    ir::Step,
-    register::named,
-};
+use ::polyasm_format::{executable::Opcode, ir::Step, register::named};
 use ::polytime_machine_ebpf::{
     BpfMachine, BpfMachineOptions, Emitter, INSTRUCTION_BYTES, Insn, Selected,
 };
@@ -267,8 +263,10 @@ fn an_outside_decoder_reads_the_direction_and_the_amount_the_slot_named() {
 /// and both run; only one of them is the step.
 #[test]
 fn a_packed_shift_is_a_different_word_from_the_variable_shift_beside_it() {
-    let packed_word =
-        selected(Opcode::Xshl64U6, AMOUNT).first().copied().expect("a word");
+    let packed_word = selected(Opcode::Xshl64U6, AMOUNT)
+        .first()
+        .copied()
+        .expect("a word");
     let variable = {
         let machine = Narrow::new(BpfMachineOptions::default());
         let mut emits = [Selected::default(); 1];

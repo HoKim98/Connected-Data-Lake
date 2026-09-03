@@ -21,7 +21,7 @@ use std::{
 
 fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
-        h ^= b as u64;
+        h ^= u64::from(b);
         h = h.wrapping_mul(0x0000_0100_0000_01B3);
     }
     h
@@ -45,18 +45,18 @@ unsafe fn crc32c_hw(h: u64, bytes: &[u8]) -> u64 {
     for &b in chunks.remainder() {
         crc32 = _mm_crc32_u8(crc32, b);
     }
-    crc32 as u64
+    u64::from(crc32)
 }
 
 fn crc32c_sw(h: u64, bytes: &[u8]) -> u64 {
     let mut crc = h as u32;
     for &b in bytes {
-        crc ^= b as u32;
+        crc ^= u32::from(b);
         for _ in 0..8 {
             crc = (crc >> 1) ^ (0x82F6_3B78 & (0u32.wrapping_sub(crc & 1)));
         }
     }
-    crc as u64
+    u64::from(crc)
 }
 
 fn crc32c(h: u64, bytes: &[u8]) -> u64 {

@@ -37,8 +37,8 @@
 //! declines may well be fine and stays home; a record it accepts has no
 //! backward transfer at all, which no later stage can contradict. Recursion is
 //! not this check's: a call leaves the record, and how deep calls may nest is
-//! [`::polytime_core::capability::Windows::call_depth_limit`], stated by the
-//! machine rather than proved about the body.
+//! a ceiling a check enforces, so it stands with the checks here and never in
+//! a machine's capabilities.
 //!
 //! # Why it is a [`Plugin`] and not only a [`Guard`]
 //!

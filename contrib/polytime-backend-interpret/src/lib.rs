@@ -32,10 +32,12 @@
 //!
 //! # What it does not perform
 //!
-//! A float step, and for a reason worth stating: PolyASM names two register
-//! files and `Environment::registers` answers one, so a float operand has
-//! nowhere to be read from. That is the trait boundary showing through and not
-//! work left undone, and it is refused by name rather than mis-performed.
+//! A vector step, and for a reason worth stating: a vector register is wider
+//! than the word `Environment::registers` and `Environment::floats` are sliced
+//! into, so a vector operand has nowhere to be read from as one word. That is
+//! the trait boundary showing through and not work left undone, and it is
+//! refused by name rather than mis-performed. A float step is performed, out
+//! of the file `Environment::floats` lends.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
 //! Anything said is said through `tracing`, behind the `tracing` and
@@ -50,15 +52,16 @@ pub mod consts;
 pub mod global;
 pub mod options;
 pub mod step;
+pub mod vector;
 
 use ::polyasm_format::ir::Program;
-pub use ::polytime_backend_jit::analysis::Metrics;
+pub use ::polytime_backend_jit::analysis::{self, Metrics};
 use ::polytime_backend_jit::analysis::{shape, shape_ir};
 pub use ::polytime_core::{
     Result,
     backend::{Backend, Extent, Reach, Reacher},
     capability::Capabilities,
-    environment::Environment,
+    environment::{Environment, Vectors},
     machine::{Emitter, Machine},
     plugin::Guard,
 };
@@ -94,12 +97,12 @@ impl InterpretBackend {
     /// answers is more than the count [`Backend::reach`] has room for, and a
     /// caller that wants to know how far a body got should not have to
     /// re-derive it.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "interpret_perform",
         level = tracing::Level::INFO,
         skip(self, program, environment),
         err(Display),
-    )]
+    ))]
     pub fn perform<E>(
         &self,
         program: &(impl Program + ?Sized),
@@ -108,6 +111,34 @@ impl InterpretBackend {
     ) -> Result<Ran>
     where
         E: Environment + ?Sized,
+    {
+        self.perform_under(program, reach, environment, &())
+    }
+
+    /// Steps the same program under the chain a build assembled.
+    ///
+    /// Every ceiling a run can meet is a [`Guard`]'s: how many steps it may
+    /// take and how deep it may call are asked here and answered nowhere in
+    /// this crate. A build that assembles no check passes the identity, which
+    /// admits everything and folds its comparison away, so [`Self::perform`]
+    /// is this method under `()` and a measurement pays nothing for the
+    /// question.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "interpret_perform_under",
+        level = tracing::Level::INFO,
+        skip(self, program, environment, plugin),
+        err(Display),
+    ))]
+    pub fn perform_under<E, G>(
+        &self,
+        program: &(impl Program + ?Sized),
+        reach: Reach,
+        environment: &mut E,
+        plugin: &G,
+    ) -> Result<Ran>
+    where
+        E: Environment + ?Sized,
+        G: Guard + ?Sized,
     {
         let mut metrics = Metrics::default();
         let bodies = shape_ir(program, &self.options.shape, &mut metrics)?;
@@ -122,7 +153,7 @@ impl InterpretBackend {
             },
             Reach::Entered(record) => record,
         };
-        run::<E>(&bodies, record, environment, &self.options)
+        run::<E, G>(&bodies, record, environment, &self.options, plugin)
     }
 }
 
@@ -162,19 +193,19 @@ impl Reacher for InterpretBackend {
     /// The machine arrives because the trait hands one to every backend, and
     /// it is narrowed to an [`Environment`] on the way in: `M` is a
     /// [`Machine`] here and [`step::run`] takes it as an `Environment`, which
-    /// every machine already is. Not one `emit_*` is called, and the bound on
+    /// every machine is. Not one `emit_*` is called, and the bound on
     /// what it is handed to is where that is stated rather than promised.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "interpret_reach",
         level = tracing::Level::INFO,
-        skip(self, program, _plugin, machine),
+        skip(self, program, plugin, machine),
         err(Display),
-    )]
+    ))]
     fn reach<G, D>(
         &self,
         program: &[u8],
         reach: Reach,
-        _plugin: &G,
+        plugin: &G,
         machine: &mut D,
     ) -> Result<usize>
     where
@@ -194,7 +225,7 @@ impl Reacher for InterpretBackend {
             },
             Reach::Entered(record) => record,
         };
-        let ran = run::<D>(&bodies, record, machine, &self.options)?;
+        let ran = run::<D, G>(&bodies, record, machine, &self.options, plugin)?;
         if ran.steps == 0 {
             bail!(InvalidData, "a run took no step at all")
         }

@@ -30,6 +30,14 @@ default = []
 # the whole graph rather than to turn anything on in this crate.
 clap = []
 
+# Gates no item here. A check is reached through `polytime-core`'s `Guard`,
+# so naming one links the crate that answers it and decides nothing else. A
+# build that names none assembles the identity, which admits everything, and
+# that is the build every measurement is.
+plugin-bounds = ["dep:polytime-plugin-bounds"]
+plugin-fuel = ["dep:polytime-plugin-fuel"]
+plugin-loops = ["dep:polytime-plugin-loops"]
+
 runtime-interpreter = ["dep:polytime-backend-interpret", "runtime-portable"]
 
 runtime-jit = ["dep:polytime-backend-aot"]
@@ -71,6 +79,9 @@ polytime-backend-aot = { workspace = true, optional = true }
 polytime-backend-interpret = { workspace = true, optional = true }
 polytime-core = { workspace = true }
 polytime-machine-host = { workspace = true, optional = true }
+polytime-plugin-bounds = { workspace = true, optional = true }
+polytime-plugin-fuel = { workspace = true, optional = true }
+polytime-plugin-loops = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true, features = ["alloc"] }
 

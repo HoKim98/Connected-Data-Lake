@@ -98,14 +98,14 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         unsafe { u32::from_usize_unchecked(REGISTERS) }
     }
 
-    /// Answers how many registers the floating bank was left with.
+    /// Answers how many registers the floating bank holds.
     ///
-    /// The whole file where a caller asked for no packed bank, and what
-    /// stands below the division where one was asked for. Every site that
-    /// refuses a floating register reads this rather than the architecture's
-    /// number, because the two banks are views of one file and a refusal that
-    /// named the architecture's number would let a guest assemble a float
-    /// onto a register the packed bank owns.
+    /// The whole file where a caller asks for no packed bank, and what stands
+    /// below the division where a caller asks for one. Every site that
+    /// refuses a floating register reads this and never the architecture's
+    /// number, because the two banks are views of one file and a refusal
+    /// naming the architecture's number lets a guest assemble a float onto a
+    /// register the packed bank owns.
     #[inline]
     fn floating_registers(&self) -> Result<u8> {
         vector::floating_registers(&self.options)
@@ -305,7 +305,6 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
                         u32::from_usize_unchecked(::core::mem::size_of::<u64>())
                     }
                 },
-                call_depth_limit: None,
             },
             ..Capabilities::DPU
         }
@@ -454,12 +453,12 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         Ok(sink.written())
     }
 
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "dpu_open",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
             bail!(InvalidInput, "a record opened while one is already open")
@@ -847,8 +846,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             if vector::division(&self.options)?.is_none() {
                 bail!(
                     Unsupported,
-                    "{opcode:?} names the packed bank, and this machine was \
-                     asked for none of it"
+                    "{opcode:?} names the packed bank, and this machine holds \
+                     none of it"
                 )
             }
             return vector::refuse(opcode);

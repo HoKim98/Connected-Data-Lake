@@ -27,13 +27,28 @@ default = []
 # `std` whether or not this is on. It stays for the workspace's sake, and
 # forwards to the crates below rather than deciding anything here.
 std = ["polytime-core/std", "wasm-direct-core/std"]
+# Every span this crate opens stands behind this feature. Off, the `tracing`
+# crate is not a dependency at all, so a measuring build of a binary that
+# names this machine links none of it.
+tracing = [
+    "dep:tracing",
+    "polyasm-format/tracing",
+    "polytime-core/tracing",
+    "wasm-direct-core/tracing",
+]
+tracing-debug = [
+    "tracing",
+    "polyasm-format/tracing-debug",
+    "polytime-core/tracing-debug",
+    "wasm-direct-core/tracing-debug",
+]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
 num_enum = { workspace = true }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
-tracing = { workspace = true, features = ["attributes"] }
+tracing = { workspace = true, optional = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true }
 
 [dev-dependencies]

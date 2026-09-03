@@ -50,24 +50,6 @@ pub const ATOMIC_FETCH: i32 = 0x01;
 /// the fetch bit.
 pub const ATOMIC_XCHG: i32 = 0xe1;
 
-/// Whether every loop in a body must be shown to end before it is taken.
-///
-/// True, and it is the whole of what a verifier is. The kernel walks every
-/// reachable path and refuses a program whose walk it cannot finish, so a body
-/// with a loop nobody bounded is refused at load. Stating it here is what
-/// makes a placement a decision, where discovering it there would leave an
-/// attempt, and it is read into
-/// [`::polytime_core::capability::Capabilities::bounded_loops`].
-pub const BOUNDED_LOOPS: bool = true;
-
-/// How deep an eBPF program may call before the kernel verifier refuses it.
-///
-/// Eight, which is `MAX_CALL_FRAMES`. It is a property of the verifier rather
-/// than of the instruction set, and it is stated in
-/// [`::polytime_core::capability::Windows::call_depth_limit`] so that a
-/// backend learns it before it walks rather than by being refused.
-pub const CALL_DEPTH_LIMIT: u32 = 8;
-
 /// The source nibble a call carries when it enters another record.
 ///
 /// `BPF_PSEUDO_CALL`. It is what tells the verifier that the immediate is a
@@ -88,31 +70,6 @@ pub const FRAME_POINTER: u8 = 10;
 /// wide load, so a branch displacement counts instructions rather than bytes
 /// and an instruction index is a byte offset divided by this.
 pub const INSTRUCTION_BYTES: usize = 8;
-
-/// How many instructions one eBPF program may hold.
-///
-/// One million, which is the kernel verifier's `BPF_COMPLEXITY_LIMIT_INSNS`:
-/// the ceiling on how many instructions it will walk before it gives up and
-/// rejects the program. A verifier budget, and the instruction set carries
-/// no such limit, which is why it is a default a caller may lower, with no
-/// number this machine holds anyone to.
-pub const INSTRUCTION_LIMIT: u32 = 1_000_000;
-
-/// The same ceiling, spelled as the text a command line carries it in.
-///
-/// [`crate::BpfMachineOptions::instruction_limit`] is an `Option`, because
-/// the userspace machine hands this same policy to the shared emitter and a
-/// run with no verifier over it has no ceiling at all. An option has no
-/// display, so the default a parser starts from reaches it as text rather
-/// than as the number. The assertion below is what keeps the two spellings
-/// from drifting: change one and the build stops.
-pub const INSTRUCTION_LIMIT_TEXT: &str = "1000000";
-
-const _: () = assert!(
-    INSTRUCTION_LIMIT == 1_000_000,
-    "INSTRUCTION_LIMIT_TEXT spells INSTRUCTION_LIMIT and must be changed \
-     with it"
-);
 
 /// The instruction class of a sixty-four-bit transfer.
 ///

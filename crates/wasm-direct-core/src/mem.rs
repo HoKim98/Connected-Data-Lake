@@ -68,6 +68,6 @@ impl PhyAddr {
 impl From<PhyAddr> for usize {
     #[inline]
     fn from(value: PhyAddr) -> Self {
-        value.0 as _
+        value.0.expose_provenance()
     }
 }

@@ -65,6 +65,20 @@ pub struct Selected {
     /// The unsigned immediate the step's schema named.
     pub auxiliary: u32,
 
+    /// The wide immediate a lane order is spelled as.
+    ///
+    /// Separate from [`Selected::immediate`] and [`Selected::auxiliary`]
+    /// because it is wider than both and is carried by three rows only. A
+    /// [`Step`] does not hold one at all: the format keeps the wide half out
+    /// of the step and answers it through [`::polyasm_format::ir::Program`],
+    /// so [`crate::emit::PolyasmMachine`] reads it there while it walks a
+    /// record and writes it here. Zero is a lane order and not an absence
+    /// (every output lane takes the first source's first lane), which is why
+    /// nothing reads this except a schema that names one.
+    ///
+    /// [`Step`]: ::polyasm_format::ir::Step
+    pub mask: u128,
+
     /// The step index a transfer reaches, absent where this is no transfer.
     ///
     /// An index into the selection and not a byte offset, because what the
@@ -117,6 +131,9 @@ pub fn operand_bytes(opcode: Opcode) -> Option<usize> {
         OperandLayout::TwoRegisters => 2,
         OperandLayout::RegisterI16 => 3,
         OperandLayout::ThreeRegisters => 3,
+        OperandLayout::ThreeRegistersU128 => {
+            3_usize.saturating_add(order_bytes())
+        }
         OperandLayout::TwoRegistersI8 => 3,
         OperandLayout::TwoRegistersU8 => 3,
         OperandLayout::FourRegisters => 4,
@@ -138,6 +155,18 @@ pub fn operand_bytes(opcode: Opcode) -> Option<usize> {
         }
         _ => return None,
     })
+}
+
+/// How many bytes one lane order occupies among an instruction's operands.
+///
+/// Read off the type the format spells the order in rather than written as a
+/// figure, so the encoder here and the walk in
+/// `polytime-backend-interpret` that reads the same field measure it once.
+/// The order is a hundred and twenty-eight bits whatever register the step
+/// names, which is why this takes no width.
+#[inline]
+const fn order_bytes() -> usize {
+    size_of::<u128>()
 }
 
 /// Answers the word a schema whose operand is one `u32` writes.
@@ -259,6 +288,22 @@ pub fn encode(
                     )
                 };
                 byte(*register, &mut at, into)?;
+            }
+        }
+        OperandLayout::ThreeRegistersU128 => {
+            let named = length.saturating_sub(order_bytes());
+            for index in 0..named {
+                let Some(register) = registers.get(index) else {
+                    bail!(
+                        InvalidData,
+                        "{opcode:?} names register {index}, and a step \
+                         carries fewer"
+                    )
+                };
+                byte(*register, &mut at, into)?;
+            }
+            for value in selected.mask.to_le_bytes() {
+                byte(value, &mut at, into)?;
             }
         }
         OperandLayout::PackedRegisters => {

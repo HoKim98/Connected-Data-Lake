@@ -187,12 +187,12 @@ impl<M, L> Reacher for JitBackend<M, L> {
     /// The count is what the walk does, not a description of it: this runs
     /// the same walk against [`Counting`], which writes nothing down and adds
     /// one. A caller sizing a machine that has no heap may assert on it.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "jit_extent",
         level = tracing::Level::INFO,
         skip(self, program, plugin, capabilities),
         err(Display),
-    )]
+    ))]
     fn extent<G>(
         &self,
         program: &[u8],
@@ -216,12 +216,12 @@ impl<M, L> Reacher for JitBackend<M, L> {
 
     /// Makes whatever `reach` names runnable, and answers how many records
     /// are opened.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "jit_reach",
         level = tracing::Level::INFO,
         skip(self, program, plugin, machine),
         err(Display),
-    )]
+    ))]
     fn reach<G, D>(
         &self,
         program: &[u8],
@@ -236,6 +236,7 @@ impl<M, L> Reacher for JitBackend<M, L> {
         let mut metrics = Metrics::default();
         let bodies = shape(program, &self.options.shape, &mut metrics)?;
         let opened = self.walk(&bodies, reach, plugin, machine)?;
+        #[cfg(feature = "tracing")]
         ::tracing::debug!(
             records = metrics.records,
             opened,
@@ -267,12 +268,12 @@ where
     /// is directed, a call becomes one thing where the callee is on this
     /// machine and another where it is not, and the first record directed may
     /// call the last.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "jit_compile",
         level = tracing::Level::INFO,
         skip(self, program, machines, placement),
         err(Display),
-    )]
+    ))]
     fn compile(
         &self,
         program: &P,
@@ -316,12 +317,12 @@ where
     /// `.rs -> JIT` and `.poly -> JIT` one path: a Rust frontend answers an
     /// [`Program`] and never encodes anything, a PolyASM frontend answers one
     /// that still has its bytes, and this walk cannot tell them apart.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "jit_reach_ir",
         level = tracing::Level::INFO,
         skip(self, program, plugin, machine),
         err(Display),
-    )]
+    ))]
     #[inline]
     fn reach_ir<G, D>(
         &self,

@@ -70,7 +70,7 @@ where
         let chunk_usize = chunk_size.to_usize();
         debug_assert!(chunk_usize >= 1);
         debug_assert!(chunk_usize.is_power_of_two());
-        debug_assert!(chunk_usize < isize::MAX as usize);
+        debug_assert!(chunk_usize.try_to_isize().is_some());
 
         let pool = B::with_capacity(capacity, chunk_size);
 

@@ -339,38 +339,38 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
     /// Answers what userspace BPF can do, which is the same instruction set
     /// under none of the verifier's restrictions.
     ///
-    /// Six fields differ from the kernel machine's and nothing else does.
+    /// Five fields differ from the kernel machine's and nothing else does.
     /// `ground` is hosted rather than virtual, because this runs in a process
     /// and can be handed a pointer to that process's memory. `heap` is true
     /// for the same reason. `linear_bytes` is the window the caller lent
     /// rather than zero, because there is no verifier to demand a proof
     /// before it is addressed. `stack_bytes` is what a caller asked for
-    /// rather than five hundred and twelve. `call_depth_limit` is absent,
-    /// because a runaway is the `loops` plugin's question. And
+    /// rather than five hundred and twelve. And
     /// `integer_divide` is true by default, because whether a signed divide
     /// exists is a question about which revision of the instruction set the
     /// runtime implements, and the runtime is the one in this crate.
     ///
-    /// What this machine requires of a plugin chain follows
-    /// [`Capabilities::bounded_loops`] and is not a constant. A machine that
-    /// demands every loop be shown to end and names no plugin to show it is
-    /// a machine nothing can satisfy: the demand is read against a proof, and
-    /// with no plugin asked for, the chain is assembled without one and every
-    /// record is declined with nothing said about which proof is missing.
-    /// Holding a userspace run to the kernel's numbers turns the demand on,
-    /// so it turns the requirement on with it, which is what makes
-    /// [`crate::UbpfMachineOptions::as_the_kernel_would`] answer the kernel
-    /// machine's own capabilities and not something one field short of them.
+    /// [`Capabilities::requires`] is the last difference and the one this
+    /// pair was built to produce. It is empty here and it is
+    /// [`::polytime_machine_ebpf::consts::REQUIRES`] on the kernel machine,
+    /// and that one field is the whole of what a verifier is to a placement:
+    /// the kernel machine names `Role::Loops`, `Demands::met_by` reads the
+    /// chain's verdict for that role, and a record whose loops nothing proved
+    /// to end is declined before it is walked. A userspace run has no loader
+    /// above it, names nobody, and takes the body.
     ///
-    /// The last two differences are stated here as well, and that is the
-    /// finding this pair is built to produce. How many instructions a program
-    /// may hold and whether every loop must be shown to end are what a verifier
-    /// exists for, they are the whole of what separates a body the kernel will
-    /// take from one it will not, and they are now
-    /// [`Capabilities::instruction_limit`] and [`Capabilities::bounded_loops`].
-    /// With them stated, this machine and `polytime-machine-ebpf` differ in
-    /// nothing but what each answers here, no reader of a placement branches on
-    /// which of the two it holds.
+    /// Naming the role *is* the demand, and no field of this machine's says
+    /// it a second time. Whether a body's loops are bounded is a question
+    /// answered over the body's own steps, which is a plugin's subject and
+    /// never a machine's; a `bounded_loops` beside the name was a second
+    /// answer to one question and is gone. So is every ceiling: how many
+    /// instructions a body may hold and how deep it may call are numbers a
+    /// check enforces, so they are a plugin's too.
+    ///
+    /// This is therefore the one answer
+    /// [`crate::UbpfMachineOptions::as_the_kernel_would`] does not reach.
+    /// That policy changes numbers, and the plugin chain is not a number this
+    /// machine holds.
     ///
     /// # What may take a body away
     ///
@@ -389,17 +389,11 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
             .set(Instructions::INTEGER_DIVIDE, self.options.signed_division);
         Capabilities {
             arch: Arch::Bpf,
-            bounded_loops: self.options.bounded_loops,
             ground: Ground::Hosted,
             heap: true,
             held_registers: u32::from(FRAME_POINTER),
-            instruction_limit: self.options.instruction_limit,
             instructions,
-            requires: if self.options.bounded_loops {
-                ::polytime_machine_ebpf::consts::REQUIRES
-            } else {
-                &[]
-            },
+            requires: &[],
             ordering: Ordering::Sequential,
             windows: Windows {
                 linear_bytes: u64::from_usize(self.linear.len()),
@@ -407,7 +401,6 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 stack_bytes: u64::from(self.options.frame_bytes),
                 read_only_bytes: 0,
                 max_access_bytes: u64::BITS / u8::BITS,
-                call_depth_limit: None,
             },
             ..Capabilities::BPF
         }
@@ -443,12 +436,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
     /// loader and no attachment: the words this machine wrote are fetched
     /// out of its own arena and executed here, which is what "userspace BPF"
     /// means and why no external runtime is reached for.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "ubpf_enter",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     fn enter(&mut self, record: u32) -> Result<u32> {
         let mut slot = self.entry(record)?.to_usize();
         let mut depth = 0_usize;

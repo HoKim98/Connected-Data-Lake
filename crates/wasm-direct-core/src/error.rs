@@ -10,6 +10,19 @@ use core::fmt;
 
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
+/// Answers that a build owning no writer leaves the words unsaid.
+///
+/// The third branch of every message here is a configuration that reaches
+/// neither `tracing` nor `std`, and such a build holds nothing that can
+/// carry an [`fmt::Arguments`] anywhere. Naming that branch keeps the fact
+/// where the reader looks for it: the message is not dropped by accident at
+/// the call site, it is refused a printer by the configuration, and the two
+/// branches above are the ones that do print. A `let _ =` in this place says
+/// neither, and said neither for every `bail!` in the tree.
+#[cfg(all(not(feature = "tracing"), not(feature = "std")))]
+#[inline(always)]
+fn unsaid(_msg: fmt::Arguments<'_>) {}
+
 macro_rules! define_error_kind {
     (
         builtins: { $(
@@ -91,13 +104,21 @@ macro_rules! define_error_kind {
             $(#[$meta])*
             #[track_caller]
             pub fn $kind(msg: __core::fmt::Arguments<'_>) -> Self {
-                #[cfg(feature = "tracing")]
-                ::tracing::warn!(
-                    "{msg}, refused at {}",
-                    __core::panic::Location::caller(),
-                );
-
-                let _ = msg;
+                cfg_select! {
+                    feature = "tracing" => {
+                        ::tracing::warn!(
+                            "{msg}, refused at {}",
+                            __core::panic::Location::caller(),
+                        );
+                    },
+                    all(not(feature = "tracing"), feature = "std") => {
+                        std::eprintln!(
+                            "{msg}, refused at {}",
+                            __core::panic::Location::caller(),
+                        );
+                    },
+                    _ => unsaid(msg),
+                }
 
                 Self::from_kind(ErrorKind::$kind)
             }

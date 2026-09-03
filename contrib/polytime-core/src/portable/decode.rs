@@ -741,9 +741,17 @@ const fn vector_access(opcode: Opcode) -> Option<bool> {
 /// Decodes the address one byte-vector access names.
 ///
 /// A load names its vector destination before the address it reads; a store
-/// names its vector source after the address it writes. Either way `regs[0]`
-/// is the destination and `regs[1]` the source, which is the pairing the
-/// lowering reads back.
+/// names its base and its displacement before the vector register it reads.
+/// Either way slot zero holds the vector and slot one the base, because that
+/// is what [`::polyasm_format::bank::banks`] declares for both rows and what
+/// every reader of a step goes by: a walk hands `regs[0]` to `emit_store` as
+/// the register read from and `regs[1]` as the base.
+///
+/// The wire order and the slot order part for a store, and taking the wire
+/// order for both put the base in the slot declared to be the vector and the
+/// vector in the slot declared to be the address. Both hold small numbers, so
+/// the swap forms an address and stores something; nothing refused it, and no
+/// walk reached a vector store to notice.
 fn decode_vector_address(
     cursor: &mut Cursor<'_>,
     load: bool,
@@ -754,9 +762,9 @@ fn decode_vector_address(
         instruction.regs[1] = cursor.reg()?;
         instruction.immediate = i64::from(cursor.i32()?);
     } else {
-        instruction.regs[0] = cursor.reg()?;
-        instruction.immediate = i64::from(cursor.i32()?);
         instruction.regs[1] = cursor.reg()?;
+        instruction.immediate = i64::from(cursor.i32()?);
+        instruction.regs[0] = cursor.reg()?;
     }
     Ok(())
 }

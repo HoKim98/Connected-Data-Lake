@@ -1,16 +1,15 @@
 //! What a packed step becomes on a data-path unit.
 //!
 //! The unit is an AArch64 core with NEON, and NEON spells most of the packed
-//! rows the registry carries as one instruction. What kept every one of them
-//! refused was not the instruction set. It was that `v0` through `v31` are the
-//! whole of the part's vector file, [`crate::float`] already spells the
-//! floating bank as the `s` and `d` views of exactly those registers, and
-//! PolyASM declares [`::polyasm_format::bank::Bank::Float`] and
+//! rows the registry carries as one instruction. What holds every one of them
+//! refused is not the instruction set. It is that `v0` through `v31` are the
+//! whole of the part's vector file, that [`crate::float`] spells the floating
+//! bank as the `s` and `d` views of exactly those registers, and that PolyASM
+//! declares [`::polyasm_format::bank::Bank::Float`] and
 //! [`::polyasm_format::bank::Bank::Vector`] as two banks a guest indexes from
 //! its own zero. A machine writing both onto one physical file has to divide
-//! it, and until
-//! [`::polytime_core::capability::Banks::vector_over_floating`] existed there
-//! was nowhere to say where the division falls.
+//! it, and [`::polytime_core::capability::Banks::vector_over_floating`] is
+//! the one place a division can be said.
 //!
 //! # The division is a policy and never a derivation
 //!
@@ -20,35 +19,35 @@
 //! packed registers holds none of that bank, which is a different answer from
 //! holding a bank of width zero, and only one of the two can be spelled here.
 //!
-//! Absent, this machine is exactly what it was before this module: the whole
-//! file is the floating bank and every packed step is refused. That is what
-//! keeps the option from being a tax on a guest that has no packed step.
+//! Absent, the whole file is the floating bank and every packed step is
+//! refused, which keeps the option from being a tax on a guest that names no
+//! packed step.
 //!
 //! # Which register a packed step reaches
 //!
-//! The floating bank keeps the low registers because it was there first and
-//! because [`crate::float`]'s `s` and `d` spellings name them directly. The
-//! packed bank stands above it, so bank-local `v3` with a division at sixteen
-//! is the part's `v19`. [`admits`] is the one place that addition is done, so
-//! a step naming a register past the bank is refused with the bank's own
-//! width rather than assembled onto a register the floating bank owns.
+//! The floating bank keeps the low registers, because [`crate::float`]'s `s`
+//! and `d` spellings name them directly. The packed bank stands above it, so
+//! bank-local `v3` under a division at sixteen is the part's `v19`.
+//! [`admits`] is the one place that addition happens, so a step naming a
+//! register past the bank meets a refusal carrying the bank's own width, and
+//! never an assembly onto a register the floating bank owns.
 //!
 //! # What is refused, and why each one is
 //!
 //! * A packed constant. NEON's `movi` carries one byte replicated or one
-//!   shifted halfword, and a general hundred-and-twenty-eight-bit value needs
-//!   a literal in the text and a `ldr q` reaching it. A selection is handed
-//!   one step and no place to put a literal, so the constant is refused
-//!   rather than written as the nearest `movi` it fits.
+//!   shifted halfword, and a general hundred-and-twenty-eight-bit value needs a
+//!   literal in the text and a `ldr q` reaching it. A selection is handed one
+//!   step and no place to put a literal, so the constant is refused rather than
+//!   written as the nearest `movi` it fits.
 //! * A sixty-four-bit lane multiply. NEON's `mul` stops at `.4s`; there is no
 //!   `mul v.2d`. It is refused by name rather than written as the narrower
 //!   arrangement.
 //! * The narrowing rows. Each of them reads two whole vectors and writes one,
 //!   which AArch64 spells as `sqxtn` into the low half and `sqxtn2` into the
-//!   high half of the same destination, and the second of those reads a
-//!   destination the first has already written. That is two instructions
-//!   whose order matters against a destination that may alias either source,
-//!   and a selection lowering one step at a time cannot see whether it does.
+//!   high half of the same destination, and the second of those reads what the
+//!   first writes. That is two instructions whose order matters against a
+//!   destination that can alias either source, and a selection lowering one
+//!   step at a time cannot see whether it does.
 //! * A select and a fused multiply-add. Both read four vectors and both write
 //!   their answer into a register they also read, so a lowering has to copy
 //!   first, and which register is free to copy into is the walk's question.
@@ -241,9 +240,7 @@ pub const fn shape(opcode: Opcode) -> Option<Shape> {
         Opcode::Vavground8x16 => binary("urhadd", "16b"),
         Opcode::Vavground16x8 => binary("urhadd", "8h"),
 
-        Opcode::Veq8x16 | Opcode::VectorCompareEq8X128 => {
-            binary("cmeq", "16b")
-        }
+        Opcode::Veq8x16 | Opcode::VectorCompareEq8X128 => binary("cmeq", "16b"),
         Opcode::Veq16x8 => binary("cmeq", "8h"),
         Opcode::Veq32x4 => binary("cmeq", "4s"),
         Opcode::Veq64x2 => binary("cmeq", "2d"),
@@ -340,9 +337,9 @@ pub const fn spells(opcode: Opcode) -> bool {
 /// below the division and the packed bank above it. Answered as one value so
 /// no caller can read one of the two and derive the other differently.
 ///
-/// A division of zero or one past the file is refused rather than clamped: it
-/// is a policy a caller wrote down, and answering the nearest legal division
-/// would leave a guest holding registers it was never given.
+/// A division of zero or one past the file meets a refusal and never a clamp:
+/// it is a policy a caller states, and answering the nearest legal division
+/// leaves a guest holding registers nothing gave it.
 pub fn division(options: &DpuMachineOptions) -> Result<Option<u8>> {
     let Some(packed) = options.vector_registers else {
         return Ok(None);
@@ -386,10 +383,10 @@ pub fn admits(register: u8, options: &DpuMachineOptions) -> Result<u8> {
     let Some(base) = division(options)? else {
         bail!(
             Unsupported,
-            "v{register} names the packed bank, and this machine was asked \
-             for none of it: `v0`-`v31` are the same registers its floating \
-             bank is the `s` and `d` views of, so a packed bank exists only \
-             where a caller says how many of the {FLOAT_REGISTERS} it takes"
+            "v{register} names the packed bank, and this machine holds none \
+             of it: `v0`-`v31` are the same registers its floating bank is \
+             the `s` and `d` views of, so a packed bank stands only where a \
+             caller says how many of the {FLOAT_REGISTERS} it takes"
         )
     };
     let Some(width) = FLOAT_REGISTERS.checked_sub(base) else {
@@ -399,8 +396,8 @@ pub fn admits(register: u8, options: &DpuMachineOptions) -> Result<u8> {
         bail!(
             InvalidInput,
             "v{register} is past the {width} registers this machine's packed \
-             bank was given, which is what is left of {FLOAT_REGISTERS} above \
-             a floating bank of {base}"
+             bank holds, which is what {FLOAT_REGISTERS} leaves above a \
+             floating bank of {base}"
         )
     }
     let Some(named) = base.checked_add(register) else {
@@ -435,9 +432,9 @@ pub fn refuse(opcode: Opcode) -> Result<()> {
             Unsupported,
             "{opcode:?} reads two whole vectors into one, which AArch64 \
              spells as `sqxtn` into the low half and `sqxtn2` into the high \
-             half of a destination the first has already written; whether \
-             that destination aliases either source is a thing a lowering \
-             handed one step cannot see"
+             half of one destination, the second reading what the first \
+             writes; whether that destination aliases either source is a \
+             thing a lowering handed one step cannot see"
         ),
         Opcode::VBitselect128 | Opcode::Vfma32x4 | Opcode::Vfma64x2 => bail!(
             Unsupported,

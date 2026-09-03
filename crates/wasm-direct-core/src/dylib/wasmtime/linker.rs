@@ -11,7 +11,10 @@ use wasmtime::{
 
 use crate::{
     error::error,
-    primitive::{ShortPrimitive, SignedPrimitive, UnsignedPrimitive},
+    primitive::{
+        BigPrimitive, Primitive, ShortPrimitive, SignedPrimitive,
+        UnsignedPrimitive,
+    },
     result::Result,
     runtime::{
         self, Func, GenericType, KnownTypeTuple, PointerWidth, PrimitiveType,
@@ -270,44 +273,44 @@ where
 
             // Copy
             let guest = base.saturating_sub(host);
-            let src = write_wasm(P::PRIMITIVE, guest);
+            let src = write_wasm(P::PRIMITIVE, guest)?;
             dst.write(src);
             Ok(())
         }
     }
 }
 
+/// Places a host-side offset in the value slot the signature declares.
+///
+/// The offset is a [`usize`], and only the 64-bit and 128-bit slots hold one
+/// whole on every machine this builds for. The two 32-bit slots narrow, so an
+/// offset past what they carry is refused here: written through, it would
+/// name a different byte of guest memory than the one the host meant, and the
+/// guest would read it as an address it was never given.
 #[inline]
-fn write_wasm(ty: PrimitiveType, src: usize) -> ValRaw {
+fn write_wasm(ty: PrimitiveType, src: usize) -> ::wasmtime::Result<ValRaw> {
     match ty {
-        PrimitiveType::Bool => {
-            let src = (src != 0).into();
-            ValRaw::i32(src)
-        }
-        PrimitiveType::I32 => {
-            let src = src as i32;
-            ValRaw::i32(src)
-        }
-        PrimitiveType::I64 => {
-            let src = src as i64;
-            ValRaw::i64(src)
-        }
+        PrimitiveType::Bool => Ok(ValRaw::i32((src != 0).into())),
+        PrimitiveType::I32 => match src.try_to_i32() {
+            Some(src) => Ok(ValRaw::i32(src)),
+            None => Err(Error::new(error!(
+                OutOfMemory,
+                "host pointer beyond a 32-bit signed value: {src}"
+            ))),
+        },
+        PrimitiveType::I64 => Ok(ValRaw::i64(i64::from_usize(src))),
         PrimitiveType::I128 => {
-            let src = src as i128;
-            ValRaw::v128(src.to_unsigned())
+            Ok(ValRaw::v128(i128::from_usize(src).to_unsigned()))
         }
-        PrimitiveType::U32 => {
-            let src = src as u32;
-            ValRaw::u32(src)
-        }
-        PrimitiveType::U64 => {
-            let src = src as u64;
-            ValRaw::u64(src)
-        }
-        PrimitiveType::U128 => {
-            let src = src as u128;
-            ValRaw::v128(src)
-        }
+        PrimitiveType::U32 => match src.try_to_u32() {
+            Some(src) => Ok(ValRaw::u32(src)),
+            None => Err(Error::new(error!(
+                OutOfMemory,
+                "host pointer beyond a 32-bit unsigned value: {src}"
+            ))),
+        },
+        PrimitiveType::U64 => Ok(ValRaw::u64(u64::from_usize(src))),
+        PrimitiveType::U128 => Ok(ValRaw::v128(u128::from_usize(src))),
     }
 }
 

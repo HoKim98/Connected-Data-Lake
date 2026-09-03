@@ -39,20 +39,41 @@ extern crate std;
 use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ::polyasm_format::executable::{Opcode, OperandLayout};
 use ::polytime_core::Result;
-use ::polytime_core::consts::{PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES};
+use ::polytime_core::geometry::{guest_address_bytes, stack_base, stack_bytes};
 pub use ::polytime_core::plugin::{Guard, Refusal};
 use ::std::string::String;
 use ::wasm_direct_core::{error::bail, primitive::BigPrimitive};
 
 pub use crate::consts::DEFAULT_MAX_ACCESS_BYTES;
 
+/// Where this run's private stack begins, as a window field spells it.
+///
+/// The top of what a guest can name where the host states no stack, which is
+/// an address above every window and therefore one no access is admitted at.
+/// Paired with [`lent_stack_bytes`] answering zero, it states a guest with no
+/// private stack rather than inventing one it was never lent.
+#[inline]
+fn lent_stack_base() -> u64 {
+    stack_base().unwrap_or_else(guest_address_bytes)
+}
+
+/// How wide this run's private stack is, as a window field spells it.
+///
+/// Zero where the host states no stack: a window of no bytes admits no
+/// address, so every stack access is tested and refused rather than waved
+/// through against a length nothing lends.
+#[inline]
+fn lent_stack_bytes() -> u64 {
+    stack_bytes().map_or(0, u64::from_usize)
+}
+
 /// The windows a guest address is admitted into without a test.
 ///
 /// One type is both the declaration of what can be tuned and the check that
 /// reads it, so there is no second place a geometry could drift to. The
 /// defaults are the geometry the rest of the project already agreed on:
-/// `polyasm_format`'s linked heap and `polytime_portable`'s private stack,
-/// imported rather than restated.
+/// `polyasm_format`'s linked heap and the private stack `polytime_core`'s
+/// `geometry` asks this run's host for, read rather than restated.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
 #[command(next_help_heading = "PolyASM bounds")]
 pub struct BoundsPlugin {
@@ -88,7 +109,7 @@ pub struct BoundsPlugin {
     #[arg(
         long = "bounds-stack-base",
         env = "POLYTIME_BOUNDS_STACK_BASE",
-        default_value_t = PORTABLE_STACK_BASE,
+        default_value_t = lent_stack_base(),
     )]
     pub stack_base: u64,
 
@@ -96,7 +117,7 @@ pub struct BoundsPlugin {
     #[arg(
         long = "bounds-stack-bytes",
         env = "POLYTIME_BOUNDS_STACK_BYTES",
-        default_value_t = u64::from_usize(PORTABLE_STACK_BYTES),
+        default_value_t = lent_stack_bytes(),
     )]
     pub stack_bytes: u64,
 
@@ -138,8 +159,8 @@ impl BoundsPlugin {
         Self {
             tested: true,
             linear_bytes,
-            stack_base: PORTABLE_STACK_BASE,
-            stack_bytes: u64::from_usize(PORTABLE_STACK_BYTES),
+            stack_base: lent_stack_base(),
+            stack_bytes: lent_stack_bytes(),
             max_access_bytes: DEFAULT_MAX_ACCESS_BYTES,
             read_only_bytes: 0,
         }

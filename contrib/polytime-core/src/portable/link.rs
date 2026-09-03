@@ -840,13 +840,11 @@ fn overflow(record: impl TryInto<u32>) -> Error {
 mod tests {
     use alloc::{string::ToString, vec};
 
+    use super::*;
     use polyasm_format::executable::{
         CallingConvention, Data, Function, InstructionRecord,
         InstructionStream, Linkage, NO_TARGET_INDEX, Opcode, ScalarType,
     };
-    use polyasm_format::limits::MAX_MEMORY_BYTES;
-
-    use super::*;
 
     fn constant_stream() -> (InstructionStream, u32) {
         let stream = InstructionStream::new(&[
@@ -886,8 +884,8 @@ mod tests {
 
     #[test]
     fn audit_names_never_select_a_link_target() {
-        let left = link_image(&image("left", 0), false).unwrap();
-        let right = link_image(&image("right", 0), false).unwrap();
+        let left = link_image(&image("left", 0), false, None).unwrap();
+        let right = link_image(&image("right", 0), false, None).unwrap();
 
         assert_eq!(left.functions[0].code, right.functions[0].code);
     }
@@ -895,7 +893,7 @@ mod tests {
     #[test]
     fn relocation_overflow_fails_closed() {
         assert_eq!(
-            link_image(&image("audit", i64::MAX), false)
+            link_image(&image("audit", i64::MAX), false, None)
                 .unwrap_err()
                 .kind(),
             ErrorKind::NumericOverflow
@@ -923,8 +921,8 @@ mod tests {
             vec![],
         ));
 
-        assert!(link_image(&image, false).is_err());
-        assert_eq!(link_image(&image, true).unwrap().entry, None);
+        assert!(link_image(&image, false, None).is_err());
+        assert_eq!(link_image(&image, true, None).unwrap().entry, None);
     }
 
     #[test]
@@ -1017,7 +1015,7 @@ mod tests {
             )],
         ));
 
-        let linked = link_image(&image, false).unwrap();
+        let linked = link_image(&image, false, None).unwrap();
         let immediate =
             usize::try_from(immediate).expect("a fixture offset fits a length");
 
@@ -1089,7 +1087,7 @@ mod tests {
             )],
         ));
 
-        let linked = link_image(&image, false).unwrap();
+        let linked = link_image(&image, false, None).unwrap();
         let target = linked.functions[1].start;
         assert!(
             linked.addressed.contains(&target),
@@ -1130,7 +1128,7 @@ mod tests {
             vec![],
         ));
 
-        let linked = link_image(&image, false).unwrap();
+        let linked = link_image(&image, false, None).unwrap();
         let immediate =
             usize::try_from(immediate).expect("a fixture offset fits a length");
 
@@ -1149,18 +1147,20 @@ mod tests {
         assert!(
             link(
                 ::core::slice::from_ref(&section),
-                Header::new(1, Some(1), 1, 0)
+                Header::new(1, Some(1), 1, 0),
+                None
             )
             .is_err()
         );
         assert!(
             link(
                 ::core::slice::from_ref(&section),
-                Header::new(1, Some(0), 2, 0)
+                Header::new(1, Some(0), 2, 0),
+                None
             )
             .is_err()
         );
-        assert!(link(&[section], Header::new(1, Some(0), 1, 0)).is_ok());
+        assert!(link(&[section], Header::new(1, Some(0), 1, 0), None).is_ok());
     }
 
     #[test]
@@ -1191,7 +1191,8 @@ mod tests {
         ));
         let section = executable::encode(&image).unwrap();
 
-        let linked = link(&[section], Header::new(1, Some(0), 1, 0)).unwrap();
+        let linked =
+            link(&[section], Header::new(1, Some(0), 1, 0), None).unwrap();
 
         assert_eq!(linked.functions[0].params, params);
     }

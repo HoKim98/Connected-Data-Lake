@@ -100,6 +100,7 @@ pub fn translate() -> Result<()> {
     ctx.func.signature.returns.push(AbiParam::new(types::I32));
 
     build_add(&mut ctx, &mut func_ctx)?;
+    #[cfg(feature = "tracing")]
     ::tracing::debug!("generated IR:\n{}", &ctx.func);
 
     let mut ctrl_plane = ControlPlane::default();
@@ -112,6 +113,7 @@ pub fn translate() -> Result<()> {
 
     let code_bytes = compiled_code.code_buffer();
     let code_len = code_bytes.len();
+    #[cfg(feature = "tracing")]
     ::tracing::debug!("machine code is {code_len} bytes");
 
     #[cfg(feature = "std")]
@@ -155,6 +157,15 @@ pub fn translate() -> Result<()> {
         // SAFETY: the emitted body reads its two arguments and nothing else,
         // and the code it lives in is mapped for the whole of this call.
         let result = unsafe { sum_fn(a, b) };
+        if result != a.wrapping_add(b) {
+            bail!(
+                Other,
+                "the emitted body answered {result} where {a} + {b} wraps to \
+                 {}",
+                a.wrapping_add(b)
+            )
+        }
+        #[cfg(feature = "tracing")]
         ::tracing::info!("{a} + {b} = {result}");
 
         #[cfg(feature = "bench")]
@@ -316,6 +327,7 @@ fn register_frames(
 
     let mut eh_frame = writer.0.into_vec();
     eh_frame.extend_from_slice(&TERMINATOR);
+    #[cfg(feature = "tracing")]
     ::tracing::debug!(
         "publishing {} bytes of `{}`",
         eh_frame.len(),
@@ -607,9 +619,12 @@ impl JitSymbolTable {
                 let name = name.to_string();
                 entries.insert(address, JitSymbol { size, name });
             }
-            Err(_) => ::tracing::warn!(
-                "the JIT symbol table is poisoned; `{name}` stays unnamed",
-            ),
+            Err(_) => {
+                #[cfg(feature = "tracing")]
+                ::tracing::warn!(
+                    "the JIT symbol table is poisoned; `{name}` stays unnamed",
+                );
+            }
         }
     }
 
@@ -623,10 +638,13 @@ impl JitSymbolTable {
             Ok(mut entries) => {
                 entries.remove(&address);
             }
-            Err(_) => ::tracing::warn!(
-                "the JIT symbol table is poisoned; the name at \
+            Err(_) => {
+                #[cfg(feature = "tracing")]
+                ::tracing::warn!(
+                    "the JIT symbol table is poisoned; the name at \
 {address:#x} stays recorded",
-            ),
+                );
+            }
         }
     }
 
@@ -763,9 +781,11 @@ fn benchmark(sum_fn: AddFn, expected: i32) {
     };
 
     let stat = bench.benchmark(timeout, iterations, || invoke_add(native_add));
+    #[cfg(feature = "tracing")]
     ::tracing::info!("add-native = {stat:#?}");
 
     let stat = bench.benchmark(timeout, iterations, || invoke_add(sum_fn));
+    #[cfg(feature = "tracing")]
     ::tracing::info!("add-jit = {stat:#?}");
 }
 

@@ -10,6 +10,25 @@
 
 use ::cranelift_codegen::ir::types;
 
+/// The alias region every guest access is lowered into.
+///
+/// `heap`, because a guest access reaches linear memory and `AliasRegion::Heap`
+/// is the region Cranelift's alias analysis reserves for exactly that. Naming
+/// it is what lets the mid-end forward a load from a store it can prove reached
+/// it: accesses in one region are compared against each other, and accesses in
+/// none are compared against everything. [`crate::build::flags`] holds the four
+/// spellings this maps onto, and a name outside them is refused there.
+pub const ALIAS_REGION: &str = "heap";
+
+/// The local every record's first parameter is bound to.
+///
+/// A record is entered with one argument, the base of the memory it addresses,
+/// and the reader binds it before it reads a single statement so that `base` is
+/// local zero in every body. That is what lets a source unit write `load word
+/// base 0` without a declaration form for parameters: the one parameter has a
+/// spelling every record agrees on.
+pub const BASE_LOCAL: &str = "base";
+
 /// Bytes moved by one lowered word copy.
 ///
 /// Eight, because [`WORD`] is `I64` and a copy is lowered as whole-word loads
@@ -108,6 +127,25 @@ pub const OPCODE_ADVANCE: u16 = 1;
 /// other.
 pub const OPERAND_OFFSET: u16 = 1;
 
+/// The Cranelift optimization level the mid-end runs at.
+///
+/// `speed`, because the mid-end is the whole reason this frontend raises to
+/// Cranelift IR at all: a lowering that ran the optimizer at `none` would emit
+/// the shape the reader built, and every claim this crate's tests make about
+/// what survives translation is a claim about what the mid-end left. The three
+/// spellings Cranelift accepts are `none`, `speed` and `speed_and_size`, and
+/// [`crate::build`] hands this to the settings builder, which refuses a fourth.
+pub const OPT_LEVEL: &str = "speed";
+
+/// Whether the ISA is asked for a stack probe on entry.
+///
+/// Off, because what this frontend emits is PolyASM and a PolyASM frame is
+/// taken by a directive whose size the emitter states. A probe exists to
+/// touch guard pages of a native stack that grows under the machine's feet;
+/// there is no such stack here, so turning it on would ask the mid-end to
+/// legalize a prologue whose output this lowering discards.
+pub const PROBESTACK: bool = false;
+
 /// The alignment every emitted record declares.
 ///
 /// One, meaning none is required, because a PolyASM record is entered by
@@ -115,6 +153,14 @@ pub const OPERAND_OFFSET: u16 = 1;
 /// depends on where a record's bytes begin. A larger value is a request passed
 /// through to the emitter, not something this lowering needs.
 pub const RECORD_ALIGNMENT: u32 = 1;
+
+/// The token that opens a record body.
+///
+/// The head of the one statement that declares a body, followed by the name the
+/// record answers to. It is spelled apart from [`HOST_KEYWORD`] because a host
+/// record is resolved outside the unit and carries no body, so the reader
+/// settles which of the two it is holding from the head alone.
+pub const RECORD_KEYWORD: &str = "record";
 
 /// The Cranelift external-name namespace every record reference is named in.
 ///
@@ -134,6 +180,26 @@ pub const RECORD_NAMESPACE: u32 = 0;
 /// lowering rather than producing an operand the format cannot encode.
 pub const REGISTER_LIMIT: usize = 32;
 
+/// What a line has to begin with to be read as a remark.
+///
+/// A semicolon, which is what Cranelift IR itself marks a comment with, so a
+/// source unit and the CLIF this frontend raises it into are annotated the
+/// same way. It is tested against the trimmed line, so a remark indents to the
+/// depth of the statements around it. The reader drops such a line whole,
+/// which is why this is a prefix of a line and never a token inside one: a
+/// statement carrying a trailing remark would make every operand position
+/// depend on where the remark began.
+pub const REMARK_PREFIX: &str = ";";
+
+/// The token that opens a repeated block.
+///
+/// Followed by a trip count, and closed by [`END_KEYWORD`] like a record is.
+/// A repeat is the surface syntax's only construct that carries a body inside
+/// another body, and it is what lets a unit ask for a loop without spelling one
+/// out of branches, so the reader can hold a record's shape to what the source
+/// declared rather than to what a hand-written branch happened to form.
+pub const REPEAT_KEYWORD: &str = "repeat";
+
 /// The register one record answers its result in, and takes its first
 /// argument in.
 ///
@@ -152,6 +218,16 @@ pub const RESULT_REGISTER: u8 = 0;
 /// cannot know in advance which records will need them. Zero is accepted and
 /// turns the cycle case into a refusal, with no wrong lowering behind it.
 pub const SCRATCH_REGISTERS: u8 = 2;
+
+/// The largest repeat count still raised as straight-line IR.
+///
+/// Eight. Below it a repeat is unrolled and the record's length follows its
+/// trip count; at it and above, the repeat is raised as a loop and the record's
+/// length stops following the count at all. Both halves are what
+/// `a_repeat_is_not_paid_for_by_its_trip_count` holds: a thousand-iteration
+/// repeat and a million-iteration one emit the same instructions, which is true
+/// only while this stays under a thousand.
+pub const UNROLL_LIMIT: u64 = 8;
 
 /// Whether Cranelift's own IR verifier runs over the raised function.
 ///

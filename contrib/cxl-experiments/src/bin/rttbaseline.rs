@@ -1,15 +1,15 @@
-// Copy-based round-trip baseline for the request-response latency comparison,
-// under MATCHED VERIFICATION: every arm of the comparison pays the same four
-// byte-serial FNV-1a fold passes per round trip (requester: generate-fold and
-// verify-fold; responder: verify-fold and produce-fold), so the arms differ
-// only in how the payload crosses — here, a UNIX socketpair copying
-// user->kernel->user in each direction (the copies an in-place handoff
-// removes). The main thread writes the request and reads the echo; a second
-// thread echoes. Prints the mean per-round-trip latency in microseconds.
-//
-// Usage: exp-rttbaseline <payload_bytes> <count>
-// Build: cargo build -p cxl-experiments --profile production --bin
-// exp-rttbaseline
+//! Copy-based round-trip baseline for the request-response latency comparison,
+//! under MATCHED VERIFICATION: every arm of the comparison pays the same four
+//! byte-serial FNV-1a fold passes per round trip (requester: generate-fold and
+//! verify-fold; responder: verify-fold and produce-fold), so the arms differ
+//! only in how the payload crosses — here, a UNIX socketpair copying
+//! user->kernel->user in each direction (the copies an in-place handoff
+//! removes). The main thread writes the request and reads the echo; a second
+//! thread echoes. Prints the mean per-round-trip latency in microseconds.
+//!
+//! Usage: exp-rttbaseline <payload_bytes> <count>
+//! Build: cargo build -p cxl-experiments --profile production --bin
+//! exp-rttbaseline
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
@@ -21,7 +21,7 @@ use std::{
 fn fnv1a32(bytes: &[u8]) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
     for &b in bytes {
-        h ^= b as u32;
+        h ^= u32::from(b);
         h = h.wrapping_mul(0x0100_0193);
     }
     h
@@ -63,7 +63,7 @@ fn main() {
         for (i, x) in req.iter_mut().enumerate() {
             let v = (seq.wrapping_add(i as u64) & 0xff) as u8;
             *x = v;
-            h ^= v as u32;
+            h ^= u32::from(v);
             h = h.wrapping_mul(0x0100_0193);
         }
         a.write_all(&req).expect("write");

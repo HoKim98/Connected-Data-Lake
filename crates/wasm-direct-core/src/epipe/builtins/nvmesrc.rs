@@ -12,10 +12,10 @@ use crate::{
     atomic::AccessMode,
     buf::{Buf, BufDyn, DMABuf},
     debug::DebugCounter,
-    error::error,
+    error::{bail, error},
     future::requeue,
     page,
-    primitive::{BigPrimitive, ShortPrimitive, U64Primitive},
+    primitive::{BigPrimitive, Primitive, ShortPrimitive, U64Primitive},
     result::Result,
     sys::{
         bus::pci::{PciBusAddr, PciDevice},
@@ -130,7 +130,13 @@ impl StaticElement for NvmeSrc {
         let [sink] = sinks;
 
         // parse
-        let queue_size = queue_size.max(default_queue_size()).as_u64() as u16;
+        let queue_size = queue_size.max(default_queue_size()).as_u64();
+        let Some(queue_size) = queue_size.try_to_u16() else {
+            bail!(
+                InvalidInput,
+                "queue size beyond an NVMe queue: {queue_size}"
+            )
+        };
 
         let device = PciDevice::open(pci_addr).await?;
         let device = nvme::NvmeDevice::init(device).await?;
@@ -199,7 +205,13 @@ impl StaticElement for NvmeSrc {
         // read a chunk
         let opcode = NvmeCommandOpcode::Read;
         let cid = 0;
-        let nlb = (chunk.capacity().to_u64() / namespace.block_size) as u16;
+        let blocks = chunk.capacity().to_u64() / namespace.block_size;
+        let Some(nlb) = blocks.try_to_u16() else {
+            bail!(
+                InvalidInput,
+                "a chunk spans more blocks than one command names: {blocks}"
+            )
+        };
         let lba = *offset;
         unsafe {
             let offset = chunk.index().to_usize() * chunk.capacity();

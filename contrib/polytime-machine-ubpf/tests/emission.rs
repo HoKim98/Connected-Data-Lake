@@ -176,16 +176,6 @@ fn what_separates_the_two_machines_is_what_capabilities_answers() {
     assert_eq!(user.windows.linear_bytes, lent);
     assert_eq!(kernel.windows.stack_bytes, u64::from(MAX_STACK_BYTES));
     assert!(user.windows.stack_bytes > kernel.windows.stack_bytes);
-    assert_eq!(
-        kernel.windows.call_depth_limit,
-        Some(::polytime_machine_ebpf::CALL_DEPTH_LIMIT),
-        "the kernel's call depth is the verifier's number and is stated",
-    );
-    assert_eq!(
-        user.windows.call_depth_limit, None,
-        "a userspace run has no verifier to fix a depth, so it states no \
-         ceiling at all and never a very large one",
-    );
     assert!(!kernel.instructions.contains(Instructions::INTEGER_DIVIDE));
     assert!(user.instructions.contains(Instructions::INTEGER_DIVIDE));
     assert!(kernel.checked().is_ok());
@@ -366,8 +356,18 @@ fn an_indirect_call_is_refused_here_for_the_reason_it_is_refused_there() {
     );
 }
 
+/// The demand that every loop be shown to end is the last place the pair
+/// differs, and it is read as a plugin the machine names.
+///
+/// A demand and not a ceiling, which is why it survived when the ceilings
+/// went. It is stated as `Capabilities::requires`, because a machine that
+/// demands a proof and names nobody to make it is a machine nothing can
+/// satisfy: the demand is read against a verdict, and with no plugin asked
+/// for the chain is assembled without one and every record is declined with
+/// nothing said about which proof is missing. So naming `"loops"` *is* the
+/// demand, and there is no second field that could disagree with it.
 #[test]
-fn the_two_verifier_limits_are_the_last_place_the_pair_differs() {
+fn the_demand_that_loops_be_bounded_is_the_last_place_the_pair_differs() {
     let kernel =
         BpfMachine::<REGISTERS, STEPS>::new(BpfMachineOptions::default())
             .capabilities();
@@ -378,28 +378,28 @@ fn the_two_verifier_limits_are_the_last_place_the_pair_differs() {
     )
     .capabilities();
 
-    assert_eq!(
-        kernel.instruction_limit,
-        Some(::polytime_machine_ebpf::consts::INSTRUCTION_LIMIT),
-        "the verifier's complexity budget is what the kernel machine states",
+    assert!(
+        !kernel.requires.is_empty(),
+        "a loop the verifier cannot finish walking is why it refuses a body, \
+         and the kernel machine names nobody to show that one ends",
     );
     assert!(
-        kernel.bounded_loops,
-        "a loop the verifier cannot finish walking is why it refuses a body",
-    );
-    assert_eq!(
-        user.instruction_limit, None,
-        "no verifier means no ceiling, which is not the same claim as a \
-         ceiling nothing reaches",
-    );
-    assert!(
-        !user.bounded_loops,
-        "a userspace run admits an unbounded loop and stops it while it runs",
+        user.requires.is_empty(),
+        "a userspace run admits an unbounded loop and stops it while it \
+         runs, so it demands no proof that one ends",
     );
     assert!(kernel.checked().is_ok());
     assert!(user.checked().is_ok());
 }
 
+/// Holding a userspace run to the kernel's numbers changes only the numbers.
+///
+/// And reaches only numbers, which is the second half of the claim. The
+/// plugin chain a machine names is not a number it holds: `requires` says
+/// which proof the loader above this machine wants made, a userspace run has
+/// no loader, and no policy this crate offers can conjure one. So the two
+/// machines are held to the same `Capabilities` in every field but that one,
+/// and that one is asserted apart rather than papered over.
 #[test]
 fn holding_a_userspace_run_to_the_kernels_numbers_changes_only_the_numbers() {
     let kernel =
@@ -412,30 +412,28 @@ fn holding_a_userspace_run_to_the_kernels_numbers_changes_only_the_numbers() {
     )
     .capabilities();
 
-    assert_eq!(held.instruction_limit, kernel.instruction_limit);
-    assert_eq!(held.bounded_loops, kernel.bounded_loops);
-    assert_eq!(
-        held.windows.call_depth_limit, None,
-        "the call depth is the one kernel number this policy cannot take \
-         on: a userspace run states no ceiling, and what refuses a deeper \
-         call here is the fixed array the machine holds its frames in, \
-         which is a fact about the machine and not a policy a caller sets",
-    );
     assert_eq!(held.windows.stack_bytes, kernel.windows.stack_bytes);
     assert_eq!(
         held.instructions.contains(Instructions::INTEGER_DIVIDE),
         kernel.instructions.contains(Instructions::INTEGER_DIVIDE),
     );
+    assert!(
+        held.requires.is_empty() && !kernel.requires.is_empty(),
+        "the plugin a machine names is the loader's demand and not a number \
+         a policy sets, so no userspace policy reaches it",
+    );
     assert_eq!(
         Capabilities {
             ground: kernel.ground,
             heap: kernel.heap,
+            requires: kernel.requires,
             windows: kernel.windows,
             ..held
         },
         kernel,
-        "what is left over is the ground and the window a run is lent, which \
-         is where the two machines genuinely are not the same thing",
+        "what is left over is the ground, the window a run is lent and the \
+         proof a loader asks for, which is where the two machines genuinely \
+         are not the same thing",
     );
 }
 
@@ -506,43 +504,25 @@ fn a_body_a_walk_bounded_is_admitted_where_the_claim_alone_is_not() {
     );
 }
 
+/// A long body is placed on the kernel machine like any other.
+///
+/// No count keeps a body out of a machine here. A ceiling on steps is a
+/// check, so it is a plugin's, and what this asserts is that the placement
+/// reads nothing else: a body of any length whose loops are proved to end
+/// meets what the kernel machine demands.
 #[test]
-fn a_body_past_the_verifiers_budget_is_kept_out_and_taken_here() {
+fn a_long_body_is_placed_where_a_short_one_is() {
     let mut linear = vec![0_u8; LINEAR];
     let offers = offered(&mut linear);
     let long = Demands {
-        steps: ::polytime_machine_ebpf::consts::INSTRUCTION_LIMIT + 1,
+        steps: 1 << 20,
         proven: Attributes::BOUNDED_LOOPS,
         ..Demands::NONE
     };
 
-    assert!(
-        !long.met_by(&offers[0]),
-        "past the budget the loader refuses it, so the placement must too",
-    );
-    assert!(
-        long.met_by(&offers[1]),
-        "no verifier here means no ceiling for a body to be past",
-    );
+    assert!(long.met_by(&offers[0]));
     assert_eq!(
         FirstFit.machine_for(&(), NO_RECORD, &long, &offers, FROM_HOST),
-        Placed::Machine(1)
-    );
-}
-
-#[test]
-fn a_body_at_the_budget_exactly_is_still_the_kernels() {
-    let mut linear = vec![0_u8; LINEAR];
-    let offers = offered(&mut linear);
-    let exact = Demands {
-        steps: ::polytime_machine_ebpf::consts::INSTRUCTION_LIMIT,
-        proven: Attributes::BOUNDED_LOOPS,
-        ..Demands::NONE
-    };
-
-    assert!(exact.met_by(&offers[0]));
-    assert_eq!(
-        FirstFit.machine_for(&(), NO_RECORD, &exact, &offers, FROM_HOST),
         Placed::Machine(0)
     );
 }
@@ -648,6 +628,20 @@ const DISASSEMBLER: &str = "llvm-mc";
 /// The triple the disassembler is pointed at.
 const TRIPLE: &str = "-triple=bpfel";
 
+/// The instruction set revision the disassembler is told to read.
+///
+/// The same revision the kernel machine's fixtures name, and for the same
+/// reason: a decoder told nothing decodes for the first revision, which
+/// refuses a four-byte atomic exchange this runtime executes and reads a
+/// four-byte fetching add as the plain step that answers nothing. Both
+/// failures are silent, and the second is the worse one, because a machine
+/// that dropped the fetch bit would read identically.
+///
+/// It matters more here than there. This runtime *executes* what it decodes,
+/// so a word the decoder cannot name is a word the pair of machines disagree
+/// about, and the whole subject of this file is that they do not.
+const REVISION: &str = "-mcpu=v3";
+
 /// What the disassembler says about a word outside the instruction set.
 ///
 /// It answers a warning and still exits zero, so the exit status alone would
@@ -671,6 +665,7 @@ fn disassembled(written: &[Insn]) -> String {
 
     let mut child = Command::new(DISASSEMBLER)
         .arg(TRIPLE)
+        .arg(REVISION)
         .arg("-disassemble")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

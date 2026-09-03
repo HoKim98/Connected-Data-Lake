@@ -377,7 +377,6 @@ impl Environment for Lent {
                 stack_bytes: STACK_BYTES,
                 read_only_bytes: 0,
                 max_access_bytes: MAX_ACCESS_BYTES,
-                call_depth_limit: None,
             },
             ..Capabilities::default()
         }
@@ -533,7 +532,7 @@ fn loaded(bytes: &[u8]) -> Decoded {
     let header = view.header();
     let sections =
         decode_sections(view.payload()).expect("the payload has sections");
-    let linked = link(&sections, header).expect("the image links");
+    let linked = link(&sections, header, None).expect("the image links");
     decode(&linked.functions).expect("the image decodes")
 }
 

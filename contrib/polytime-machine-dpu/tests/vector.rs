@@ -105,9 +105,9 @@ fn body(steps: &[Step], options: DpuMachineOptions) -> String {
 ///
 /// Two questions and not one, and the difference is the point. Selection
 /// weighs the opcode, so a row naming a bank this machine holds passes it
-/// whatever registers it named; emission weighs the operands, and a register
-/// past a bank is refused there. A test that asked only the first would pass
-/// for a machine that wrote every register number it was handed.
+/// whatever registers it names; emission weighs the operands, and a register
+/// past a bank meets its refusal there. A test asking only the first passes
+/// for a machine that writes every register number it receives.
 fn writes(held: Step, options: DpuMachineOptions) -> bool {
     let mut object = vec![0_u8; OBJECT_BYTES];
     let machine = DpuMachine::<REGISTERS, RECORDS>::new(&mut object, options)
@@ -337,13 +337,14 @@ fn every_packed_row_this_machine_claims_becomes_assembly_llvm_mc_accepts() {
 
 /// A packed register is written above the floating bank and never onto it.
 ///
-/// The whole reason this bank was refused before: `v0`-`v31` are one file and
-/// the floating bank is the `s` and `d` views of the same registers, so a
-/// packed register written at its bank-local number is a register a float
-/// already owns. The division is added here and the text says so.
+/// The whole reason this bank stands refused without a division: `v0`-`v31`
+/// are one file and the floating bank is the `s` and `d` views of the same
+/// registers, so a packed register written at its bank-local number is a
+/// register a float owns. The division is added here and the text says so.
 #[test]
 fn a_packed_register_stands_above_the_floating_bank_the_file_is_shared_with() {
-    let text = body(&[step(Opcode::VAddI32x4, [0, 1, 2, 0, 0, 0], 0)], options());
+    let text =
+        body(&[step(Opcode::VAddI32x4, [0, 1, 2, 0, 0, 0], 0)], options());
     assert!(
         text.contains("add v16.4s, v17.4s, v18.4s"),
         "bank-local v0, v1 and v2 with a division at {PACKED} are the part's \
@@ -423,7 +424,7 @@ fn a_machine_asked_for_no_packed_bank_refuses_every_packed_row() {
                 &mut emits,
             )
             .is_err(),
-            "{opcode:?} was written onto a bank the caller asked for none of"
+            "{opcode:?} reached a bank the caller asked for none of"
         );
     }
 }
@@ -443,8 +444,8 @@ fn every_packed_row_this_machine_writes_none_of_is_refused() {
                 &mut emits,
             )
             .is_err(),
-            "{opcode:?} has no NEON spelling this machine writes and was \
-             written anyway"
+            "{opcode:?} has no NEON spelling this machine writes and reached \
+             the text anyway"
         );
     }
 }
@@ -507,6 +508,76 @@ fn what_a_placement_reads_about_the_two_banks_is_what_was_asked_for() {
     assert_eq!(banks.vector_over_floating, None);
 }
 
+/// The registry rows a divided file adds, counted so a loss is visible.
+///
+/// The floor beside this one, in `tests/emission.rs`, counts what this
+/// machine writes with the whole file left to the floating bank, and it must
+/// not fall. This one counts what a caller who divided the file gets, and it
+/// must not fall either: a machine that answered a packed bank and then
+/// refused every row of it would pass the first floor and fail this one.
+///
+/// Both figures are written down rather than computed, because a floor
+/// computed from the machine agrees with it by construction.
+#[test]
+fn the_packed_rows_a_divided_file_adds_are_counted_so_a_loss_is_visible() {
+    /// What this machine writes with the whole file left to the floating
+    /// bank, when this floor last stood measured.
+    const UNDIVIDED_AT_LEAST: usize = 279;
+
+    /// What it writes under a division that gives the packed bank half the
+    /// file, when this floor last stood measured.
+    const DIVIDED_AT_LEAST: usize = 406;
+
+    let mut written = Vec::new();
+    for policy in [without(), options()] {
+        let mut rows = 0_usize;
+        let mut spelled = 0_usize;
+        for tag in 0..=u16::MAX {
+            let Some(opcode) = Opcode::from_tag(tag) else {
+                continue;
+            };
+            rows += 1;
+            let asked = Step {
+                opcode,
+                registers: named([1, 2, 3, 4, 1, 2]),
+                immediate: 8,
+                auxiliary: 8,
+                target: Some(0),
+                callee: None,
+                pc: 0,
+            };
+            if writes(asked, policy.clone()) {
+                spelled += 1;
+            }
+        }
+        written.push((rows, spelled))
+    }
+    let (Some((rows, undivided)), Some((_, divided))) =
+        (written.first(), written.get(1))
+    else {
+        panic!("the loop counts both policies")
+    };
+
+    assert!(
+        *undivided >= UNDIVIDED_AT_LEAST,
+        "with the whole file left to the floating bank this machine writes \
+         {undivided} of the registry's {rows} rows; the floor is \
+         {UNDIVIDED_AT_LEAST}, so dividing the file costs a row an undivided \
+         file writes"
+    );
+    assert!(
+        *divided >= DIVIDED_AT_LEAST,
+        "with the file divided this machine writes {divided} of the \
+         registry's {rows} rows; the floor is {DIVIDED_AT_LEAST}, so a \
+         packed row this floor counts stands refused"
+    );
+    assert!(
+        divided > undivided,
+        "a divided file has to write strictly more rows than an undivided \
+         one, or the packed bank is a capability answered and never spelled"
+    );
+}
+
 /// The cross compiler the emitted assembly is taken to a binary by.
 const CROSS_COMPILER: &str = "aarch64-linux-gnu-gcc";
 
@@ -524,7 +595,7 @@ const EMULATOR: &str = "qemu-aarch64";
 ///
 /// It saves no vector register and does not have to: `v16`-`v31` are
 /// caller-saved in the AArch64 procedure call standard, which is why the
-/// packed bank was given the *high* half of the file and not the low one.
+/// packed bank takes the *high* half of the file and never the low one.
 const SHIM: &str = "\
 .text
 .globl run
@@ -624,16 +695,17 @@ fn what_the_emitted_packed_instructions_answer_is_what_the_rows_mean() {
         String::from_utf8_lossy(&built.stderr)
     );
 
-    let ran = Command::new(EMULATOR)
-        .arg(&binary)
-        .output()
-        .unwrap_or_else(|error| {
-            panic!(
-                "this assertion needs {EMULATOR} and it is not on this \
+    let ran =
+        Command::new(EMULATOR)
+            .arg(&binary)
+            .output()
+            .unwrap_or_else(|error| {
+                panic!(
+                    "this assertion needs {EMULATOR} and it is not on this \
                  machine ({error}); the emitted packed instructions cannot \
                  be run without it"
-            )
-        });
+                )
+            });
     assert!(
         ran.status.success(),
         "the emitted body did not run: {}",

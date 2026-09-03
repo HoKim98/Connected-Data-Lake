@@ -728,13 +728,14 @@ impl<const REGISTERS: usize> Environment for HostMachine<'_, REGISTERS> {
     /// would have. The cursor is only re-seeked when the flow's target
     /// differs from the natural next counter, which is what keeps
     /// straight-line execution at one fetch per instruction.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "host_enter",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     fn enter(&mut self, record: u32) -> Result<u32> {
+        #[cfg(feature = "tracing")]
         ::tracing::debug!(record, "entering a record");
 
         let (body, code_size) = self.body(record)?;
@@ -775,12 +776,12 @@ impl<const REGISTERS: usize> Environment for HostMachine<'_, REGISTERS> {
     /// `TimeSleepRaw` answers zero: this machine runs one record to completion
     /// with nothing beside it, so there is no one to wake and no time to
     /// wait for.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "host_call",
         level = tracing::Level::INFO,
         skip(self, arguments, answers),
         err(Display),
-    )]
+    ))]
     fn call(
         &mut self,
         ordinal: u32,
@@ -864,12 +865,12 @@ impl<const REGISTERS: usize> Emitter for HostMachine<'_, REGISTERS> {
     /// no lane for is refused rather than written, so a backend learns what
     /// this machine cannot do by being told rather than by emitting
     /// something that will not run.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "host_open",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.opened.is_some() {
             bail!(InvalidInput, "a record stands open for emission")
@@ -887,12 +888,12 @@ impl<const REGISTERS: usize> Emitter for HostMachine<'_, REGISTERS> {
     /// count, so a record that emitted nothing answers zero without a
     /// separate case. Closing with nothing open is refused, since it would
     /// report a length for a record that is never opened.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "host_close",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     #[inline]
     fn close(&mut self) -> Result<usize> {
         if self.opened.take().is_none() {

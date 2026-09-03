@@ -5,7 +5,7 @@ use core::{fmt, mem};
 
 use crate::{
     buf::{Buf, BufMut, Chunk, ChunkedBuf, ChunkedBufMut, ChunkedBufRef},
-    primitive::{ShortPrimitive, UnsignedPrimitive},
+    primitive::{Primitive, ShortPrimitive, UnsignedPrimitive},
 };
 
 pub struct DenseBufChunk {
@@ -81,7 +81,7 @@ where
         let chunk_usize = chunk_size.to_usize();
         debug_assert!(chunk_usize >= 1);
         debug_assert!(chunk_usize.is_power_of_two());
-        debug_assert!(chunk_usize < isize::MAX as usize);
+        debug_assert!(chunk_usize.try_to_isize().is_some());
 
         let ptr = {
             let size = capacity_usize.strict_mul(chunk_usize);
@@ -89,7 +89,7 @@ where
 
             debug_assert!(size >= align);
             debug_assert!(align.is_power_of_two());
-            debug_assert!(align < isize::MAX as usize);
+            debug_assert!(align.try_to_isize().is_some());
 
             // SAFETY: size >= align && align.is_power_of_two()
             let layout = unsafe {
@@ -167,14 +167,14 @@ where
         let chunk_usize = chunk_size.to_usize();
         debug_assert!(chunk_usize >= 1);
         debug_assert!(chunk_usize.is_power_of_two());
-        debug_assert!(chunk_usize < isize::MAX as usize);
+        debug_assert!(chunk_usize.try_to_isize().is_some());
 
         let size = capacity_usize.strict_mul(chunk_usize);
         let align = chunk_usize;
 
         debug_assert!(size >= align);
         debug_assert!(align.is_power_of_two());
-        debug_assert!(align < isize::MAX as usize);
+        debug_assert!(align.try_to_isize().is_some());
 
         // SAFETY: size >= align && align.is_power_of_two()
         let layout = unsafe {

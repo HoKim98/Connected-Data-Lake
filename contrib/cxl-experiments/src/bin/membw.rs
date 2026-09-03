@@ -1,7 +1,8 @@
-// Memory-bandwidth competitor for the contention experiment (P-BW). Repeatedly
-// memcpy a buffer far larger than L3 so it streams DRAM, saturating memory
-// bandwidth on its core without doing useful I/O. Runs until SIGTERM/SIGKILL.
-// Build: rustc -C opt-level=3 -C lto=fat -C codegen-units=1 membw.rs -o <out>
+//! Memory-bandwidth competitor for the contention experiment (P-BW).
+//! Repeatedly memcpy a buffer far larger than L3 so it streams DRAM,
+//! saturating memory bandwidth on its core without doing useful I/O. Runs
+//! until SIGTERM/SIGKILL.
+//! Build: rustc -C opt-level=3 -C lto=fat -C codegen-units=1 membw.rs -o <out>
 fn main() {
     // 256 MiB src/dst (>> L3) so copies miss cache and hit DRAM.
     let n = 256usize << 20;

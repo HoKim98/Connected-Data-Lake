@@ -34,7 +34,7 @@ use ::polytime_core::{
     Result,
     capability::Capabilities,
     environment::Environment,
-    machine::{Emitter, Machine},
+    machine::{Emitter, Machine, Promoted},
 };
 use ::wasm_direct_core::{
     error::{bail, error},
@@ -67,8 +67,9 @@ use crate::{
     },
     encode::{
         Assembler, Condition, Entry, FILE, FLOAT_MASK, FLOAT_OPERAND,
-        FLOAT_SCRATCH, FRAME, GUEST_STACK_POINTER, HELD, INDIRECT_ARGUMENT,
-        Indivisible, Kind, MEMORY, Packed, SCRATCH, Transfer, Width,
+        FLOAT_SCRATCH, FRAME, GUEST_STACK_POINTER, HELD, HELD_VOLATILE,
+        INDIRECT_ARGUMENT, Indivisible, Kind, MEMORY, Packed, SCRATCH,
+        Transfer, Width,
     },
     options::NativeMachineOptions,
 };
@@ -556,6 +557,77 @@ const fn counted_bits(opcode: Opcode) -> Option<i64> {
     })
 }
 
+/// Answers whether a promoted cell lies clear of the bank its frame preserves.
+///
+/// A frame that saves registers writes one word per named register into the
+/// top of its own storage, descending from the frame pointer in bit order,
+/// which is the layout `preserve` writes and reads. So the bank is the
+/// [`POINTER_BYTES`]-strided window of `popcount(saved)` words immediately
+/// below the frame pointer, and everything under it is storage the guest
+/// alone addresses.
+///
+/// A cell that reaches into that window is a cell the opening overwrites and
+/// the closing reads back, so a host register standing for it would answer
+/// with a preserved register's value and the closing would restore whatever
+/// the body last wrote into the cell. Every cell below the window is
+/// untouched by either, and is exactly what may be promoted.
+///
+/// Bits above the bank's width are counted even though `preserve` walks past
+/// them, because counting them can only widen the window this refuses inside
+/// of, and a refusal is the safe direction. Anything that will not fit a
+/// displacement answers no for the same reason.
+#[inline]
+fn clears_bank(cell: &Promoted) -> bool {
+    let words = i32::try_from(cell.saved.count_ones()).ok();
+    let (Some(bank), Ok(frame), Ok(above)) = (
+        words.and_then(|words| words.checked_mul(POINTER_BYTES)),
+        i32::try_from(cell.frame),
+        i32::try_from(cell.offset),
+    ) else {
+        return false;
+    };
+    let (Some(ends), Some(storage)) = (
+        above.checked_add(i32::from(cell.bytes)),
+        frame.checked_sub(bank),
+    ) else {
+        return false;
+    };
+    ends <= storage
+}
+
+/// Narrows a cache width to one whose saving leaves this host's stack where
+/// it found it.
+///
+/// A body is entered by a call, so the return address alone puts this host's
+/// stack half an alignment unit off a boundary, and the entries the body
+/// makes are compiled for the alignment the whole of the rest of this machine
+/// already stands under. Every register a record saves moves the stack
+/// another half unit, so an odd saving inverts that alignment and an even one
+/// leaves it. A width whose saving would be odd is narrowed by one rather
+/// than being served, because a register is worth less than an entry that
+/// faults on a whole-vector store.
+/// The host registers a record of this width puts on this host's stack at its
+/// opening and takes back at each of its exits.
+///
+/// The preserved half of [`HELD`] as far as the width reaches, which is empty
+/// for a machine holding only the volatile six. It is read off the width
+/// rather than off what a body turned out to use, because the pops are
+/// emitted at exits the pushes cannot see: a body with two returns has two of
+/// them, and one that saved what it needed and popped what it used would
+/// answer its caller with a stack it moved.
+#[inline]
+fn saving(width: usize) -> &'static [u8] {
+    HELD.get(HELD_VOLATILE.len()..width).unwrap_or(&[])
+}
+
+#[inline]
+const fn saveable(width: usize) -> usize {
+    match width.checked_sub(HELD_VOLATILE.len()) {
+        Some(saved) if saved % 2 != 0 => width.saturating_sub(1),
+        _ => width,
+    }
+}
+
 /// One guest register a host register stands for.
 ///
 /// The two facts travel together because neither means anything without the
@@ -573,7 +645,26 @@ struct Held {
 /// The host registers a guest register is held in, while a run lasts.
 #[derive(Copy, Clone, Debug)]
 struct Cache {
+    /// How many of the top slots stand for one guest register apiece for the
+    /// whole record.
+    ///
+    /// They are taken from the top because the bottom three are the ones a
+    /// fixed-purpose operation claims: a division wants this host's quotient
+    /// pair, a variable shift wants its count register and an indivisible
+    /// operation wants three of its own, and every one of those is
+    /// [`HELD`]`[0..3]`. A slot above them is claimed by nothing, so a
+    /// register resident in one survives every operation that frees the
+    /// others.
+    bank: usize,
     held: usize,
+    /// The guest registers the step being emitted still has a reader for.
+    ///
+    /// Kept here rather than passed down because an eviction happens inside
+    /// [`Self::read`] and [`Self::write`], which every directive calls and
+    /// none of which has any other use for the set. Every bit until a walk
+    /// narrows it, so a cache nobody tells anything writes every evicted
+    /// register back.
+    live: u32,
     next: usize,
     slots: [Option<Held>; HELD.len()],
 }
@@ -590,6 +681,7 @@ impl Cache {
     /// not a request this code could grant.
     const fn new(held: usize) -> Self {
         Self {
+            bank: 0,
             held: if held < FLOOR {
                 FLOOR
             } else if held > HELD.len() {
@@ -597,9 +689,72 @@ impl Cache {
             } else {
                 held
             },
+            live: EVERY_REGISTER,
             next: 0,
             slots: [None; HELD.len()],
         }
+    }
+
+    /// How many slots are still allocated from point to point.
+    ///
+    /// The resident bank is the top of the range, so what is left is the
+    /// bottom of it, and everything below that walks these slots and no
+    /// others.
+    #[inline]
+    const fn dynamic(&self) -> usize {
+        self.held - self.bank
+    }
+
+    /// Takes guest registers into the top slots for the whole of a record.
+    ///
+    /// The registers are taken in the order they are named, lowest first, and
+    /// each is read out of the file straight away: the read has to happen
+    /// where the record begins and nowhere later, because a landing reached
+    /// before it would be a point where the slot holds nothing and the
+    /// emitter believes it holds a value.
+    ///
+    /// The bank is bounded by what is left one above [`FLOOR`]. The floor is
+    /// the width a *three*-operand step needs out of registers nothing is
+    /// holding, and the widest step this machine spells names four: a select
+    /// reads three and writes a fourth, and so does a multiply-add. Leaving
+    /// only the floor free refused thirty-two records of `demo-guest-yield`
+    /// with "every held register is pinned at once", which is a body this
+    /// machine can no longer emit rather than one it emits slowly. A cache
+    /// with nothing to spare takes nothing and the record is emitted exactly
+    /// as it was.
+    fn install(
+        &mut self,
+        registers: u32,
+        assembler: &mut Assembler<'_>,
+    ) -> Result<()> {
+        let Some(room) = self.held.checked_sub(FLOOR + 1) else {
+            return Ok(());
+        };
+        for guest in 0..u32::BITS {
+            if self.bank >= room {
+                break;
+            }
+            if registers & (1_u32 << guest) == 0 {
+                continue;
+            }
+            let Ok(named) = u8::try_from(guest) else {
+                continue;
+            };
+            let Some(slot) = self.held.checked_sub(self.bank + 1) else {
+                break;
+            };
+            let host = Self::host(slot)?;
+            let evicted = self.slot_mut(slot)?.replace(Held {
+                dirty: false,
+                guest: named,
+            });
+            if evicted.is_some() {
+                bail!(InvalidInput, "a bank is taken after a record begins")
+            }
+            assembler.file_load(host, named)?;
+            self.bank += 1;
+        }
+        Ok(())
     }
 
     /// Answers the host register one cache slot stands for.
@@ -647,28 +802,43 @@ impl Cache {
     /// the step is about to use. When every slot is pinned at once the
     /// emission fails rather than spilling something live, which is why `FLOOR`
     /// is three.
+    ///
+    /// The eviction writes back only what [`Self::live`] names, which is the
+    /// set of registers the step being emitted still has a reader for. A
+    /// register outside it is one this step does not read and nothing after
+    /// it reads either, so the file's copy of it is never looked at again and
+    /// the store that would refresh it writes for no reader. This is the one
+    /// place the *arriving* set is read rather than the leaving one: an
+    /// eviction is followed by the step's own reads, and the leaving set
+    /// leaves those out.
     fn allocate(
         &mut self,
         pinned: u32,
         assembler: &mut Assembler<'_>,
     ) -> Result<usize> {
-        let free = (0..self.held).find(|slot| {
+        let width = self.dynamic();
+        if width == 0 {
+            bail!(StorageFull, "every held register stands for a record")
+        }
+        let free = (0..width).find(|slot| {
             self.slots.get(*slot).is_some_and(Option::is_none)
                 && pinned & (1 << slot) == 0
         });
         if let Some(slot) = free {
             return Ok(slot);
         }
-        for _ in 0..self.held {
-            let slot = self.next % self.held;
-            self.next = self.next.wrapping_add(1) % self.held;
+        for _ in 0..width {
+            let slot = self.next % width;
+            self.next = self.next.wrapping_add(1) % width;
             if pinned & (1 << slot) != 0 {
                 continue;
             }
             let host = Self::host(slot)?;
+            let live = self.live;
             let taken = self.slot_mut(slot)?.take();
             if let Some(held) = taken
                 && held.dirty
+                && Self::reads(live, held.guest)
             {
                 assembler.file_store(host, held.guest)?;
             }
@@ -737,7 +907,7 @@ impl Cache {
         live: u32,
         assembler: &mut Assembler<'_>,
     ) -> Result<()> {
-        for (slot, host) in HELD.iter().enumerate().take(self.held) {
+        for (slot, host) in HELD.iter().enumerate().take(self.dynamic()) {
             let taken = self.slots.get_mut(slot).and_then(Option::take);
             if let Some(held) = taken
                 && held.dirty
@@ -745,6 +915,61 @@ impl Cache {
             {
                 assembler.file_store(*host, held.guest)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Writes every resident slot the record has written back to the file and
+    /// keeps holding it.
+    ///
+    /// Called where somebody else reads the file: a call, a computed call, a
+    /// host operation, a return and a trap. A landing is *not* one of them,
+    /// which is the whole point of the bank: the placement is the record's,
+    /// so an edge arriving at a landing finds the same host register standing
+    /// for the same guest one however it came, and nothing has to be written
+    /// for it.
+    ///
+    /// The slot is left holding and clean, so the value is still read out of
+    /// a register afterwards and a second handover with nothing written
+    /// between them costs nothing.
+    fn hand_over(&mut self, assembler: &mut Assembler<'_>) -> Result<()> {
+        for slot in self.dynamic()..self.held {
+            let Some(host) = HELD.get(slot).copied() else {
+                bail!(StorageFull, "no host register holds {slot}")
+            };
+            let carried = self.slots.get(slot).copied().flatten();
+            let Some(held) = carried.filter(|held| held.dirty) else {
+                continue;
+            };
+            assembler.file_store(host, held.guest)?;
+            *self.slot_mut(slot)? = Some(Held {
+                dirty: false,
+                guest: held.guest,
+            });
+        }
+        Ok(())
+    }
+
+    /// Reads every resident slot back out of the file.
+    ///
+    /// Called after the handovers control comes back from, which is every
+    /// entry: the callee was handed the file and may have written any of it,
+    /// so what a resident slot held before the entry is what the callee
+    /// found, and not what it left. A return and a trap come back from
+    /// nowhere and read this never.
+    fn take_back(&mut self, assembler: &mut Assembler<'_>) -> Result<()> {
+        for slot in self.dynamic()..self.held {
+            let Some(host) = HELD.get(slot).copied() else {
+                bail!(StorageFull, "no host register holds {slot}")
+            };
+            let Some(held) = self.slots.get(slot).copied().flatten() else {
+                continue;
+            };
+            assembler.file_load(host, held.guest)?;
+            *self.slot_mut(slot)? = Some(Held {
+                dirty: false,
+                guest: held.guest,
+            });
         }
         Ok(())
     }
@@ -780,7 +1005,7 @@ impl Cache {
         live: u32,
         assembler: &mut Assembler<'_>,
     ) -> Result<()> {
-        for (slot, host) in HELD.iter().enumerate().take(self.held) {
+        for (slot, host) in HELD.iter().enumerate().take(self.dynamic()) {
             let carried = self.slots.get(slot).copied().flatten();
             let Some(held) = carried.filter(|held| held.dirty) else {
                 continue;
@@ -797,6 +1022,50 @@ impl Cache {
             }
         }
         Ok(())
+    }
+}
+
+/// One cell of a body's own frame a host register stands for.
+///
+/// [`Held`] read at the other end. There a host register stands for a slot of
+/// the guest register file and is written back wherever control can leave the
+/// run; here it stands for a cell of the guest's linear memory and is written
+/// back only where control can leave the *body*. The difference is what a
+/// walk shows before this is built at all: the file is what an arriving edge
+/// reads, so a register standing for one has to be written back at a landing,
+/// while nothing outside this body can reach the cell, so a register standing
+/// for it does not.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Standing {
+    /// The guest registers whose address is this cell.
+    bases: u32,
+    /// The guest register the write-back is recorded against.
+    base: u8,
+    /// Whether the host register is written since it is loaded.
+    dirty: bool,
+    /// The displacement every access to the cell carries.
+    displacement: i64,
+    /// The host register standing for the cell.
+    host: u8,
+    /// Where the cell sits, measured from the frame this body stands in.
+    slot: i32,
+    /// The width every access to the cell carries.
+    width: Width,
+}
+
+impl Standing {
+    /// Answers whether one access names this cell.
+    ///
+    /// Both halves are asked. A base register outside the set addresses
+    /// something else, and so does one inside it carrying another
+    /// displacement: the walk answered one address, and an access that adds a
+    /// different number to the same register reaches a different cell that the
+    /// walk already showed this one is disjoint from.
+    #[inline]
+    fn names(&self, base: u8, displacement: i64) -> bool {
+        let named = u32::from(base) < u32::BITS
+            && self.bases & (1_u32 << u32::from(base)) != 0;
+        named && self.displacement == displacement
     }
 }
 
@@ -930,9 +1199,22 @@ pub struct Selected {
 #[derive(Debug)]
 pub struct NativeMachine<'a, const REGISTERS: usize> {
     assembler: Assembler<'a>,
+    at_cell: bool,
     cache: Cache,
     capabilities: Capabilities,
+    cell: Option<Promoted>,
     frame: bool,
+    held: usize,
+    holding: Option<Standing>,
+    /// Whether the landing directed next is arrived at from more than one
+    /// place.
+    ///
+    /// Answered by the walk one landing at a time and read once, because a
+    /// stale answer at the next landing would be an agreement nothing
+    /// reached. Every read puts it back to the answer that empties the cache,
+    /// so a walk that says nothing about a landing gets the write-back it
+    /// would have got before this was here.
+    joined: bool,
     live: u32,
     linear: &'a mut [u8],
     open: Option<(u32, u32, u32)>,
@@ -960,12 +1242,26 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
         pending: &'a mut [Pending],
         linear: &'a mut [u8],
     ) -> Self {
-        let held = capabilities.held_registers.to_usize();
+        let asked = capabilities.held_registers.to_usize();
+        let offered = match options.preserved_bank {
+            true => HELD.len(),
+            false => HELD_VOLATILE.len(),
+        };
+        let wanted = match asked == 0 {
+            true => offered,
+            false => asked.min(offered),
+        };
+        let held = self::saveable(Cache::new(wanted).held);
         Self {
             assembler: Assembler::new(code, map),
-            cache: Cache::new(if held == 0 { HELD.len() } else { held }),
+            at_cell: false,
+            cache: Cache::new(held),
             capabilities,
+            cell: None,
             frame: false,
+            held,
+            holding: None,
+            joined: true,
             linear,
             live: EVERY_REGISTER,
             open: None,
@@ -1045,12 +1341,12 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
     /// this buffer and no distance inside the buffer reaches it, so a caller
     /// that keeps the image in memory has no answer to give; the answer is a
     /// relocation, and that belongs to whoever writes an object.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "native_link",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     pub fn link(&mut self) -> Result<usize> {
         for index in 0..self.pending_len {
             let Some(pending) = self.pending.get(index).copied() else {
@@ -1943,6 +2239,87 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
         Ok(())
     }
 
+    /// Writes the promoted cell back into the guest's memory and leaves the
+    /// host register standing for it.
+    ///
+    /// Called wherever something other than this body may read the cell: an
+    /// entry into another record, an entry into a host operation, a return
+    /// and a trap. What it is *not* called at is a landing or a branch, which
+    /// is the whole of what makes a loop carry the cell in a register.
+    ///
+    /// A clean cell writes nothing, so a body whose cell is only read pays
+    /// nothing at any of those points, and neither does one that reached one
+    /// of them twice.
+    fn settle(&mut self) -> Result<()> {
+        let Some(standing) = self.holding.filter(|standing| standing.dirty)
+        else {
+            return Ok(());
+        };
+        self.assembler.memory_store(
+            standing.host,
+            FRAME,
+            standing.slot,
+            standing.width,
+            standing.base,
+        )?;
+        self.holding = Some(Standing {
+            dirty: false,
+            ..standing
+        });
+        Ok(())
+    }
+
+    /// Writes the resident bank back, and the promoted cell with it.
+    ///
+    /// The two answer the same question at the same points, so they are asked
+    /// together: a call, a computed call, a host operation, an indivisible
+    /// access, a return and a trap are where somebody else reads what this
+    /// record is holding, and where a held value has to be where that
+    /// somebody looks.
+    #[inline]
+    fn surrender(&mut self) -> Result<()> {
+        self.settle()?;
+        self.cache.hand_over(&mut self.assembler)
+    }
+
+    /// Reads the promoted cell back into the host register standing for it.
+    ///
+    /// Called after every entry, because the register comes out of the held
+    /// bank and this host's convention gives every one of those to the
+    /// callee. The walk that named the cell showed no access to it is
+    /// reachable from an entry, so what this recovers is read by nothing;
+    /// what it stops is the *next* write-back storing whatever the callee
+    /// left in the register over a cell that still holds a value.
+    fn revive(&mut self) -> Result<()> {
+        let Some(standing) = self.holding else {
+            return Ok(());
+        };
+        self.assembler.memory_load(
+            standing.host,
+            FRAME,
+            standing.slot,
+            standing.width,
+            standing.base,
+        )?;
+        self.holding = Some(Standing {
+            dirty: false,
+            ..standing
+        });
+        Ok(())
+    }
+
+    /// Reads the resident bank back, and the promoted cell with it.
+    ///
+    /// The pair to [`Self::surrender`], at the handovers control comes back
+    /// from. Every host register the bank stands in is caller-saved, so a
+    /// callee may have left anything at all in it, and the file is where the
+    /// value actually is.
+    #[inline]
+    fn recover(&mut self) -> Result<()> {
+        self.cache.take_back(&mut self.assembler)?;
+        self.revive()
+    }
+
     /// Answers whether this machine has an instruction for one opcode.
     ///
     /// Read by [`Machine::select`] so the coverage question is asked in one
@@ -2029,10 +2406,15 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
     /// on the stack, so that `ret` took the saved register for its return
     /// address and left for wherever the caller is holding.
     fn leave(&mut self, status: u32) -> Result<()> {
+        self.surrender()?;
         self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
         self.assembler.status(status)?;
         if self.frame {
             self.assembler.epilogue()?;
+        }
+        let saved = self::saving(self.held);
+        for host in saved.iter().rev() {
+            self.assembler.restore(*host)?;
         }
         self.assembler.ret()?;
         Ok(())
@@ -2216,23 +2598,94 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     ///
     /// Refusing a nested open keeps the start marks single-valued; without it a
     /// close would report a length spanning two bodies.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "native_open",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
             bail!(InvalidInput, "a record opened while one stands open")
         }
         self.open =
             Some((record, self.assembler.here(), self.assembler.entries()));
-        self.cache = Cache::new(self.cache.held);
+        self.at_cell = false;
+        self.cache = Cache::new(self.held);
+        self.cell = None;
         self.frame = false;
+        self.holding = None;
+        self.joined = true;
         self.standing = false;
         self.steps = 0;
+        let saved = self::saving(self.held);
+        self.assembler.stepping(self.steps);
+        for host in saved {
+            self.assembler.save(*host)?;
+        }
         Ok(())
+    }
+
+    /// Takes the cell a walk showed this body is the only reader of.
+    ///
+    /// Narrowing the cache is what reserves the register, and it happens here
+    /// rather than where the cell is first read because a cache that narrowed
+    /// mid-body would drop whatever the slot it gave up was holding. `open`
+    /// rebuilds the cache at this machine's own width, so the narrowing lasts
+    /// exactly one record however many bodies follow.
+    ///
+    /// A machine with no register to spare promotes nothing: below the floor
+    /// the cache cannot spell a three-operand step, and one taken from a
+    /// cache already at it would leave a body unspellable to save a load.
+    ///
+    /// A cell that lands in the frame's preserved bank is refused here rather
+    /// than at the opening, because the refusal has to happen before the cache
+    /// narrows: a body that gave up a register and then promoted nothing would
+    /// pay the whole price of a promotion for none of it.
+    #[inline]
+    fn promote(&mut self, cell: Option<Promoted>) {
+        let wanted = cell.filter(|cell| {
+            self.options.promote_frame_cell
+                && self.held > FLOOR
+                && matches!(cell.bytes, 4 | 8)
+                && self::clears_bank(cell)
+        });
+        self.cell = wanted;
+        if wanted.is_some() {
+            self.cache = Cache::new(self.held - 1);
+        }
+    }
+
+    /// Takes the guest registers a walk offers this record to hold throughout.
+    ///
+    /// The reads are emitted here and not at the first use of each register,
+    /// because a landing reached before the read would be a point where the
+    /// slot holds nothing and everything below believes it holds a value.
+    /// Nothing of this record is written yet, so here *is* the record's
+    /// beginning.
+    ///
+    /// A machine with no register to spare takes nothing, which the cache
+    /// answers for itself: the bank is bounded by what is left above the
+    /// floor a three-operand step needs.
+    #[inline]
+    fn resident(&mut self, registers: u32) -> Result<()> {
+        if !self.options.resident_bank {
+            return Ok(());
+        }
+        self.assembler.stepping(self.steps);
+        self.cache.install(registers, &mut self.assembler)
+    }
+
+    /// Takes the walk's answer about the step directed next.
+    ///
+    /// The pair a machine sees, a base register and a displacement, names the
+    /// cell at one point of a record and something else at another, because
+    /// the guest re-forms the address of its own local into whichever
+    /// register was free. So the pair alone cannot decide, and this is the
+    /// half of the decision the walk carries down.
+    #[inline]
+    fn at_cell(&mut self, reaches: bool) {
+        self.at_cell = reaches;
     }
 
     /// Closes the record and writes every distance still unwritten inside it.
@@ -2247,12 +2700,12 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// that branch reaches is a point *inside* one step rather than the head
     /// of another. The map names steps, so re-resolving it here would send it
     /// to the beginning of the step it already sits in.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "native_close",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     fn close(&mut self) -> Result<usize> {
         let Some((record, code, map)) = self.open.take() else {
             bail!(InvalidInput, "a record closed with none open")
@@ -2799,6 +3252,14 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         let Ok(displacement) = i32::try_from(offset) else {
             bail!(InvalidData, "an access reaches further than one offset")
         };
+        if let Some(standing) = self
+            .holding
+            .filter(|standing| self.at_cell && standing.names(base, offset))
+        {
+            let destination = self.cache.write(into, 0, &mut self.assembler)?;
+            self.assembler.copy(destination, standing.host, into)?;
+            return Ok(());
+        }
         if matches!(bank, Bank::Float | Bank::Vector) {
             let (address, _) = self.cache.read(base, 0, &mut self.assembler)?;
             if matches!(bank, Bank::Vector) {
@@ -2860,6 +3321,21 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         let Ok(displacement) = i32::try_from(offset) else {
             bail!(InvalidData, "an access reaches further than one offset")
         };
+        if let Some(standing) = self
+            .holding
+            .filter(|standing| self.at_cell && standing.names(base, offset))
+        {
+            let (value, _) = self.cache.read(from, 0, &mut self.assembler)?;
+            match standing.width.bytes == WORD_BYTES {
+                true => self.assembler.copy(standing.host, value, from)?,
+                false => self.assembler.extend(standing.host, value, from)?,
+            };
+            self.holding = Some(Standing {
+                dirty: true,
+                ..standing
+            });
+            return Ok(());
+        }
         if matches!(bank, Bank::Float | Bank::Vector) {
             let (address, _) = self.cache.read(base, 0, &mut self.assembler)?;
             if matches!(bank, Bank::Vector) {
@@ -2986,18 +3462,38 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// This is the directive that lets this machine hold a guest register in
     /// a host one at all: without it every step would have to write back, and
     /// with it a run holds until something can reach into the middle of it.
-    /// The one write-back the narrowed set is used at.
     ///
     /// A landing is inside the body, so every reader of what it writes back is
     /// inside the body as well, and the walk that named the set saw all of
-    /// them. Every other write-back below hands the whole file over: an entry,
-    /// a return and a trap are read by a caller this body has no plan of, and
-    /// a write-back in the middle of a step is followed by the step's own
-    /// reads, which the set that answers what lives *after* the step leaves
-    /// out. Narrowing either of those drops a register something still reads.
+    /// them. Every write-back an *entry*, a return or a trap makes hands the
+    /// whole file over instead, because those are read by a caller this body
+    /// has no plan of. The eviction in the middle of a step narrows too, but
+    /// by the arriving set and not this one: it is followed by the step's own
+    /// reads, and the set that answers what lives after the step leaves those
+    /// out.
     #[inline]
     fn emit_label(&mut self, _step: u32) -> Result<()> {
+        let joined = self.joined;
+        self.joined = true;
+        if !joined && self.options.hold_across_landing {
+            return Ok(());
+        }
         self.cache.spill(self.live, &mut self.assembler)
+    }
+
+    /// Takes whether the landing directed next is arrived at from more than
+    /// one place.
+    ///
+    /// A landing one edge reaches is a landing nothing has to agree with. The
+    /// edge is either the one that falls into it, in which case what the
+    /// cache holds *is* what arrives, or a transfer, in which case nothing
+    /// falls in and the step before it is a jump, a return or a trap, each of
+    /// which already emptied the cache. Either way the write-back the landing
+    /// would emit is for a reader that is not there, and the emptying costs
+    /// every read after it a load.
+    #[inline]
+    fn joined(&mut self, elsewhere: bool) {
+        self.joined = elsewhere;
     }
 
     /// Takes the registers a later step may still read.
@@ -3009,6 +3505,24 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     #[inline]
     fn live(&mut self, registers: u32) {
         self.live = match self.options.live_write_back {
+            true => registers,
+            false => EVERY_REGISTER,
+        };
+    }
+
+    /// Takes the registers the step directed next still has a reader for.
+    ///
+    /// It lands in the cache rather than beside [`Self::live`] because the
+    /// one write-back that reads it is the eviction inside the cache, and a
+    /// field the evictor already owns costs no argument on every read and
+    /// write of every step.
+    ///
+    /// Gated by the same option [`Self::live`] is: both narrow a write-back
+    /// by what a walk proved has no reader, and a run that distrusts one has
+    /// no reason to trust the other.
+    #[inline]
+    fn reaching(&mut self, registers: u32) {
+        self.cache.live = match self.options.live_write_back {
             true => registers,
             false => EVERY_REGISTER,
         };
@@ -3049,6 +3563,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// format spells, so the fetches never run out of registers.
     fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()> {
         self.step();
+        self.surrender()?;
         self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
         let Some(hosts) = HELD.get(..arguments.len()) else {
             bail!(
@@ -3069,7 +3584,8 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
             self.assembler.file_store(*host, register)?;
         }
         self.open_call(Entered::Record(record))?;
-        self.answered()
+        self.answered()?;
+        self.recover()
     }
 
     /// Reads the target register before spilling, then enters it through the
@@ -3090,12 +3606,14 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     fn emit_call_indirect(&mut self, register: u8) -> Result<()> {
         self.step();
         let (host, _) = self.cache.read(register, 0, &mut self.assembler)?;
+        self.surrender()?;
         self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
         self.assembler.copy(INDIRECT_ARGUMENT, host, register)?;
         self.assembler
             .scratch_load(self.options.indirect_dispatch_slot)?;
         self.assembler.call_through(SCRATCH, register)?;
-        self.answered()
+        self.answered()?;
+        self.recover()
     }
 
     /// Enters the one host operation this step names, by its own symbol.
@@ -3141,6 +3659,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// callee this machine did not write.
     fn emit_host_call(&mut self, ordinal: u32) -> Result<()> {
         self.step();
+        self.surrender()?;
         self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
         let Ok(names) = u8::try_from(ordinal) else {
             bail!(InvalidInput, "no host call is spelled {ordinal}")
@@ -3153,7 +3672,8 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         self.open_call(Entered::Host(names))?;
         self.assembler.recover(MEMORY)?;
         self.assembler.recover(FILE)?;
-        self.answered()
+        self.answered()?;
+        self.recover()
     }
 
     /// Stands the guest frame up, then moves the guest stack pointer down.
@@ -3203,6 +3723,41 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
             )?;
         }
         self.preserve(saved, true)?;
+        let Some(cell) = self.cell.take() else {
+            return Ok(());
+        };
+        let (Ok(above), Ok(window), Some(host)) = (
+            i32::try_from(cell.offset),
+            i32::try_from(bytes),
+            self.held
+                .checked_sub(1)
+                .and_then(|slot| Cache::host(slot).ok()),
+        ) else {
+            return Ok(());
+        };
+        let Some(slot) = above.checked_sub(window) else {
+            return Ok(());
+        };
+        let Some(base) = (0..u32::BITS)
+            .find(|named| cell.bases & (1_u32 << named) != 0)
+            .and_then(|named| u8::try_from(named).ok())
+        else {
+            return Ok(());
+        };
+        let width = Width {
+            bytes: cell.bytes,
+            signed: false,
+        };
+        self.assembler.memory_load(host, FRAME, slot, width, base)?;
+        self.holding = Some(Standing {
+            bases: cell.bases,
+            base,
+            dirty: false,
+            displacement: cell.displacement,
+            host,
+            slot,
+            width,
+        });
         Ok(())
     }
 
@@ -3214,6 +3769,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// arithmetic reading a frame that belongs to the caller.
     fn emit_frame_close(&mut self, bytes: u32, saved: u32) -> Result<()> {
         self.step();
+        self.settle()?;
         self.preserve(saved, false)?;
         if bytes != 0 {
             let Ok(amount) = i32::try_from(bytes) else {
@@ -3580,6 +4136,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         offset: i64,
         operand: u8,
     ) -> Result<()> {
+        self.settle()?;
         let tag = u16::try_from(operation).ok().and_then(Opcode::from_tag);
         let Some(opcode) = tag else {
             bail!(Unsupported, "no instruction is spelled {operation}")
@@ -3793,6 +4350,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// is all the emitted code has room to answer with.
     fn emit_trap(&mut self, _kind: u32, _pc: u32) -> Result<()> {
         self.step();
+        self.surrender()?;
         self.cache.spill(EVERY_REGISTER, &mut self.assembler)?;
         self.assembler.status(self.options.status_trapped)?;
         if self.frame {

@@ -97,12 +97,14 @@ const STDERR_FILENO: i32 = 2;
 // Validate stdio filenos
 #[cfg(all(feature = "sys", unix))]
 const _: () = const {
+    use crate::primitive::ShortPrimitive;
+
     const _: [(); 0] =
-        [(); (STDIN_FILENO.abs_diff(::libc::STDIN_FILENO)) as usize];
+        [(); STDIN_FILENO.abs_diff(::libc::STDIN_FILENO).to_usize()];
     const _: [(); 0] =
-        [(); (STDOUT_FILENO.abs_diff(::libc::STDOUT_FILENO)) as usize];
+        [(); STDOUT_FILENO.abs_diff(::libc::STDOUT_FILENO).to_usize()];
     const _: [(); 0] =
-        [(); (STDERR_FILENO.abs_diff(::libc::STDERR_FILENO)) as usize];
+        [(); STDERR_FILENO.abs_diff(::libc::STDERR_FILENO).to_usize()];
 };
 
 #[doc(hidden)]

@@ -5,7 +5,9 @@ use io_uring::{opcode, types};
 use crate::{
     builtins::pipe::Pipe,
     dylib::abi::CURRENT_GUEST,
-    edma::blocking::socket::{SocketAddr, setsockopts},
+    edma::blocking::socket::{
+        SocketAddr, address_family, setsockopts, socket_len,
+    },
     fd, net,
     result::Result,
 };
@@ -38,16 +40,17 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         let protocol = ::libc::IPPROTO_IP;
 
         // Create a new socket
-        let family = domain as u16;
+        let family = address_family(domain)?;
         let (address, addrlen) = SocketAddr::new(addr.into(), family);
+        let addrlen = socket_len(addrlen)?;
+        let optlen = socket_len(size_of::<i32>())?;
         let entry = opcode::Socket::new(domain, socket_type, protocol).build();
         let fd = types::Fd(super::try_block_on(entry).await?);
 
         let setsockopt = |level: i32, optname: i32, optval: &i32| {
-            let level = level as _;
-            let optname = optname as _;
-            let optlen = size_of_val(optval) as _;
-            let optval = (optval as *const i32).cast();
+            let level = level.cast_unsigned();
+            let optname = optname.cast_unsigned();
+            let optval = ptr::from_ref(optval).cast();
             let entry =
                 opcode::SetSockOpt::new(fd, level, optname, optval, optlen)
                     .build();
@@ -57,8 +60,7 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
 
         // Bind the socket
         let entry = {
-            let address = (&address as *const SocketAddr).cast();
-            let addrlen = addrlen as _;
+            let address = ptr::from_ref(&address).cast();
             opcode::Bind::new(fd, address, addrlen).build()
         };
         if let Err(error) = super::try_block_on(entry).await {
@@ -85,14 +87,14 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         let protocol = ::libc::PROT_NONE;
 
         // Create a new socket
-        let family = domain as u16;
+        let family = address_family(domain)?;
         let (address, addrlen) = SocketAddr::new(addr.into(), family);
+        let addrlen = socket_len(addrlen)?;
         let entry = opcode::Socket::new(domain, socket_type, protocol).build();
         let fd = types::Fd(super::try_block_on(entry).await?);
 
         // Connect
-        let addr = (&address as *const SocketAddr).cast();
-        let addrlen = addrlen as _;
+        let addr = ptr::from_ref(&address).cast();
         let entry = opcode::Connect::new(fd, addr, addrlen).build();
         if let Err(error) = super::try_block_on(entry).await {
             // Close

@@ -352,170 +352,33 @@ pub const LAST_ATOMIC_OPCODE: Opcode = Opcode::AtomicFence;
 /// is kept to four aligned words with no tag.
 pub const LOCATION_SIZE: usize = 16;
 
-/// Maximum compiler-issued `Always` scopes in one function.
-///
-/// One more than [`MAX_CODE`], because a scope can begin at any instruction
-/// and one may also begin just past the last one; deriving it rather than
-/// writing a number keeps it exactly one ahead however the instruction bound
-/// moves.
-pub const MAX_ALWAYS_SCOPES: usize = MAX_CODE + 1;
-
-/// Maximum instructions in one function.
-///
-/// 2^24. The instruction count is a `u32` on the wire, so the encoding would
-/// permit more; this is the tighter bound the verifier enforces, and it is
-/// chosen so that a function's whole instruction array (2^24 entries at
-/// [`INSTRUCTION_SIZE`] bytes) stays inside 256 MiB, so no image can drive
-/// a decoder to allocate without bound.
-pub const MAX_CODE: usize = 16_777_216;
-
-/// Maximum place projections in one debug variable.
-///
-/// The projection count in a debug variable's header is a `u16`, so this is
-/// what that field can express.
-pub const MAX_DEBUG_PROJECTIONS: usize = usize::from(u16::MAX);
-
-/// Maximum live ranges in one debug variable.
-///
-/// The range count in a debug variable's header is a `u16`, so this is what
-/// that field can express.
-pub const MAX_DEBUG_RANGES: usize = usize::from(u16::MAX);
-
-/// Maximum lexical debug scopes in one function.
-///
-/// 2^20, the same ceiling as [`MAX_HINTS`], for the same reason: scopes are
-/// debug data and the bound is there to keep a decoder's work finite, not to
-/// express a limit of the encoding.
-pub const MAX_DEBUG_SCOPES: usize = 1_048_576;
-
-/// Maximum lexical debug variables in one function.
-///
-/// 2^20, matching [`MAX_DEBUG_SCOPES`], since a variable belongs to a scope
-/// and neither should be able to outgrow the other by orders of magnitude.
-pub const MAX_DEBUG_VARIABLES: usize = 1_048_576;
-
-/// Maximum data objects in one canonical executable section.
-pub const MAX_EXECUTABLE_DATA: usize = usize::from(u16::MAX);
-
 /// Maximum functions in one canonical executable section.
+///
+/// The one count this format states as a number, and it is here for
+/// [`polytime-plugin-cost`], which reads it to price a record: a plugin is
+/// where a bound that refuses a body belongs, so the plugin owns the refusal
+/// and this owns only the number it prices against.
+///
+/// Every other count this format carries is bounded by what encodes it. A
+/// count goes through a `try_from` into the field that holds it, so a count
+/// is bounded by what that field spells, answered as a value at the one place
+/// it is written. A decoder bounds a count by the bytes in front of it.
+/// Neither is a ceiling, and a ceiling on top of either would be a policy
+/// this format leaves to a plugin.
+///
+/// [`polytime-plugin-cost`]: https://docs.rs/polytime-plugin-cost
 pub const MAX_EXECUTABLE_FUNCTIONS: usize = usize::from(u16::MAX);
-
-/// Maximum relocations attached to one executable function or data object.
-pub const MAX_EXECUTABLE_RELOCATIONS: usize = 16_777_216;
-
-/// Maximum functions in one module.
-///
-/// A function is named by a `u16` index wherever one function refers to
-/// another, so the bound is what that index can express. Writing it as
-/// `u16::MAX` keeps it tied to the field that actually
-/// constrains it.
-pub const MAX_FUNCTIONS: usize = usize::from(u16::MAX);
-
-/// Maximum optimization hints in one function.
-///
-/// 2^20. Hints are advisory, so the bound exists to stop a module from
-/// costing a decoder unbounded work rather than to express anything the
-/// encoding requires; a million hints on one function is far past
-/// what any compiler emits.
-pub const MAX_HINTS: usize = 1_048_576;
-
-/// Maximum debug locations in one function.
-///
-/// 2^22, four times [`MAX_HINTS`], because a location can be attached to every
-/// instruction while a hint covers a range of them. It is still well under
-/// [`MAX_CODE`], so a fully annotated maximal function is not representable,
-/// which is the intent: debug data is not allowed to be the largest thing in a
-/// module.
-pub const MAX_LOCATIONS: usize = 4_194_304;
 
 /// Maximum bytes of linear memory one image may declare, per guest.
 ///
-/// Two to the forty-eighth, which is where the userspace virtual address range
-/// stops on every supported host, x86-64's canonical low half, AArch64 at a
-/// 48-bit VA and RISC-V Sv48. A larger declaration could not be mapped by
-/// anything that would run it, so it is refused at decode, well before the
-/// first allocation. Declared in bytes because the header is: there is one unit
-/// for the size of a memory, and no second one that has to agree with it.
+/// Two to the forty-eighth, which is where the userspace virtual address
+/// range stops on every supported host, x86-64's canonical low half, AArch64
+/// at a 48-bit VA and RISC-V Sv48. This is not a policy but a property of the
+/// machine that would map it, so the refusal lives with the mapping, in
+/// `polytime-machine-host`, and no decoder repeats it. Declared in bytes
+/// because the header is: there is one unit for the size of a memory, and no
+/// second one that has to agree with it.
 pub const MAX_MEMORY_BYTES: u64 = 1 << 48;
-
-/// Maximum bytes in a symbol name.
-///
-/// A length and never a kind, so it stays a number. The value is the width of
-/// the length field the name is preceded by, written as `u16::MAX` so a name
-/// that fits the field and a name this admits are the same set.
-pub const MAX_NAME_BYTES: usize = usize::from(u16::MAX);
-
-/// Maximum parameter registers in one function.
-///
-/// The parameter count in a function header is a `u16`, so this is what that
-/// field can express. A parameter is a register, so it is also bounded in
-/// practice by [`MAX_REGISTERS`].
-pub const MAX_PARAMETERS: usize = usize::from(u16::MAX);
-
-/// Maximum bytes in a source path.
-///
-/// The path length in a source header is a `u16`, so this is what that field
-/// can express, comfortably above any filesystem's own path limit.
-pub const MAX_PATH_BYTES: usize = usize::from(u16::MAX);
-
-/// Maximum encoded payload bytes, excluding the fixed container header.
-///
-/// The container spells a payload length in a `u32`, so the format's own
-/// bound is [`u32::MAX`]. A target whose address space is narrower than that
-/// cannot hold a payload that large, so the second arm answers
-/// [`usize::MAX`]: the bound becomes what the platform can address rather
-/// than what the format allows, which is the smaller of the two and so still
-/// bounds every reader.
-pub const MAX_PAYLOAD_BYTES: usize = match usize::try_from(u32::MAX) {
-    Ok(bytes) => bytes,
-    Err(_) => usize::MAX,
-};
-
-/// Maximum virtual registers in one function.
-///
-/// A register operand is a `u16`, so this is what that field can express, and
-/// it stops one short of `u16::MAX + 1`, which leaves [`UNUSED_REGISTER`]
-/// available as the sentinel for an operand an instruction does not use.
-pub const MAX_REGISTERS: usize = usize::from(u16::MAX);
-
-/// Maximum result registers in one function.
-///
-/// The return count in a function header is a `u16`, so this is what that
-/// field can express. A result is a register, so it is also bounded in
-/// practice by [`MAX_REGISTERS`]. It is named apart from [`MAX_PARAMETERS`]
-/// because the two counts are separate header fields, and a check that read
-/// one bound for both would keep agreeing only by accident.
-pub const MAX_RETURNS: usize = usize::from(u16::MAX);
-
-/// Maximum sections in one module.
-///
-/// A bound and never a kind: what a section *is* is [`SectionKind`], and this
-/// answers only how many of them one module may carry. The value is the width
-/// of the count field in the section table, written as `u16::MAX` so the
-/// bound and the field that holds it are one statement.
-///
-/// [`SectionKind`]: crate::section::SectionKind
-pub const MAX_SECTIONS: usize = usize::from(u16::MAX);
-
-/// Maximum bytes in one independently bounded section.
-pub const MAX_SECTION_BYTES: usize = 1_073_741_824;
-
-/// Maximum source records in one module.
-///
-/// A function names its source by index and that index is a `u16`, so this is
-/// what the reference can express.
-pub const MAX_SOURCES: usize = usize::from(u16::MAX);
-
-/// Maximum exact source bytes in one debug record.
-///
-/// 2^28, a quarter gibibyte. The contents length is a `u32` on the wire, so
-/// the encoding would permit sixteen times more; this is the tighter bound,
-/// set where no real source file reaches it but a hostile module cannot make
-/// a decoder reserve gigabytes for one record.
-pub const MAX_SOURCE_BYTES: usize = 268_435_456;
-
-/// Maximum work lifecycles in one module.
-pub const MAX_WORKS: usize = usize::from(u16::MAX);
 
 /// The entry ordinal a header carries where an image names no entry.
 ///
@@ -555,9 +418,10 @@ pub const NO_PARENT_SCOPE: u32 = u32::MAX;
 /// The register field a debug variable that lives in no register is encoded
 /// as.
 ///
-/// [`MAX_REGISTERS`] stops one short of this, so the reserved spelling can
-/// never name a register a function actually has. It stops at the decoder:
-/// the model carries `Option<u16>`.
+/// A function's register count is written through a `u16`, so it is at most
+/// `u16::MAX` and its highest index is one below that. The reserved spelling
+/// can therefore never name a register a function actually has. It stops at
+/// the decoder: the model carries `Option<u16>`.
 pub const NO_REGISTER: u16 = u16::MAX;
 
 /// The result-type byte a function with no result is encoded as.
@@ -572,16 +436,17 @@ pub const NO_RESULT_TYPE: u8 = u8::MAX;
 ///
 /// A root scope covers a whole callable and sits at no block and no
 /// instruction, but the record is fixed width and both fields have to carry
-/// something. [`MAX_ALWAYS_SCOPES`] bounds a real body far below this, so the
-/// reserved spelling can never name a site a body has. It stops at the
-/// decoder: the model carries `Option<u32>` for each.
+/// something. A block or instruction ordinal is written through a `u32`, so
+/// the highest a real site can take is one below this and the reserved
+/// spelling can never name a site a body has. It stops at the decoder: the
+/// model carries `Option<u32>` for each.
 pub const NO_SCOPE_SITE: u32 = u32::MAX;
 
 /// The source field a function with no recorded source unit is encoded as.
 ///
-/// [`MAX_SOURCES`] stops far below this, so the reserved spelling can never
-/// name a source the module carries. It stops at the decoder: the model
-/// carries `Option<u32>`.
+/// A module's source count is written through a `u32`, so its highest index
+/// is one below this and the reserved spelling can never name a source the
+/// module carries. It stops at the decoder: the model carries `Option<u32>`.
 pub const NO_SOURCE: u32 = u32::MAX;
 
 /// The struct size a parameter that describes no struct is encoded as.
@@ -747,8 +612,9 @@ pub const TRANSFER_BYTES: usize = 4;
 ///
 /// Every instruction writes all three register fields whether or not it uses
 /// them, so an unused field needs a value no real register can take.
-/// `Register::MAX` is that value, and it is available because
-/// [`MAX_REGISTERS`] stops one below it. Keeping the sentinel in band is what
+/// `Register::MAX` is that value, and it is available because a register
+/// count written through a `u16` leaves its highest index one below it.
+/// Keeping the sentinel in band is what
 /// lets the instruction stay a fixed [`INSTRUCTION_SIZE`] with no per-opcode
 /// operand count on the wire.
 pub const UNUSED_REGISTER: u16 = u16::MAX;

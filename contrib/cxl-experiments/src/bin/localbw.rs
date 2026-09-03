@@ -1,15 +1,15 @@
-// Local memory-interconnect bandwidth meter (the intra-node "fabric" for Axis 1
-// of the performance spec). Emits per-trial CSV so the number is TRACEABLE and
-// passes statistical testing (n >= 30). Two ops over a buffer far larger than
-// L3 so it streams DRAM: `memcpy` (copy bandwidth) and `read` (streaming read,
-// 64 B stride).
-//
-//   exp-localbw [trials]        # default 40; prints CSV:
-// trial,op,seconds,bytes
-//
-// Build via the workspace production profile (release + fat LTO), like the
-// other exp-* bins. Driver: hack/cxl-experiments/scripts/measure_localbw.sh ->
-// raw/membw_localbw.csv.
+//! Local memory-interconnect bandwidth meter (the intra-node "fabric" for
+//! Axis 1 of the performance spec). Emits per-trial CSV so the number is
+//! TRACEABLE and passes statistical testing (n >= 30). Two ops over a buffer
+//! far larger than L3 so it streams DRAM: `memcpy` (copy bandwidth) and `read`
+//! (streaming read, 64 B stride).
+//!
+//!   exp-localbw [trials]        # default 40; prints CSV:
+//! trial,op,seconds,bytes
+//!
+//! Build via the workspace production profile (release + fat LTO), like the
+//! other exp-* bins. Driver: hack/cxl-experiments/scripts/measure_localbw.sh ->
+//! raw/membw_localbw.csv.
 use std::{hint::black_box, time::Instant};
 
 fn main() {
@@ -43,7 +43,7 @@ fn main() {
         let mut acc: u64 = 0;
         let mut i = 0;
         while i < n {
-            acc = acc.wrapping_add(src[i] as u64);
+            acc = acc.wrapping_add(u64::from(src[i]));
             i += 64;
         }
         black_box(acc);

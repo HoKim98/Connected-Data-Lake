@@ -12,7 +12,6 @@ use wasm_direct_core::{
         abi::{GuestFutureLayout, GuestPoll},
         handle::GuestWorkHandle,
     },
-    error::bail,
     result::Result,
 };
 
@@ -36,13 +35,10 @@ pub struct PolytimeWorkModule {
 ///
 /// Which lane a guest retires on is the combination `polytime` is
 /// named with, so an engine that is refused its lane at build time never
-/// reaches here and nothing is re-selected per module.
+/// reaches here and nothing is re-selected per module. That is why no
+/// engine is taken here: there is nothing about a module for one to decide.
 #[inline]
-pub(super) fn load(
-    engine: super::PolytimeEngine,
-    bytes: &[u8],
-) -> Result<PolytimeWorkModule> {
-    let _ = engine;
+pub(super) fn load(bytes: &[u8]) -> Result<PolytimeWorkModule> {
     let module = map_result(RawWorkModule::decode(bytes))?;
 
     #[cfg(feature = "tracing")]
@@ -108,11 +104,11 @@ impl PolytimeWorkTemplate {
         T: ::serde::de::DeserializeOwned,
     {
         let Some(s) = self.template.manifest_str() else {
-            bail!(InvalidData, "PolyASM work publishes no manifest")
+            refuse!(InvalidData, "PolyASM work publishes no manifest")
         };
         match ::serde_json::from_slice(s.to_bytes()) {
             Ok(value) => Ok(value),
-            Err(error) => bail!(InvalidData, "invalid manifest: {error}"),
+            Err(error) => refuse!(InvalidData, "invalid manifest: {error}"),
         }
     }
 

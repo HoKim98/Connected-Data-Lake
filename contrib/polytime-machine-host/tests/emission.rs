@@ -50,6 +50,7 @@ impl Room {
             NativeMachineOptions {
                 hold_across_branch: true,
                 live_write_back: true,
+                promote_frame_cell: false,
                 indirect_dispatch_slot: 65,
                 status_returned: 0,
                 status_trapped: 1,
@@ -955,8 +956,7 @@ fn a_branch_compares_at_the_width_its_opcode_names() {
         let decoded = decode(bytes_of(&machine, &compared))
             .expect("a comparison that names no register");
         assert_eq!(
-            decoded.wide,
-            wide,
+            decoded.wide, wide,
             "{opcode:?} compares at the other width, so a value the guest \
              zero-extended is read against an immediate this host \
              sign-extended",
@@ -1225,6 +1225,7 @@ fn a_buffer_shorter_than_the_body_is_refused() {
         NativeMachineOptions {
             hold_across_branch: true,
             live_write_back: true,
+            promote_frame_cell: false,
             indirect_dispatch_slot: 65,
             status_returned: 0,
             status_trapped: 1,

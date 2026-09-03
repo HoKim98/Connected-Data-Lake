@@ -35,11 +35,13 @@ std = [
     "polytime-machine-polyasm/std",
     "wasm-direct-core/std",
 ]
-# Not a gate on anything here: nothing in this crate branches on a feature, so
-# `tracing` is a plain dependency and every span and every event is compiled.
-# What this forwards is the same choice to the crates below, which is a
-# dependency declaration and not a `cfg`.
+# Every span and every event in this crate stands behind this, and the
+# dependency itself is optional, so a build that leaves it off links no
+# `tracing` at all. That is what the benchmarking binaries need: `cargo tree
+# -p wasm-direct ... -i tracing` answers nothing only while no crate on that
+# path declares `tracing` unconditionally.
 tracing = [
+    "dep:tracing",
     "polytime-core/tracing",
     "wasm-direct-core/tracing",
 ]
@@ -53,7 +55,10 @@ tracing-debug = [
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
 polytime-machine-polyasm = { workspace = true }
-tracing = { workspace = true, features = ["attributes", "std"] }
+tracing = { workspace = true, optional = true, features = [
+    "attributes",
+    "std",
+] }
 wasm-direct-core = { workspace = true, features = ["std"] }
 
 clap = { workspace = true, features = ["derive", "env", "std"] }
@@ -70,10 +75,21 @@ inkwell = { version = "=0.8", default-features = false, features = [
 criterion = { workspace = true }
 polyasm = { workspace = true }
 polytime-backend-interpret = { workspace = true, features = ["std"] }
+# `rustc_ir` reads what a refusal says about itself out of the `tracing` events
+# the lowering raises, so the census of what this frontend cannot yet spell
+# only exists while a subscriber is collecting them. Declared here and never in
+# `[dependencies]`: a dev-dependency reaches the test targets alone, so the
+# benchmarking binaries stay free of `tracing` while the census keeps working.
+tracing = { workspace = true, features = ["attributes", "std"] }
 
 [[bin]]
 name = "polyasm-llvm-emit"
 path = "src/bin/polyasm-llvm-emit/main.rs"
+# Everything this binary says about what it did, it says through `tracing`: it
+# installs a subscriber and reports the emitted size and every refusal through
+# it. Built without the feature it would run, write the file and answer an exit
+# code with nothing said, so it is declared to need what it reports through.
+required-features = ["tracing"]
 
 [[bench]]
 harness = false

@@ -12,8 +12,8 @@ use ::clap::Parser;
 use crate::consts::{
     ADDRESS_REGISTER, CONSTANTS_BASE, CXX_STANDARD, ENTRY_NAME, ENTRY_RECORD,
     FIRST_TEMPORARY, FRAME_ALIGNMENT, INLINE_COPY_BYTES, JUMP_TABLE_LIMIT,
-    LIBCLANG_SEARCH, RECORD_STEP_LIMIT, REGISTER_LOCALS, REGISTER_OBJECT_BYTES,
-    RESULT_REGISTER, STANDARD, TEMPORARY_REGISTERS, TRIPLE, UNIT_NAME,
+    LIBCLANG_SEARCH, REGISTER_LOCALS, REGISTER_OBJECT_BYTES, RESULT_REGISTER,
+    STANDARD, TEMPORARY_REGISTERS, TRIPLE, UNIT_NAME,
 };
 
 /// The choices one translation is made under.
@@ -151,14 +151,6 @@ pub struct Options {
         default_value_t = FRAME_ALIGNMENT
     )]
     pub frame_alignment: u32,
-
-    /// The most steps one record may carry before the unit is refused.
-    #[arg(
-        long = "c-record-step-limit",
-        env = "POLYTIME_C_RECORD_STEP_LIMIT",
-        default_value_t = RECORD_STEP_LIMIT
-    )]
-    pub record_step_limit: u32,
 
     /// The most arms one `switch` may lower into a jump table.
     ///

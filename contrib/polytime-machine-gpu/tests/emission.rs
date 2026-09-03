@@ -1267,3 +1267,56 @@ fn the_registry_rows_this_machine_writes_are_counted_so_a_loss_is_visible() {
          something that used to be spelled is now refused"
     );
 }
+
+/// A record reaches only the records that closed ahead of it.
+///
+/// The assertion `ptxas` makes and reading the text does not. PTX resolves a
+/// callee by the name declared above the call, and this machine writes one
+/// function for each record as the record closes. A call of a record that
+/// closes later names a symbol that stands nowhere yet, and the assembler
+/// answers `Unknown symbol` and `requires call prototype` for the same text
+/// it accepts with the two records the other way round.
+///
+/// Both halves are asserted. The backward call is emitted, assembled and has
+/// to pass, or the refusal below is refusing a thing that works; the forward
+/// call has to be refused before any text is written.
+#[test]
+fn a_record_reaches_only_the_records_that_closed_ahead_of_it() {
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let mut machine =
+        GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
+            .expect("the machine takes the buffer");
+    Emitter::open(&mut machine, 0).expect("the first record opens");
+    Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 1, 7)
+        .expect("a constant");
+    Emitter::emit_return(&mut machine).expect("a return");
+    Emitter::close(&mut machine).expect("the first record closes");
+
+    Emitter::open(&mut machine, 1).expect("the second record opens");
+    assert!(
+        Emitter::emit_call(&mut machine, 1, &[]).is_err(),
+        "a record calling itself needs a per-thread ABI stack the launch \
+         states no size for, and the assembler answers a warning where a \
+         refusal belongs"
+    );
+    assert!(
+        Emitter::emit_call(&mut machine, 2, &[]).is_err(),
+        "record two has no function above this call, so the symbol the call \
+         names stands nowhere"
+    );
+    Emitter::emit_call(&mut machine, 0, &[])
+        .expect("record zero closed ahead of this one");
+    Emitter::emit_return(&mut machine).expect("a return");
+    Emitter::close(&mut machine).expect("the second record closes");
+    machine.emit_entry().expect("the entry is written");
+
+    let text = written(&machine);
+    let answer = assembled(&text, &options().target, "gpu-backward-call");
+    assert!(
+        answer.status.success(),
+        "{ASSEMBLER} refused a module whose call reaches a record that \
+         closed ahead of it, so the refusal beside this assertion refuses \
+         something that works:\n{text}\n{}",
+        String::from_utf8_lossy(&answer.stderr)
+    );
+}

@@ -120,18 +120,6 @@ impl<'a, K, V> Query<'a, K, V> {
         self.hash.compare_exchange(current, new, success, failure)
     }
 
-    // #[inline]
-    // fn compare_exchange_weak(
-    //     &self,
-    //     current: HashKey,
-    //     new: HashKey,
-    //     success: Ordering,
-    //     failure: Ordering,
-    // ) -> Result<HashKey, HashKey> {
-    //     self.hash
-    //         .compare_exchange_weak(current, new, success, failure)
-    // }
-
     #[inline]
     fn load(&self, order: Ordering) -> HashKey {
         self.hash.load(order)
@@ -228,7 +216,6 @@ where
             hash: {
                 // SAFETY: The count is in the mask
                 unsafe {
-                    // HashMap::insert(&mut self, k, v)
                     let size = dma_len(size_of::<HashKey>());
                     let count = host_len(hash.wrapping_mul(size) & self.mask);
                     let ptr = ptr.byte_add(count).cast();
@@ -269,7 +256,6 @@ where
         let hash = self.hash_builder.hash_one(key);
         let entry = self.get_entry_raw(hash)?;
 
-        // Key mismatch?
         // SAFETY: Valid hash -> Valid entry
         let entry_key = unsafe { entry.key.assume_init_ref() };
         if entry_key.borrow() == key {
@@ -283,7 +269,6 @@ where
     fn get_entry_raw(&self, hash: HashKey) -> Option<Query<'_, K, V>> {
         let entry = self.entry(hash);
 
-        // Hash mismatch?
         let order = Ordering::SeqCst;
         if entry.load(order) == hash {
             Some(entry)

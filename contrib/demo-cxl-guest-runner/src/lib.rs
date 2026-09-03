@@ -6,4 +6,7 @@
 //! Shared CXL ePipe provider owned by the demo runner package.
 
 #[cfg(feature = "epipe-provider")]
+pub mod edma_mmap;
+#[cfg(feature = "epipe-provider")]
 pub mod epipe_cxl;
+pub mod rejection;

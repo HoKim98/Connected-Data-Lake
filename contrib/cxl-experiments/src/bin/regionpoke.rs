@@ -26,7 +26,8 @@ fn map_shared(path: &str, offset: u64, len: usize) -> (*mut u8, usize, usize) {
         .open(path)
         .expect("open region");
     // Map the page-aligned span covering [offset, offset + len).
-    let page = unsafe { ::libc::sysconf(::libc::_SC_PAGESIZE) } as u64;
+    let page = u64::try_from(unsafe { ::libc::sysconf(::libc::_SC_PAGESIZE) })
+        .expect("the page size is a positive number of bytes");
     let map_start = offset / page * page;
     let in_map = (offset - map_start) as usize;
     let span = in_map + len;

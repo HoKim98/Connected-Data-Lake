@@ -11,7 +11,7 @@ use crate::{
     future::yield_now,
     mem::PhyAddr,
     page::PAGE_SIZE,
-    primitive::{ShortPrimitive, U64Primitive},
+    primitive::{Primitive, ShortPrimitive, SplitPrimitive, U64Primitive},
     result::Result,
     ring::{
         CompletionQueue, CompletionQueueRxExt, CompletionQueueRxNext,
@@ -43,8 +43,8 @@ unsafe fn build_io_entry(
         cid,
         nsid,
         dptr: usize::from(addr).to_u64(),
-        cdw10: lba as u32,         // Starting LBA (SLBA); 31:00
-        cdw11: (lba >> 32) as u32, // Starting LBA (SLBA); 63:32
+        cdw10: lba.low_half(),  // Starting LBA (SLBA); 31:00
+        cdw11: lba.high_half(), // Starting LBA (SLBA); 63:32
         cdw12: {
             let lr = 0b0 << 31; // Limited Retry (LR)
             let fua = 0b0 << 30; // Force Unit Access (FUA)
@@ -219,7 +219,10 @@ where
     /// Returns the number of active I/O buffers.
     #[inline]
     fn num_io_queues(&self) -> u16 {
-        (self.seed.len() - 1) as _
+        // SAFETY: The seed hands out `u16` queue identifiers, so it holds at
+        // most one entry per `u16` and the count less the admin queue is a
+        // value that type names.
+        unsafe { (self.seed.len() - 1).to_u16_unchecked() }
     }
 }
 
@@ -788,8 +791,14 @@ where
         // SAFETY: Valid nlb and buffer
         let opcode = super::squeue::NvmeCommandOpcode::Read;
         let addr = buf.phy_addr();
+        let Some(blocks) = nlb.try_to_u16() else {
+            bail!(
+                InvalidInput,
+                "a read spans more blocks than one command names: {nlb}"
+            )
+        };
         unsafe {
-            self.submit_io_unchecked(opcode, cid, nsid, lba, nlb as _, addr)
+            self.submit_io_unchecked(opcode, cid, nsid, lba, blocks, addr)
         }
         .await?;
 
@@ -896,8 +905,14 @@ where
         // SAFETY: Valid nlb and buffer
         let opcode = super::squeue::NvmeCommandOpcode::Write;
         let addr = buf.phy_addr();
+        let Some(blocks) = nlb.try_to_u16() else {
+            bail!(
+                InvalidInput,
+                "a write spans more blocks than one command names: {nlb}"
+            )
+        };
         unsafe {
-            self.submit_io_unchecked(opcode, cid, nsid, lba, nlb as _, addr)
+            self.submit_io_unchecked(opcode, cid, nsid, lba, blocks, addr)
         }
         .await
     }

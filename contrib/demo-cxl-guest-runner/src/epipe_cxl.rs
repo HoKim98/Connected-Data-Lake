@@ -79,10 +79,8 @@ use serde::Deserialize;
 use wasm_direct_core::{
     alloc::{RawSlabAlloc, get_capacity_for_slab_alloc},
     buf::{Buf, BufDyn, BufMut},
-    edma::mmap::EdmaMmap,
     epipe::{
-        EPipeBuf, EPipeBufQueue, EPipeRejection, EPipeRejectionReason,
-        EPipeRejectionStage, ElementContext, ElementResult, StaticElement,
+        EPipeBuf, EPipeBufQueue, ElementContext, ElementResult, StaticElement,
         static_element,
     },
     error::bail,
@@ -93,6 +91,11 @@ use wasm_direct_core::{
     path::PathBuf,
     primitive::{BigPrimitive, U64Primitive},
     result::Result,
+};
+
+use crate::{
+    edma_mmap::EdmaMmap,
+    rejection::{EPipeRejection, EPipeRejectionReason, EPipeRejectionStage},
 };
 
 // ---------------------------------------------------------------------------
@@ -786,15 +789,22 @@ fn map_cxl_path(
     size: usize,
     slab_alignment: usize,
 ) -> Result<EdmaMmap> {
-    let size_u64 = size as u64;
+    let Ok(size_u64) = u64::try_from(size) else {
+        bail!(InvalidInput, "cxl size is wider than an offset addresses")
+    };
     let end = match offset.checked_add(size_u64) {
         Some(v) => v,
         None => bail!(InvalidInput, "cxl offset + size overflows"),
     };
-    if offset > i64::MAX as u64 || end > i64::MAX as u64 {
+    if i64::try_from(offset).is_err() || i64::try_from(end).is_err() {
         bail!(InvalidInput, "cxl offset + size overflows")
     }
-    EdmaMmap::from_cxl_aligned(path, offset, size, slab_alignment)
+    EdmaMmap::from_cxl_aligned(
+        path,
+        offset,
+        size,
+        Ord::max(CXL_ALIGN, slab_alignment),
+    )
 }
 
 /// A runtime-granted region capability.  Registration duplicates the fd, so

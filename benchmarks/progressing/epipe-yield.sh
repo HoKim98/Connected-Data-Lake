@@ -15,7 +15,6 @@ BENCH_ARTIFACT_ROOT="${BUILD_ROOT}/connected-data-lake/bench-artifacts-custom"
 export EPIPE_FS_SRC="${BENCH_ARTIFACT_ROOT}/demo-guest-yield.src"
 export EPIPE_FS_SINK="${BENCH_ARTIFACT_ROOT}/demo-guest-yield.sink"
 POLYASM_TOOLCHAIN='polyasm-stage1'
-POLYTIME_CALL_DEPTH='8192'
 REPO_ROOT='/home/h/Library/Connected-Data-Lake'
 
 BENCH_PROFILE='profile'
@@ -46,10 +45,10 @@ printf 'guest_build_wasmtime_exit\t%s\n' "$?"
 # "$WD" run --package demo-guest-yield --profile "$BENCH_PROFILE" --features unwind --artifact-dir "$ART/native"
 # printf 'guest_build_native_exit\t%s\n' "$?"
 
-"$WD" run --package demo-guest-yield --profile "$BENCH_PROFILE" --target polyasm-unknown-unknown --toolchain "$POLYASM_TOOLCHAIN" --polytime-call-depth "$POLYTIME_CALL_DEPTH" --artifact-dir "$ART/polytime"
+"$WD" run --package demo-guest-yield --profile "$BENCH_PROFILE" --target polyasm-unknown-unknown --toolchain "$POLYASM_TOOLCHAIN" --artifact-dir "$ART/polytime"
 printf 'guest_build_polytime_exit\t%s\n' "$?"
 
-env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=16 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time "${WARMUP_TIME}" --measurement-time "${MEASUREMENT_TIME}" --confidence-level 0.95 --polytime-call-depth "$POLYTIME_CALL_DEPTH" \
+env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=16 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time "${WARMUP_TIME}" --measurement-time "${MEASUREMENT_TIME}" --confidence-level 0.95 \
     "$ART/wasmtime/demo_guest_yield.wasm" \
     && mv perf.data perf-wasmtime.data && flamegraph --perfdata perf-wasmtime.data -o flamegraph-wasmtime.svg
 printf 'bench_wasmtime_exit\t%s\n' "$?"
@@ -57,7 +56,7 @@ printf 'sink_after_wasmtime\t'
 dd if="$EPIPE_FS_SINK" of=/dev/null 2>&1 | tail -1
 rm -f "$EPIPE_FS_SINK"
 
-# env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=16 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time "${WARMUP_TIME}" --measurement-time "${MEASUREMENT_TIME}" --confidence-level 0.95 --polytime-call-depth "$POLYTIME_CALL_DEPTH" \
+# env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=16 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time "${WARMUP_TIME}" --measurement-time "${MEASUREMENT_TIME}" --confidence-level 0.95 \
 #     "$ART/native/libdemo_guest_yield.so" \
 #     && mv perf.data perf-native.data && flamegraph --perfdata perf-native.data -o flamegraph-native.svg
 # printf 'bench_native_exit\t%s\n' "$?"
@@ -65,7 +64,7 @@ rm -f "$EPIPE_FS_SINK"
 # dd if="$EPIPE_FS_SINK" of=/dev/null 2>&1 | tail -1
 # rm -f "$EPIPE_FS_SINK"
 
-env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=16 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time "${WARMUP_TIME}" --measurement-time "${MEASUREMENT_TIME}" --confidence-level 0.95 --polytime-call-depth "$POLYTIME_CALL_DEPTH" \
+env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=16 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time "${WARMUP_TIME}" --measurement-time "${MEASUREMENT_TIME}" --confidence-level 0.95 \
     "$ART/polytime/demo_guest_yield.poly" \
     && mv perf.data perf-polytime.data && flamegraph --perfdata perf-polytime.data -o flamegraph-polytime.svg
 printf 'bench_polytime_exit\t%s\n' "$?"

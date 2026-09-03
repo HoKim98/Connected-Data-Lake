@@ -5,7 +5,7 @@ use core::{fmt, mem};
 
 use crate::{
     buf::{Buf, BufMut, Chunk, ChunkedBuf, ChunkedBufMut, ChunkedBufRef},
-    primitive::{ShortPrimitive, UnsignedPrimitive},
+    primitive::{Primitive, ShortPrimitive, UnsignedPrimitive},
 };
 
 pub struct SparseBufChunk {
@@ -68,7 +68,7 @@ impl Drop for SparseBufChunk {
 
         debug_assert!(size >= align);
         debug_assert!(align.is_power_of_two());
-        debug_assert!(align < isize::MAX as usize);
+        debug_assert!(align.try_to_isize().is_some());
 
         // SAFETY: size >= align && align.is_power_of_two()
         let layout = unsafe {
@@ -108,7 +108,7 @@ where
 
             debug_assert!(size >= align);
             debug_assert!(align.is_power_of_two());
-            debug_assert!(align < isize::MAX as usize);
+            debug_assert!(align.try_to_isize().is_some());
 
             // SAFETY: size >= align && align.is_power_of_two()
             let layout = unsafe {

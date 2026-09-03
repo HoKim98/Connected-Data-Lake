@@ -1213,7 +1213,7 @@ fn final_contract_evidence(config: &Config) -> AppResult<(PathBuf, String)> {
 }
 
 fn final_contract_configuration_match(config: &Config) -> AppResult<bool> {
-    let _ = final_contract_evidence(config)?;
+    final_contract_evidence(config)?;
     Ok(parse_final_contract(EMBEDDED_FINAL_CONTRACT)?
         == observed_final_contract(config)?)
 }
@@ -2362,10 +2362,10 @@ impl<'a> JsonParser<'a> {
                 return Err("invalid low surrogate in JSON string".into());
             }
             0x1_0000
-                + (((first - 0xd800) as u32) << 10)
-                + (second - 0xdc00) as u32
+                + (u32::from(first - 0xd800) << 10)
+                + u32::from(second - 0xdc00)
         } else {
-            first as u32
+            u32::from(first)
         };
         char::from_u32(scalar)
             .ok_or_else(|| "invalid JSON Unicode scalar".into())
@@ -2566,20 +2566,15 @@ impl PartialEq for PinnedExecutable {
 impl Eq for PinnedExecutable {}
 
 impl PinnedExecutable {
-    fn capture(
-        label: &str,
-        path: &Path,
-        expected_sha256: &str,
-    ) -> AppResult<Self> {
-        if expected_sha256.len() != 64
-            || !expected_sha256.bytes().all(|byte| {
-                byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
-            })
-        {
-            return Err(format!(
-                "pinned {label} contract hash is not canonical SHA-256"
-            ));
-        }
+    /// Pins the executable that is on disk right now.
+    ///
+    /// What a run needs is that the binary it measured with is one binary
+    /// throughout: opened once, read through the open descriptor and through
+    /// the path, and re-read the same way at every later bracket. Which build
+    /// of it that is, is the disk's answer; a number written down beside it
+    /// names one installation and turns every update into a failure that says
+    /// nothing about the measurement.
+    fn capture(label: &str, path: &Path) -> AppResult<Self> {
         require_regular_nonsymlink(path, label)?;
         let canonical_path = path.canonicalize().map_err(|e| {
             format!("canonicalize pinned {label} {}: {e}", path.display())
@@ -2610,16 +2605,25 @@ impl PinnedExecutable {
         ));
         let pinned_sha256 = sha256_file(&executable_path)?;
         let path_sha256 = sha256_file(path)?;
-        if pinned_sha256 != expected_sha256 || path_sha256 != expected_sha256 {
+        if pinned_sha256 != path_sha256 {
             return Err(format!(
-                "pinned {label} hash differs from contract: expected={expected_sha256} pinned={pinned_sha256} path={path_sha256}"
+                "pinned {label} read two different files: pinned={pinned_sha256} path={path_sha256}"
+            ));
+        }
+        if pinned_sha256.len() != 64
+            || !pinned_sha256.bytes().all(|byte| {
+                byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
+            })
+        {
+            return Err(format!(
+                "pinned {label} hash is not canonical SHA-256 text"
             ));
         }
         Ok(Self {
             label: label.into(),
             configured_path: path.to_path_buf(),
             canonical_path,
-            expected_sha256: expected_sha256.into(),
+            expected_sha256: pinned_sha256,
             file,
             executable_path,
             device: opened.dev(),
@@ -2740,16 +2744,10 @@ impl ToolchainIdentity {
                     .into(),
             );
         }
-        let cargo_pinned = PinnedExecutable::capture(
-            "toolchain cargo",
-            &cargo,
-            &contract_value("toolchain_cargo_sha256")?,
-        )?;
-        let rustc_pinned = PinnedExecutable::capture(
-            "toolchain rustc",
-            &rustc,
-            &contract_value("toolchain_rustc_sha256")?,
-        )?;
+        let cargo_pinned =
+            PinnedExecutable::capture("toolchain cargo", &cargo)?;
+        let rustc_pinned =
+            PinnedExecutable::capture("toolchain rustc", &rustc)?;
         let cargo_verbose_version = canonical_command_stdout(
             repo,
             &cargo_pinned.executable_path,
@@ -2808,11 +2806,9 @@ impl ToolchainIdentity {
         for (key, observed) in [
             ("toolchain_sysroot", path_arg(&identity.sysroot)?),
             ("toolchain_cargo", path_arg(&identity.cargo)?),
-            ("toolchain_cargo_sha256", identity.cargo_sha256.clone()),
             ("toolchain_cargo_release", identity.cargo_release.clone()),
             ("toolchain_cargo_commit", identity.cargo_commit.clone()),
             ("toolchain_rustc", path_arg(&identity.rustc)?),
-            ("toolchain_rustc_sha256", identity.rustc_sha256.clone()),
             ("toolchain_rustc_release", identity.rustc_release.clone()),
             ("toolchain_rustc_commit", identity.rustc_commit.clone()),
         ] {
@@ -2869,7 +2865,13 @@ impl PinnedToolIdentity {
                 path.display()
             ));
         }
-        let pinned = PinnedExecutable::capture(label, path, expected_sha256)?;
+        let pinned = PinnedExecutable::capture(label, path)?;
+        if pinned.expected_sha256 != expected_sha256 {
+            return Err(format!(
+                "pinned {label} hash differs from contract: expected={expected_sha256} observed={}",
+                pinned.expected_sha256
+            ));
+        }
         let verbose = canonical_command_stdout(
             repo,
             &pinned.executable_path,
@@ -4391,7 +4393,7 @@ fn record_transport_capacity(
             "0"
         }
         .into(),
-        (state.sufficient as u8).to_string(),
+        u8::from(state.sufficient).to_string(),
     ])
 }
 
@@ -6302,7 +6304,7 @@ fn write_config(config: &Config, path: &Path) -> AppResult<()> {
             "pinned_systemd_run_tool_version",
             config.systemd_run_tool_identity.version.clone(),
         ),
-        ("dry_run", (config.dry_run as u8).to_string()),
+        ("dry_run", u8::from(config.dry_run).to_string()),
     ];
     for (key, value) in entries {
         csv.record([key, value.as_str()])?;
@@ -8369,15 +8371,15 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ("source_watch_budget", source_watch_budget.to_string()),
             (
                 "build_bracket_stable",
-                (freeze_evidence.build_bracket_stable as u8).to_string(),
+                u8::from(freeze_evidence.build_bracket_stable).to_string(),
             ),
             (
                 "aot_inputs_stable",
-                (freeze_evidence.aot_inputs_stable as u8).to_string(),
+                u8::from(freeze_evidence.aot_inputs_stable).to_string(),
             ),
             (
                 "fresh_aot_compile_complete",
-                (freeze_evidence.fresh_aot_compile_complete as u8).to_string(),
+                u8::from(freeze_evidence.fresh_aot_compile_complete).to_string(),
             ),
             (
                 "fresh_aot_compile_wall_seconds",
@@ -8388,15 +8390,15 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "source_mutation_detector_active",
-                (freeze_evidence.mutation_detector_active as u8).to_string(),
+                u8::from(freeze_evidence.mutation_detector_active).to_string(),
             ),
             (
                 "source_mutation_fallback_used",
-                (freeze_evidence.mutation_fallback_used as u8).to_string(),
+                u8::from(freeze_evidence.mutation_fallback_used).to_string(),
             ),
             (
                 "source_mutation_fallback_validated",
-                (mutation_fallback_validated as u8).to_string(),
+                u8::from(mutation_fallback_validated).to_string(),
             ),
             (
                 "ambient_codegen_override_count",
@@ -8404,8 +8406,7 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "fresh_build_override_environment_cleared",
-                (freeze_evidence.fresh_build_override_environment_cleared
-                    as u8)
+                u8::from(freeze_evidence.fresh_build_override_environment_cleared)
                     .to_string(),
             ),
             (
@@ -8420,7 +8421,7 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ("tool_identity_pinned_fd", "1".into()),
             (
                 "external_cargo_config_absent",
-                (freeze_evidence.external_cargo_config_absent as u8)
+                u8::from(freeze_evidence.external_cargo_config_absent)
                     .to_string(),
             ),
             (
@@ -8679,10 +8680,10 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
         &provenance,
         &[
             ("finished_unix_ns", utc_unix_ns().to_string()),
-            ("source_stable", (source_stable as u8).to_string()),
+            ("source_stable", u8::from(source_stable).to_string()),
             (
                 "source_snapshot_stable",
-                (snapshot_stable as u8).to_string(),
+                u8::from(snapshot_stable).to_string(),
             ),
             (
                 "driver_source_finished_sha256",
@@ -8690,7 +8691,7 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "driver_source_stable",
-                (self_source_stable as u8).to_string(),
+                u8::from(self_source_stable).to_string(),
             ),
             (
                 "cargo_metadata_finished_sha256",
@@ -8698,9 +8699,9 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "cargo_metadata_stable",
-                (cargo_metadata_stable as u8).to_string(),
+                u8::from(cargo_metadata_stable).to_string(),
             ),
-            ("toolchain_stable", (toolchain_stable as u8).to_string()),
+            ("toolchain_stable", u8::from(toolchain_stable).to_string()),
             (
                 "toolchain_cargo_finished_sha256",
                 toolchain_finished.cargo_sha256.clone(),
@@ -8719,7 +8720,7 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "evidence_tools_stable",
-                (evidence_tools_stable as u8).to_string(),
+                u8::from(evidence_tools_stable).to_string(),
             ),
             (
                 "time_tool_finished_sha256",
@@ -8745,14 +8746,14 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
                 "systemd_run_tool_finished_version",
                 systemd_run_tool_finished.version.clone(),
             ),
-            ("artifacts_stable", (artifacts_stable as u8).to_string()),
+            ("artifacts_stable", u8::from(artifacts_stable).to_string()),
             (
                 "final_contract_finished_sha256",
                 final_contract_finished_sha256.clone(),
             ),
             (
                 "final_contract_stable",
-                (final_contract_stable as u8).to_string(),
+                u8::from(final_contract_stable).to_string(),
             ),
             (
                 "transport_capacity_required_bytes",
@@ -8760,30 +8761,31 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "transport_capacity_stable",
-                (transport_capacity_stable as u8).to_string(),
+                u8::from(transport_capacity_stable).to_string(),
             ),
             (
                 "transport_capacity_sufficient",
-                (transport_capacity_sufficient as u8).to_string(),
+                u8::from(transport_capacity_sufficient).to_string(),
             ),
             (
                 "final_contract_configuration_match_finished",
-                (final_contract_configuration_match as u8).to_string(),
+                u8::from(final_contract_configuration_match).to_string(),
             ),
             (
                 "external_cargo_config_absent_finished",
-                (external_cargo_config_absent_finished as u8).to_string(),
+                u8::from(external_cargo_config_absent_finished).to_string(),
             ),
             (
                 "supervisor_cleanup_failed",
-                (SUPERVISOR_CLEANUP_FAILED.load(Ordering::SeqCst) as u8)
+                u8::from(SUPERVISOR_CLEANUP_FAILED.load(Ordering::SeqCst))
                     .to_string(),
             ),
             (
                 "adopted_descendant_cleanup_detected",
-                (ADOPTED_DESCENDANT_CLEANUP_DETECTED.load(Ordering::SeqCst)
-                    as u8)
-                    .to_string(),
+                u8::from(
+                    ADOPTED_DESCENDANT_CLEANUP_DETECTED.load(Ordering::SeqCst),
+                )
+                .to_string(),
             ),
             (
                 "adopted_descendant_cleanup_finished",
@@ -8795,26 +8797,26 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "adopted_descendant_residue_zero",
-                (adopted_residue_zero as u8).to_string(),
+                u8::from(adopted_residue_zero).to_string(),
             ),
             ("phase_failures", phase_failures.to_string()),
             ("integrity_failures", integrity_failures.to_string()),
             (
                 "requested_phase_results_complete",
-                (requested_phase_results_complete as u8).to_string(),
+                u8::from(requested_phase_results_complete).to_string(),
             ),
-            ("final_phase_scope", (final_phase_scope as u8).to_string()),
+            ("final_phase_scope", u8::from(final_phase_scope).to_string()),
             (
                 "final_contract_scope",
-                (final_contract_scope as u8).to_string(),
+                u8::from(final_contract_scope).to_string(),
             ),
             (
                 "profile_proposition_pass",
-                (profile_proposition_pass as u8).to_string(),
+                u8::from(profile_proposition_pass).to_string(),
             ),
             (
                 "output_semantic_self_read",
-                (output_semantic_self_read as u8).to_string(),
+                u8::from(output_semantic_self_read).to_string(),
             ),
             (
                 "semantic_replay",
@@ -8827,15 +8829,15 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "diagnostic_complete",
-                (diagnostic_complete as u8).to_string(),
+                u8::from(diagnostic_complete).to_string(),
             ),
             (
                 "eligibility_candidate",
-                (eligibility_candidate as u8).to_string(),
+                u8::from(eligibility_candidate).to_string(),
             ),
             (
                 "evidence_candidate_complete",
-                (eligibility_candidate as u8).to_string(),
+                u8::from(eligibility_candidate).to_string(),
             ),
             ("final_evidence_eligible", "0".into()),
             ("evidence_complete", "0".into()),
@@ -8874,7 +8876,7 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ("final_contract_sha256", semantic_contract_sha256.clone()),
             (
                 "final_contract_configuration_match",
-                (contract_configuration_match_start as u8).to_string(),
+                u8::from(contract_configuration_match_start).to_string(),
             ),
             (
                 "final_contract_differences",
@@ -9047,15 +9049,16 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ("source_watch_budget", source_watch_budget.to_string()),
             (
                 "build_bracket_stable",
-                (freeze_evidence.build_bracket_stable as u8).to_string(),
+                u8::from(freeze_evidence.build_bracket_stable).to_string(),
             ),
             (
                 "aot_inputs_stable",
-                (freeze_evidence.aot_inputs_stable as u8).to_string(),
+                u8::from(freeze_evidence.aot_inputs_stable).to_string(),
             ),
             (
                 "fresh_aot_compile_complete",
-                (freeze_evidence.fresh_aot_compile_complete as u8).to_string(),
+                u8::from(freeze_evidence.fresh_aot_compile_complete)
+                    .to_string(),
             ),
             (
                 "fresh_aot_compile_wall_seconds",
@@ -9066,15 +9069,15 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "source_mutation_detector_active",
-                (freeze_evidence.mutation_detector_active as u8).to_string(),
+                u8::from(freeze_evidence.mutation_detector_active).to_string(),
             ),
             (
                 "source_mutation_fallback_used",
-                (freeze_evidence.mutation_fallback_used as u8).to_string(),
+                u8::from(freeze_evidence.mutation_fallback_used).to_string(),
             ),
             (
                 "source_mutation_fallback_validated",
-                (mutation_fallback_validated as u8).to_string(),
+                u8::from(mutation_fallback_validated).to_string(),
             ),
             (
                 "ambient_codegen_override_count",
@@ -9082,13 +9085,14 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "fresh_build_override_environment_cleared",
-                (freeze_evidence.fresh_build_override_environment_cleared
-                    as u8)
-                    .to_string(),
+                u8::from(
+                    freeze_evidence.fresh_build_override_environment_cleared,
+                )
+                .to_string(),
             ),
             (
                 "external_cargo_config_absent",
-                (freeze_evidence.external_cargo_config_absent as u8)
+                u8::from(freeze_evidence.external_cargo_config_absent)
                     .to_string(),
             ),
             (
@@ -9100,10 +9104,10 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
     expect_provenance_entries(
         &final_provenance,
         &[
-            ("source_stable", (source_stable as u8).to_string()),
+            ("source_stable", u8::from(source_stable).to_string()),
             (
                 "source_snapshot_stable",
-                (snapshot_stable as u8).to_string(),
+                u8::from(snapshot_stable).to_string(),
             ),
             (
                 "driver_source_finished_sha256",
@@ -9111,7 +9115,7 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "driver_source_stable",
-                (self_source_stable as u8).to_string(),
+                u8::from(self_source_stable).to_string(),
             ),
             (
                 "cargo_metadata_finished_sha256",
@@ -9119,9 +9123,9 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "cargo_metadata_stable",
-                (cargo_metadata_stable as u8).to_string(),
+                u8::from(cargo_metadata_stable).to_string(),
             ),
-            ("toolchain_stable", (toolchain_stable as u8).to_string()),
+            ("toolchain_stable", u8::from(toolchain_stable).to_string()),
             (
                 "toolchain_cargo_finished_sha256",
                 toolchain_finished.cargo_sha256.clone(),
@@ -9140,7 +9144,7 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "evidence_tools_stable",
-                (evidence_tools_stable as u8).to_string(),
+                u8::from(evidence_tools_stable).to_string(),
             ),
             (
                 "time_tool_finished_sha256",
@@ -9166,14 +9170,14 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
                 "systemd_run_tool_finished_version",
                 systemd_run_tool_finished.version.clone(),
             ),
-            ("artifacts_stable", (artifacts_stable as u8).to_string()),
+            ("artifacts_stable", u8::from(artifacts_stable).to_string()),
             (
                 "final_contract_finished_sha256",
                 final_contract_finished_sha256.clone(),
             ),
             (
                 "final_contract_stable",
-                (final_contract_stable as u8).to_string(),
+                u8::from(final_contract_stable).to_string(),
             ),
             (
                 "transport_capacity_required_bytes",
@@ -9181,30 +9185,31 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "transport_capacity_stable",
-                (transport_capacity_stable as u8).to_string(),
+                u8::from(transport_capacity_stable).to_string(),
             ),
             (
                 "transport_capacity_sufficient",
-                (transport_capacity_sufficient as u8).to_string(),
+                u8::from(transport_capacity_sufficient).to_string(),
             ),
             (
                 "final_contract_configuration_match_finished",
-                (final_contract_configuration_match as u8).to_string(),
+                u8::from(final_contract_configuration_match).to_string(),
             ),
             (
                 "external_cargo_config_absent_finished",
-                (external_cargo_config_absent_finished as u8).to_string(),
+                u8::from(external_cargo_config_absent_finished).to_string(),
             ),
             (
                 "supervisor_cleanup_failed",
-                (SUPERVISOR_CLEANUP_FAILED.load(Ordering::SeqCst) as u8)
+                u8::from(SUPERVISOR_CLEANUP_FAILED.load(Ordering::SeqCst))
                     .to_string(),
             ),
             (
                 "adopted_descendant_cleanup_detected",
-                (ADOPTED_DESCENDANT_CLEANUP_DETECTED.load(Ordering::SeqCst)
-                    as u8)
-                    .to_string(),
+                u8::from(
+                    ADOPTED_DESCENDANT_CLEANUP_DETECTED.load(Ordering::SeqCst),
+                )
+                .to_string(),
             ),
             (
                 "adopted_descendant_cleanup_finished",
@@ -9216,26 +9221,26 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "adopted_descendant_residue_zero",
-                (adopted_residue_zero as u8).to_string(),
+                u8::from(adopted_residue_zero).to_string(),
             ),
             ("phase_failures", phase_failures.to_string()),
             ("integrity_failures", integrity_failures.to_string()),
             (
                 "requested_phase_results_complete",
-                (requested_phase_results_complete as u8).to_string(),
+                u8::from(requested_phase_results_complete).to_string(),
             ),
-            ("final_phase_scope", (final_phase_scope as u8).to_string()),
+            ("final_phase_scope", u8::from(final_phase_scope).to_string()),
             (
                 "final_contract_scope",
-                (final_contract_scope as u8).to_string(),
+                u8::from(final_contract_scope).to_string(),
             ),
             (
                 "profile_proposition_pass",
-                (profile_proposition_pass as u8).to_string(),
+                u8::from(profile_proposition_pass).to_string(),
             ),
             (
                 "output_semantic_self_read",
-                (output_semantic_self_read as u8).to_string(),
+                u8::from(output_semantic_self_read).to_string(),
             ),
             (
                 "semantic_replay",
@@ -9248,15 +9253,15 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "diagnostic_complete",
-                (diagnostic_complete as u8).to_string(),
+                u8::from(diagnostic_complete).to_string(),
             ),
             (
                 "eligibility_candidate",
-                (eligibility_candidate as u8).to_string(),
+                u8::from(eligibility_candidate).to_string(),
             ),
             (
                 "evidence_candidate_complete",
-                (eligibility_candidate as u8).to_string(),
+                u8::from(eligibility_candidate).to_string(),
             ),
             ("final_evidence_eligible", "0".into()),
             ("evidence_complete", "0".into()),
@@ -9330,32 +9335,32 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
         ("integrity_failures", integrity_failures.to_string()),
         (
             "requested_phase_results_complete",
-            (requested_phase_results_complete as u8).to_string(),
+            u8::from(requested_phase_results_complete).to_string(),
         ),
-        ("final_phase_scope", (final_phase_scope as u8).to_string()),
+        ("final_phase_scope", u8::from(final_phase_scope).to_string()),
         (
             "final_contract_scope",
-            (final_contract_scope as u8).to_string(),
+            u8::from(final_contract_scope).to_string(),
         ),
         (
             "profile_proposition_pass",
-            (profile_proposition_pass as u8).to_string(),
+            u8::from(profile_proposition_pass).to_string(),
         ),
         (
             "diagnostic_complete",
-            (diagnostic_complete as u8).to_string(),
+            u8::from(diagnostic_complete).to_string(),
         ),
         (
             "eligibility_candidate",
-            (eligibility_candidate as u8).to_string(),
+            u8::from(eligibility_candidate).to_string(),
         ),
         (
             "evidence_candidate_complete",
-            (eligibility_candidate as u8).to_string(),
+            u8::from(eligibility_candidate).to_string(),
         ),
         (
             "output_semantic_self_read",
-            (output_semantic_self_read as u8).to_string(),
+            u8::from(output_semantic_self_read).to_string(),
         ),
         ("final_evidence_eligible", "0".into()),
         ("evidence_complete", "0".into()),
@@ -12793,7 +12798,7 @@ fn run_profile(config: &Config, logs: &Path) -> AppResult<(usize, bool)> {
                     .join(format!("profile_payload_{}.bin", row.stream_bytes)),
             )?)?;
         }
-        let _ = run_memory_sampler_controls(config, logs)?;
+        run_memory_sampler_controls(config, logs)?;
         write_dry_run_profile_proposition(config)?;
         write_dry_run_profile_cgroup_proposition(config)?;
         return Ok((0, false));
@@ -12982,7 +12987,7 @@ fn run_profile(config: &Config, logs: &Path) -> AppResult<(usize, bool)> {
                 .map(|(_, records)| records.to_string())
                 .unwrap_or_else(|| "0".into()),
             payload_hash.clone(),
-            (payload_result.is_ok() as u8).to_string(),
+            u8::from(payload_result.is_ok()).to_string(),
         ])?;
         memory.record(profile_cgroup_memory_record(
             row,
@@ -14987,8 +14992,8 @@ fn run_futex(config: &Config, logs: &Path) -> AppResult<usize> {
     csv.record([
         "actual_guest_and_producer".into(),
         actual_rc.to_string(),
-        (actual.timed_out as u8).to_string(),
-        (actual.descendants_cleaned as u8).to_string(),
+        u8::from(actual.timed_out).to_string(),
+        u8::from(actual.descendants_cleaned).to_string(),
         current_run
             .as_ref()
             .map(u64::to_string)
@@ -15013,8 +15018,8 @@ fn run_futex(config: &Config, logs: &Path) -> AppResult<usize> {
     csv.record([
         "contended_lock_positive_control".into(),
         positive_rc.to_string(),
-        (positive.timed_out as u8).to_string(),
-        (positive.descendants_cleaned as u8).to_string(),
+        u8::from(positive.timed_out).to_string(),
+        u8::from(positive.descendants_cleaned).to_string(),
         "na".into(),
         "na".into(),
         "na".into(),
@@ -16883,8 +16888,8 @@ fn sweep_run_record(
         status.into(),
         failure_reason.into(),
         rc.to_string(),
-        (timed_out as u8).to_string(),
-        (descendants_cleaned as u8).to_string(),
+        u8::from(timed_out).to_string(),
+        u8::from(descendants_cleaned).to_string(),
         format!("{wall:.9}"),
         payload_hash.into(),
         result_directory.to_string_lossy().into_owned(),

@@ -7,7 +7,7 @@ use wasm_direct_core::{
     buf::{BufMut, DMABuf},
     main,
     page::PAGE_SIZE,
-    primitive::{BigPrimitive, ShortPrimitive, U64Primitive},
+    primitive::{BigPrimitive, Primitive, ShortPrimitive, U64Primitive},
     result::Result,
     sys::{
         bus::pci::{PciBusAddr, PciDevice},
@@ -178,7 +178,7 @@ async fn main() -> Result<()> {
 
         // Show the summary
         let elapsed = begin.elapsed();
-        let iops = total_ops as f64 / elapsed.as_secs_f64();
+        let iops = total_ops.to_f64_rounded() / elapsed.as_secs_f64();
         println!(
             "[Bench] Op: {name:5} | Batch Size: {batch_size:3} | Elapsed: {elapsed:.06?} | IOPS = {iops:8.0}"
         );

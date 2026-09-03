@@ -27,7 +27,7 @@ use ::polyasm_format::{
     executable::{AtomicOperation, ByteOrder, Opcode},
     ir::{STEP_REGISTERS, Step},
     register::named,
-    transfer::calls,
+    transfer::{calls, calls_direct},
 };
 use ::polytime_core::{Result, machine::Emitter};
 use ::polytime_machine_ebpf::{
@@ -149,6 +149,7 @@ fn refused_though_integer() -> Vec<Opcode> {
         .filter(|opcode| !names_another_file(*opcode))
         .filter(|opcode| {
             reaches_what_a_value_chose(*opcode)
+                || enters_a_record_this_road_cannot_place(*opcode)
                 || addresses_what_ebpf_cannot(*opcode)
                 || is_an_atomic_ebpf_has_not(*opcode)
                 || has_no_instruction_at_all(*opcode)
@@ -168,6 +169,28 @@ fn reaches_what_a_value_chose(opcode: Opcode) -> bool {
         opcode,
         Opcode::BrTable32 | Opcode::CallIndirect | Opcode::XJump
     )
+}
+
+/// eBPF spells a call into another body of the same program as a
+/// displacement from the calling instruction to the callee's first slot.
+///
+/// The one refusal in this list that is the *road* and not the instruction
+/// set. eBPF has the instruction and this machine writes it: the directive
+/// family emits the pseudo-call and records a
+/// [`::polytime_machine_ebpf::Relocation`] naming the record, and a link step
+/// fills the displacement in once every record's first slot is known. A
+/// selection cannot, because it is handed one record's steps and the callee's
+/// first slot is a fact about all of them, and it has no relocation channel
+/// to defer through: `finish` takes `&self` and answers a byte count.
+///
+/// What stood here before was worse than the refusal. The word was written
+/// with its immediate left at zero and nothing patched it, and a pseudo-call
+/// whose displacement is zero is a call to the instruction after it: a
+/// well-formed word `llvm-mc` names and the verifier admits, entering
+/// whichever body happened to follow. The fixtures in `call.rs` hold this
+/// road to the refusal and hold the directive road to still writing the call.
+fn enters_a_record_this_road_cannot_place(opcode: Opcode) -> bool {
+    calls_direct(opcode)
 }
 
 /// eBPF forms one address: a whole base register and a signed displacement.
@@ -277,10 +300,7 @@ fn has_no_instruction_at_all(opcode: Opcode) -> bool {
 fn is_gated_behind_a_policy(opcode: Opcode) -> bool {
     matches!(
         opcode,
-        Opcode::XDiv32S
-            | Opcode::XDiv64S
-            | Opcode::XRem32S
-            | Opcode::XRem64S
+        Opcode::XDiv32S | Opcode::XDiv64S | Opcode::XRem32S | Opcode::XRem64S
     )
 }
 

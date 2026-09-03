@@ -922,52 +922,79 @@ fn validate_cargo_tool_identity(config: &Config) -> AnyResult<CargoIdentity> {
     })
 }
 
+/// A provenance record under construction, whose writes answer no error.
+///
+/// [`fmt::Write`](std::fmt::Write) for [`String`] answers a `Result` whose
+/// error arm a growable buffer leaves empty, so a discarded value at every
+/// line carries no fact about the record. The one failure that reaches a sink
+/// is a [`Display`](std::fmt::Display) implementation refusing to format, and
+/// that refusal belongs in the record where whoever audits it sees it, because
+/// the bytes it would have produced are missing from the line either way.
+struct Dump(String);
+
+impl Dump {
+    /// Appends formatted text and closes the line, spelling a formatting
+    /// refusal in place of the bytes it costs.
+    fn line(&mut self, args: ::std::fmt::Arguments<'_>) {
+        match self.0.write_fmt(args) {
+            Ok(()) => (),
+            Err(::std::fmt::Error) => self.0.push_str("unformattable"),
+        }
+        self.0.push('\n');
+    }
+
+    /// Appends text that carries no formatting arguments.
+    fn text(&mut self, value: &str) {
+        self.0.push_str(value);
+    }
+
+    /// Answers the accumulated record as the bytes a file holds.
+    fn into_bytes(self) -> Vec<u8> {
+        self.0.into_bytes()
+    }
+}
+
 fn render_cargo_identity(
     identity: &CargoIdentity,
     label: &str,
     point: &str,
 ) -> Vec<u8> {
-    let mut output = String::new();
-    let _ = writeln!(output, "label={}", escape_provenance(label));
-    let _ = writeln!(output, "point={}", escape_provenance(point));
+    let mut output = Dump(String::new());
+    output.line(format_args!("label={}", escape_provenance(label)));
+    output.line(format_args!("point={}", escape_provenance(point)));
     for (name, executable) in [
         ("invocation", &identity.invocation),
         ("backend", &identity.backend),
         ("rustc_invocation", &identity.rustc_invocation),
         ("rustc_backend", &identity.rustc_backend),
     ] {
-        let _ = writeln!(output, "{name}_path={}", executable.path.display());
-        let _ = writeln!(
-            output,
+        output.line(format_args!("{name}_path={}", executable.path.display()));
+        output.line(format_args!(
             "{name}_canonical={}",
             executable.canonical.display()
-        );
-        let _ = writeln!(output, "{name}_device={}", executable.device);
-        let _ = writeln!(output, "{name}_inode={}", executable.inode);
-        let _ = writeln!(output, "{name}_bytes={}", executable.bytes);
-        let _ = writeln!(output, "{name}_mode={:04o}", executable.mode);
-        let _ = writeln!(output, "{name}_sha256={}", executable.sha256);
+        ));
+        output.line(format_args!("{name}_device={}", executable.device));
+        output.line(format_args!("{name}_inode={}", executable.inode));
+        output.line(format_args!("{name}_bytes={}", executable.bytes));
+        output.line(format_args!("{name}_mode={:04o}", executable.mode));
+        output.line(format_args!("{name}_sha256={}", executable.sha256));
     }
-    let _ = writeln!(
-        output,
+    output.line(format_args!(
         "invocation_version={}",
         escape_provenance(&identity.invocation_version)
-    );
-    let _ = writeln!(
-        output,
+    ));
+    output.line(format_args!(
         "backend_version={}",
         escape_provenance(&identity.backend_version)
-    );
-    let _ = writeln!(
-        output,
+    ));
+    output.line(format_args!(
         "rustc_invocation_version={}",
         escape_provenance(&identity.rustc_invocation_version)
-    );
-    let _ = writeln!(
-        output,
+    ));
+    output.line(format_args!(
         "rustc_backend_version={}",
         escape_provenance(&identity.rustc_backend_version)
-    );
+    ));
     output.into_bytes()
 }
 
@@ -2161,10 +2188,10 @@ impl<'a> JsonParser<'a> {
                 return Err("invalid low surrogate in JSON string".to_owned());
             }
             0x1_0000
-                + (((first - 0xd800) as u32) << 10)
-                + (second - 0xdc00) as u32
+                + (u32::from(first - 0xd800) << 10)
+                + u32::from(second - 0xdc00)
         } else {
-            first as u32
+            u32::from(first)
         };
         char::from_u32(scalar)
             .ok_or_else(|| "invalid JSON Unicode scalar".to_owned())
@@ -2630,7 +2657,7 @@ impl Campaign {
         failures = failures
             .checked_add(integrity_failures)
             .ok_or("failure count overflow")?;
-        self.csv.sync()?;
+        self.csv.finish()?;
         let csv_hash = hash_file(&self.config.output.join(RESULT_CSV))?;
         self.provenance
             .line(&format!("utc_finished={}", epoch_timestamp()))?;
@@ -3564,9 +3591,9 @@ fn json_optional_path(
 }
 
 fn render_local_path_closure(packages: &[LocalPackage]) -> Vec<u8> {
-    let mut output = String::from(
+    let mut output = Dump(String::from(
         "package_id,package_name,manifest_relative,package_root_relative,source_roots,support_paths\n",
-    );
+    ));
     for package in packages {
         let source_roots = package
             .source_roots
@@ -3580,8 +3607,7 @@ fn render_local_path_closure(packages: &[LocalPackage]) -> Vec<u8> {
             .map(|path| path.to_string_lossy())
             .collect::<Vec<_>>()
             .join(";");
-        let _ = writeln!(
-            output,
+        output.line(format_args!(
             "{},{},{},{},{},{}",
             csv_quote(&package.id),
             csv_quote(&package.name),
@@ -3589,7 +3615,7 @@ fn render_local_path_closure(packages: &[LocalPackage]) -> Vec<u8> {
             csv_quote(&package.root_relative.to_string_lossy()),
             csv_quote(&source_roots),
             csv_quote(&support_paths),
-        );
+        ));
     }
     output.into_bytes()
 }
@@ -4231,33 +4257,36 @@ fn capture_dep_info_manifest(
         .into());
     }
 
-    let mut output = String::new();
-    let _ = writeln!(output, "policy=post-build-rustc-dep-info-cross-check-v1");
-    let _ = writeln!(output, "build_label={label}");
-    let _ = writeln!(output, "depfiles={}", depfile_records.len());
-    let _ = writeln!(output, "repository_inputs={}", repository_inputs.len());
-    output.push_str("record\tsha256\tbytes\tpath\n");
+    let mut output = Dump(String::new());
+    output.line(format_args!(
+        "policy=post-build-rustc-dep-info-cross-check-v1"
+    ));
+    output.line(format_args!("build_label={label}"));
+    output.line(format_args!("depfiles={}", depfile_records.len()));
+    output.line(format_args!(
+        "repository_inputs={}",
+        repository_inputs.len()
+    ));
+    output.text("record\tsha256\tbytes\tpath\n");
     for (relative, bytes, sha256) in depfile_records {
-        let _ = writeln!(
-            output,
+        output.line(format_args!(
             "depfile\t{sha256}\t{bytes}\t{}",
             relative.display()
-        );
+        ));
     }
     for (relative, entry) in repository_inputs {
-        let _ = writeln!(
-            output,
+        output.line(format_args!(
             "{}\t{}\t{}\t{}",
             entry.kind,
             entry.sha256,
             entry.bytes,
             relative.display()
-        );
+        ));
     }
     let path = config.output.join(format!(
         "epipe_capability_campaign.build-{label}.dep-info.sha256"
     ));
-    durable_write_new(&path, output.as_bytes(), 0o444)?;
+    durable_write_new(&path, &output.into_bytes(), 0o444)?;
     describe_frozen(&path)
 }
 
@@ -4908,13 +4937,24 @@ impl CsvOutput {
         self.stream.get_ref().sync_data()?;
         Ok(())
     }
-}
 
-impl Drop for CsvOutput {
-    fn drop(&mut self) {
-        let _ = self.stream.flush();
-        let _ = self.stream.get_ref().sync_data();
-        let _ = set_mode(&self.path, 0o444);
+    /// Syncs the result file and seals it, and answers whether both happened.
+    ///
+    /// The seal stood in a `Drop` alone, where there is no caller to answer,
+    /// and its answer was thrown away with the flush and the sync beside it.
+    /// So a run that could not make its own result file read-only finished
+    /// reporting success, and the sealing this campaign claims of its output
+    /// was a claim nothing here read. It is made on the road that finishes,
+    /// where the answer reaches the caller, and nowhere else.
+    ///
+    /// There is no `Drop` beside this on purpose. A run that ends before it
+    /// reaches here is already answering some other error, and the bytes it
+    /// wrote reach the disk through the buffer's own teardown; what it must
+    /// not do is seal, because a sealed file is this campaign's statement that
+    /// the run finished.
+    fn finish(&mut self) -> AnyResult<()> {
+        self.sync()?;
+        set_mode(&self.path, 0o444)
     }
 }
 
@@ -5697,7 +5737,7 @@ fn cleanup_adopted_children_until(
         }
         for child in children {
             if child.zombie() {
-                let _ = reap_adopted_child(child.pid)?;
+                reap_adopted_child(child.pid)?;
             } else {
                 signal_process(child.pid, ::libc::SIGTERM)?;
             }
@@ -5717,13 +5757,13 @@ fn cleanup_adopted_children_until(
         }
         for child in &children {
             if child.zombie() {
-                let _ = reap_adopted_child(child.pid)?;
+                reap_adopted_child(child.pid)?;
             } else {
                 signal_process(child.pid, ::libc::SIGKILL)?;
             }
         }
         for child in children {
-            let _ = reap_adopted_child(child.pid)?;
+            reap_adopted_child(child.pid)?;
         }
         let residue = adopted_direct_children()?;
         if residue.is_empty() {
@@ -6019,15 +6059,14 @@ fn assert_no_research_scripts(entries: &[SourceEntry]) -> AnyResult<()> {
 }
 
 fn render_source_manifest(entries: &[SourceEntry]) -> Vec<u8> {
-    let mut manifest = String::new();
+    let mut manifest = Dump(String::new());
     for entry in entries {
-        let _ = writeln!(
-            manifest,
+        manifest.line(format_args!(
             "{}  {}  {}",
             entry.sha256,
             entry.bytes,
             entry.relative.display()
-        );
+        ));
     }
     manifest.into_bytes()
 }
@@ -6903,6 +6942,31 @@ mod tests {
     use super::*;
 
     static SUPERVISOR_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// A [`Display`](std::fmt::Display) implementation that refuses leaves the
+    /// line short, and the record says so where the bytes stop. Dropping the
+    /// `Result` instead lets a truncated provenance record read as a whole
+    /// one, and a record is the only thing an audit of a finished campaign
+    /// has to go on.
+    #[test]
+    fn dump_spells_a_formatting_refusal() {
+        struct Refuses;
+
+        impl ::std::fmt::Display for Refuses {
+            fn fmt(
+                &self,
+                _: &mut ::std::fmt::Formatter<'_>,
+            ) -> ::std::fmt::Result {
+                Err(::std::fmt::Error)
+            }
+        }
+
+        let refuses = Refuses;
+        let mut dump = Dump(String::new());
+        dump.line(format_args!("point={refuses}"));
+
+        assert_eq!(dump.into_bytes(), b"point=unformattable\n");
+    }
 
     #[test]
     fn sha256_known_vectors() {

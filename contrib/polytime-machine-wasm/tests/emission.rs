@@ -69,6 +69,51 @@ const VALIDATOR: &str = "wasm-validate";
 /// The four bytes every WebAssembly module opens with.
 const MAGIC: [u8; 4] = [0x00, 0x61, 0x73, 0x6d];
 
+/// Answers the proposals the validator is told this module may use.
+///
+/// # A validator on its own defaults judges some other module
+///
+/// Every call here passed the path and nothing else, and the validator's
+/// defaults are not this machine's. They are wrong in both directions and
+/// both are silent.
+///
+/// The vector proposal is **on** by default. So a module written for an
+/// engine without it, which this machine spells by declaring no vector file
+/// at all, was validated by a validator perfectly happy to see a `v128`.
+/// A vector global or a vector instruction leaking into such a module is
+/// exactly the fault `WasmMachineOptions::simd` exists to prevent, and the
+/// judge could not see it.
+///
+/// Sixty-four-bit memory is **off** by default. So a wasm64 module cannot
+/// reach this function at all: the validator refuses it for naming a memory
+/// the proposal it was not told about. That is why the one fixture in this
+/// file that writes a wide module never called this and settled for asserting
+/// that more than sixteen bytes came out, which is not a judgement of
+/// anything.
+///
+/// So the flags are derived from the options the module was written for.
+/// A module claiming no vector file is validated by a validator that has
+/// none, and a wide module by one that knows what a wide memory is. The
+/// judge is told the same thing the module says about itself, which is what
+/// makes a disagreement between them mean something.
+/// The validator spells only the direction that differs from its own
+/// default, so a proposal it already carries has no `--enable` to give and
+/// one it does not has no `--disable`. Which direction each takes is the
+/// validator's business and is asked of it, not assumed: naming a flag it
+/// does not have makes it refuse the command line rather than the module,
+/// and every fixture fails for a reason that has nothing to do with the
+/// bytes.
+fn proposals(options: &WasmMachineOptions) -> Vec<&'static str> {
+    let mut named = Vec::new();
+    if !options.simd {
+        named.push("--disable-simd");
+    }
+    if options.wide() {
+        named.push("--enable-memory64");
+    }
+    named
+}
+
 /// Writes one module out and refuses anything the format does not accept.
 fn validated(machine: &Fixture, name: &str) -> Vec<u8> {
     let mut bytes = [0_u8; MODULE];
@@ -80,17 +125,17 @@ fn validated(machine: &Fixture, name: &str) -> Vec<u8> {
     let mut file = std::fs::File::create(&path).expect("a module is opened");
     file.write_all(&module).expect("a module is saved");
     drop(file);
-    let answer =
-        Command::new(VALIDATOR)
-            .arg(&path)
-            .output()
-            .unwrap_or_else(|error| {
-                panic!(
-                    "this assertion needs {VALIDATOR} and it is not on this \
+    let answer = Command::new(VALIDATOR)
+        .args(proposals(machine.options()))
+        .arg(&path)
+        .output()
+        .unwrap_or_else(|error| {
+            panic!(
+                "this assertion needs {VALIDATOR} and it is not on this \
                  machine ({error}); the claim that {name} is a WebAssembly \
                  module cannot be checked without it"
-                )
-            });
+            )
+        });
     assert!(
         answer.status.success(),
         "the validator refused {name}: {}",
@@ -354,9 +399,12 @@ fn a_wide_module_declares_a_wide_memory() {
     .expect("a load is written");
     Emitter::emit_return(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
-    let mut bytes = [0_u8; MODULE];
-    let written = machine.module(&mut bytes).expect("a module is written");
-    assert!(written > 16);
+
+    let module = validated(&machine, "a-wide-module");
+    assert!(
+        module.len() > MAGIC.len(),
+        "the validator saw a real module",
+    );
     assert_eq!(machine.capabilities().arch, Arch::Wasm64);
     assert_eq!(machine.capabilities().pointer_width, 64);
 }
@@ -1610,4 +1658,540 @@ fn every_lanewise_step_this_target_spells_computes_what_its_opcode_names() {
              not in the validator"
         );
     }
+}
+
+/// The number one float fixture moves through memory, at both widths.
+///
+/// Three and a half, because it is exact as an `f32` and as an `f64`, so the
+/// same value crosses at both widths and the answer is one number rather than
+/// a pair a reader has to keep apart.
+const CROSSED: f64 = 3.5;
+
+/// The same number as a single-precision float.
+///
+/// Written twice rather than narrowed, because a narrowing is a conversion
+/// this fixture would then be asserting about instead of about the accesses.
+const CROSSED_NARROW: f32 = 3.5;
+
+/// What the float fixture's two halves come to once added and truncated.
+const CROSSED_SUM: u64 = 7;
+
+/// The word a float fixture parks its narrow value at.
+const NARROW_WORD: i64 = 2;
+
+/// A float crosses to memory and back through the float file at its own width.
+///
+/// The claim is the whole path and not one instruction. `Fload64LeO32` and
+/// `Fstore64LeO32` carry the same memory argument the integer accesses beside
+/// them do, and what separates them is which file the value crosses through
+/// and how many bytes move: a machine spelling them as `i64.load` and
+/// `i64.store` would move the right bytes into the wrong bank, and one
+/// spelling the narrow pair at the wide width would move eight bytes where the
+/// guest named four.
+///
+/// So the body stores a double, reads it back into a second float register,
+/// stores a single at another address, reads *that* back, promotes it and adds
+/// the two. Seven comes back only where each of the four accesses named its
+/// own width and its own file: a value that crossed through the integer bank
+/// leaves the float register holding zero, and a narrow store at the wide
+/// width writes over the address the double is read from.
+#[test]
+fn a_float_crosses_to_memory_and_back_through_the_file_it_names() {
+    let mut machine = machine(WasmMachineOptions::wasm32());
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    place(&mut machine, BASE, 0);
+    Emitter::emit_const(
+        &mut machine,
+        tag(Opcode::FConst64),
+        1,
+        u128::from(CROSSED.to_bits()),
+    )
+    .expect("a double is placed");
+    Emitter::emit_store(&mut machine, tag(Opcode::Fstore64LeO32), 1, BASE, 0)
+        .expect("a double is stored");
+    Emitter::emit_load(&mut machine, tag(Opcode::Fload64LeO32), 2, BASE, 0)
+        .expect("a double is read back");
+
+    let narrow = CROSSED_NARROW.to_bits();
+    Emitter::emit_const(
+        &mut machine,
+        tag(Opcode::FConst32),
+        3,
+        u128::from(narrow),
+    )
+    .expect("a single is placed");
+    Emitter::emit_store(
+        &mut machine,
+        tag(Opcode::Fstore32LeO32),
+        3,
+        BASE,
+        NARROW_WORD * 8,
+    )
+    .expect("a single is stored");
+    Emitter::emit_load(
+        &mut machine,
+        tag(Opcode::Fload32LeO32),
+        4,
+        BASE,
+        NARROW_WORD * 8,
+    )
+    .expect("a single is read back");
+    Emitter::emit_unary(&mut machine, tag(Opcode::F64FromF32), 4, 4)
+        .expect("a single is widened");
+    Emitter::emit_binary(&mut machine, tag(Opcode::Fadd64), 2, 2, 4)
+        .expect("a float sum is written");
+    Emitter::emit_unary(&mut machine, tag(Opcode::X64FromF64SSat), 0, 2)
+        .expect("a truncation is written");
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
+
+    let module = validated(&machine, "float-memory");
+    let held = ran(&module, "float-memory");
+
+    assert_eq!(
+        held, CROSSED_SUM,
+        "the record answered {held} where {CROSSED_SUM} is spelled, so one \
+         of the four float accesses named a width or a file the registry \
+         does not give it",
+    );
+}
+
+/// Every vector step this machine spells ends in a module a validator accepts.
+///
+/// The census beside this file says which opcodes are written and says nothing
+/// about the bytes. A selector is one LEB128 in a stream, and a wrong one
+/// names some other instruction of the same proposal: `i16x8.add` where
+/// `i8x16.add` is meant is one byte different, and the record still emits.
+///
+/// A validator separates most of those from the one that is meant, because the
+/// operands the rule pushed are typed. A rule that pushes two vectors for an
+/// instruction taking one leaves a value on the stack; a rule that writes an
+/// `i32` answer back into a `v128` global is a type error; and a selector no
+/// instruction carries is refused outright. So every row of the table is put
+/// through a module of its own and judged, and the opcode names the module so
+/// a refusal says which row.
+#[test]
+fn every_vector_step_this_machine_spells_is_a_module_a_validator_accepts() {
+    let judged: Vec<Opcode> = (u16::MIN..=u16::MAX)
+        .filter_map(Opcode::from_tag)
+        .filter(|opcode| {
+            opcode
+                .banks()
+                .slots()
+                .iter()
+                .flatten()
+                .any(|bank| *bank == ::polyasm_format::bank::Bank::Vector)
+        })
+        .filter(|opcode| {
+            let mut written = machine(WasmMachineOptions::wasm32());
+            Emitter::open(&mut written, 0).expect("a record opened");
+            let spelled = one_vector_directive(&mut written, *opcode);
+            if !spelled {
+                return false;
+            }
+            Emitter::emit_return(&mut written).expect("a return is written");
+            Emitter::close(&mut written).expect("a record closed");
+            validated(&written, &format!("{opcode:?}"));
+            true
+        })
+        .collect();
+
+    assert!(
+        judged.len() > 150,
+        "only {} vector steps reached a validator, so this fixture is \
+         judging a handful of rows rather than the table",
+        judged.len(),
+    );
+}
+
+/// Writes one vector step through whichever directive the machine takes it on.
+///
+/// The directive family is shaped by how many registers a step reads, and the
+/// packed rows carry
+/// [`::polyasm_format::executable::OperandLayout::Unsupported`], so no schema
+/// answers that here. Each directive is offered in turn and the first that
+/// writes is the one the step belongs to, which is what lets this fixture walk
+/// the registry without holding a second copy of the machine's own table.
+fn one_vector_directive(written: &mut Fixture, opcode: Opcode) -> bool {
+    let operation = tag(opcode);
+    Emitter::emit_binary(written, operation, 0, 1, 2).is_ok()
+        || Emitter::emit_unary(written, operation, 0, 1).is_ok()
+        || Emitter::emit_load(written, operation, 0, BASE, 0).is_ok()
+        || Emitter::emit_store(written, operation, 0, BASE, 0).is_ok()
+        || Emitter::emit_select(written, operation, 0, 1, 2, 3).is_ok()
+        || Emitter::emit_move(written, operation, 0, 1).is_ok()
+}
+
+/// A lanewise add carries at the lane width its opcode names.
+///
+/// Four selectors sit fifty-six apart in the vector opcode space and every one
+/// of them adds: what separates `i8x16.add` from `i16x8.add` is only where the
+/// carries stop. A source whose bytes reach past their own width is what makes
+/// the four answer differently, so a row that named a neighbour's selector
+/// answers a vector this fixture computed itself and did not expect.
+#[test]
+fn a_lanewise_add_carries_at_the_width_its_opcode_names() {
+    /// The bytes every add reads, chosen so each width carries differently.
+    const SOURCE: [u8; 16] = [
+        0xff, 0x01, 0xff, 0x02, 0xff, 0x03, 0xff, 0x04, 0xff, 0x05, 0xff, 0x06,
+        0xff, 0x07, 0xff, 0x08,
+    ];
+
+    let mut machine = machine(WasmMachineOptions::wasm32());
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    place(&mut machine, BASE, 0);
+    place(&mut machine, 1, low_half(SOURCE));
+    place(&mut machine, 2, high_half(SOURCE));
+    store(&mut machine, 1, 0);
+    store(&mut machine, 2, 1);
+    Emitter::emit_load(&mut machine, tag(Opcode::VectorLoadX128), 0, BASE, 0)
+        .expect("a vector load is written");
+    let widths = [
+        Opcode::VAddI8x16,
+        Opcode::VAddI16x8,
+        Opcode::VAddI32x4,
+        Opcode::VAddI64x2,
+    ];
+    for (index, opcode) in widths.iter().enumerate() {
+        let register = u8::try_from(index + 1).expect("a register is a byte");
+        Emitter::emit_binary(&mut machine, tag(*opcode), register, 0, 0)
+            .expect("a lanewise add is written");
+        let word = i64::try_from(index).expect("a word index counts") * 2 + 2;
+        Emitter::emit_store(
+            &mut machine,
+            tag(Opcode::VectorStoreX128),
+            register,
+            BASE,
+            word * 8,
+        )
+        .expect("a vector store is written");
+    }
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
+
+    let module = validated(&machine, "lanewise-add");
+    let held = ran_words(&module, "lanewise-add", 10);
+
+    let expected = [
+        doubled_bytes(SOURCE),
+        doubled_halves(SOURCE),
+        doubled_words(SOURCE),
+        doubled_doubles(SOURCE),
+    ];
+    for (index, (opcode, bytes)) in
+        widths.iter().zip(expected.iter()).enumerate()
+    {
+        let mut answered = [0_u8; 16];
+        answered[..8].copy_from_slice(&held[2 + index * 2].to_le_bytes());
+        answered[8..].copy_from_slice(&held[3 + index * 2].to_le_bytes());
+        assert_eq!(
+            &answered, bytes,
+            "{opcode:?} answered lanes this fixture computed itself, so the \
+             selector it names carries at some other width",
+        );
+    }
+}
+
+/// Answers the low eight bytes of one vector as a word.
+fn low_half(lanes: [u8; 16]) -> u64 {
+    let mut bytes = [0_u8; 8];
+    bytes.copy_from_slice(&lanes[..8]);
+    u64::from_le_bytes(bytes)
+}
+
+/// Answers the high eight bytes of one vector as a word.
+fn high_half(lanes: [u8; 16]) -> u64 {
+    let mut bytes = [0_u8; 8];
+    bytes.copy_from_slice(&lanes[8..]);
+    u64::from_le_bytes(bytes)
+}
+
+/// Answers what a sixteen-lane byte add of one vector with itself comes to.
+fn doubled_bytes(lanes: [u8; 16]) -> [u8; 16] {
+    lanes.map(|lane| lane.wrapping_add(lane))
+}
+
+/// Answers what an eight-lane halfword add of one vector with itself comes to.
+fn doubled_halves(lanes: [u8; 16]) -> [u8; 16] {
+    let mut answer = [0_u8; 16];
+    for (index, chunk) in lanes.chunks_exact(2).enumerate() {
+        let mut held = [0_u8; 2];
+        held.copy_from_slice(chunk);
+        let lane = u16::from_le_bytes(held);
+        let doubled = lane.wrapping_add(lane).to_le_bytes();
+        answer[index * 2] = doubled[0];
+        answer[index * 2 + 1] = doubled[1];
+    }
+    answer
+}
+
+/// Answers what a four-lane word add of one vector with itself comes to.
+fn doubled_words(lanes: [u8; 16]) -> [u8; 16] {
+    let mut answer = [0_u8; 16];
+    for (index, chunk) in lanes.chunks_exact(4).enumerate() {
+        let mut held = [0_u8; 4];
+        held.copy_from_slice(chunk);
+        let lane = u32::from_le_bytes(held);
+        let doubled = lane.wrapping_add(lane).to_le_bytes();
+        answer[index * 4..index * 4 + 4].copy_from_slice(&doubled);
+    }
+    answer
+}
+
+/// Answers what a two-lane doubleword add of one vector with itself comes to.
+fn doubled_doubles(lanes: [u8; 16]) -> [u8; 16] {
+    let mut answer = [0_u8; 16];
+    for (index, chunk) in lanes.chunks_exact(8).enumerate() {
+        let mut held = [0_u8; 8];
+        held.copy_from_slice(chunk);
+        let lane = u64::from_le_bytes(held);
+        let doubled = lane.wrapping_add(lane).to_le_bytes();
+        answer[index * 8..index * 8 + 8].copy_from_slice(&doubled);
+    }
+    answer
+}
+
+/// A splat repeats the register at the lane width its opcode names.
+///
+/// `i64x2.splat` takes a sixty-four-bit operand where the three narrower
+/// splats take a thirty-two-bit one, so a rule reading the register at one
+/// width for all four writes a module the validator refuses; and a rule
+/// naming a neighbouring selector fills lanes of the wrong size, which the
+/// validator accepts and this fixture does not.
+#[test]
+fn a_splat_repeats_the_register_at_the_width_its_opcode_names() {
+    /// The word every splat reads, whose bytes are all distinct.
+    const SOURCE: u64 = 0x0102_0304_0506_0708;
+
+    let mut machine = machine(WasmMachineOptions::wasm32());
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    place(&mut machine, BASE, 0);
+    place(&mut machine, 1, SOURCE);
+    let widths = [
+        Opcode::VSplatX8,
+        Opcode::VSplatX16,
+        Opcode::VSplatX32,
+        Opcode::VSplatX64,
+    ];
+    for (index, opcode) in widths.iter().enumerate() {
+        let register = u8::try_from(index).expect("a register is a byte");
+        Emitter::emit_unary(&mut machine, tag(*opcode), register, 1)
+            .expect("a splat is written");
+        let word = i64::try_from(index).expect("a word index counts") * 2;
+        Emitter::emit_store(
+            &mut machine,
+            tag(Opcode::VectorStoreX128),
+            register,
+            BASE,
+            word * 8,
+        )
+        .expect("a vector store is written");
+    }
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
+
+    let module = validated(&machine, "splat-widths");
+    let held = ran_words(&module, "splat-widths", 8);
+
+    let source = SOURCE.to_le_bytes();
+    let mut expected = [[0_u8; 16]; 4];
+    for (width, lanes) in [1_usize, 2, 4, 8].iter().zip(expected.iter_mut()) {
+        for (index, byte) in lanes.iter_mut().enumerate() {
+            *byte = source[index % width];
+        }
+    }
+    for (index, (opcode, bytes)) in
+        widths.iter().zip(expected.iter()).enumerate()
+    {
+        let mut answered = [0_u8; 16];
+        answered[..8].copy_from_slice(&held[index * 2].to_le_bytes());
+        answered[8..].copy_from_slice(&held[index * 2 + 1].to_le_bytes());
+        assert_eq!(
+            &answered, bytes,
+            "{opcode:?} filled lanes of some other width than the one its \
+             name carries",
+        );
+    }
+}
+
+/// A lane predicate answers an integer register and not a vector one.
+///
+/// Three of them, each reading a whole vector and writing a thirty-two-bit
+/// answer into the integer file. A rule that wrote the answer back into the
+/// vector file is a type error the validator catches; a rule naming the wrong
+/// predicate answers a number this fixture did not expect, which it does not.
+#[test]
+fn a_lane_predicate_answers_the_integer_register_it_names() {
+    /// A word whose every byte carries its top bit.
+    const SIGNED_LANES: u64 = 0x8080_8080_8080_8080;
+    /// What a sixteen-lane byte mask of that word comes to.
+    const EVERY_LANE: u64 = 0xffff;
+
+    let mut machine = machine(WasmMachineOptions::wasm32());
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    place(&mut machine, BASE, 0);
+    place(&mut machine, 1, 0);
+    place(&mut machine, 2, SIGNED_LANES);
+    Emitter::emit_unary(&mut machine, tag(Opcode::VSplatX64), 0, 1)
+        .expect("an empty vector is splatted");
+    Emitter::emit_unary(&mut machine, tag(Opcode::VSplatX64), 1, 2)
+        .expect("a signed vector is splatted");
+    Emitter::emit_unary(&mut machine, tag(Opcode::Vanytrue64x2), 3, 0)
+        .expect("an any-lane predicate is written");
+    Emitter::emit_unary(&mut machine, tag(Opcode::Valltrue64x2), 4, 1)
+        .expect("an all-lane predicate is written");
+    Emitter::emit_unary(&mut machine, tag(Opcode::Vbitmask8x16), 5, 1)
+        .expect("a lane mask is written");
+    store(&mut machine, 3, 0);
+    store(&mut machine, 4, 1);
+    store(&mut machine, 5, 2);
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
+
+    let module = validated(&machine, "lane-predicates");
+    let held = ran_words(&module, "lane-predicates", 3);
+
+    assert_eq!(
+        held[0], 0,
+        "a vector of zeroes has no lane that is true, and the any-lane \
+         predicate answered {}",
+        held[0],
+    );
+    assert_eq!(
+        held[1], 1,
+        "every lane of the signed vector is nonzero, and the all-lane \
+         predicate answered {}",
+        held[1],
+    );
+    assert_eq!(
+        held[2], EVERY_LANE,
+        "every one of the sixteen byte lanes carries its top bit, and the \
+         mask answered {}",
+        held[2],
+    );
+}
+
+/// A vector conditional move answers the side its whole condition names.
+///
+/// The same claim the integer conditional move makes, over the vector file:
+/// `Vselect` names the integer bank for its condition and the vector bank for
+/// its three other slots, so a lowering taking one bank for the whole step
+/// reads the condition out of the vector file. And the condition is a whole
+/// guest register, so a lowering that narrowed it answers the false side for a
+/// value whose low half is zero.
+#[test]
+fn a_vector_conditional_move_answers_the_side_its_condition_names() {
+    /// The word the taken side carries.
+    const TAKEN: u64 = 0x0102_0304_0506_0708;
+    /// The word the other side carries.
+    const LEFT_ALONE: u64 = 0x0f0f_0f0f_0f0f_0f0f;
+    /// A condition that is true and whose low thirty-two bits are all zero.
+    const HIGH_BIT_ONLY: u64 = 1 << 32;
+
+    let mut machine = machine(WasmMachineOptions::wasm32());
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    place(&mut machine, BASE, 0);
+    place(&mut machine, 1, TAKEN);
+    place(&mut machine, 2, LEFT_ALONE);
+    place(&mut machine, 3, HIGH_BIT_ONLY);
+    Emitter::emit_unary(&mut machine, tag(Opcode::VSplatX64), 0, 1)
+        .expect("the taken side is splatted");
+    Emitter::emit_unary(&mut machine, tag(Opcode::VSplatX64), 1, 2)
+        .expect("the other side is splatted");
+    Emitter::emit_select(&mut machine, tag(Opcode::Vselect), 2, 3, 0, 1)
+        .expect("a vector conditional move is written");
+    Emitter::emit_store(&mut machine, tag(Opcode::VectorStoreX128), 2, BASE, 0)
+        .expect("a vector store is written");
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
+
+    let module = validated(&machine, "vector-select");
+    let held = ran_words(&module, "vector-select", 2);
+
+    assert_eq!(
+        [held[0], held[1]],
+        [TAKEN, TAKEN],
+        "the condition holds and the vector conditional move answered the \
+         side it does not name",
+    );
+}
+
+/// A selection reads a float constant out of the field its schema names.
+///
+/// `FConst32` carries a `RegisterU32` schema and `FConst64` a `RegisterI64`
+/// one, so one of them holds its bits in the step's unsigned immediate and the
+/// other in its signed one. A selection reading the signed field for both
+/// places zero into every single-precision register a body names, and neither
+/// a validator nor an engine says a word: the module is well formed with any
+/// constant in that global.
+///
+/// The judgement is the directive road, which is handed the value itself and
+/// cannot read the wrong field. The two roads write one body or the selection
+/// read a field the schema does not name.
+#[test]
+fn a_selection_reads_a_float_constant_out_of_the_field_its_schema_names() {
+    /// The bits the narrow constant carries.
+    const NARROW: u32 = 0x4060_0000;
+    /// The bits the wide constant carries.
+    const WIDE: i64 = 0x400c_0000_0000_0000;
+
+    let mut directed = machine(WasmMachineOptions::wasm32());
+    Emitter::open(&mut directed, 0).expect("a record opened");
+    Emitter::emit_const(
+        &mut directed,
+        tag(Opcode::FConst32),
+        1,
+        u128::from(NARROW),
+    )
+    .expect("a single is placed");
+    Emitter::emit_const(
+        &mut directed,
+        tag(Opcode::FConst64),
+        2,
+        u128::from(WIDE.cast_unsigned()),
+    )
+    .expect("a double is placed");
+    Emitter::emit_return(&mut directed).expect("a return is written");
+    Emitter::close(&mut directed).expect("a record closed");
+    validated(&directed, "float-constants");
+    let body = directed.record(0).expect("the record is written").to_vec();
+
+    let selecting = machine(WasmMachineOptions::wasm32());
+    let steps = [
+        Step {
+            opcode: Opcode::FConst32,
+            registers: ::polyasm_format::register::named([1, 0, 0, 0, 0, 0]),
+            immediate: 0,
+            auxiliary: NARROW,
+            target: None,
+            callee: None,
+            pc: 0,
+        },
+        Step {
+            opcode: Opcode::FConst64,
+            registers: ::polyasm_format::register::named([2, 0, 0, 0, 0, 0]),
+            immediate: WIDE,
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 1,
+        },
+        step(Opcode::Ret, [0; STEP_REGISTERS], 2),
+    ];
+    let mut emits = [Selected::default(); 8];
+    let mut written = 0;
+    for held in &steps {
+        written += Emitter::select(&selecting, *held, &mut emits[written..])
+            .expect("the step is selected");
+    }
+    let mut bytes = [0_u8; CODE];
+    let length = Emitter::finish(&selecting, &emits[..written], &mut bytes)
+        .expect("the selection is written");
+
+    assert_eq!(
+        &bytes[..length],
+        &body[..],
+        "the selection writes some other body than the directive road, so a \
+         float constant is read out of a field its schema does not name",
+    );
 }

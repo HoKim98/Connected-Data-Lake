@@ -43,12 +43,12 @@ pub use self::{metrics::Metrics, options::ShapeOptions, steps::Bodies};
 ///
 /// `metrics` is filled whether or not a pass changes anything, so a
 /// compilation that saved nothing is told apart from one that never ran.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "shape_bodies",
     level = tracing::Level::INFO,
     skip(program, options, metrics),
     err(Display),
-)]
+))]
 pub fn shape(
     program: &[u8],
     options: &ShapeOptions,
@@ -70,12 +70,12 @@ pub fn shape(
 /// It is a second function and not a parameter because the two differ in what
 /// they can fail at, and nothing after the opening can tell which way it was
 /// entered.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "shape_bodies_from_ir",
     level = tracing::Level::INFO,
     skip(program, options, metrics),
     err(Display),
-)]
+))]
 pub fn shape_ir<P>(
     program: &P,
     options: &ShapeOptions,

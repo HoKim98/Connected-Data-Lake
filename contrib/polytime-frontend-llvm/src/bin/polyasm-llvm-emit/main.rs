@@ -201,7 +201,9 @@ fn emit(arguments: &Arguments) -> Result<usize> {
 /// exists, and anything said about why is said through `tracing`.
 fn main() -> ExitCode {
     let arguments = Arguments::parse();
-    let _ = ::tracing::subscriber::set_global_default(Report);
+    if ::tracing::subscriber::set_global_default(Report).is_err() {
+        return ExitCode::FAILURE;
+    }
     match emit(&arguments) {
         Err(error) => {
             ::tracing::error!(

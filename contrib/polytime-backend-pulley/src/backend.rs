@@ -294,6 +294,7 @@ mod tests {
             target: None,
             table: 0,
             table_len: 0,
+            mask: 0,
             live: true,
             landed: false,
             pc: 0,

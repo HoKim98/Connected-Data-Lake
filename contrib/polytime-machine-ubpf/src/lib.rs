@@ -14,15 +14,16 @@
 //! difference between them can be carried by
 //! [`::polytime_core::capability::Capabilities`] alone, then `Capabilities` is
 //! expressive enough to be the thing a placement decision reads. It can: the
-//! ground, the heap, the linear window, the frame, the call depth and the
-//! signed divide are all fields there, and so are the last two, how many
-//! instructions a program may hold, and whether every loop in it must be shown
-//! to end. Those two are what a verifier exists for and what separates a body
-//! the kernel will take from one it will not, and they are
-//! `Capabilities::instruction_limit` and `Capabilities::bounded_loops`.
+//! ground, the heap, the linear window, the frame and the signed divide are
+//! all fields there, and so is the last one, `Capabilities::requires`, which
+//! names the plugins a machine's emission depends on. That is what a verifier
+//! is here: the kernel machine names `loops` and this one names nothing, and
+//! a placement reads the proof the named plugin reached. Every ceiling stays
+//! outside, on steps, on instructions and on call depth alike, because a
+//! ceiling is a check and a check is a plugin's.
 //!
 //! So this machine's answers differ from the kernel machine's in exactly those
-//! eight fields and in nothing else. Nothing above reads which of the two it is
+//! six fields and in nothing else. Nothing above reads which of the two it is
 //! holding, and [`options::UbpfMachineOptions::as_the_kernel_would`] turns one
 //! into the other by changing numbers rather than by changing a code path,
 //! which is the check on the claim: are `Capabilities` still missing a field,

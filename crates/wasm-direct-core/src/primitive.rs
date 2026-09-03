@@ -136,6 +136,51 @@ where
     where
         Self: Sized;
 
+    /// Converts it into [`i32`]. The sign bit is retained.
+    ///
+    /// The name marks the narrowing the way [`Self::to_isize_unchecked`] does:
+    /// the value is not checked, so a site reaches this only where something
+    /// other than the type says the value fits. A field a kernel fills with a
+    /// sub-second count is such a place; a length a caller chose is not, and
+    /// [`Self::try_to_i32`] is what answers there.
+    ///
+    /// # Safety
+    ///
+    /// The value should be in the `i32::MIN..=i32::MAX`.
+    unsafe fn to_i32_unchecked(self) -> i32
+    where
+        Self: Sized;
+
+    /// Converts it into [`u16`]. The sign bit is retained.
+    ///
+    /// The name marks the narrowing the way [`Self::to_usize_unchecked`] does,
+    /// and the same rule applies: a site reaches this only where something
+    /// other than the type says the value fits, such as a count whose keys are
+    /// themselves [`u16`]. Where the caller chose the value,
+    /// [`Self::try_to_u16`] is what answers.
+    ///
+    /// # Safety
+    ///
+    /// The value should be in the `u16::MIN..=u16::MAX`.
+    unsafe fn to_u16_unchecked(self) -> u16
+    where
+        Self: Sized;
+
+    /// Converts it into [`u32`]. The sign bit is retained.
+    ///
+    /// The name marks the narrowing the way [`Self::to_usize_unchecked`] does,
+    /// and the same rule applies: a site reaches this only where something
+    /// other than the type says the value fits, such as the size of a struct
+    /// a few words wide. Where the caller chose the value,
+    /// [`Self::try_to_u32`] is what answers.
+    ///
+    /// # Safety
+    ///
+    /// The value should be in the `u32::MIN..=u32::MAX`.
+    unsafe fn to_u32_unchecked(self) -> u32
+    where
+        Self: Sized;
+
     /// Converts it into [`isize`]. Returns the maximum if failed. The sign bit
     /// is retained.
     fn to_isize_or_max(self) -> isize
@@ -255,6 +300,76 @@ where
     /// Wrapping (modular) subtraction.
     /// More documents on [`i32::wrapping_sub`].
     fn wrapping_sub(self, rhs: Self) -> Self
+    where
+        Self: Sized;
+}
+
+/// A trait for floating-point primitive types.
+///
+/// [`Primitive`] does not reach here. That trait rests on a total order and
+/// an equality every value answers, and a float holds neither. What the two
+/// widths do share is the pair of conversions between them, so those are
+/// what this names, by the same rule the integer trait uses: `_rounded`
+/// marks the direction that loses, and the direction that does not carries
+/// no mark.
+pub const trait FloatPrimitive
+where
+    Self: Copy
+        + [const] Default
+        + [const] Destruct
+        + fmt::Debug
+        + fmt::Display
+        + self::sealed::Sealed,
+{
+    /// Converts it into [`f32`], rounded to the value that type holds nearest
+    /// to this one.
+    ///
+    /// An [`f32`] carries twenty-four significand bits against an [`f64`]'s
+    /// fifty-three, so a wider value answers its nearest representable
+    /// neighbour, a tie going to the neighbour whose significand is even, and
+    /// a magnitude past the narrower type's range answers an infinity. From
+    /// an [`f32`] the conversion is the identity and loses nothing.
+    fn to_f32_rounded(self) -> f32
+    where
+        Self: Sized;
+
+    /// Converts it into [`f64`].
+    ///
+    /// Every [`f32`] names an [`f64`] exactly, so nothing is lost in this
+    /// direction and the name carries no `_rounded`. Where the source type is
+    /// known to be [`f32`], [`f64::from`] says the same thing and should be
+    /// preferred.
+    fn to_f64(self) -> f64
+    where
+        Self: Sized;
+}
+
+/// A trait for primitive types whose bits divide into two halves of equal
+/// width.
+///
+/// A command word split across two ABI fields, a register pair and a wide
+/// address carried through a narrower channel all say one thing: the whole is
+/// exactly its two halves and neither direction loses anything. Naming the
+/// halves is what puts that fact where a shift beside a truncating cast
+/// left it unsaid — such a pair says which bits it kept only by arithmetic
+/// the reader has to redo.
+pub const trait SplitPrimitive: [const] Primitive {
+    /// The half this type's bits divide into.
+    type Half: [const] Primitive;
+
+    /// Answers the whole that two halves name, the first the more
+    /// significant.
+    fn from_halves(high: Self::Half, low: Self::Half) -> Self
+    where
+        Self: Sized;
+
+    /// Answers the more significant half.
+    fn high_half(self) -> Self::Half
+    where
+        Self: Sized;
+
+    /// Answers the less significant half.
+    fn low_half(self) -> Self::Half
     where
         Self: Sized;
 }
@@ -407,6 +522,21 @@ macro_rules! impl_primitives {
                 }
 
                 #[inline]
+                unsafe fn to_i32_unchecked(self) -> i32 {
+                    self as i32
+                }
+
+                #[inline]
+                unsafe fn to_u16_unchecked(self) -> u16 {
+                    self as u16
+                }
+
+                #[inline]
+                unsafe fn to_u32_unchecked(self) -> u32 {
+                    self as u32
+                }
+
+                #[inline]
                 fn to_isize_or_max(self) -> isize {
                     self.try_to_isize().unwrap_or(isize::MAX)
                 }
@@ -494,6 +624,51 @@ macro_rules! impl_primitives {
                 #[inline]
                 fn wrapping_sub(self, rhs: Self) -> Self {
                     <$ty>::wrapping_sub(self, rhs)
+                }
+            }
+        )*
+    };
+}
+
+macro_rules! impl_float_primitives {
+    [ $( $ty:ty ),* $(,)? ] => {
+        $(
+            impl self::sealed::Sealed for $ty {}
+
+            const impl FloatPrimitive for $ty {
+                #[inline]
+                fn to_f32_rounded(self) -> f32 {
+                    self as f32
+                }
+
+                #[inline]
+                fn to_f64(self) -> f64 {
+                    self as f64
+                }
+            }
+        )*
+    };
+}
+
+macro_rules! impl_split_primitives {
+    [ $( $ty:ty as halves $half:ty ),* $(,)? ] => {
+        $(
+            const impl SplitPrimitive for $ty {
+                type Half = $half;
+
+                #[inline]
+                fn from_halves(high: Self::Half, low: Self::Half) -> Self {
+                    ((high as $ty) << <$half>::BITS) | (low as $ty)
+                }
+
+                #[inline]
+                fn high_half(self) -> Self::Half {
+                    (self >> <$half>::BITS) as $half
+                }
+
+                #[inline]
+                fn low_half(self) -> Self::Half {
+                    self as $half
                 }
             }
         )*
@@ -602,6 +777,13 @@ macro_rules! impl_u64_primitive {
 impl_primitives![
     i8, i16, i32, i64, i128, isize, // signed
     u8, u16, u32, u64, u128, usize, // unsigned
+];
+impl_float_primitives![f32, f64];
+impl_split_primitives![
+    u16 as halves u8,
+    u32 as halves u16,
+    u64 as halves u32,
+    u128 as halves u64,
 ];
 impl_short_primitives![i8, isize, u8, usize];
 impl_big_primitives![i8, isize, u8, usize];

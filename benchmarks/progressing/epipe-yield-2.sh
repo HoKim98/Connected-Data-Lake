@@ -16,7 +16,7 @@ BUILD_ROOT='/mnt/build'
 BENCH_ARTIFACT_ROOT="${BUILD_ROOT}/connected-data-lake/bench-artifacts-custom-2"
 export EPIPE_FS_SRC="${BENCH_ARTIFACT_ROOT}/demo-guest-yield.src"
 export EPIPE_FS_SINK="${BENCH_ARTIFACT_ROOT}/demo-guest-yield.sink"
-POLYASM_TOOLCHAIN='polyasm-stage1-llvm'
+POLYASM_TOOLCHAIN='polyasm-stage1'  # polyasm-stage1-llvm
 REPO_ROOT='/home/h/Library/Connected-Data-Lake'
 
 BENCH_PROFILE='profile'
@@ -45,8 +45,8 @@ rm -f "$EPIPE_FS_SINK"
 "$CARGO" build --manifest-path "$REPO_ROOT/Cargo.toml" --profile "$BENCH_PROFILE" --package wasm-direct --no-default-features --features "$BENCH_FEATURES"
 printf 'host_build_exit\t%s\n' "$?"
 
-"$WD" run --package demo-guest-yield --profile "$BENCH_PROFILE" --target wasm32-unknown-unknown --artifact-dir "$ART/wasmtime"
-printf 'guest_build_wasmtime_exit\t%s\n' "$?"
+# "$WD" run --package demo-guest-yield --profile "$BENCH_PROFILE" --target wasm32-unknown-unknown --artifact-dir "$ART/wasmtime"
+# printf 'guest_build_wasmtime_exit\t%s\n' "$?"
 
 # "$WD" run --package demo-guest-yield --profile "$BENCH_PROFILE" --features unwind --artifact-dir "$ART/native"
 # printf 'guest_build_native_exit\t%s\n' "$?"
@@ -54,13 +54,13 @@ printf 'guest_build_wasmtime_exit\t%s\n' "$?"
 "$WD" run --package demo-guest-yield --profile "$BENCH_PROFILE" --target polyasm-unknown-unknown --toolchain "$POLYASM_TOOLCHAIN" --artifact-dir "$ART/polytime"
 printf 'guest_build_polytime_exit\t%s\n' "$?"
 
-env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=14 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time "${WARMUP_TIME}" --measurement-time "${MEASUREMENT_TIME}" --confidence-level 0.95 \
-    "$ART/wasmtime/demo_guest_yield.wasm" ${@:1} \
-    && sleep 5 && mv perf.data perf-wasmtime.data && flamegraph --perfdata perf-wasmtime.data -o flamegraph-wasmtime.svg
-printf 'bench_wasmtime_exit\t%s\n' "$?"
-printf 'sink_after_wasmtime\t'
-dd if="$EPIPE_FS_SINK" of=/dev/null 2>&1 | tail -1
-rm -f "$EPIPE_FS_SINK"
+# env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=14 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time "${WARMUP_TIME}" --measurement-time "${MEASUREMENT_TIME}" --confidence-level 0.95 \
+#     "$ART/wasmtime/demo_guest_yield.wasm" ${@:1} \
+#     && sleep 5 && mv perf.data perf-wasmtime.data && flamegraph --perfdata perf-wasmtime.data -o flamegraph-wasmtime.svg
+# printf 'bench_wasmtime_exit\t%s\n' "$?"
+# printf 'sink_after_wasmtime\t'
+# dd if="$EPIPE_FS_SINK" of=/dev/null 2>&1 | tail -1
+# rm -f "$EPIPE_FS_SINK"
 
 # env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=14 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time "${WARMUP_TIME}" --measurement-time "${MEASUREMENT_TIME}" --confidence-level 0.95 \
 #     "$ART/native/libdemo_guest_yield.so" ${@:1} \

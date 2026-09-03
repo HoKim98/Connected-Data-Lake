@@ -119,11 +119,32 @@ fn written() -> Vec<u8> {
 /// reads is a `.poly` on disk and never a buffer that stayed in this
 /// process.
 fn saved(bytes: &[u8], name: &str) -> Vec<u8> {
-    let path = std::env::temp_dir()
-        .join(format!("polytime-machine-polyasm-{name}.poly"));
+    let path = std::env::temp_dir().join(format!(
+        "polytime-machine-polyasm-{name}-{}-{}.poly",
+        std::process::id(),
+        SAVED.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed),
+    ));
     std::fs::write(&path, bytes).expect("the file reaches the disk");
-    std::fs::read(&path).expect("the file is read back")
+    let read = std::fs::read(&path).expect("the file is read back");
+    std::fs::remove_file(&path).expect("the file is taken away again");
+    read
 }
+
+/// How many files this process has saved.
+///
+/// `name` alone tells two assertions of one run apart and nothing else: two
+/// runs of this binary at once, which is what a retried or a parallel
+/// measurement is, name the same file for the same assertion. One reads what
+/// the other overwrote and a third finds no file at all. The process
+/// identifier and this counter together give every write its own name.
+static SAVED: ::std::sync::atomic::AtomicU64 =
+    ::std::sync::atomic::AtomicU64::new(0);
+
+/// Where a heap this image never names would end.
+///
+/// Absent, and absence is what these fixtures mean: a body here addresses the
+/// memory the header declares and asks the linker for no boundary above it.
+const NAMES_NO_HEAP: Option<u64> = None;
 
 /// Loads one container the way the runtime loads one.
 ///
@@ -135,7 +156,8 @@ fn loaded(bytes: &[u8]) -> Decoded {
     let header = view.header();
     let sections =
         decode_sections(view.payload()).expect("the payload has sections");
-    let linked = link(&sections, header).expect("the image links");
+    let linked =
+        link(&sections, header, NAMES_NO_HEAP).expect("the image links");
     decode(&linked.functions).expect("the image decodes")
 }
 
@@ -201,7 +223,8 @@ fn reemitted(program: &Decoded) -> Vec<u8> {
 #[test]
 fn a_program_that_still_has_its_container_passes_through_unchanged() {
     let bytes = written();
-    let program = Image::new(bytes.clone()).expect("the file is a program");
+    let program =
+        Image::new(bytes.clone(), None).expect("the file is a program");
 
     assert!(passes_through(&program));
     let mut into = vec![0_u8; bytes.len()];
@@ -221,7 +244,8 @@ fn a_program_that_still_has_its_container_passes_through_unchanged() {
 #[test]
 fn a_pass_through_answers_the_length_of_the_container_and_no_more() {
     let bytes = written();
-    let program = Image::new(bytes.clone()).expect("the file is a program");
+    let program =
+        Image::new(bytes.clone(), None).expect("the file is a program");
     let mut into = vec![0_u8; bytes.len() + 64];
 
     assert_eq!(
@@ -251,11 +275,12 @@ fn a_program_with_no_container_is_refused() {
 #[test]
 fn a_container_passed_through_is_still_a_file_that_loads() {
     let bytes = written();
-    let program = Image::new(bytes.clone()).expect("the file is a program");
+    let program =
+        Image::new(bytes.clone(), None).expect("the file is a program");
     let mut into = vec![0_u8; bytes.len()];
     identity(&program, &mut into).expect("the bytes copied");
 
-    let reloaded = Image::new(into).expect("the copy is a program");
+    let reloaded = Image::new(into, None).expect("the copy is a program");
     assert_eq!(reloaded.encoded(), Some(bytes.as_slice()));
 }
 

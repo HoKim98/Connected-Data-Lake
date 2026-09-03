@@ -156,6 +156,7 @@ fn body() -> Vec<u8> {
         NativeMachineOptions {
             hold_across_branch: true,
             live_write_back: true,
+            promote_frame_cell: false,
             indirect_dispatch_slot: DISPATCH_SLOT + 1,
             status_returned: 0,
             status_trapped: 1,
@@ -251,6 +252,7 @@ fn atomics() -> Vec<u8> {
         NativeMachineOptions {
             hold_across_branch: true,
             live_write_back: true,
+            promote_frame_cell: false,
             indirect_dispatch_slot: DISPATCH_SLOT + 1,
             status_returned: 0,
             status_trapped: 1,
@@ -399,6 +401,7 @@ fn shuffled() -> Vec<u8> {
         NativeMachineOptions {
             hold_across_branch: true,
             live_write_back: true,
+            promote_frame_cell: false,
             indirect_dispatch_slot: DISPATCH_SLOT + 1,
             status_returned: 0,
             status_trapped: 1,

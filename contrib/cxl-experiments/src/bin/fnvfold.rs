@@ -1,14 +1,14 @@
-// Standalone FNV-1a folder used as the fair "integrity-verifying" baseline and
-// the fold-cost ceiling for V5. Uses the EXACT scalar fnv1a loop from
-// epipe_cxl.rs so the per-byte verification cost matches the transport's.
-// Build: rustc -C opt-level=3 fnvfold.rs -o <out>   (matches the release
-// profile)
+//! Standalone FNV-1a folder used as the fair "integrity-verifying" baseline and
+//! the fold-cost ceiling for V5. Uses the EXACT scalar fnv1a loop from
+//! epipe_cxl.rs so the per-byte verification cost matches the transport's.
+//! Build: rustc -C opt-level=3 fnvfold.rs -o <out>   (matches the release
+//! profile)
 use std::io::Read;
 
 #[inline]
 fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
-        h ^= b as u64;
+        h ^= u64::from(b);
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     h

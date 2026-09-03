@@ -6,13 +6,18 @@
 //! that will run the image. A capability that cannot be written down cannot
 //! be agreed on.
 //!
+//! One field is the exception and says so where it stands:
+//! [`Capabilities::requires`] names plugins through a `'static` slice, which
+//! can be written and never read back. The sentence above was not true when
+//! it was written: [`Context`] carried no derive at all, so the feature that
+//! this paragraph describes had never once compiled. A claim nothing turns on
+//! is a claim nothing holds to.
+//!
 //! A backend that must choose between two spellings (an atomic or a plain
 //! store, a wide vector or a scalar run, an inline expansion or a call) needs
 //! to know what it is emitting onto. Asking the machine each time makes that
 //! decision a virtual call in a loop; asking once makes it a value the backend
 //! can branch on, cache, and reason about.
-
-use ::wasm_direct_core::error::bail;
 
 use crate::Result;
 
@@ -349,9 +354,6 @@ pub struct Design {
     pub reset_synchronous: bool,
     /// Picoseconds in one clock period, and `None` where no target is fixed.
     pub clock_period_ps: Option<u32>,
-    /// How many entries the design's own state table may hold before it must
-    /// be split, and `None` where the design states no bound.
-    pub state_ceiling: Option<u32>,
 }
 
 impl Design {
@@ -393,13 +395,6 @@ pub struct Windows {
     pub read_only_bytes: u64,
     /// Widest access one instruction may make, in bytes.
     pub max_access_bytes: u32,
-    /// How deep a call may go before it is refused, and nothing where the
-    /// machine states no bound at all.
-    ///
-    /// An `Option` because a machine that bounds nothing and a machine that
-    /// admits one frame are different answers, and a reserved zero spelled
-    /// them the same. A plugin reads the absence by matching it.
-    pub call_depth_limit: Option<u32>,
 }
 
 impl Windows {
@@ -410,7 +405,6 @@ impl Windows {
         stack_bytes: 0,
         read_only_bytes: 0,
         max_access_bytes: 0,
-        call_depth_limit: None,
     };
 
     /// Whether an access of `width` at `offset` lands wholly in the linear
@@ -466,6 +460,11 @@ impl Windows {
     ::num_enum::IntoPrimitive,
     ::num_enum::TryFromPrimitive,
     ::num_enum::UnsafeFromPrimitive,
+)]
+#[cfg_attr(
+    feature = "serde",
+    derive(::serde::Serialize, ::serde::Deserialize),
+    serde(rename_all = "kebab-case")
 )]
 #[repr(u8)]
 pub enum Context {
@@ -613,28 +612,6 @@ pub struct Capabilities {
     /// Where the guest's memory is, which is what a check reads to decide
     /// whether an access needs a test.
     pub windows: Windows,
-    /// How many instructions one body may hold here, or `None` where this
-    /// machine states no ceiling.
-    ///
-    /// A verifier is the reason this field exists. Kernel eBPF walks every
-    /// reachable path and gives up at a budget, so a body past that budget is
-    /// one the loader refuses, and a placement that could not read the budget
-    /// would put the body there anyway and find out one directive later.
-    /// `None` is not "unlimited hardware"; it is a machine declining to
-    /// state a ceiling, which a placement reads as "this does not keep the
-    /// body out".
-    pub instruction_limit: Option<u32>,
-    /// Whether every loop in a body must be shown to end before this machine
-    /// will take it.
-    ///
-    /// The other half of the same verifier. It is a demand and not a promise:
-    /// `true` says a body whose loops nothing has bounded is refused here,
-    /// which is why the answer it is checked against is a *proof*
-    /// ([`crate::plugin::Guard::proven`]), and never the claim the image
-    /// carried. Kernel eBPF answers `true` and userspace BPF answers `false`,
-    /// and with this field and [`Self::instruction_limit`] stated, those two
-    /// machines differ in nothing but what they declare here.
-    pub bounded_loops: bool,
     /// Whether a heap is reachable here at all. That is, whether `alloc` may
     /// be linked. A machine that answers `false` runs only what fits in
     /// what it is lent.
@@ -657,6 +634,15 @@ pub struct Capabilities {
     ///
     /// An empty slice says this machine's emission stands on the machine
     /// alone.
+    ///
+    /// It is the one field of this module that does not travel. A `'static`
+    /// slice can be written down and can never be read back: nothing a
+    /// deserializer builds outlives the call that built it, so `Deserialize`
+    /// for this type does not exist and cannot. The names are a fact about
+    /// the machine this binary was linked with rather than about the image,
+    /// so a description read from elsewhere answers the empty slice and the
+    /// chain is checked against the machine standing here.
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub requires: &'static [::polyasm_format::plugin::Role],
 }
 
@@ -697,8 +683,6 @@ impl Capabilities {
         timing: None,
         design: None,
         windows: Windows::EMPTY,
-        instruction_limit: None,
-        bounded_loops: false,
         context: Context::None,
         requires: &[],
         heap: false,
@@ -735,8 +719,6 @@ impl Capabilities {
         timing: None,
         design: None,
         windows: Windows::EMPTY,
-        instruction_limit: None,
-        bounded_loops: false,
         context: Context::None,
         requires: &[],
         heap: false,
@@ -775,8 +757,6 @@ impl Capabilities {
         timing: None,
         design: None,
         windows: Windows::EMPTY,
-        instruction_limit: None,
-        bounded_loops: false,
         context: Context::None,
         requires: &[],
         heap: false,
@@ -824,8 +804,6 @@ impl Capabilities {
         }),
         design: None,
         windows: Windows::EMPTY,
-        instruction_limit: None,
-        bounded_loops: false,
         context: Context::None,
         requires: &[],
         heap: true,
@@ -894,8 +872,6 @@ impl Capabilities {
         timing: None,
         design: None,
         windows: Windows::EMPTY,
-        instruction_limit: None,
-        bounded_loops: false,
         context: Context::None,
         requires: &[],
         heap: true,
@@ -949,11 +925,8 @@ impl Capabilities {
             reset_low: true,
             reset_synchronous: true,
             clock_period_ps: None,
-            state_ceiling: None,
         }),
         windows: Windows::EMPTY,
-        instruction_limit: None,
-        bounded_loops: false,
         context: Context::None,
         requires: &[],
         heap: false,
@@ -991,8 +964,6 @@ impl Capabilities {
         timing: None,
         design: None,
         windows: Windows::EMPTY,
-        instruction_limit: None,
-        bounded_loops: false,
         context: Context::None,
         requires: &[],
         heap: true,
@@ -1083,49 +1054,42 @@ impl Capabilities {
     ))]
     pub fn checked(self) -> Result<Self> {
         if self.word_bytes == 0 || !self.word_bytes.is_power_of_two() {
-            bail!(
+            refuse!(
                 InvalidInput,
                 "a machine holds a word of a power-of-two size"
             )
         }
 
         if self.pointer_width != 32 && self.pointer_width != 64 {
-            bail!(InvalidInput, "a pointer is thirty-two or sixty-four bits")
+            refuse!(InvalidInput, "a pointer is thirty-two or sixty-four bits")
         }
         if let Some(fixed) = self.arch.pointer_width() {
             if fixed != self.pointer_width {
-                bail!(
+                refuse!(
                     InvalidInput,
                     "an architecture that fixes its pointer is held to it"
                 )
             }
         }
         if self.arch.is_poly() && self.page_bytes.is_some() {
-            bail!(InvalidInput, "PolyASM carries its heap and never pages")
+            refuse!(InvalidInput, "PolyASM carries its heap and never pages")
         }
         if let Some(page_bytes) = self.page_bytes
             && (page_bytes == 0 || !page_bytes.is_power_of_two())
         {
-            bail!(InvalidInput, "a paged machine pages by a power of two")
+            refuse!(InvalidInput, "a paged machine pages by a power of two")
         }
         if self.cache.line_bytes != 0
             && !self.cache.line_bytes.is_power_of_two()
         {
-            bail!(InvalidInput, "a cached machine lines by a power of two")
+            refuse!(InvalidInput, "a cached machine lines by a power of two")
         }
         if self.instructions.contains(Instructions::VECTOR512)
             && !self.instructions.contains(Instructions::VECTOR256)
             || self.instructions.contains(Instructions::VECTOR256)
                 && !self.instructions.contains(Instructions::VECTOR128)
         {
-            bail!(InvalidInput, "a wider vector implies every narrower one")
-        }
-        if matches!(self.instruction_limit, Some(0)) {
-            bail!(
-                InvalidInput,
-                "a machine that holds no instruction is not a machine, so a \
-                 stated ceiling of zero is an unstated one written wrongly"
-            )
+            refuse!(InvalidInput, "a wider vector implies every narrower one")
         }
         Ok(self)
     }
@@ -1169,8 +1133,6 @@ impl Default for Capabilities {
             timing: None,
             design: None,
             windows: Windows::EMPTY,
-            instruction_limit: None,
-            bounded_loops: false,
             context: Context::None,
             requires: &[],
             heap: false,

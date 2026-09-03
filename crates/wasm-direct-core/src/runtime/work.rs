@@ -57,8 +57,9 @@ impl Work {
     where
         F: WorkHandle + 'static,
     {
+        let handle: Box<dyn WorkHandle> = Box::new(future);
         WorkBuilder {
-            handle: Box::leak(Box::new(future) as Box<dyn WorkHandle>),
+            handle: Box::leak(handle),
             context: ContextRegisterBar::new_owned(),
         }
     }
@@ -168,7 +169,7 @@ impl Work {
         F: super::work_module::WorkModule + 'static,
     {
         // SAFETY: The handle is thread-local.
-        let handle = unsafe { (self.handle as *mut F).as_mut_unchecked() };
+        let handle = unsafe { self.handle.cast::<F>().as_mut_unchecked() };
         handle.start(self.work_id())
     }
 

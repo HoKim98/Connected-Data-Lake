@@ -20,12 +20,12 @@ use crate::consts::{
 /// what a guest's whole address space is reserved as, so that the compiled
 /// lane may resolve a guest address into a host address by addition alone and
 /// let the hardware refuse the addresses no window holds.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "reserve",
     level = tracing::Level::INFO,
     skip(),
     err(Display),
-)]
+))]
 pub fn reserve(len: usize) -> Result<VirtualMemory> {
     if len == 0 {
         return Err(Error::from_kind(ErrorKind::InvalidInput));
@@ -52,12 +52,12 @@ pub fn reserve(len: usize) -> Result<VirtualMemory> {
 }
 
 /// Reserves one unreadable, unwritable virtual extent at exactly `addr`.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "reserve_at",
     level = tracing::Level::INFO,
     skip(addr),
     err(Display),
-)]
+))]
 pub fn reserve_at(addr: *mut u8, len: usize) -> Result<VirtualMemory> {
     if addr.is_null() || len == 0 {
         return Err(Error::from_kind(ErrorKind::InvalidInput));
@@ -239,12 +239,12 @@ impl VirtualMemory {
     }
 
     /// Converts this writable mapping into an immutable executable mapping.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "into_executable",
         level = tracing::Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     pub fn into_executable(self) -> Result<ExecutableMemory> {
         // SAFETY: the mapping is exclusively owned and the transition removes
         // WRITE while adding EXEC, preserving write-xor-execute.
@@ -550,7 +550,7 @@ fn synchronize_instruction_cache(
 /// as one that leaked none.
 unsafe fn unmap(ptr: NonNull<MaybeUninit<u8>>, len: usize) {
     // SAFETY: the caller proves unique ownership of the complete mapping.
-    let refused = unsafe {
+    let _refused = unsafe {
         syscall6(
             syscall_number(Syscall::Munmap),
             ptr.as_ptr().addr(),
@@ -561,8 +561,13 @@ unsafe fn unmap(ptr: NonNull<MaybeUninit<u8>>, len: usize) {
             0,
         )
     };
-    if refused != 0 {
-        ::tracing::error!(refused, len, "a guest mapping did not release");
+    #[cfg(feature = "tracing")]
+    if _refused != 0 {
+        ::tracing::error!(
+            refused = _refused,
+            len,
+            "a guest mapping did not release",
+        );
     }
 }
 

@@ -1,6 +1,9 @@
 use core::{ffi::c_void, fmt, ptr};
 
-use crate::{dylib::abi::CURRENT_GUEST, fd, net, result::Result};
+use crate::{
+    dylib::abi::CURRENT_GUEST, error::error, fd, net, primitive::Primitive,
+    result::Result,
+};
 
 pub(crate) macro setsockopts {
     ($setsockopt:ident) => {
@@ -213,6 +216,44 @@ pub(crate) macro setsockopts {
     },
 }
 
+/// Answers the address family a `sockaddr` carries for a `socket` domain.
+///
+/// `::libc` names a domain as a `c_int`, the width `socket` takes it at,
+/// while a `sockaddr` holds the same fact in a `sa_family_t` half that wide.
+/// The narrowing is the whole of what this answers, and a domain the
+/// narrower field cannot hold is refused here rather than stamped in with
+/// its high half gone, which is what a silent cast wrote.
+#[inline]
+pub(crate) fn address_family(
+    domain: ::libc::c_int,
+) -> Result<::libc::sa_family_t> {
+    match domain.try_to_u16() {
+        Some(family) => Ok(family),
+        None => Err(error!(
+            InvalidInput,
+            "address family beyond a sockaddr: {domain}"
+        )),
+    }
+}
+
+/// Answers a byte count the socket ABI carries in a `socklen_t`.
+///
+/// Both an address length and an option length reach the kernel through a
+/// 32-bit field while Rust counts bytes in a [`usize`], so every one of them
+/// narrows. A count past that field is refused rather than truncated: a
+/// truncated length names a shorter buffer than the one handed over, and the
+/// kernel reads what the number says.
+#[inline]
+pub(crate) fn socket_len(len: usize) -> Result<::libc::socklen_t> {
+    match len.try_to_u32() {
+        Some(len) => Ok(len),
+        None => Err(error!(
+            InvalidInput,
+            "socket length beyond a socklen_t: {len}"
+        )),
+    }
+}
+
 /// A union of available socket addresses.
 /// It's reference can be used as [::libc::sockaddr].
 pub(crate) union SocketAddr {
@@ -292,8 +333,10 @@ impl crate::builtins::socket::Socket for super::Blocking {
         let protocol = ::libc::IPPROTO_IP;
 
         // Create a new socket
-        let family = domain as u16;
+        let family = address_family(domain)?;
         let (address, addrlen) = SocketAddr::new(addr.into(), family);
+        let addrlen = socket_len(addrlen)?;
+        let option_len = socket_len(size_of::<i32>())?;
         let handle = move || unsafe {
             // SAFETY: Valid parameters
             ::libc::socket(domain, ty, protocol)
@@ -304,11 +347,8 @@ impl crate::builtins::socket::Socket for super::Blocking {
             .block_once()?;
 
         let setsockopt =
-            async |level: i32, optname: i32, optval: &i32| -> Result<()> {
-                let level = level as _;
-                let name = optname as _;
-                let option_len = size_of_val(optval) as _;
-                let value = (optval as *const i32).cast();
+            async |level: i32, name: i32, optval: &i32| -> Result<()> {
+                let value = ptr::from_ref(optval).cast();
                 // SAFETY: Valid parameters
                 let handle = move || unsafe {
                     ::libc::setsockopt(socket, level, name, value, option_len)
@@ -330,8 +370,7 @@ impl crate::builtins::socket::Socket for super::Blocking {
 
         // Bind the socket
         let handle = move || unsafe {
-            let address = (&address as *const SocketAddr).cast();
-            let addrlen = addrlen as _;
+            let address = ptr::from_ref(&address).cast();
             // SAFETY: Valid parameters
             ::libc::bind(socket, address, addrlen)
         };
@@ -365,8 +404,9 @@ impl crate::builtins::socket::Socket for super::Blocking {
         let protocol = ::libc::PROT_NONE;
 
         // Create a new socket
-        let family = domain as u16;
+        let family = address_family(domain)?;
         let (address, addrlen) = SocketAddr::new(addr.into(), family);
+        let addrlen = socket_len(addrlen)?;
         let handle = move || unsafe {
             // SAFETY: Valid parameters
             ::libc::socket(domain, ty, protocol)
@@ -385,7 +425,6 @@ impl crate::builtins::socket::Socket for super::Blocking {
         // instead of completing it, so the retried closure owns the address and
         // takes its pointer fresh on every call. `bind_tcp_raw` keeps the
         // borrow because `block_once` never yields.
-        let addrlen = addrlen as _;
         let handle = move || unsafe {
             // SAFETY: Valid parameters
             ::libc::connect(socket, (&raw const address).cast(), addrlen)

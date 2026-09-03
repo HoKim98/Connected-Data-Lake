@@ -1,6 +1,6 @@
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
-use crate::result::Result;
+use crate::{primitive::SplitPrimitive, result::Result};
 
 /// NVMe spec 4.6
 /// Completion queue entry
@@ -35,7 +35,7 @@ impl Extend<Entry> for () {
 impl Entry {
     #[inline]
     pub const fn is_ready(&self, phase: bool) -> bool {
-        self.status() & 0x0001 == (phase as u16)
+        self.status() & 0x0001 == u16::from(phase)
     }
 
     #[inline]
@@ -63,11 +63,11 @@ impl Entry {
 
     #[inline]
     pub const fn status_code(&self) -> u8 {
-        (self.status() & 0x00FF) as _
+        self.status().low_half()
     }
 
     #[inline]
     pub const fn status_code_type(&self) -> u8 {
-        ((self.status() >> 8) & 0x0F) as _
+        self.status().high_half() & 0x0F
     }
 }

@@ -35,9 +35,7 @@ pub struct ExecutableContainer {
 pub fn decode(bytes: &[u8]) -> Result<ExecutableContainer> {
     let view = decode_container(bytes).map_err(|_| invalid())?;
     let header = view.header();
-    if header.memory_bytes() == 0
-        || header.memory_bytes() > ::polyasm::limits::MAX_MEMORY_BYTES
-    {
+    if header.memory_bytes() == 0 {
         return Err(invalid());
     }
 

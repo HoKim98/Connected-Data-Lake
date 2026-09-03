@@ -55,13 +55,20 @@ fn file(records: Vec<(&str, Emitted)>) -> Vec<u8> {
     image::envelope(&built, 1).expect("a file is written")
 }
 
+/// Where a heap this image never names would end.
+///
+/// Absent, and absence is what these fixtures mean: a body here addresses the
+/// memory the header declares and asks the linker for no boundary above it.
+const NAMES_NO_HEAP: Option<u64> = None;
+
 /// Loads one container the way the runtime loads one.
 fn loaded(bytes: &[u8]) -> (LinkedImage, Program) {
     let view = decode_container(bytes).expect("the bytes are a container");
     let header = view.header();
     let sections =
         decode_sections(view.payload()).expect("the payload has sections");
-    let linked = link(&sections, header).expect("the image links");
+    let linked =
+        link(&sections, header, NAMES_NO_HEAP).expect("the image links");
     let program = decode(&linked.functions).expect("the image decodes");
     (linked, program)
 }

@@ -38,11 +38,15 @@ use clap::{Parser, Subcommand};
 // ePipe elements that bridge a pipeline to the shared CXL region (a real
 // ePipe slab pool in CXL + an idle child work owning the mmap), zero-copy
 // by index.
-use demo_cxl_guest_runner::epipe_cxl::{
-    CxlfilesrcBuilder, CxlsrcBuilder, EPipeSuccessTerminal, EPipeTerminalRole,
-    RegionsrcBuilder, clear_epipe_rejection, clear_epipe_success_terminal,
-    clear_region_capabilities, register_region_capability,
-    take_epipe_rejection, take_epipe_success_terminal,
+use demo_cxl_guest_runner::{
+    edma_mmap::EdmaMmap,
+    epipe_cxl::{
+        CxlfilesrcBuilder, CxlsrcBuilder, EPipeSuccessTerminal,
+        EPipeTerminalRole, RegionsrcBuilder, clear_epipe_rejection,
+        clear_epipe_success_terminal, clear_region_capabilities,
+        register_region_capability, take_epipe_rejection,
+        take_epipe_success_terminal,
+    },
 };
 use wasm_direct_core::{
     RuntimeBuilder,
@@ -52,7 +56,6 @@ use wasm_direct_core::{
         handle::GuestWorkHandleExt, native::NativeWorkModule,
         wasmtime::WasmtimeEngineBuilder,
     },
-    edma::mmap::EdmaMmap,
     epipe::{
         EPipeCommand, EPipeInterpreter, EPipeSize, SeqParser,
         builtins::NoopBuilder,

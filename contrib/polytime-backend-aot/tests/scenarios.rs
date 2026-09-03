@@ -80,12 +80,11 @@ impl Room {
     }
 }
 
-fn call_to(record: u32, name: &str) -> (Vec<InstructionRecord>, u32) {
+fn call_to(record: u32) -> (Vec<InstructionRecord>, u32) {
     let call = InstructionRecord::new(Opcode::Call, 6, 2, vec![0; 4])
         .expect("a call frames");
     let ret = InstructionRecord::new(Opcode::Ret, 2, 2, Vec::new())
         .expect("a return frames");
-    let _ = name;
     (vec![call, ret], record)
 }
 
@@ -127,7 +126,7 @@ fn program() -> Vec<u8> {
             descriptor.name() == "wasm-direct::interface::e-pipe::run-host-raw"
         })
         .expect("the host operation is registered");
-    let (alpha_body, _) = call_to(BETA, "beta");
+    let (alpha_body, _) = call_to(BETA);
     let beta_body = vec![
         InstructionRecord::new(
             Opcode::CallIndirectHost,

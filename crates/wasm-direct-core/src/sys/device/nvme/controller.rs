@@ -1,6 +1,6 @@
 use core::fmt;
 
-use crate::primitive::ShortPrimitive;
+use crate::primitive::{ShortPrimitive, SplitPrimitive};
 
 /// Converts the given bytes to a UTF-8 string.
 ///
@@ -31,31 +31,44 @@ where
     reason = "the name is the acronym the specification spells"
 )]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[repr(usize)]
 pub enum NvmeRegister {
     /// Controller Capabilities
-    CAP = 0x0000,
+    CAP,
 
     /// Controller Configuration
-    CC = 0x0014,
+    CC,
 
     /// Controller Status
-    CSTS = 0x001C,
+    CSTS,
 
     /// Admin Queue Attributes
-    AQA = 0x0024,
+    AQA,
 
     /// Admin Submission Queue Base Address
-    ASQ = 0x0028,
+    ASQ,
 
     /// Admin Completion Queue Base Address
-    ACQ = 0x0030,
+    ACQ,
 }
 
+/// Answers the byte offset the specification gives each register.
+///
+/// The offsets live here and nowhere else. Carried as discriminants they
+/// would have to be read back out through the layout, which says what the
+/// compiler chose rather than what the specification wrote, and every reader
+/// of the enum would then be trusting a `#[repr]` to keep answering the
+/// register map.
 const impl From<NvmeRegister> for usize {
     #[inline]
     fn from(value: NvmeRegister) -> Self {
-        value as _
+        match value {
+            NvmeRegister::CAP => 0x0000,
+            NvmeRegister::CC => 0x0014,
+            NvmeRegister::CSTS => 0x001C,
+            NvmeRegister::AQA => 0x0024,
+            NvmeRegister::ASQ => 0x0028,
+            NvmeRegister::ACQ => 0x0030,
+        }
     }
 }
 
@@ -138,7 +151,7 @@ impl NvmeCapability {
     /// Doorbell Stride
     #[inline]
     pub const fn DSTRD(&self) -> u16 {
-        ((self.0 >> 32) & 0b1111) as _
+        (self.0.high_half() & 0b1111).low_half()
     }
 }
 
@@ -319,19 +332,19 @@ impl NvmeLBAFormat {
     /// Returns the Metadata Size (MS).
     #[inline]
     pub const fn metadata_size(&self) -> u16 {
-        (self.0 & 0x0000FFFF) as _
+        self.0.low_half()
     }
 
     /// Returns the LBA Data Size (LBADS).
     #[inline]
     pub const fn lba_data_size(&self) -> u8 {
-        (self.0 >> 16) as _
+        self.0.high_half().low_half()
     }
 
     /// Returns the Relative Performance (RP).
     #[inline]
     pub const fn relative_performance(&self) -> u8 {
-        ((self.0 >> 24) as u8) & 0b00000011
+        self.0.high_half().high_half() & 0b00000011
     }
 }
 

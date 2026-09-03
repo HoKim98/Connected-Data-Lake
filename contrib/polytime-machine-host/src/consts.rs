@@ -408,12 +408,56 @@ pub const GUEST_STACK_POINTER: u8 =
         None => REGISTER_NAME_WIDTH,
     };
 
+/// The host registers a guest register is held in that a body owes nobody.
+///
+/// Every one is caller-saved, so a body that holds only these enters nothing
+/// and can be emitted with no saving at all. They stand first in [`HELD`]
+/// because the slots at the bottom of the cache are the ones a fixed-purpose
+/// operation claims and the ones a body allocates from point to point, and
+/// both of those are emptied at every landing anyway.
+pub const HELD_VOLATILE: [u8; 6] = [1, 2, 8, 9, 10, 11];
+
+/// The host registers a guest register is held in that a body gives back.
+///
+/// Every one is callee-saved, so a body that holds one owes its caller the
+/// value it was entered with and pays a push at its opening and a pop at
+/// every exit for it. What that buys is two things the caller-saved six
+/// cannot give: the bank is wide enough that a record can keep its hottest
+/// guest registers resident and still spell a four-operand step out of what
+/// is left, and a register in it survives an entry into anything written to
+/// this host's own convention, which every host operation is.
+///
+/// The count is even, and that is not a preference. A body is entered by a
+/// call, so this host's stack is half an alignment unit off a boundary
+/// inside one, and every push moves it another half. An odd count would
+/// invert the alignment every entry this body makes is made under, and the
+/// operations it enters are compiled for the aligned one.
+///
+/// Fifteen is left out rather than one of these four because it is the only
+/// one of the five free registers no shim this tree emits already names, and
+/// leaving it free is what lets a shim take one without asking a body for it.
+pub const HELD_PRESERVED: [u8; 4] = [3, 12, 13, 14];
+
 /// The host registers a guest register can be held in.
 ///
-/// Every one is caller-saved, so a body that enters nothing owes its caller
-/// nothing and can be emitted with no prologue at all. That is the whole
-/// reason the set is this one and not a wider one.
-pub const HELD: [u8; 6] = [1, 2, 8, 9, 10, 11];
+/// The volatile ones first and the preserved ones after, so that a cache
+/// narrower than the whole set is a cache that owes nothing: a slot is
+/// preserved exactly when its index is at or past [`HELD_VOLATILE`]'s length,
+/// and the count a body saves is read off that one comparison.
+pub const HELD: [u8; HELD_VOLATILE.len() + HELD_PRESERVED.len()] = {
+    let mut every =
+        [HELD_VOLATILE[0]; HELD_VOLATILE.len() + HELD_PRESERVED.len()];
+    let mut index = 0;
+    while index < HELD_VOLATILE.len() {
+        every[index] = HELD_VOLATILE[index];
+        index += 1;
+    }
+    while index < every.len() {
+        every[index] = HELD_PRESERVED[index - HELD_VOLATILE.len()];
+        index += 1;
+    }
+    every
+};
 
 /// The widest argument or answer list any registered host call names.
 ///

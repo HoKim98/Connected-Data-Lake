@@ -1,7 +1,6 @@
-use crate::{
-    error::{Error, bail},
-    result::Result,
-};
+#[cfg(all(feature = "std", feature = "sys", unix))]
+use crate::error::{Error, bail};
+use crate::result::Result;
 
 pub const STACK_ALIGN_EXP: usize = cfg_select! {
     target_family = "wasm" => 4, // 16
@@ -47,7 +46,7 @@ pub const fn stack_align_upper(value: usize) -> usize {
 #[inline]
 pub fn stack_bytes() -> Result<Option<usize>> {
     cfg_select! {
-        all(feature = "sys", unix) => {
+        all(feature = "std", feature = "sys", unix) => {
             let mut limit = ::core::mem::MaybeUninit::<::libc::rlimit>::uninit();
             // SAFETY: the call fills the whole structure or answers a failure, and the
             // resource is one this platform defines.
@@ -84,7 +83,7 @@ pub fn stack_bytes() -> Result<Option<usize>> {
 #[inline]
 pub fn stack_bytes_upper() -> Result<Option<usize>> {
     cfg_select! {
-        all(feature = "sys", unix) => {
+        all(feature = "std", feature = "sys", unix) => {
             let mut limit = ::core::mem::MaybeUninit::<::libc::rlimit>::uninit();
             // SAFETY: the call fills the whole structure or answers a failure, and the
             // resource is one this platform defines.

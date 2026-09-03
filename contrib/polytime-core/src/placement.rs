@@ -50,7 +50,10 @@
 //! run.
 
 use ::alloc::boxed::Box;
-use ::polyasm_format::ir::{Attributes, Program};
+use ::polyasm_format::{
+    ir::{Attributes, Program},
+    plugin::Role,
+};
 use ::wasm_direct_core::primitive::ShortPrimitive;
 
 use crate::capability::{Capabilities, Ground, Instructions};
@@ -198,15 +201,14 @@ impl Demands {
         {
             return false;
         }
-        if let Some(limit) = capabilities.instruction_limit {
-            if self.steps > limit {
+        let mut at = 0;
+        while at < capabilities.requires.len() {
+            if matches!(capabilities.requires[at], Role::Loops)
+                && !self.proven.contains(Attributes::BOUNDED_LOOPS)
+            {
                 return false;
             }
-        }
-        if capabilities.bounded_loops
-            && !self.proven.contains(Attributes::BOUNDED_LOOPS)
-        {
-            return false;
+            at += 1;
         }
         true
     }

@@ -1,10 +1,7 @@
-//! Public limits shared by `.poly` construction, encoding, and decoding.
+//! The two numbers `.poly` states, re-exported from the format.
+//!
+//! Neither refuses anything in this crate. `crate::encode` states what a
+//! field spells, `crate::decode` states what the remaining bytes hold, and
+//! `crate::verify` weighs every count against neither.
 
-pub use polyasm_format::limits::{
-    MAX_ALWAYS_SCOPES, MAX_CODE, MAX_DEBUG_PROJECTIONS, MAX_DEBUG_RANGES,
-    MAX_DEBUG_SCOPES, MAX_DEBUG_VARIABLES, MAX_EXECUTABLE_DATA,
-    MAX_EXECUTABLE_FUNCTIONS, MAX_EXECUTABLE_RELOCATIONS, MAX_FUNCTIONS,
-    MAX_HINTS, MAX_LOCATIONS, MAX_MEMORY_BYTES, MAX_NAME_BYTES, MAX_PARAMETERS,
-    MAX_PATH_BYTES, MAX_PAYLOAD_BYTES, MAX_REGISTERS, MAX_SECTION_BYTES,
-    MAX_SECTIONS, MAX_SOURCE_BYTES, MAX_SOURCES,
-};
+pub use polyasm_format::limits::{MAX_EXECUTABLE_FUNCTIONS, MAX_MEMORY_BYTES};
