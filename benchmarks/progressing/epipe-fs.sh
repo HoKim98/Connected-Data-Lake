@@ -34,8 +34,9 @@ printf 'src_bytes\t'
 dd if="/dev/random" of=$EPIPE_FS_SRC bs=4K count="${DATA_SIZE}" 2>&1 | tail -1
 rm -f "$EPIPE_FS_SINK"
 
-"$CARGO" build --manifest-path "$REPO_ROOT/Cargo.toml" --profile "$BENCH_PROFILE" --package wasm-direct --no-default-features --features "$BENCH_FEATURES"
-printf 'host_build_exit\t%s\n' "$?"
+"$CARGO" build --manifest-path "$REPO_ROOT/Cargo.toml" --profile "$BENCH_PROFILE" --package wasm-direct --no-default-features --features "$BENCH_FEATURES" && host_build_exit=0 || host_build_exit=$?
+printf 'host_build_exit\t%s\n' "$host_build_exit"
+test "$host_build_exit" -eq 0 || exit "$host_build_exit"
 
 # "$WD" run --package demo-guest-epipe-fs --profile "$BENCH_PROFILE" --target wasm32-unknown-unknown --artifact-dir "$ART/wasmtime"
 # printf 'guest_build_wasmtime_exit\t%s\n' "$?"
@@ -43,8 +44,9 @@ printf 'host_build_exit\t%s\n' "$?"
 # "$WD" run --package demo-guest-epipe-fs --profile "$BENCH_PROFILE" --features unwind --artifact-dir "$ART/native"
 # printf 'guest_build_native_exit\t%s\n' "$?"
 
-"$WD" run --package demo-guest-epipe-fs --profile "$BENCH_PROFILE" --target polyasm-unknown-unknown --toolchain "$POLYASM_TOOLCHAIN" --polytime-call-depth "$POLYTIME_CALL_DEPTH" --artifact-dir "$ART/polytime"
-printf 'guest_build_polytime_exit\t%s\n' "$?"
+"$WD" run --package demo-guest-epipe-fs --profile "$BENCH_PROFILE" --target polyasm-unknown-unknown --toolchain "$POLYASM_TOOLCHAIN" --polytime-call-depth "$POLYTIME_CALL_DEPTH" --artifact-dir "$ART/polytime" && guest_build_polytime_exit=0 || guest_build_polytime_exit=$?
+printf 'guest_build_polytime_exit\t%s\n' "$guest_build_polytime_exit"
+test "$guest_build_polytime_exit" -eq 0 || exit "$guest_build_polytime_exit"
 
 # env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=16 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time 1s --measurement-time 3s --confidence-level 0.95 --polytime-call-depth "$POLYTIME_CALL_DEPTH" \
 #     "$ART/wasmtime/demo_guest_epipe_fs.wasm" \

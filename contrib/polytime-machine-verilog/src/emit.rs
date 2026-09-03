@@ -132,7 +132,11 @@ fn arm_end(sink: &mut Sink<'_>) -> Result<()> {
 }
 
 /// Answers the opcode one tag names.
-fn named(operation: u32) -> Result<Opcode> {
+///
+/// Reached from [`crate::machine`] as well, because the directive road
+/// carries an operation tag and has to name the row before it can ask
+/// [`crate::select::banked`] which register file the row is in.
+pub(crate) fn named(operation: u32) -> Result<Opcode> {
     u16::try_from(operation)
         .ok()
         .and_then(Opcode::from_tag)

@@ -16,7 +16,9 @@ use polytime_core::{
     environment::Environment,
     placement::Placed,
 };
-use polytime_machine_dpu::{DpuMachine, DpuMachineOptions, Emitter, Selected};
+use polytime_machine_dpu::{
+    DpuMachine, DpuMachineOptions, Emitter, Selected, select::landed,
+};
 use wasm_direct_core::primitive::Primitive;
 
 /// The callee-saved set a fixture frame preserves.
@@ -1362,5 +1364,44 @@ fn what_the_emitted_comparisons_answer_for_a_nan_is_what_the_format_says() {
         "with 1.0 against 2.0 the ordered comparisons have to answer true, \
          or the line above is passing because the body answers a constant. \
          It said: {answered}"
+    );
+}
+
+/// A landing stands where a transfer names one and never where a resolved
+/// address happens to number a step.
+///
+/// `Xpcadd` carries `BrIf`'s own operand schema, which `polyasm-format`'s
+/// `place::placement` names as the reason a constant can live in the field a
+/// branch spends on a landing: what that field holds for `Xpcadd` is an
+/// address the linker resolved. A walk that read the field alone would call
+/// that address a landing and write a label wherever it happened to number
+/// one of this record's own steps, and the label would stand mid-body with
+/// nothing reaching it.
+///
+/// Two selections that differ in one thing, the row carrying the target. The
+/// one that transfers lands and the one that resolved an address does not, so
+/// this fails for a `landed` that asks the field and not the registry.
+#[test]
+fn a_resolved_address_that_numbers_a_step_is_no_landing() {
+    let transfers = Selected {
+        operation: tag(Opcode::Jump),
+        target: Some(1),
+        ..Selected::default()
+    };
+    let resolved = Selected {
+        operation: tag(Opcode::Xpcadd),
+        target: Some(1),
+        ..Selected::default()
+    };
+
+    assert!(
+        landed(&[transfers], 1),
+        "a jump naming step one wrote no landing there, so this machine \
+         spells a transfer that reaches nothing",
+    );
+    assert!(
+        !landed(&[resolved], 1),
+        "an address a relocation resolved was read as a transfer, so a label \
+         stands at step one that nothing reaches",
     );
 }

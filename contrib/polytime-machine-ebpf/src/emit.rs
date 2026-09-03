@@ -29,6 +29,7 @@
 
 use ::polyasm_format::{
     ir::{Program, Step},
+    place::{self, Placement},
     register::numbers,
     transfer::calls,
 };
@@ -721,6 +722,23 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
     /// wrote the bits of a double into an integer register. That word
     /// disassembles and the kernel verifier takes it, which is why the
     /// refusal has to be made here and cannot be discovered later.
+    ///
+    /// # Which rows this directive is for
+    ///
+    /// [`place::placement`] answers it, and asking the register file is not
+    /// that question. eBPF has one file, so *every* row this target spells
+    /// and several hundred it does not are integer rows and passed: a
+    /// big-endian atomic add, a jump table and a population count all came
+    /// out of here as `mov r1, 1`, and the census walking the selection road
+    /// could not see it because that road never reaches this method with such
+    /// a row.
+    ///
+    /// The relocated constant is refused rather than written. `Xpcadd` places
+    /// what a relocation resolved, which is an address of the linked PolyASM
+    /// image, and an eBPF program names no such address: a call is a
+    /// displacement inside the one program, and every other pointer is one
+    /// the verifier proved. There is a `mov` to write and no number to write
+    /// in it.
     #[inline]
     fn emit_const(
         &mut self,
@@ -728,7 +746,26 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         register: u8,
         value: u128,
     ) -> Result<()> {
-        select::integral(select::named(operation)?)?;
+        let opcode = select::named(operation)?;
+        select::integral(opcode)?;
+        match place::placement(opcode) {
+            None => bail!(
+                InvalidInput,
+                "{opcode:?} places no constant, and this directive writes the \
+                 rows the registry names as constants"
+            ),
+            Some(Placement::Relocation) => bail!(
+                Unsupported,
+                "{opcode:?} places the address a relocation resolved in the \
+                 linked image, and an eBPF program names no such address"
+            ),
+            Some(Placement::Opcode(named)) if named != value => bail!(
+                InvalidInput,
+                "{opcode:?} names the value {named} in the opcode itself and \
+                 this directive carries {value}"
+            ),
+            Some(Placement::Opcode(_) | Placement::Immediate) => {}
+        }
         let Ok(narrow) = u64::try_from(value) else {
             bail!(Unsupported, "no eBPF constant is that wide")
         };
@@ -738,12 +775,26 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
 
     /// Directs one register's value into another.
     ///
-    /// Refused where the opcode names a file this instruction set has not
-    /// got, for the reason [`Emitter::emit_const`] states: `Vmov` and `Xmov`
-    /// carry the same two register numbers and mean different registers.
+    /// Which rows those are is [`place::moves`]'s answer. Asking the register
+    /// file is a different question and is the whole of what stands in for it
+    /// otherwise: eBPF has one file, so every integer row in the registry
+    /// passes and a negate, a byte swap and a branch each come out of here a
+    /// plain carry with the operation dropped.
+    ///
+    /// The file is still asked, for the reason [`Emitter::emit_const`]
+    /// states: `Vmov` and `Xmov` carry the same two register numbers and mean
+    /// different registers, and this target holds only one of the files.
     #[inline]
     fn emit_move(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
-        select::integral(select::named(operation)?)?;
+        let opcode = select::named(operation)?;
+        select::integral(opcode)?;
+        if !place::moves(opcode) {
+            bail!(
+                InvalidInput,
+                "{opcode:?} is not one of the three rows the registry names \
+                 as a carry between two registers of one file"
+            )
+        }
         self.assemble(|assembler| assembler.moved(into, from))?;
         self.stepped()
     }

@@ -316,9 +316,12 @@ pub const INSTRUCTION_CLASS_COUNT: usize = 8;
 /// An opcode byte, a value-type byte, three `u16` register operands and an
 /// `i64` immediate: sixteen bytes, and a power of two, so instruction `n` of a
 /// function is found by shifting rather than multiplying and no instruction
-/// straddles a cache line it need not. The assertion at the end of this file
-/// holds the in-memory [`Instruction`] to the same size, so the decoded form
-/// and the wire form cannot drift apart.
+/// straddles a cache line it need not. `polyasm`'s own `consts.rs` holds its
+/// in-memory `Instruction` to this size with a compile-time assertion, so the
+/// decoded form and the wire form cannot drift apart. The [`Instruction`] of
+/// this crate is a different shape and is held to no such size: it borrows
+/// its operands, so what it occupies is a pointer and a length and never the
+/// bytes it names.
 pub const INSTRUCTION_SIZE: usize = 16;
 
 /// How many integer arguments one call lands in registers.
@@ -694,11 +697,18 @@ pub(crate) const FOUR_I64: &[Param] = &[
 /// The encoded bytes preceding one instruction's operands in a `.poly`
 /// executable.
 ///
-/// The opcode as a `u16`, the operand length, the program counter advance and
-/// the operand offset as three more `u16`s: ten bytes. Carrying the operand
-/// length in the frame is what lets a reader walk a code section without
-/// knowing any opcode's schema, which is what keeps a decoder
+/// The opcode as a `u16`, the operand length, the program counter advance,
+/// the operand offset and one reserved word as four more `u16`s: ten bytes.
+/// Carrying the operand length in the frame is what lets a reader walk a code
+/// section without knowing any opcode's schema, which is what keeps a decoder
 /// forward-compatible with instructions it has never seen.
+///
+/// The reserved word is written and never read, and it is counted here
+/// because the encoder writes it: a doc naming four fields and a constant
+/// naming ten bytes disagree by two, and a reader who trusts the enumeration
+/// over the number places every operand two bytes early.
+/// `executable::tests::one_frame_is_the_bytes_this_constant_names` holds the
+/// encoder to it.
 pub(crate) const FRAME_HEADER_BYTES: usize = 10;
 
 /// The encoded bytes of one function's fixed header in a `.poly` executable.

@@ -5,8 +5,11 @@
 //! operand slots names, how its immediate reaches the width it is used at,
 //! and what it does to the guest's linear memory. The last three live here
 //! because a table beside a registry goes incomplete with nothing saying so,
-//! and this registry is the only place that knows the whole set. Seven such
-//! tables have gone wrong in this tree.
+//! and this registry is the only place that knows the whole set. Every module
+//! of this crate that answers such a question names the table it replaces and
+//! the row that table leaves out. A running total of them stays out of this
+//! file, because such a total is itself a number beside the registry that
+//! nothing checks.
 //!
 //! Every row states its banks and its immediate. Only the rows that touch
 //! memory state an access, and an omitted access is itself the answer that
@@ -155,7 +158,7 @@ macro_rules! define_opcodes {
             /// opcode's spelling. `Feq32` writes an integer and its name does
             /// not say so.
             ///
-            /// A hundred and twenty-four rows name more than one file, so
+            /// A hundred and thirty rows name more than one file, so
             /// this is per slot and not per opcode, and `FSelect32` is why it
             /// cannot even be a destination paired with a source: its
             /// condition is an integer sitting between three floats.

@@ -3,12 +3,13 @@
 //! A PolyASM step carries [`STEP_REGISTERS`] register slots and a machine has
 //! to know, for each one, which of its register files that slot indexes.
 //! [`Access`] answers where the *memory* side of an instruction goes and it
-//! answers for the seventeen percent of the registry that touches memory; the
+//! answers for the hundred and ninety-nine rows of the registry that touch
+//! memory, which is a little under a third of it; the
 //! floating-point and vector opcodes that touch none had nowhere to say which
 //! file they name at all, and a machine reading them off the opcode's spelling
 //! is reading a name, not a declaration.
 //!
-//! **One bank per opcode does not serve.** A hundred and twenty-four rows name
+//! **One bank per opcode does not serve.** A hundred and thirty rows name
 //! more than one file at once. `Feq32` reads two floating-point registers and
 //! writes an *integer* one; `Vbitmask8x16` reads a vector and writes an
 //! integer; `VSplatF32` reads a float and writes a vector; every shift of a
@@ -21,8 +22,9 @@
 //! operand schema and the access, and it is **not optional there**. A row that
 //! says nothing about memory is saying it touches none, which is the ordinary
 //! case; a row that said nothing about banks would be saying nothing at all,
-//! and a reader would have to guess. Six times in this tree a table standing
-//! beside the registry is wrong in a way nothing detected. The registry
+//! and a reader would have to guess. A table standing beside the registry
+//! goes wrong in a way nothing detects, which is what every module of this
+//! crate that answers such a question replaced. The registry
 //! is the only place that knows the whole set, so it is the only place that can
 //! be made to answer for all of it.
 //!
@@ -297,14 +299,17 @@ mod tests {
     /// The two are independent statements of the same number (one written on
     /// the row beside the banks, one derived from the schema the decoder
     /// advances by), so a row that names three files where its schema carries
-    /// two fails here. That is the whole guard against the shape this tree has
-    /// met six times: a table beside the registry that is quietly short, and
-    /// nothing that notices.
+    /// two fails here. That is the whole guard against the shape every module
+    /// of this crate names: a table beside the registry that is quietly
+    /// short, and nothing that notices.
     ///
     /// The covered count is asserted so that a schema leaving `Unsupported`
     /// shows up here as a change, and never as coverage arriving unremarked.
-    /// The rows outside it are the hundred and ninety-nine unsettled schemas
+    /// The rows outside it are the hundred and seventy-two unsettled schemas
     /// and the ninety-nine atomics, and both are covered elsewhere.
+    /// [`the_registry_splits_the_way_this_modules_prose_says`] holds those
+    /// two numbers and this walk's own count together, so a schema settling
+    /// moves all three at once or fails.
     #[test]
     fn every_row_names_as_many_slots_as_its_schema_carries() {
         let mut covered = 0;
@@ -567,6 +572,56 @@ mod tests {
             .count();
 
         assert_eq!(crossing, 130);
+    }
+
+    /// The registry split by what the module doc above states about it.
+    ///
+    /// Three numbers this file's prose names and nothing computed. Each of
+    /// them is a share of the registry a reader takes on trust, and one of
+    /// them stood at a hundred and twenty-four while the walk ten lines above
+    /// asserted a hundred and thirty. A number in prose beside a number in a
+    /// test is a table beside the registry, which is the shape this module
+    /// exists to remove, so the prose now quotes what this walk answers.
+    ///
+    /// The share that touches memory is stated as a rounded percentage in the
+    /// doc and as its two terms here, because a percentage that moves by one
+    /// row is a percentage nobody can hold to a number.
+    #[test]
+    fn the_registry_splits_the_way_this_modules_prose_says() {
+        let rows = every_opcode().len();
+        let addressing = every_opcode()
+            .into_iter()
+            .filter(|opcode| opcode.access().is_some())
+            .count();
+        let unsettled = every_opcode()
+            .into_iter()
+            .filter(|opcode| {
+                matches!(
+                    opcode.operand_layout(),
+                    crate::executable::OperandLayout::Unsupported
+                )
+            })
+            .count();
+        let atomics = every_opcode()
+            .into_iter()
+            .filter(|opcode| {
+                matches!(
+                    opcode.operand_layout(),
+                    crate::executable::OperandLayout::Atomic
+                )
+            })
+            .count();
+        assert_eq!(
+            (rows, addressing, unsettled, atomics),
+            (685, 199, 172, 99),
+            "the registry is not the shape this module's prose states",
+        );
+        assert_eq!(
+            unsettled + atomics,
+            rows - 414,
+            "the rows outside what the schema walk covers are not the \
+             unsettled schemas and the atomics together",
+        );
     }
 
     /// Only the instructions with no register operand answer nothing.

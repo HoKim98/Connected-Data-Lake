@@ -35,7 +35,12 @@ use crate::fixture::{
 };
 
 /// The guest register file every fixture runs against.
-const REGISTERS: usize = 8;
+///
+/// The format's own width, and not a smaller file that would still hold every
+/// register these fixtures name. The stack pointer is a slot of this file and
+/// the contract fixes which slot, so a file narrower than that slot is a file
+/// no PolyASM body can be stepped against, whatever else it holds.
+const REGISTERS: usize = ::polyasm_format::executable::REGISTER_SET_WIDTH;
 
 /// The state one run is handed, and the whole of what it is handed.
 #[derive(Clone, Debug)]
@@ -346,6 +351,93 @@ fn a_frame_leaves_the_stack_where_it_found_it() {
         .expect("a run that will not fail");
     assert_eq!(lent.registers[2], STACK_BASE + STACK_BYTES);
     assert!(lent.registers[1] < lent.registers[2]);
+}
+
+/// Which slot of the integer file the guest stack pointer is.
+const POINTER: usize = ::polyasm_format::executable::STACK_POINTER;
+
+/// Answers that slot as the operand byte a step names it with.
+fn pointer() -> u8 {
+    u8::try_from(POINTER).expect("a stack pointer an operand byte carries")
+}
+
+/// The pointer a reservation moves is the register the contract names.
+///
+/// A run that kept the stack pointer beside the file instead of in it would
+/// pass every fixture that reads the frame through `XmovFp` and fail nothing,
+/// because `XmovFp` would be reading the same private word the reservation
+/// moved. What separates the two readings is naming the slot directly, which
+/// is what a lowering that addresses a local does, so that is what is asked
+/// here.
+#[test]
+fn the_stack_pointer_a_reservation_moves_is_the_slot_the_contract_names() {
+    let mut body = Body::default();
+    body.push_frame();
+    body.stack_alloc(64);
+    body.read_frame(1);
+    body.mov(2, pointer());
+    body.ret();
+    let program = guest(body);
+    let mut lent = Lent::default();
+    let backend = InterpretBackend::default();
+    backend
+        .perform::<Lent>(
+            &Bodies::open(&program).expect("a program opened"),
+            Reach::Entered(only(&program)),
+            &mut lent,
+        )
+        .expect("a run that will not fail");
+    let reserved = STACK_BASE + STACK_BYTES - 64;
+    assert_eq!(lent.registers[POINTER], reserved);
+    assert_eq!(lent.registers[1], reserved);
+    assert_eq!(lent.registers[2], reserved);
+}
+
+/// A local addressed off the stack pointer lands in the frame reserved for it.
+///
+/// This is how a body takes the address of one of its own locals: the
+/// selection adds the slot's offset to the register the contract fixes the
+/// stack in, and stores through the sum. A run holding the pointer anywhere
+/// but that slot reads whatever the slot happens to carry, which is zero in a
+/// file nothing wrote, and the store then lands at the bottom of linear memory
+/// with nothing refusing it and the run still answering success.
+#[test]
+fn a_local_addressed_off_the_stack_pointer_lands_in_the_frame() {
+    let written = 0x5a5a_5a5a_i64;
+    let mut body = Body::default();
+    body.push_frame();
+    body.stack_alloc(64);
+    body.add(1, pointer(), 8);
+    body.constant(2, written);
+    body.store(1, 0, 2);
+    body.stack_free(64);
+    body.pop_frame();
+    body.ret();
+    let program = guest(body);
+    let mut lent = Lent::default();
+    let backend = InterpretBackend::default();
+    backend
+        .perform::<Lent>(
+            &Bodies::open(&program).expect("a program opened"),
+            Reach::Entered(only(&program)),
+            &mut lent,
+        )
+        .expect("a run that will not fail");
+    let reached = STACK_BASE + STACK_BYTES - 64 + 8;
+    assert_eq!(lent.registers[1], reached);
+    let at = usize::try_from(reached).expect("an address inside the memory");
+    let word = u64::try_from(written).expect("a word the guest wrote");
+    assert_eq!(
+        lent.linear.get(at..at + 8),
+        Some(word.to_le_bytes().as_slice()),
+        "the local is written where the frame reserved it",
+    );
+    assert_eq!(
+        lent.linear.get(8..16),
+        Some([0_u8; 8].as_slice()),
+        "and nothing is written at the bottom of linear memory, which is \
+         where a stack pointer read out of an unwritten slot would put it",
+    );
 }
 
 /// Answers whether one body runs to its end under one policy.

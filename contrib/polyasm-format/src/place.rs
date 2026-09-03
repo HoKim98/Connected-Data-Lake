@@ -6,15 +6,15 @@
 //! reads no operand to decide, which is exactly why the question gets asked
 //! by whatever table the lowering consults next instead of being asked.
 //!
-//! It was asked three times in this tree and the three answers differed.
-//! `polytime-backend-jit`'s walk called `Xpcadd` a constant and `Vconst128`
-//! not one; `polytime-machine-wasm`'s selection called `Vconst128` a constant
-//! and `Xpcadd` not one; and every machine's `emit_const` directive asked
-//! nothing at all, reading [`crate::bank::Bank::of`] for the destination file
-//! and writing a constant for any row that has a destination. A big-endian
-//! load handed to `emit_const` came out as a constant, on all three machines,
-//! and the walk over the selection road could not see it because the
-//! selection road never reaches that directive.
+//! Three stages of this tree ask it apart and reach three answers.
+//! `polytime-backend-jit`'s walk holds `Xpcadd` a constant and `Vconst128`
+//! none; `polytime-machine-wasm`'s selection holds `Vconst128` a constant and
+//! `Xpcadd` none; and every machine's `emit_const` directive asks nothing at
+//! all, reading [`crate::bank::Bank::of`] for the destination file and
+//! writing a constant for any row that has a destination. A big-endian load
+//! handed to `emit_const` comes out a constant on all three machines, and the
+//! walk over the selection road stays blind to it, because the selection road
+//! never reaches that directive.
 //!
 //! So the registry answers it here, the way [`crate::transfer`] answers what
 //! moves the program counter.
@@ -94,6 +94,65 @@ pub const fn places_constant_by_schema(opcode: Opcode) -> bool {
     )
 }
 
+/// Where the value one constant-placing row carries is written down.
+///
+/// The two readings above answer *whether* a row places a constant. This
+/// answers *where its value is*, which is the next question every lowering
+/// asks and the one each of them answered differently. A lowering that read
+/// the immediate field of every constant answered zero for `Xone`, because
+/// `Xone` has no immediate field; a lowering that read no target field placed
+/// an address a relocation resolved as if it is an ordinary number.
+///
+/// Nothing here names a row the readings above have not named, apart from the
+/// two values a row carries in its own opcode. Those two are in the registry
+/// and nowhere else, since the schema of both is one register and no field at
+/// all, so they are written once, beside the registry, and never in each
+/// machine that places them.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Placement {
+    /// In the opcode, which names the value and carries no field for it.
+    Opcode(u128),
+
+    /// In the row's own immediate field, at the width its schema declares.
+    Immediate,
+
+    /// In the field a branch spends on a landing, holding what a relocation
+    /// resolved.
+    ///
+    /// What that field holds is an address of the linked image. A machine
+    /// whose registers name no address of the image has no value to place for
+    /// such a row, and that is a different refusal from having no instruction
+    /// for a constant: the instruction is `i64.const` either way and the
+    /// number to put in it is the part that does not exist.
+    Relocation,
+}
+
+/// Answers where one row's constant is written down, and nothing for a row
+/// that places none.
+///
+/// Reads the two readings above and [`crate::transfer::branches_by_schema`],
+/// and states no set of its own beyond the two opcode-carried values. The
+/// test beside it holds the answer against [`places_constant`] over the whole
+/// tag space, so a constant added to the registry that this cannot place is
+/// heard here rather than in the machine that placed zero for it.
+#[inline]
+pub const fn placement(opcode: Opcode) -> Option<Placement> {
+    if !places_constant(opcode) {
+        return None;
+    }
+    if places_constant_by_schema(opcode) {
+        return Some(Placement::Immediate);
+    }
+    if crate::transfer::branches_by_schema(opcode) {
+        return Some(Placement::Relocation);
+    }
+    match opcode {
+        Opcode::Xzero => Some(Placement::Opcode(0)),
+        Opcode::Xone => Some(Placement::Opcode(1)),
+        _ => None,
+    }
+}
+
 /// Answers whether one opcode carries one register's bits into another of the
 /// same file.
 ///
@@ -109,9 +168,9 @@ pub const fn places_constant_by_schema(opcode: Opcode) -> bool {
 /// slots, which is the shape a move has and an intra-file conversion has not.
 ///
 /// `XmovFp` and `XmovLr` are spelled like moves and are not these. Each names
-/// one register and reads a site the guest never wrote to — the frame pointer
-/// and the return address — so each is a read of machine state and not a
-/// carry between two of the guest's own registers.
+/// one register and reads a site the guest never wrote to, the frame pointer
+/// in one and the return address in the other, so each is a read of machine
+/// state and not a carry between two of the guest's own registers.
 #[inline]
 pub const fn moves(opcode: Opcode) -> bool {
     matches!(opcode, Opcode::Xmov | Opcode::Fmov | Opcode::Vmov)
@@ -267,6 +326,104 @@ mod tests {
             "{} rows place a constant and name a slot beside the register it \
              lands in: {wrong:?}",
             wrong.len(),
+        );
+    }
+
+    /// Every constant says where its value is, and only a constant does.
+    ///
+    /// The claim that keeps [`placement`] from being a third reading of the
+    /// family. A constant added to the registry in a schema neither reading
+    /// covers answers nothing here, and a machine reading this alone would
+    /// place no value for it and write nothing; that row turns this red at
+    /// the registry instead.
+    #[test]
+    fn every_constant_says_where_its_value_is_and_nothing_else_does() {
+        let disagreeing: Vec<Opcode> = registry()
+            .into_iter()
+            .filter(|opcode| {
+                placement(*opcode).is_some() != places_constant(*opcode)
+            })
+            .collect();
+        assert!(
+            disagreeing.is_empty(),
+            "{} rows are named as constants without a placement, or carry a \
+             placement without being named: {disagreeing:?}",
+            disagreeing.len(),
+        );
+    }
+
+    /// The three placements split the family the way the readings do.
+    ///
+    /// The counts are the two readings' own: seven rows the schema reading
+    /// sees are the immediate ones, the one row `Xpcadd` is the relocated
+    /// one, and the two left are the values the opcode names. A placement
+    /// that stopped telling them apart would keep the total and lose the
+    /// split, so the split is what is asserted.
+    #[test]
+    fn the_placements_are_the_split_the_two_readings_reach() {
+        let mut immediate = 0_usize;
+        let mut relocation = 0_usize;
+        let mut named: Vec<u128> = Vec::new();
+        for opcode in registry() {
+            match placement(opcode) {
+                None => {}
+                Some(Placement::Immediate) => immediate += 1,
+                Some(Placement::Relocation) => relocation += 1,
+                Some(Placement::Opcode(value)) => named.push(value),
+            }
+        }
+        assert_eq!(
+            (immediate, relocation, named),
+            (7, 1, Vec::from([0, 1])),
+            "the constant family does not split into the immediate rows, the \
+             relocated row and the two the opcode names",
+        );
+    }
+
+    /// A row whose value is in its opcode carries no field to hold one.
+    ///
+    /// Why those two values live beside the registry at all. `Xzero` and
+    /// `Xone` are written in `XJump`'s schema, which is one register and
+    /// nothing after it, and declare no immediate, so there is no field any
+    /// reading of the registry could take the value out of.
+    #[test]
+    fn a_value_the_opcode_names_has_no_field_anywhere_to_hold_it() {
+        let holding: Vec<Opcode> = registry()
+            .into_iter()
+            .filter(|opcode| {
+                matches!(placement(*opcode), Some(Placement::Opcode(_)))
+            })
+            .filter(|opcode| {
+                !matches!(opcode.operand_layout(), OperandLayout::Register)
+                    || opcode.immediate().is_some()
+            })
+            .collect();
+        assert!(
+            holding.is_empty(),
+            "{} rows carry their value in the opcode and also declare a field \
+             for one: {holding:?}",
+            holding.len(),
+        );
+    }
+
+    /// The relocated constant is the row the two readings part on.
+    ///
+    /// Said as its own claim because [`Placement::Relocation`] is the arm a
+    /// machine refuses, and a second row falling into it would be refused by
+    /// every machine without anything saying which row it is.
+    #[test]
+    fn the_relocated_constant_is_the_row_the_readings_part_on() {
+        let relocated: Vec<Opcode> = registry()
+            .into_iter()
+            .filter(|opcode| {
+                matches!(placement(*opcode), Some(Placement::Relocation))
+            })
+            .collect();
+        assert_eq!(
+            relocated,
+            Vec::from([Opcode::Xpcadd]),
+            "the rows whose constant a relocation resolved are not the ones \
+             the two readings of the family part on",
         );
     }
 

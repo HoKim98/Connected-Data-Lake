@@ -22,7 +22,7 @@
 //! here prints; anything said would be said through `tracing`, behind the
 //! `tracing` and `tracing-debug` features.
 
-#![feature(const_trait_impl)]
+#![feature(const_trait_impl, f16)]
 
 pub mod analysis;
 mod consts;
@@ -1061,6 +1061,27 @@ pub(crate) fn is_narrow_float(float: &::inkwell::types::FloatType<'_>) -> bool {
         kind,
         LLVMTypeKind::LLVMHalfTypeKind | LLVMTypeKind::LLVMBFloatTypeKind
     )
+}
+
+/// Whether one narrow float is the one of the two this tree states a format
+/// for.
+///
+/// [`is_narrow_float`] answers two formats: a half and a brain float share a
+/// width and share nothing else, because the bits between an exponent and a
+/// mantissa fall in different places in them. Every bound a comparison or a
+/// classification reads is one of those places, and this tree has a type that
+/// states the half's and no type at all that states the other's. So the two
+/// are told apart here rather than being carried together into a path that
+/// would have to write one of the two formats down.
+pub(crate) fn is_half_float(float: &::inkwell::types::FloatType<'_>) -> bool {
+    use ::inkwell::types::AsTypeRef;
+    use ::llvm_sys::LLVMTypeKind;
+    use ::llvm_sys::core::LLVMGetTypeKind;
+
+    // SAFETY: the type reference comes from a type this borrows, and reading
+    // its kind neither keeps nor changes anything.
+    let kind = unsafe { LLVMGetTypeKind(float.as_type_ref()) };
+    matches!(kind, LLVMTypeKind::LLVMHalfTypeKind)
 }
 
 /// Whether one float is wider than any PolyASM floating register.

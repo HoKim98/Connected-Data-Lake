@@ -493,11 +493,6 @@ pub(crate) const REFUSE_FIRST: u8 = 0x0f;
 /// so there is no set of alternatives for a type to close over.
 pub(crate) const REFUSE_SECOND: u8 = 0x0b;
 
-/// Bytes the guest register file is aligned to.
-///
-/// Sixteen, the widest access any body makes of it.
-pub(crate) const REGISTER_FILE_ALIGNMENT: u64 = 16;
-
 /// What the guest register file is published to the host as.
 ///
 /// A host operation is reached through a pointer the file carries, and the

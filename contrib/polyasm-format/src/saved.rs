@@ -1,0 +1,330 @@
+//! Which registers a frame save preserves, and which bit of a mask names each.
+//!
+//! `PushFrameSave` and `PopFrameRestore` each carry one word of bits beside
+//! the frame extent [`crate::frame`] answers for. That word is a register-file
+//! question: it names a bank of the integer file, one bit per register, and a
+//! body that sets a bit is promising every caller that the register the bit
+//! names holds on entry whatever it held on return.
+//!
+//! Two sides read the word and they have to read it the same way. A frontend
+//! decides which registers it may keep a value in across a call and sets those
+//! bits; a machine reads the bits back and writes the stores and the loads.
+//! Neither can hold an opinion of its own about where the bank begins or how
+//! wide it is, so the answer is here, beside the frame directives that carry
+//! the word, and is asked for rather than restated.
+//!
+//! # Why the bank is the upper half
+//!
+//! The low registers are where a call places its arguments
+//! ([`INTEGER_ARGUMENT_REGISTERS`] of them) and where a lowering that
+//! allocates upward reaches first. A bank carved out of those would collide
+//! with argument placement in every body that makes a wide call. The upper
+//! half collides with neither, and it is exactly as wide as the mask a
+//! `u32` operand can carry, so the bank and the word that names it are the
+//! same size and no bit of the word goes unspoken for.
+//!
+//! # Why the stack pointer is not in it
+//!
+//! [`STACK_POINTER`] falls inside the upper half by number, but a body that
+//! preserved it would restore the frame's own base out from under the release
+//! that follows, so no body may name it and [`naming`] answers nothing for it.
+//! That is the one hole in the bank, and it is a hole here rather than a rule
+//! each frontend remembers.
+//!
+//! [`INTEGER_ARGUMENT_REGISTERS`]: crate::consts::INTEGER_ARGUMENT_REGISTERS
+
+use crate::consts::{REGISTER_SET_WIDTH, STACK_POINTER, STACK_SLOT_BYTES};
+
+/// The first register of the bank a frame save preserves.
+///
+/// Half the file up, so the bank is the upper half and the argument registers
+/// and the low working registers are the lower half. A file too narrow to have
+/// an upper half answers its own width, which leaves the bank empty and every
+/// bit of a mask naming nothing.
+#[inline]
+const fn base() -> usize {
+    REGISTER_SET_WIDTH.wrapping_div(2)
+}
+
+/// Answers which register one bit of a frame-save mask names.
+///
+/// The reading a machine does: it holds the word a step carried and asks, bit
+/// by bit, which register the bit stands for. A bit outside the bank and the
+/// bit that would fall on [`STACK_POINTER`] both answer nothing, so a machine
+/// that walks every bit of the word writes an access for exactly the registers
+/// a body is allowed to have promised.
+#[inline]
+#[must_use]
+pub const fn named(bit: u32) -> Option<usize> {
+    let Ok(step) = usize::try_from(bit) else {
+        return None;
+    };
+    let Some(register) = base().checked_add(step) else {
+        return None;
+    };
+    if register >= REGISTER_SET_WIDTH || register == STACK_POINTER {
+        return None;
+    }
+    Some(register)
+}
+
+/// Answers which bit of a frame-save mask names one register.
+///
+/// The reading a frontend does: it has chosen a register to keep a value in
+/// across a call and needs the bit that promises it. The answer is the bit's
+/// value and not its index, so a mask is built by combining answers and never
+/// by shifting a number the caller wrote down.
+///
+/// A register the bank does not reach answers nothing, and that absence is the
+/// whole of the statement "no body may keep a value here across a call": there
+/// is no bit that stands for such a register, so a frontend that asks before it
+/// seats a value cannot seat one where a call would destroy it.
+#[inline]
+#[must_use]
+pub const fn naming(register: usize) -> Option<u32> {
+    if register < base()
+        || register >= REGISTER_SET_WIDTH
+        || register == STACK_POINTER
+    {
+        return None;
+    }
+    let step = register.wrapping_sub(base());
+    let mut bit = 1_u32;
+    let mut walked = 0_usize;
+    while walked < step {
+        let Some(next) = bit.checked_mul(2) else {
+            return None;
+        };
+        bit = next;
+        walked = walked.wrapping_add(1);
+    }
+    Some(bit)
+}
+
+/// Answers the mask that names every register a body may preserve.
+///
+/// What a body saves when it has not worked out which of the bank it actually
+/// used. Every bit [`naming`] answers for some register, and no other bit, so
+/// a machine reading it writes one access per register of the bank and touches
+/// neither the stack pointer nor anything outside the file.
+#[inline]
+#[must_use]
+pub const fn every() -> u32 {
+    let mut mask = 0_u32;
+    let mut register = base();
+    while register < REGISTER_SET_WIDTH {
+        if let Some(bit) = naming(register) {
+            mask |= bit;
+        }
+        register = register.wrapping_add(1);
+    }
+    mask
+}
+
+/// Answers whether one mask names only registers a body may preserve.
+///
+/// A mask with a bit [`named`] answers nothing for is a mask a machine cannot
+/// act on: the bit stands for no register, so there is nothing to store and
+/// nothing to load, and a machine that skipped it silently would let a
+/// frontend's mistake through. This is what a reader asks before it acts.
+#[inline]
+#[must_use]
+pub const fn preservable(mask: u32) -> bool {
+    mask & !every() == 0
+}
+
+/// Answers the operand word one frame-save row carries, and nothing for a
+/// frame or a bank the word cannot hold.
+///
+/// `PushFrameSave` and `PopFrameRestore` declare one unsigned word and read it
+/// as two halves: the low half is the frame extent the row reserves or
+/// releases, and the high half is the bank it preserves. Every other row under
+/// that schema declares an extent alone and reads the whole word as one
+/// number, which is why the halving is stated here, beside the bank, and not
+/// where the schema is declared.
+///
+/// A frontend that wrote the mask into the word itself put the bank where the
+/// extent is read and reserved forty-nine thousand bytes of frame it never
+/// asked for, which every machine then subtracted from the stack pointer
+/// without a word. So the word is asked for rather than assembled, and an
+/// extent too wide for its half answers nothing rather than folding into the
+/// bank above it.
+#[inline]
+#[must_use]
+pub const fn carried(bytes: u32, mask: u32) -> Option<u32> {
+    if !preservable(mask) {
+        return None;
+    }
+    let half = u32::BITS.wrapping_div(2);
+    let Some(ceiling) = 1_u32.checked_shl(half) else {
+        return None;
+    };
+    if bytes >= ceiling {
+        return None;
+    }
+    let Some(bank) = mask.checked_shl(half) else {
+        return None;
+    };
+    Some(bytes | bank)
+}
+
+/// Answers the frame extent one frame-save row's word carries.
+///
+/// The reading half of [`carried`], and the reason it is here. Six readers of
+/// that word were written before this existed and each halved it itself: four
+/// machines took the low sixteen bits of the step's unsigned immediate, the
+/// container decoder named the two rows by a number nothing else spells, and
+/// one walk read the extent out of the *signed* immediate. Every one of them
+/// is a second statement of the halving [`carried`] performs, and a reader
+/// short by one half subtracts a register mask from the stack pointer.
+///
+/// Total rather than an [`Option`], because every word has a low half and the
+/// half is a byte count whatever wrote it. A word no [`carried`] produced is
+/// still read here as the extent it spells, and what refuses such a word is
+/// [`preservable`] over [`preserved`], which is the question that has an
+/// absent answer.
+#[inline]
+#[must_use]
+pub const fn extent(word: u32) -> u32 {
+    let half = u32::BITS.wrapping_div(2);
+    let Some(ceiling) = 1_u32.checked_shl(half) else {
+        return word;
+    };
+    word.wrapping_rem(ceiling)
+}
+
+/// Answers the bank one frame-save row's word carries.
+///
+/// The other half of the same reading, so a machine that acts on the word
+/// asks twice and halves nothing. The answer is a mask in the shape [`named`]
+/// and [`naming`] speak, so a reader walks its bits straight into registers
+/// without shifting it back down first.
+#[inline]
+#[must_use]
+pub const fn preserved(word: u32) -> u32 {
+    word.wrapping_shr(u32::BITS.wrapping_div(2))
+}
+
+/// Answers where the `ordinal`th register a frame save preserves is written,
+/// as a displacement from the frame base.
+///
+/// Descending, one [`STACK_SLOT_BYTES`] apart, in the bit order [`named`]
+/// walks. The base is the stack pointer as it stood *before* the extent was
+/// reserved, so every slot this answers is inside the frame the same row
+/// opened and a save and the restore that answers it read one layout.
+///
+/// It is here and not in each machine because a save written by one lowering
+/// is read by the restore another emits: a body compiled through the host
+/// machine and stepped through the interpreter has to find its preserved
+/// registers in the same words, and two descending layouts that disagree by
+/// one slot lose the first register saved and answer with whatever the caller
+/// left there.
+///
+/// Nothing for an ordinal whose slot cannot be spelled, which is a frame
+/// saving more registers than a displacement reaches rather than a slot at
+/// zero: zero is the frame base itself and is a real address.
+#[inline]
+#[must_use]
+pub const fn slot(ordinal: u32) -> Option<i64> {
+    let Ok(stride) = i64::try_from(STACK_SLOT_BYTES) else {
+        return None;
+    };
+    let Some(step) = i64::from(ordinal).checked_add(1) else {
+        return None;
+    };
+    let Some(below) = step.checked_mul(stride) else {
+        return None;
+    };
+    below.checked_neg()
+}
+
+/// Answers how many registers one mask names.
+///
+/// A count and never a set: what it is for is pricing a frame, which needs the
+/// number of accesses the save and the restore each write and not which
+/// registers they touch.
+#[inline]
+#[must_use]
+pub const fn counted(mask: u32) -> u32 {
+    (mask & every()).count_ones()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the writer packs the readers take back out.
+    ///
+    /// The one statement this module makes about the word, read from both
+    /// ends. A halving that moved in [`carried`] and not in [`extent`] would
+    /// hand every machine a frame extent with a register mask folded into it,
+    /// and the only thing that would notice is a body large enough for the
+    /// difference to run off the stack.
+    #[test]
+    fn what_the_word_carries_is_what_the_halves_answer() {
+        for bytes in [0_u32, 8, 16, 4096, 0xffff] {
+            for mask in [0_u32, 1, 1 << 3, every()] {
+                let word = carried(bytes, mask)
+                    .expect("the extent and the bank each fit their half");
+                assert_eq!(
+                    extent(word),
+                    bytes,
+                    "the extent {bytes} came back as {} out of {word:#x}",
+                    extent(word),
+                );
+                assert_eq!(
+                    preserved(word),
+                    mask,
+                    "the bank {mask:#x} came back as {:#x} out of {word:#x}",
+                    preserved(word),
+                );
+            }
+        }
+    }
+
+    /// Every bit the bank half answers is a bit the register reading names.
+    ///
+    /// What makes [`preserved`] a mask and not a shifted number: a machine
+    /// walks it straight into [`named`] without moving it back down, so a
+    /// half read at the wrong shift names the wrong registers here rather
+    /// than in the machine that stored them.
+    #[test]
+    fn the_bank_half_is_a_mask_the_register_reading_speaks() {
+        let word =
+            carried(16, every()).expect("the whole bank fits its half");
+        assert!(
+            preservable(preserved(word)),
+            "the bank half {:#x} names a register no body may preserve",
+            preserved(word),
+        );
+        assert_eq!(
+            counted(preserved(word)),
+            counted(every()),
+            "the bank half names a different count of registers than the \
+             bank it was written from",
+        );
+    }
+
+    /// The slots descend, one stack stride apart, and none of them is the
+    /// frame base.
+    ///
+    /// A save that wrote at the base would overwrite the caller's own word,
+    /// and two slots the same distance apart in one direction and not the
+    /// other is a restore reading the register beside the one it saved.
+    #[test]
+    fn every_saved_slot_is_one_stride_below_the_one_before_it() {
+        let stride = i64::try_from(STACK_SLOT_BYTES)
+            .expect("a stack stride fits a displacement");
+        let mut previous = 0_i64;
+        for ordinal in 0..counted(every()) {
+            let slot = slot(ordinal).expect("the bank's slots are spellable");
+            assert_eq!(
+                slot,
+                previous - stride,
+                "slot {ordinal} does not stand one stride below the last",
+            );
+            assert!(slot < 0, "slot {ordinal} is not below the frame base");
+            previous = slot;
+        }
+    }
+}

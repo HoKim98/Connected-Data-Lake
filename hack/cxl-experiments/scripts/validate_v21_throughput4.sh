@@ -51,15 +51,15 @@ for ((t=1; t<=K_THR+WARMUP; t++)); do
 
     # (b) shared-window staging stream (2 staging copies, no kernel crossing per chunk)
     a=$(now)
-    "$BIN/exp-foldwindow" --fold "$FOLD" --chunk-size "$CHUNK" --window-slots "$WSLOTS" < "$BIG"; rc=$?
+    "$BIN/exp-foldwindow" --fold "$FOLD" --chunk-size "$CHUNK" --window-slots "$WSLOTS" < "$BIG"; win_rc=$?
     b=$(now)
-    [ "$rc" = 0 ] && echo "$t,$wu,foldwindow_$FOLD,$(elapsed $a $b),$THR_STREAM" >> "$OUT/throughput.csv"
+    [ "$win_rc" = 0 ] && echo "$t,$wu,foldwindow_$FOLD,$(elapsed $a $b),$THR_STREAM" >> "$OUT/throughput.csv"
 
     # (c) matched-verification pipe (same folds + 2 boundary copies + crossings)
     a=$(now)
-    "$BIN/exp-foldpipe" stamp --fold "$FOLD" < "$BIG" | "$BIN/exp-foldpipe" verify --fold "$FOLD"; rc=$?
+    "$BIN/exp-foldpipe" stamp --fold "$FOLD" < "$BIG" | "$BIN/exp-foldpipe" verify --fold "$FOLD"; pipe_rc=$?
     b=$(now)
-    [ "$rc" = 0 ] && echo "$t,$wu,foldpipe_$FOLD,$(elapsed $a $b),$THR_STREAM" >> "$OUT/throughput.csv"
+    [ "$pipe_rc" = 0 ] && echo "$t,$wu,foldpipe_$FOLD,$(elapsed $a $b),$THR_STREAM" >> "$OUT/throughput.csv"
 
     # (d) matched-verification loopback TCP (same folds + 2 copies + TCP)
     port=$((sock_port + (t*4 + fi_) % 400))

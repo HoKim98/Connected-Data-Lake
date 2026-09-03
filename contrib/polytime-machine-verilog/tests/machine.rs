@@ -763,6 +763,62 @@ fn the_shape_of_the_design_is_the_shape_the_options_named() {
     assert!(!text.contains("32'd0: begin"));
 }
 
+/// A register file this design synthesises none of is refused on the
+/// directive road too, and not only on the selection road.
+///
+/// Both roads write into the same `case` arm. `select::banked` stands on the
+/// selection road and names the reason: the difference between a design that
+/// cannot spell `FConst32` and one that spells it as an integer assignment
+/// and says nothing. A directive road that read only the register number and
+/// the value would be the second of those, and a backend walking directives
+/// would get a module whose float constants are integers with nothing said.
+///
+/// `Xconst64` beside each refusal is what keeps this about the register file:
+/// the same register, the same value and the same road answer for the integer
+/// row, so the refusals below are the file and never the operands.
+#[test]
+fn a_register_file_this_design_has_not_is_refused_on_the_directive_road() {
+    let program = program();
+    let mut linear = vec![0; program.linear_bytes()];
+    let mut object = vec![0; OBJECT_BYTES];
+    let mut design = VerilogMachine::<REGISTERS>::new(
+        program.code(),
+        program.bodies(),
+        &mut linear,
+        &mut object,
+        options(),
+    )
+    .expect("the design takes the image");
+    Emitter::open(&mut design, 0).expect("the record opens");
+
+    Emitter::emit_const(&mut design, tag(Opcode::Xconst64), 1, 7)
+        .expect("the integer constant this design does spell");
+    assert!(
+        Emitter::emit_const(&mut design, tag(Opcode::FConst32), 1, 7).is_err(),
+        "a float constant was written into the integer file with nothing \
+         said, which is the exact fault asking on the selection road exists \
+         to prevent",
+    );
+    assert!(
+        Emitter::emit_const(&mut design, tag(Opcode::Vconst128), 1, 7)
+            .is_err(),
+        "a vector constant was written into the integer file with nothing \
+         said",
+    );
+
+    Emitter::emit_move(&mut design, tag(Opcode::Xmov), 2, 1)
+        .expect("the integer move this design does spell");
+    assert!(
+        Emitter::emit_move(&mut design, tag(Opcode::Fmov), 2, 1).is_err(),
+        "a float move carried a rounding file's value through the integer \
+         file",
+    );
+    assert!(
+        Emitter::emit_move(&mut design, tag(Opcode::Vmov), 2, 1).is_err(),
+        "a vector move carried a packed lane layout through the integer file",
+    );
+}
+
 #[test]
 fn a_register_the_design_has_not_is_refused() {
     let program = program();

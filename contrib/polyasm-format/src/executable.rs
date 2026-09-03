@@ -1547,6 +1547,28 @@ mod tests {
         );
     }
 
+    /// One encoded frame is the bytes [`FRAME_HEADER_BYTES`] names.
+    ///
+    /// The constant and the encoder are two statements of one layout and the
+    /// doc beside the constant is a third. That doc named four `u16` fields
+    /// where the encoder writes five, so it and the number it stated
+    /// disagreed by two bytes, and nothing computed either. This reads the
+    /// operand start the encoder recorded, which is the distance from the
+    /// frame to its first operand byte, and holds it to the constant.
+    #[test]
+    fn one_frame_is_the_bytes_this_constant_names() {
+        let stream = InstructionStream::new(&[
+            InstructionRecord::new(Opcode::Xconst8, 3, 1, vec![0, 42]).unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(
+            stream.operand_starts.first().copied(),
+            u32::try_from(FRAME_HEADER_BYTES).ok(),
+            "the encoder puts an instruction's first operand somewhere other \
+             than where FRAME_HEADER_BYTES says the frame ends",
+        );
+    }
+
     #[test]
     fn decoder_rejects_magic_and_instruction_tag_damage() {
         let section = encode(&image()).unwrap();

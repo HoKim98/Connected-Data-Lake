@@ -24,6 +24,7 @@ use ::polyasm_format::{
     },
     ir::STEP_REGISTERS,
     register::Register,
+    transfer::trailing_landing_bytes,
 };
 use ::wasm_direct_core::{
     error::bail,
@@ -273,12 +274,10 @@ pub fn encode(
         | OperandLayout::RegisterTarget
         | OperandLayout::TwoRegistersTarget
         | OperandLayout::RegistersTarget(_) => {
-            let named = length.saturating_sub(match opcode.operand_layout() {
-                OperandLayout::RegisterTarget
-                | OperandLayout::TwoRegistersTarget
-                | OperandLayout::RegistersTarget(_) => TRANSFER_BYTES,
-                _ => 0,
-            });
+            let named = match trailing_landing_bytes(opcode) {
+                Some(landing) => length.saturating_sub(landing),
+                None => length,
+            };
             for index in 0..named {
                 let Some(register) = registers.get(index) else {
                     bail!(
@@ -337,15 +336,11 @@ pub fn encode(
                 bail!(InvalidData, "{opcode:?} names a register a step lacks")
             };
             byte(*register, &mut at, into)?;
-            let width = length.saturating_sub(1).saturating_sub(
-                match opcode.operand_layout() {
-                    OperandLayout::RegisterImmediate8Target
-                    | OperandLayout::RegisterImmediate32Target => {
-                        TRANSFER_BYTES
-                    }
-                    _ => 0,
-                },
-            );
+            let carried = length.saturating_sub(size_of::<u8>());
+            let width = match trailing_landing_bytes(opcode) {
+                Some(landing) => carried.saturating_sub(landing),
+                None => carried,
+            };
             immediate(opcode, selected.immediate, width, &mut at, into)?;
         }
         OperandLayout::TwoRegistersI8 | OperandLayout::TwoRegistersU8 => {

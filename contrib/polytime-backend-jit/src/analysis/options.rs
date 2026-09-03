@@ -15,10 +15,13 @@ extern crate alloc;
 pub struct ShapeOptions {
     /// Whether a leaf body's frame is dropped when nothing can reach it.
     ///
-    /// A frame is reachable only through the frame pointer, so a body that
-    /// never reads one and never calls cannot observe the slack it reserved:
-    /// the push, the reservation, the release and the pop are four steps
-    /// whose only effect is on a stack nothing addresses.
+    /// A frame is reachable through the frame pointer and through the register
+    /// the ABI names as the stack pointer, so a body that reads neither and
+    /// never calls cannot observe the slack it reserved: the push, the
+    /// reservation, the release and the pop are four steps whose only effect
+    /// is on a stack nothing addresses. A body that names the stack pointer is
+    /// addressing that slack by hand, and dropping its reservation leaves
+    /// those addresses standing over whatever the pointer already held.
     #[arg(
         long = "polytime-shape-elide-frames",
         env = "POLYTIME_SHAPE_ELIDE_FRAMES",

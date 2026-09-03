@@ -33,8 +33,8 @@ for N in 1 2 4 6 8 12 16; do
     for ((i=0;i<N;i++)); do
       c=$(region "v22u.$$.$i" "$REGION"); C+=("$c")
       ( "$RUN" produce --path "$c" --input "$SCL" --size "$REGION" --fold "$FOLD" >/dev/null 2>&1 & pp=$!
-        "$RUN" consume --path "$c" --size "$REGION" --fold "$FOLD" >/dev/null 2>&1; cc=$?
-        wait $pp; pr=$?; [ "$cc" = 0 ] && [ "$pr" = 0 ] ) & P+=($!)
+        "$RUN" consume --path "$c" --size "$REGION" --fold "$FOLD" >/dev/null 2>&1; unpinned_cc=$?
+        wait $pp; unpinned_pr=$?; [ "$unpinned_cc" = 0 ] && [ "$unpinned_pr" = 0 ] ) & P+=($!)
     done
     ok=0; for p in "${P[@]}"; do wait $p && ok=$((ok+1)); done
     b=$(now)
@@ -70,8 +70,8 @@ for N in 1 2 4 6 8 12; do
       c=$(region "v22p.$$.$i" "$REGION"); C+=("$c")
       pcpu=${PCPUS[$((2*i))]}; ccpu=${PCPUS[$((2*i+1))]}
       ( taskset -c "$pcpu" "$RUN" produce --path "$c" --input "$SCL" --size "$REGION" --fold "$FOLD" >/dev/null 2>&1 & pp=$!
-        taskset -c "$ccpu" "$RUN" consume --path "$c" --size "$REGION" --fold "$FOLD" >/dev/null 2>&1; cc=$?
-        wait $pp; pr=$?; [ "$cc" = 0 ] && [ "$pr" = 0 ] ) & P+=($!)
+        taskset -c "$ccpu" "$RUN" consume --path "$c" --size "$REGION" --fold "$FOLD" >/dev/null 2>&1; pinned_cc=$?
+        wait $pp; pinned_pr=$?; [ "$pinned_cc" = 0 ] && [ "$pinned_pr" = 0 ] ) & P+=($!)
     done
     ok=0; for p in "${P[@]}"; do wait $p && ok=$((ok+1)); done
     b=$(now)

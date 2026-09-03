@@ -112,6 +112,34 @@ impl PolytimeWorkTemplate {
         }
     }
 
+    /// Answers the namespace and the name this work is entered under.
+    ///
+    /// A work's numeric identity is a hash of the two and cannot be read back,
+    /// so the manifest is the only place the pair survives the compiler. It is
+    /// the same reading the object writer does when it publishes a symbol for
+    /// a work, which is what makes a name asked of a container and the same
+    /// name asked of the shared object beside it name one work and not two.
+    ///
+    /// A work whose manifest is absent, is not text, carries no separator or
+    /// leaves either half empty answers nothing. That is a work no name
+    /// selects rather than a container that cannot be read: a module publishes
+    /// one work per offloadable graph unit and a caller asking for a name is
+    /// asking which of them, not whether all of them are named.
+    #[must_use]
+    pub fn named(&self) -> Option<(alloc::string::String, alloc::string::String)>
+    {
+        let carried = self.template.manifest_str()?;
+        let (namespace, name) = ::core::str::from_utf8(carried.to_bytes())
+            .ok()?
+            .split_once(crate::consts::SYMBOL_SEPARATOR)?;
+        (!namespace.is_empty() && !name.is_empty()).then(|| {
+            (
+                alloc::string::String::from(namespace),
+                alloc::string::String::from(name),
+            )
+        })
+    }
+
     /// Creates one work over a newly allocated, permanently fixed memory.
     #[inline]
     pub fn instantiate(&self) -> Result<PolytimeWork> {

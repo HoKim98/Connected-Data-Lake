@@ -138,8 +138,8 @@ printf 'lane_backends\t%s\n' "$(timeout 60 ls "$LANE_ROOT/lib/rustlib/$HOST/code
 printf 'sibling_lanes\t%s\n' "$(timeout 60 ls -d "$BUILD_ROOT"/lane-* 2>/dev/null | wc -l)"
 for LANE_TARGET in $POLYASM_TARGETS; do
     printf 'lane_libs\t%s\t%s\n' "$LANE_TARGET" "$(timeout 60 ls "$LANE_ROOT/lib/rustlib/$LANE_TARGET/lib" | wc -l)"
-    printf 'lane_cfg\t%s\t%s\n' "$LANE_TARGET" "$(timeout 300 "$LANE_ROOT/bin/rustc" --target "$LANE_TARGET" --print cfg | grep -E '^target_(arch|abi|pointer_width)=' | tr '\n' ' ')"
-    VERIFY_EXIT="$?"
+    LANE_CFG="$(timeout 300 "$LANE_ROOT/bin/rustc" --target "$LANE_TARGET" --print cfg)" && VERIFY_EXIT=0 || VERIFY_EXIT=$?
+    printf 'lane_cfg\t%s\t%s\n' "$LANE_TARGET" "$(printf '%s\n' "$LANE_CFG" | grep -E '^target_(arch|abi|pointer_width)=' | tr '\n' ' ')"
     printf 'verify_exit\t%s\t%s\n' "$LANE_TARGET" "$VERIFY_EXIT"
     test "$VERIFY_EXIT" -eq 0 || exit "$VERIFY_EXIT"
 done

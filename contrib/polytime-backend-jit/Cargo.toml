@@ -41,4 +41,9 @@ clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
 tracing = { workspace = true, optional = true, features = ["attributes"] }
-wasm-direct-core = { workspace = true }
+# `clap` above is not optional and links `std`, which owns `panic_impl` and the
+# global allocator, so there is no configuration of this crate in which those
+# lang items lack an owner. `foreign-lang-items` hands them over. It is named
+# here rather than behind a feature because a feature would leave the empty
+# default this crate declares refusing to compile with E0152.
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

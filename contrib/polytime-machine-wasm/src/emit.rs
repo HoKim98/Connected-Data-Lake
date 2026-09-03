@@ -50,6 +50,7 @@ use ::polyasm_format::{
     bank::Bank as Declared,
     executable::{ByteOrder, Opcode},
     packed::{Lane, packed},
+    place::{self, Placement},
 };
 use ::polytime_core::portable::decode::MemoryHelper;
 use ::polytime_core::{
@@ -436,6 +437,7 @@ pub struct WasmMachine<
     landed: bool,
     indirect: bool,
     records: u32,
+    frame_bytes: u32,
     linear: [u8; 0],
     registers: [u64; REGISTERS],
 }
@@ -478,6 +480,7 @@ impl<
             landed: false,
             indirect: false,
             records: 0,
+            frame_bytes: 0,
             linear: [],
             registers: [0; REGISTERS],
         }
@@ -541,6 +544,7 @@ impl<
         self.landed = false;
         self.indirect = false;
         self.records = 0;
+        self.frame_bytes = 0;
     }
 
     /// Lends this machine's own arena to the lowering and takes it back.
@@ -569,6 +573,7 @@ impl<
             landed,
             indirect,
             records,
+            frame_bytes,
             ..
         } = self;
         let mut assembler = Assembler {
@@ -585,6 +590,7 @@ impl<
             landed: *landed,
             indirect: *indirect,
             records: *records,
+            frame_bytes: *frame_bytes,
         };
         let answer = act(&mut assembler);
         *written = assembler.written;
@@ -594,6 +600,7 @@ impl<
         *landed = assembler.landed;
         *indirect = assembler.indirect;
         *records = assembler.records;
+        *frame_bytes = assembler.frame_bytes;
         answer
     }
 }
@@ -2480,6 +2487,16 @@ pub struct Assembler<'a> {
 
     /// The lowest ordinal count a module holding these records must declare.
     records: u32,
+
+    /// How many frame bytes the record being written has reserved and not
+    /// released.
+    ///
+    /// Held because [`::polyasm_format::frame::released`] is a question about
+    /// the body and not about the row: the same release is a body's own after
+    /// a matching reservation and is a stack pointer moved above where the
+    /// frame began when it stands alone. A machine keeping no count has
+    /// nowhere to ask it and writes the adjustment either way.
+    frame_bytes: u32,
 }
 
 impl<'a> Assembler<'a> {
@@ -2509,6 +2526,7 @@ impl<'a> Assembler<'a> {
             landed: false,
             indirect: false,
             records: 0,
+            frame_bytes: 0,
         }
     }
 
@@ -2539,6 +2557,7 @@ impl<'a> Assembler<'a> {
         self.landed = false;
         self.body = self.written;
         self.open = true;
+        self.frame_bytes = 0;
         Ok(())
     }
 
@@ -3036,6 +3055,23 @@ impl<'a> Assembler<'a> {
     /// instruction reads as a number, so the same `i64.const` writes both and
     /// only the global index tells them apart. That index is the whole
     /// correctness of this method.
+    ///
+    /// # Which rows this directive is for
+    ///
+    /// [`place::placement`] answers it, and this method asked nothing for as
+    /// long as anybody looked: it read [`Bank::of`] for the destination file
+    /// and wrote a constant for every row that has a destination, so a
+    /// big-endian atomic add handed here came out as an `i64.const` and the
+    /// module validated. The census could not see it, because the census
+    /// walks the selection road and the selection road never reaches this
+    /// method with such a row.
+    ///
+    /// The relocated constant is refused rather than written. `Xpcadd` places
+    /// what a relocation resolved, which is an address of the linked PolyASM
+    /// image, and no register here names one: a record is entered through
+    /// `call_indirect` on a table index, and the guest's memory is this
+    /// module's own linear memory. There is an `i64.const` to write and no
+    /// number to write in it.
     pub(crate) fn emit_const(
         &mut self,
         operation: u32,
@@ -3044,6 +3080,26 @@ impl<'a> Assembler<'a> {
     ) -> Result<()> {
         let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
+        match place::placement(opcode) {
+            None => bail!(
+                InvalidInput,
+                "{opcode:?} places no constant, and this directive writes the \
+                 rows the registry names as constants"
+            ),
+            Some(Placement::Relocation) => bail!(
+                Unsupported,
+                "{opcode:?} places the address a relocation resolved in the \
+                 linked image, and no register of this module names one: a \
+                 record is reached by table index and memory is this \
+                 module's own"
+            ),
+            Some(Placement::Opcode(named)) if named != value => bail!(
+                InvalidInput,
+                "{opcode:?} names the value {named} in the opcode itself and \
+                 this directive carries {value}"
+            ),
+            Some(Placement::Opcode(_) | Placement::Immediate) => {}
+        }
         let bank = Bank::of(opcode, DESTINATION_SLOT)?;
         if matches!(bank, Bank::Vector) {
             self.put(OP_PREFIX_VECTOR)?;
@@ -3066,12 +3122,18 @@ impl<'a> Assembler<'a> {
 
     /// Directs one register's bits into another of the same file.
     ///
-    /// Both slots are read, and not only the first. `Xmov` names the integer
-    /// file in both and `Vmov` names the vector file in both, so a move that
+    /// Which rows those are is [`place::moves`]'s answer. Reading the two
+    /// slots and requiring them to name one file is *not* that question:
+    /// every unary row in the registry names two slots and most of them name
+    /// one file in both, so a negate, a byte swap and a float conversion all
+    /// passed that reading and came out of here as a plain carry with the
+    /// operation dropped.
+    ///
+    /// Both slots are still read, because the file the carry is spelled in is
+    /// not the same question as which row it is: `Xmov` names the integer
+    /// file in both and `Vmov` names the vector file in both, and a move that
     /// consulted neither wrote the integer global for a vector step and lost
-    /// the value it is handed to carry. The two are required to agree, because
-    /// a move between files is a reinterpretation and this directive is not
-    /// the one that spells it.
+    /// the value it is handed to carry.
     pub(crate) fn emit_move(
         &mut self,
         operation: u32,
@@ -3080,6 +3142,13 @@ impl<'a> Assembler<'a> {
     ) -> Result<()> {
         let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
+        if !place::moves(opcode) {
+            bail!(
+                InvalidInput,
+                "{opcode:?} is not one of the three rows the registry names \
+                 as a carry between two registers of one file"
+            )
+        }
         let destination = Bank::of(opcode, DESTINATION_SLOT)?;
         let source = Bank::of(opcode, SOURCE_SLOT)?;
         if destination != source {
@@ -3383,30 +3452,63 @@ impl<'a> Assembler<'a> {
         self.put_indexed(OP_CALL, FUNCTION_FOREIGN)
     }
 
+    /// Writes the adjustment one reservation is, and holds what it reserved.
+    ///
+    /// The count is [`::polyasm_format::frame::reserved`]'s, so a reservation
+    /// this machine cannot spell is refused at the same point every machine
+    /// refuses it rather than wrapping into a small frame the release below
+    /// would then accept.
     pub(crate) fn emit_frame_open(
         &mut self,
         bytes: u32,
         _saved: u32,
     ) -> Result<()> {
+        let Some(held) = ::polyasm_format::frame::reserved(
+            self.frame_bytes,
+            bytes,
+        ) else {
+            bail!(InvalidInput, "a frame reservation outran its own counter")
+        };
         let pointer = self.stack_pointer()?;
         self.put_indexed(OP_GLOBAL_GET, pointer)?;
         self.put(OP_I64_CONST)?;
         self.put_signed(i64::from(bytes))?;
         self.put(OP_I64_SUB)?;
-        self.put_indexed(OP_GLOBAL_SET, pointer)
+        self.put_indexed(OP_GLOBAL_SET, pointer)?;
+        self.frame_bytes = held;
+        Ok(())
     }
 
+    /// Writes the adjustment one release is, and refuses a release the body
+    /// cannot make.
+    ///
+    /// A release naming more bytes than the record reserved leaves the stack
+    /// pointer above where the frame began, and the adjustment written for it
+    /// is well formed WebAssembly whatever number it carries, so nothing
+    /// downstream would catch it. [`::polyasm_format::frame::released`] is
+    /// the point it is caught at, and it is the format's answer rather than
+    /// this machine's because the rows are the format's rows.
     pub(crate) fn emit_frame_close(
         &mut self,
         bytes: u32,
         _saved: u32,
     ) -> Result<()> {
+        let Some(held) =
+            ::polyasm_format::frame::released(self.frame_bytes, bytes)
+        else {
+            bail!(
+                InvalidInput,
+                "a frame closed by {bytes} bytes, more than it had open"
+            )
+        };
         let pointer = self.stack_pointer()?;
         self.put_indexed(OP_GLOBAL_GET, pointer)?;
         self.put(OP_I64_CONST)?;
         self.put_signed(i64::from(bytes))?;
         self.put(OP_I64_ADD)?;
-        self.put_indexed(OP_GLOBAL_SET, pointer)
+        self.put_indexed(OP_GLOBAL_SET, pointer)?;
+        self.frame_bytes = held;
+        Ok(())
     }
 
     pub(crate) fn emit_unary(

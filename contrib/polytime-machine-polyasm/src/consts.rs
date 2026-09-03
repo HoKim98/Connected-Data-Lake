@@ -147,4 +147,10 @@ pub(crate) const SIGN_EXTENSION_BYTE: u8 = 0xff;
 /// Twenty-four bytes covers that widest schema; sizing it as a constant
 /// rather than per instruction is what keeps the emitter free of a heap,
 /// which matters because a machine can be hardware and hardware has none.
-pub(crate) const SCRATCH: usize = 24;
+///
+/// Public because [`crate::select::encode`] is: its buffer parameter is an
+/// array of exactly this length, so a caller outside this crate that could
+/// not name the number could not call the encoder at all and would write the
+/// operand bytes itself, which is the second reading of the wire format this
+/// crate exists to prevent.
+pub const SCRATCH: usize = 24;

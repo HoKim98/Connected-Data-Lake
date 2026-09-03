@@ -238,3 +238,97 @@ fn a_branch_naming_a_label_nothing_bound_is_refused_when_the_body_closes() {
     body.jump(Opcode::Jump, never).expect("a jump is written");
     assert!(body.finish().is_err());
 }
+
+/// A data object's address is placed in a field the registry reads as signed.
+///
+/// [`Body::address_of`] lands `RelocationKind::Absolute32`, which
+/// [`::polyasm_format::immediate::relocated`] calls unsigned, on `Xconst32`,
+/// whose field [`::polyasm_format::immediate::immediate`] calls signed. The
+/// two answers are about the same four bytes, and the registry holds no
+/// unsigned four-byte integer constant to land them on instead, which
+/// `polyasm-format`'s own
+/// `the_registry_holds_no_unsigned_four_byte_integer_constant` states and
+/// holds.
+///
+/// So this pins the disagreement and pins its bound. The bound is what makes
+/// the row the right one to keep: a data object is placed below the end of
+/// the initialized data, an address there is far under what the signed field
+/// reaches, and the linker refuses a placement it cannot write rather than
+/// wrapping one. The addresses that can carry a top bit are the heap
+/// boundaries the host answers for, and the LLVM lane clears the top on those
+/// and on nothing else, which
+/// `benchmarks/progressing/agent-mach-unsigned-pointer-cost.sh` counts at 225
+/// masked addresses in 2645944 instructions.
+///
+/// Moving this row to `Xconst64` closes the disagreement and spends four more
+/// immediate bytes at every symbol address in the image, which the measured
+/// figure above does not buy back. This turning red is a producer changing
+/// which row it places an address on, and that is a decision, not a detail.
+#[test]
+fn a_data_objects_address_is_placed_in_a_field_the_registry_reads_as_signed() {
+    use ::polyasm_format::{
+        executable::{Data, RelocationKind},
+        immediate::{Immediate, immediate, relocated},
+    };
+
+    let mut reader = body();
+    reader
+        .address_of(0, 0, "object", 0)
+        .expect("an address is written");
+    reader.nullary(Opcode::Ret).expect("a return is written");
+    let emitted = reader.finish().expect("the body closed");
+
+    let mut built = Image::new(Some(0));
+    built.push_function(Function::defined(
+        "entry",
+        Linkage::Export,
+        CallingConvention::Fast,
+        Vec::new(),
+        vec![AbiParam::normal(ScalarType::I64)],
+        RECORD_ALIGNMENT,
+        emitted.stream,
+        emitted.relocations,
+    ));
+    built.push_data(Data::new(
+        "object",
+        Linkage::Local,
+        Some(1),
+        false,
+        false,
+        vec![7, 7, 7, 7],
+        Vec::new(),
+    ));
+    let bytes = image::envelope(&built, 1).expect("a file is written");
+    let (linked, program) = loaded(&bytes);
+
+    let placed = steps(&program, 0);
+    assert_eq!(
+        placed[0].opcode,
+        Opcode::Xconst32,
+        "an address is no longer placed on the four-byte signed constant, \
+         which is the row this whole claim is about",
+    );
+    assert_eq!(
+        (
+            immediate(Opcode::Xconst32),
+            relocated(RelocationKind::Absolute32),
+        ),
+        (Some(Immediate::Signed), Immediate::Unsigned),
+        "the row and the relocation stopped disagreeing about the four bytes \
+         they share, so the mask the LLVM lane spends is no longer buying \
+         anything",
+    );
+
+    assert!(
+        !linked.data.is_empty(),
+        "the linker placed no data, so the address below is not an address",
+    );
+    let address = placed[0].immediate;
+    assert!(
+        (0..=i64::from(i32::MAX)).contains(&address),
+        "the address this record carries is {address}, which is outside what \
+         the signed field reaches; a data object placed there is the guest \
+         reading a negative pointer, and it is the placement the LLVM lane's \
+         mask exists for",
+    );
+}

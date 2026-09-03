@@ -68,6 +68,77 @@ const LIFECYCLE: &str = include_str!("fixtures/lifecycle.ll");
 /// inliner writes beside every inlined `&mut`.
 const METADATA_OPERAND: &str = include_str!("fixtures/metadata-operand.ll");
 
+/// Two halves added, which is arithmetic no PolyASM step rounds.
+///
+/// A half is carried in the integer bank as its own bits, so a floating
+/// opcode named over one reads the floating register that happens to carry
+/// the same number. The shape of such a lowering is right and its file is
+/// wrong, which is the one kind of mistake a shape assertion cannot see, so
+/// the claim made here is that the body is refused and never emitted.
+const HALF_ARITHMETIC: &str = include_str!("fixtures/half-arithmetic.ll");
+
+/// A half widened to a single, which is a rounding with the same problem.
+const HALF_WIDENED: &str = include_str!("fixtures/half-widened.ll");
+
+/// Two brain floats ordered, at a width this tree states no format for.
+///
+/// A brain float and a half are the same sixteen bits and put the boundary
+/// between exponent and mantissa in different places, and every bound an
+/// ordering reads is one of those places. This tree has a type stating the
+/// half's arrangement and none stating the other's, so the other is refused
+/// and never read as the format this tree does have a type for.
+const BRAIN_FLOAT_ORDERING: &str =
+    include_str!("fixtures/brain-float-ordering.ll");
+
+/// The same width classified, refused for the same reason.
+const BRAIN_FLOAT_CLASS: &str = include_str!("fixtures/brain-float-class.ll");
+
+/// Whether one module lowers at all, with no stub standing in for it.
+///
+/// Stubbing is on by default and a stubbed body is a trap that lowers without
+/// complaint, so a refusal would be invisible under it. Each refused shape is
+/// a module of its own, because a translation refuses on the first body it
+/// cannot spell and two shapes in one file would leave the second unread.
+fn lowers(source: &str) -> bool {
+    let mut options = LlvmFrontendOptions::default();
+    options.stub_unlowerable = false;
+    LlvmFrontend::new(options)
+        .translate(source.as_bytes())
+        .is_ok()
+}
+
+#[test]
+fn arithmetic_over_a_float_narrower_than_any_register_is_refused() {
+    assert!(
+        !lowers(HALF_ARITHMETIC),
+        "no PolyASM step rounds at a width PolyASM has no register for"
+    );
+}
+
+#[test]
+fn a_conversion_out_of_a_narrow_float_is_refused() {
+    assert!(
+        !lowers(HALF_WIDENED),
+        "a widening reads the float bank and a narrow float is not in it"
+    );
+}
+
+#[test]
+fn ordering_two_floats_of_a_format_nothing_states_is_refused() {
+    assert!(
+        !lowers(BRAIN_FLOAT_ORDERING),
+        "nothing here says where a brain float's exponent ends"
+    );
+}
+
+#[test]
+fn classifying_a_float_of_a_format_nothing_states_is_refused() {
+    assert!(
+        !lowers(BRAIN_FLOAT_CLASS),
+        "the bounds a classification reads are places in a format"
+    );
+}
+
 /// Lowers one scenario and answers the container it becomes.
 ///
 /// The frontend answers a program rather than bytes, and the bytes are that

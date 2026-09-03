@@ -304,10 +304,29 @@ pub(crate) const WIDE_TURN_MASK: i8 = 127;
 
 /// Bits a float narrower than any PolyASM floating register occupies.
 ///
-/// Sixteen, which is what both a half and a brain float are. The value is
-/// carried in the integer bank at that width rather than widened, because
-/// widening it would change the bits the softfloat body reading it expects.
-pub(crate) const NARROW_FLOAT_BITS: u32 = 16;
+/// What both a half and a brain float are. The value is carried in the
+/// integer bank at that width rather than widened, because widening it would
+/// change the bits the softfloat body reading it expects. The count is the
+/// storage's own and never a number written here, so it and every mask cut
+/// from [`NARROW_FLOAT_BITS_MASK`] state one width between them.
+pub(crate) const NARROW_FLOAT_BITS: u32 = u16::BITS;
+
+/// The bits a half infinity holds, sign aside.
+///
+/// The type answers it, as it does at the two widths that have registers of
+/// their own. Nothing here writes an exponent width down.
+pub(crate) const HALF_FLOAT_INFINITE: u16 = f16::INFINITY.to_bits();
+
+/// The bits the smallest half normal holds.
+///
+/// The other bound of [`HALF_FLOAT_INFINITE`], as at the two wider formats.
+pub(crate) const HALF_FLOAT_SMALLEST_NORMAL: u16 = f16::MIN_POSITIVE.to_bits();
+
+/// The mantissa bit telling a quiet half NaN from a signalling one.
+///
+/// The highest bit the mantissa stores, counted the way the two wider
+/// formats count it.
+pub(crate) const HALF_FLOAT_QUIET: u16 = 1 << (f16::MANTISSA_DIGITS - 2);
 
 /// Bits LLVM states one lane's answer to a comparison in.
 ///
@@ -330,21 +349,35 @@ pub(crate) const NARROW_SIGNED_LIMIT: i32 = 0x7fff_ffff;
 /// The sixty-four bit counterpart of [`NARROW_SIGNED_LIMIT`].
 pub(crate) const WIDE_SIGNED_LIMIT: i64 = 0x7fff_ffff_ffff_ffff;
 
+/// Every bit a narrow float occupies, sign and all.
+///
+/// The mask a value arriving through the integer bank is cut down to before
+/// anything reads its sign. A narrow float is carried in a register wider
+/// than it is, so what sits above those bits belongs to whatever wrote the
+/// register and never to the float. The width is [`NARROW_FLOAT_BITS`] and is
+/// never written again here.
+///
+/// This and the two below say nothing about where an exponent ends, so they
+/// hold for a brain float exactly as they hold for a half.
+pub(crate) const NARROW_FLOAT_BITS_MASK: i32 =
+    (1 << NARROW_FLOAT_BITS).wrapping_sub(1);
+
 /// Every bit of a narrow float but its sign.
 ///
 /// Magnitude is what remains when the sign bit goes, so an absolute value of
 /// a float carried as bits is this mask and nothing else.
-pub(crate) const NARROW_FLOAT_MAGNITUDE: i32 = 0x7fff;
+pub(crate) const NARROW_FLOAT_MAGNITUDE: i32 = NARROW_FLOAT_BITS_MASK >> 1;
 
 /// The one bit of a narrow float [`NARROW_FLOAT_MAGNITUDE`] leaves out.
 ///
 /// A sign is moved by keeping every other bit of one operand and this bit of
 /// the other, so the two masks are a pair and neither is any use alone. It is
-/// named rather than taken as the complement of the magnitude because a
-/// narrow float is carried in a register wider than it is, and complementing
-/// a thirty-two bit mask would reach the bits above the float that nothing
-/// promises anything about.
-pub(crate) const NARROW_FLOAT_SIGN: i32 = 0x8000;
+/// the difference between the two masks above rather than the complement of
+/// the magnitude, because a narrow float is carried in a register wider than
+/// it is, and complementing a thirty-two bit mask would reach the bits above
+/// the float that nothing promises anything about.
+pub(crate) const NARROW_FLOAT_SIGN: i32 =
+    NARROW_FLOAT_BITS_MASK ^ NARROW_FLOAT_MAGNITUDE;
 
 /// Every bit of a wide float's high half but its sign.
 ///

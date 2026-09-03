@@ -479,6 +479,9 @@ const fn writes_first(opcode: Opcode) -> bool {
             | Opcode::BitcastFloatFromInt32
             | Opcode::BitcastFloatFromInt64
             | Opcode::VectorBitmask8X128
+            | Opcode::VectorSplat8X128
+            | Opcode::VectorSplat8X256
+            | Opcode::VectorSplat8X512
     )
 }
 
@@ -672,7 +675,6 @@ where
             step,
             previous,
             next,
-            options,
             plugin,
             capabilities,
             body.record,
@@ -693,7 +695,6 @@ fn shape_of<G>(
     step: &Step,
     previous: Option<&Step>,
     next: Option<&Step>,
-    options: &JitOptions,
     plugin: &G,
     capabilities: &Capabilities,
     record: u32,
@@ -749,7 +750,6 @@ where
         }
         return Ok(if reads { Shape::Load } else { Shape::Store });
     }
-    let _ = options;
     Ok(match step.opcode {
         Opcode::Nop => Shape::Folded,
         Opcode::PushFrame => {
@@ -1346,7 +1346,7 @@ fn liveness(
     for slot in out.iter_mut() {
         *slot = 0;
     }
-    for round in 0..LIVENESS_ROUNDS {
+    for _round in 0..LIVENESS_ROUNDS {
         let mut moved = false;
         for position in (0..steps).rev() {
             let Some((index, shape)) = plan.get(position) else {
@@ -1394,7 +1394,6 @@ fn liveness(
             *after = arriving;
         }
         if !moved {
-            let _ = round;
             return Ok(());
         }
     }

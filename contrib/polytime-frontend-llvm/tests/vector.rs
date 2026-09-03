@@ -63,8 +63,33 @@ const REVERSED_WIDE: &str = include_str!("fixtures/vector-reversed-wide.ll");
 /// A whole register of lanes that are not bytes.
 const HALF_LANES: &str = include_str!("fixtures/vector-half-lanes.ll");
 
-/// One lane read back out of a register.
+/// Two lanes read back out of a register, one named by a constant and one by
+/// a register.
+///
+/// PolyASM names no step that reads one lane. The registry does carry rows
+/// for it and nothing in this tree walks one, so what stands here is the pair
+/// of steps every machine does carry: the whole register into the frame and
+/// the lane back out of it as a scalar. The dynamic lane is what says the
+/// address is computed and not folded, and the constant one is what says the
+/// folded case still lands on the right byte.
 const LANE_OUT: &str = include_str!("fixtures/vector-lane-out.ll");
+
+/// The same register read as two lanes of eight bytes instead of sixteen of
+/// one.
+///
+/// The shape a packed searcher takes its answer apart with: the sixteen bytes
+/// are stored, the two words are read back and each is asked about on its
+/// own. It is the one fixture whose lanes are not bytes, so it is what says
+/// the stride between two lanes comes from the lane's own width.
+const LANE_HALVES: &str = include_str!("fixtures/vector-lane-halves.ll");
+
+/// Two lanes written into a register holding sixteen bytes of its own.
+///
+/// The other end of the reading above. An insertion into the lowest lane of
+/// an empty register is the first half of a broadcast and is answered
+/// elsewhere; this is every other insertion, which has to keep the fifteen
+/// lanes it did not write.
+const LANE_WRITTEN: &str = include_str!("fixtures/vector-lane-written.ll");
 
 /// A register of a width no vector row in the registry names.
 const NINETY_SIX: &str = include_str!("fixtures/vector-ninety-six.ll");
@@ -167,6 +192,26 @@ const LANE_WINDOW: &str = include_str!("fixtures/vector-lane-window.ll");
 /// the needle escapes the block that reads it and the four windows do not.
 const LANE_LOOP_WINDOW: &str =
     include_str!("fixtures/vector-lane-loop-window.ll");
+
+/// A whole vector register joined at a block two edges enter.
+///
+/// The one shape that asks what file an edge's move is spelled for. PolyASM
+/// numbers its three register files with one field and the opcode says which
+/// is meant, so a move spelled for the integer file over a value in the
+/// vector one copies the integer register carrying the same number, and the
+/// answer is whatever that register held. Both arms compute something the
+/// other cannot have left behind, so a move in the wrong file leaves the
+/// wrong bytes wherever it is read.
+const PHI_JOIN: &str = include_str!("fixtures/vector-phi-join.ll");
+
+/// The same value carried round a loop instead, seeded by a constant splat.
+///
+/// The shape the packed searchers are written in: a register of all ones
+/// entering the loop and the loop's own answer entering it every time after.
+/// It differs from the join above in that the phi's own register is a source
+/// of the edge that writes it, which is what an edge has to read before it
+/// writes anything.
+const PHI_CARRIED: &str = include_str!("fixtures/vector-phi-carried.ll");
 
 /// One comparison read by two steps rather than one: combined into a mask and
 /// gathered on its own beside it, in either order, and gathered twice.
@@ -656,15 +701,22 @@ fn a_lane_order_naming_fewer_lanes_than_the_register_holds_is_refused() {
 }
 
 #[test]
-fn a_lane_order_that_is_almost_a_broadcast_is_not_one() {
-    assert!(
-        !lowers(INSERT_THEN_REVERSE),
-        "an order over a lane an insertion wrote is still an order"
-    );
-    assert!(
-        !lowers(ALMOST_BROADCAST),
-        "one lane taken from anywhere else makes it no broadcast"
-    );
+fn a_lane_order_that_is_almost_a_broadcast_reaches_the_order_and_not_the_splat()
+{
+    for (source, entry) in [
+        (INSERT_THEN_REVERSE, "insert_then_reverse"),
+        (ALMOST_BROADCAST, "insert_then_almost_broadcast"),
+    ] {
+        let held = frames(source, entry);
+        assert!(
+            held.contains(&Opcode::VectorShuffle8X128),
+            "{entry} spells its order as the order it is"
+        );
+        assert!(
+            !held.contains(&Opcode::VectorSplat8X128),
+            "{entry} takes one lane from somewhere else and is no broadcast"
+        );
+    }
     assert!(
         !lowers(UNDEFINED_LANE),
         "a lane LLVM leaves undefined is a lane this answers nothing for"
@@ -696,11 +748,62 @@ fn a_lane_that_is_not_a_byte_is_refused() {
 }
 
 #[test]
-fn reading_one_lane_out_of_a_register_is_refused() {
-    assert!(
-        !lowers(LANE_OUT),
-        "the extracting rows carry no operand schema"
-    );
+fn a_lane_read_out_of_a_register_is_the_byte_that_lane_holds() {
+    let held = spanning(16, 17, 3);
+    for pick in [0_u64, 3, 9, 15] {
+        let at = pick.try_to_usize().unwrap_or(0);
+        let expected = u64::from(held.get(3).copied().unwrap_or(0))
+            | (u64::from(held.get(at).copied().unwrap_or(0)) << 8);
+        let memory = ran(
+            LANE_OUT,
+            "lanes_read_out_of_a_register",
+            16,
+            &[pick],
+            &[&held, &[0u8; 8]],
+        );
+        assert_eq!(word(&memory, 1), expected, "lane {pick} answers its byte");
+    }
+}
+
+#[test]
+fn a_register_read_as_two_words_answers_the_bytes_each_word_holds() {
+    let held = spanning(16, 17, 3);
+    let low = <[u8; 8]>::try_from(held.get(0..8).unwrap_or(&[]))
+        .map(u64::from_le_bytes)
+        .unwrap_or(0);
+    let high = <[u8; 8]>::try_from(held.get(8..16).unwrap_or(&[]))
+        .map(u64::from_le_bytes)
+        .unwrap_or(0);
+    assert_ne!(low, high, "the fixture's two words differ");
+
+    let memory =
+        ran(LANE_HALVES, "lanes_of_eight_bytes", 16, &[], &[&held, &[0u8; 8]]);
+    assert_eq!(word(&memory, 1), low ^ high);
+}
+
+#[test]
+fn a_lane_written_into_a_register_leaves_every_other_lane_alone() {
+    let held = spanning(16, 17, 3);
+    let byte = 0xa5_u64;
+    for pick in [0_u64, 5, 11, 15] {
+        let mut expected = held.clone();
+        if let Some(place) = expected.get_mut(5) {
+            *place = 0xa5;
+        }
+        if let Some(place) =
+            expected.get_mut(pick.try_to_usize().unwrap_or(0))
+        {
+            *place = 0xa5;
+        }
+        let memory = ran(
+            LANE_WRITTEN,
+            "lanes_written_into_a_register",
+            16,
+            &[pick, byte],
+            &[&held, &[0u8; 16]],
+        );
+        assert_eq!(read(&memory, 1, 16), expected, "lane {pick} is written");
+    }
 }
 
 #[test]
@@ -2063,6 +2166,79 @@ fn a_constant_register_reaches_the_splat_its_own_width_names() {
 
     assert!(held.contains(&Opcode::VectorSplat8X256), "{held:?}");
     assert!(!held.contains(&Opcode::VectorSplat8X128), "{held:?}");
+}
+
+#[test]
+fn a_vector_joined_at_a_block_keeps_the_arm_the_edge_came_from() {
+    let left = spanning(16, 17, 3);
+    let right = spanning(16, 29, 11);
+    let conjoined: Vec<u8> = left
+        .iter()
+        .zip(&right)
+        .map(|(held, other)| held & other)
+        .collect();
+    let disjoined: Vec<u8> = left
+        .iter()
+        .zip(&right)
+        .map(|(held, other)| held | other)
+        .collect();
+    assert_ne!(
+        conjoined, disjoined,
+        "the fixture's two arms answer different registers"
+    );
+
+    let taken = ran(
+        PHI_JOIN,
+        "a_vector_joined_at_a_block",
+        16,
+        &[0],
+        &[&left, &right, &[0u8; 16]],
+    );
+    assert_eq!(read(&taken, 2, 16), conjoined);
+
+    let other = ran(
+        PHI_JOIN,
+        "a_vector_joined_at_a_block",
+        16,
+        &[1],
+        &[&left, &right, &[0u8; 16]],
+    );
+    assert_eq!(read(&other, 2, 16), disjoined);
+}
+
+#[test]
+fn a_vector_carried_round_a_loop_keeps_what_every_turn_left_it() {
+    let windows = 3_u64;
+    let mut haystack = Vec::new();
+    for window in 0..windows {
+        for lane in 0..16_u64 {
+            let held = lane.wrapping_mul(window.wrapping_add(2)).wrapping_add(
+                window.wrapping_mul(5),
+            );
+            haystack.push(u8::try_from(held & 0xff).unwrap_or(0));
+        }
+    }
+    let mut expected = ::std::vec![0xffu8; 16];
+    for (index, byte) in haystack.iter().enumerate() {
+        let lane = index % 16;
+        if let Some(held) = expected.get_mut(lane) {
+            *held &= *byte;
+        }
+    }
+    assert_ne!(
+        expected,
+        ::std::vec![0xffu8; 16],
+        "the fixture's turns change what is carried"
+    );
+
+    let memory = ran(
+        PHI_CARRIED,
+        "a_vector_carried_round_a_loop",
+        16,
+        &[windows],
+        &[&haystack, &[0u8; 16]],
+    );
+    assert_eq!(read(&memory, 1, 16), expected);
 }
 
 #[test]

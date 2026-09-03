@@ -203,13 +203,13 @@ pub struct Step {
     /// named, zero where the schema names none.
     ///
     /// [`Step::immediate`] and [`Step::auxiliary`] hold ninety-six bits
-    /// between them, and three schemas carry more than that: `Vconst128`
-    /// places sixteen bytes into a vector register, and the two byte shuffles
-    /// name one source lane per output lane over the same sixteen. The wire
-    /// carries those bytes and the decoder reads them, so a step without a
-    /// field to hold them drops them between the two, and every machine below
-    /// then refuses the three rows for a fact about the step rather than
-    /// about the target.
+    /// between them, and two schemas carry more than that across five rows:
+    /// `Vconst128` places sixteen bytes into a vector register, and four byte
+    /// shuffles name one source lane per output lane over the same sixteen.
+    /// The wire carries those bytes and the decoder reads them, so a step
+    /// without a field to hold them drops them between the two, and every
+    /// machine below then refuses the five rows for a fact about the step
+    /// while the target spells all five.
     ///
     /// Named for the shuffle because that is how the machines' own directive
     /// spells it, and the vector constant is the same shape: sixteen bytes
@@ -418,7 +418,7 @@ pub trait Program {
     /// The second operand a [`Step`] cannot carry by value. A byte shuffle
     /// names where each output lane reads from, which is one hundred and
     /// twenty-eight bits, and widening [`Step`] to hold them would cost every
-    /// one of the other six hundred and eighty-two opcodes the space. So the
+    /// one of the other six hundred and eighty opcodes the space. So the
     /// wide half is read the way a jump table is: separately, by the stage
     /// that needs it, and only for the steps that carry one.
     ///
@@ -429,10 +429,14 @@ pub trait Program {
     /// shuffle that silently does something else. Requiring it makes the
     /// compiler name every implementor instead.
     ///
-    /// `VectorShuffle8X128`, `VectorShuffle8X256` and `VectorShuffle8X512`
-    /// are the three rows that carry one. An implementor whose program
-    /// holds none of them still has to say what it answers, and zero is the
-    /// honest answer there, because a step that names no mask is never asked.
+    /// `VShuffle`, `VectorShuffle8X128`, `VectorShuffle8X256` and
+    /// `VectorShuffle8X512` are the four rows that carry one, and `Vconst128`
+    /// is the fifth row whose field is this wide. An implementor whose
+    /// program holds none of them still has to say what it answers, and zero
+    /// is the honest answer there, because a step that names no mask is never
+    /// asked. [`tests::the_rows_whose_field_outgrows_a_step_are_these_five`]
+    /// holds the set, so a shuffle added to the registry stops being reachable
+    /// through a doc comment nobody counted.
     fn mask(&self, record: u32, index: u32) -> u128;
 
     /// Answers the linked read-only data this program addresses.
@@ -572,5 +576,86 @@ impl Program for () {
     #[inline]
     fn constants(&self) -> &[u8] {
         &[]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate alloc;
+
+    use alloc::vec::Vec;
+
+    use super::*;
+    use crate::executable::OperandLayout;
+
+    /// Answers every opcode the registry holds, in wire order.
+    fn registry() -> Vec<Opcode> {
+        (u16::MIN..=u16::MAX).filter_map(Opcode::from_tag).collect()
+    }
+
+    /// The rows whose immediate outgrows what a step carries by value.
+    ///
+    /// [`Program::mask`] names them in prose and nothing counts them, so the
+    /// prose stands at three while the registry holds five, and the row it
+    /// leaves out is a shuffle. A stage reading that doc and reaching for
+    /// three rows drops `VShuffle`'s mask and writes a permutation that sends
+    /// every output lane to the first source lane, which is a mask and not an
+    /// absence, so nothing below it refuses.
+    ///
+    /// Read off the two schemas that carry a hundred and twenty-eight bits,
+    /// which is the registry's own declaration, so a row added in either of
+    /// them joins this set without this file being touched, and fails here
+    /// until the prose beside it says so too.
+    #[test]
+    fn the_rows_whose_field_outgrows_a_step_are_these_five() {
+        let wide: Vec<Opcode> = registry()
+            .into_iter()
+            .filter(|opcode| {
+                matches!(
+                    opcode.operand_layout(),
+                    OperandLayout::RegisterU128
+                        | OperandLayout::ThreeRegistersU128
+                )
+            })
+            .collect();
+        assert_eq!(
+            wide,
+            Vec::from([
+                Opcode::Vconst128,
+                Opcode::VShuffle,
+                Opcode::VectorShuffle8X128,
+                Opcode::VectorShuffle8X256,
+                Opcode::VectorShuffle8X512,
+            ]),
+            "the rows carrying a hundred-and-twenty-eight-bit immediate are \
+             not the five [`Program::mask`] and [`Step::mask`] name",
+        );
+    }
+
+    /// The registry is the size every count in this file is a share of.
+    ///
+    /// [`Program::mask`] states what widening [`Step`] would cost the rest of
+    /// the registry, and that number is the registry's size less the rows
+    /// above. Stated as its own claim so the two move together: a row added
+    /// anywhere changes this, and a row added in one of the two wide schemas
+    /// changes both.
+    #[test]
+    fn the_rest_of_the_registry_is_six_hundred_and_eighty_rows() {
+        let rows = registry().len();
+        let wide = registry()
+            .into_iter()
+            .filter(|opcode| {
+                matches!(
+                    opcode.operand_layout(),
+                    OperandLayout::RegisterU128
+                        | OperandLayout::ThreeRegistersU128
+                )
+            })
+            .count();
+        assert_eq!(
+            (rows, rows - wide),
+            (685, 680),
+            "the registry is not the size this file's prose counts from",
+        );
     }
 }

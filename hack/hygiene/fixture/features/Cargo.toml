@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["polytime-selftest-clean", "polytime-selftest-planted"]
+
+# This workspace is not a member of the repository workspace and is not named
+# by any of its globs, so a check of the repository never reaches it. It exists
+# for `agent-hyg-feature-combinations-selftest.sh` alone, which points the
+# feature judge at it to show that the judge answers a non zero exit when a
+# declared default really does not stand and a zero exit when it does.

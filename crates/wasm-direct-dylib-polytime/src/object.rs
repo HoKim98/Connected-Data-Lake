@@ -53,7 +53,7 @@ use crate::{
         LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS, LINKER_PROGRAM,
         MANIFEST_ALIGNMENT, MANIFEST_LENGTH_KIND, MANIFEST_POINTER_KIND,
         MANIFEST_SYMBOL_PREFIX, OBJECT_EXTENSION, RECORD_SYMBOL_PREFIX,
-        REFUSE_FIRST, REFUSE_SECOND, REFUSED_SYMBOL, REGISTER_FILE_ALIGNMENT,
+        REFUSE_FIRST, REFUSE_SECOND, REFUSED_SYMBOL,
         REGISTER_FILE_SYMBOL, RELOCATION_ABSOLUTE, RELOCATION_ENTERED,
         RELOCATION_RELATIVE, RELOCATION_TLS_GENERAL_DYNAMIC, RETURN_FRAME,
         RETURN_TO_CALLER, SYMBOL_SEPARATOR, TEXT_ALIGNMENT,
@@ -307,7 +307,14 @@ pub(crate) fn write(
             "a register file wider than this host addresses"
         )
     };
-    object.add_symbol_bss(file, thread, width, REGISTER_FILE_ALIGNMENT);
+    let Some(alignment) = u64::try_from_usize(self::register_file_alignment())
+    else {
+        refuse!(
+            InvalidData,
+            "a register file alignment wider than this host addresses"
+        )
+    };
+    object.add_symbol_bss(file, thread, width, alignment);
 
     let resolver = object.add_symbol(Symbol {
         name: TLS_RESOLVER_SYMBOL.as_bytes().to_vec(),
@@ -566,6 +573,26 @@ fn register_file_bytes(options: NativeMachineOptions) -> Result<usize> {
         )
     };
     Ok(::polytime_machine_host::file::register_file_bytes().max(moved))
+}
+
+/// Answers what one guest register file is aligned to.
+///
+/// A page, and not the widest access a body makes of it. The file is thread
+/// storage of a module the host opens at run time, so the loader takes its
+/// block from the heap and its seat inside a page is whatever the allocations
+/// before it left. Every body reaches guest linear memory and the file in the
+/// same loop, and a load is refused a store's result when the two agree on the
+/// low twelve bits and disagree above them, so a file seated anywhere but a
+/// page's start puts its own slots on residues the guest also uses and the
+/// count of that refusal becomes an outcome of allocation history rather than
+/// of anything the image says. Aligning to the page seats every file at
+/// residue zero, which no guest window of a page or less can reach past.
+///
+/// Spelled from [`::polytime_core::geometry::guest_page_bytes`] rather than
+/// written as a figure, so a host whose page is not this one carries this with
+/// it instead of leaving a number here that agreed with nothing.
+fn register_file_alignment() -> usize {
+    ::polytime_core::geometry::guest_page_bytes()
 }
 
 /// Lays one run of instructions down and names it.

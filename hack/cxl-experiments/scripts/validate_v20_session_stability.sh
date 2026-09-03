@@ -49,11 +49,11 @@ for ((s=1;s<=M;s++)); do
       b=$(now); region_free "$C"; rm -f "$C"
       [ "$pr" = 0 ] && [ "$cr" = 0 ] && { SEC[zc_$FOLD]=$(awk -v x="${SEC[zc_$FOLD]:-0}" -v d="$(el $a $b)" 'BEGIN{print x+d}'); CNT[zc_$FOLD]=$(( ${CNT[zc_$FOLD]:-0} + 1 )); }
       # matched-verification pipe
-      a=$(now); "$FOLDPIPE" stamp --fold "$FOLD" < "$BIG" | "$FOLDPIPE" verify --fold "$FOLD"; rc=$?; b=$(now)
-      [ "$rc" = 0 ] && { SEC[pipe_$FOLD]=$(awk -v x="${SEC[pipe_$FOLD]:-0}" -v d="$(el $a $b)" 'BEGIN{print x+d}'); CNT[pipe_$FOLD]=$(( ${CNT[pipe_$FOLD]:-0} + 1 )); }
+      a=$(now); "$FOLDPIPE" stamp --fold "$FOLD" < "$BIG" | "$FOLDPIPE" verify --fold "$FOLD"; pipe_rc=$?; b=$(now)
+      [ "$pipe_rc" = 0 ] && { SEC[pipe_$FOLD]=$(awk -v x="${SEC[pipe_$FOLD]:-0}" -v d="$(el $a $b)" 'BEGIN{print x+d}'); CNT[pipe_$FOLD]=$(( ${CNT[pipe_$FOLD]:-0} + 1 )); }
       # matched-verification shared-window staging stream (the tightest margin)
-      a=$(now); "$FOLDWIN" --fold "$FOLD" < "$BIG"; rc=$?; b=$(now)
-      [ "$rc" = 0 ] && { SEC[win_$FOLD]=$(awk -v x="${SEC[win_$FOLD]:-0}" -v d="$(el $a $b)" 'BEGIN{print x+d}'); CNT[win_$FOLD]=$(( ${CNT[win_$FOLD]:-0} + 1 )); }
+      a=$(now); "$FOLDWIN" --fold "$FOLD" < "$BIG"; win_rc=$?; b=$(now)
+      [ "$win_rc" = 0 ] && { SEC[win_$FOLD]=$(awk -v x="${SEC[win_$FOLD]:-0}" -v d="$(el $a $b)" 'BEGIN{print x+d}'); CNT[win_$FOLD]=$(( ${CNT[win_$FOLD]:-0} + 1 )); }
       # matched-verification loopback TCP
       port=$((sock_port + (s*K*4 + t*2) % 900))
       "$FOLDPIPE" verify --fold "$FOLD" --listen "127.0.0.1:$port" & SL=$!

@@ -529,12 +529,38 @@ fn every_opcode_in_the_registry_is_answered_and_none_of_them_is_a_panic() {
     }
 }
 
-/// Every refusal this machine makes is a refusal about the target and never
-/// about the operands this walk happened to fill a step with.
+/// The rows this walk refuses for the step it built and not for the target.
+///
+/// Two, and every refusal beside them is `Unsupported`, which is the kind
+/// that says WebAssembly has no instruction. These two answer a different
+/// kind, so they belong to this file and not to the instruction set, and
+/// counting them among the target's absences would make the census say this
+/// module is missing two things it writes.
+///
+/// Both are frame directives. `PopFrameRestore` and `StackFree32` release
+/// frame bytes, [`::polyasm_format::frame::released`] says a release names
+/// bytes the body reserved, and a walk handing one step to a machine with no
+/// open reservation is asking a question about a program and not about an
+/// opcode. They join the rows this machine spells the moment the walk directs
+/// a reservation first, which is what `emission.rs` beside this file does.
+///
+/// The list is the claim, the same way the target's groups are. A row joining
+/// it is a row this machine stopped spelling for a reason this walk chose,
+/// which is the failure the whole census would otherwise hide.
+fn refused_for_the_shape_of_this_walks_step() -> Vec<Opcode> {
+    Vec::from([Opcode::PopFrameRestore, Opcode::StackFree32])
+}
+
+/// Every refusal this machine makes is a refusal about the target, apart from
+/// the ones named for the operands this walk happened to fill a step with.
 ///
 /// The check that the lists below are about WebAssembly. A refusal whose kind
 /// is anything but `Unsupported` is a step this walk built badly, and one of
 /// those hiding in a list would make the list say something about this file.
+/// The two that are about this walk are named, and the walk is held to that
+/// exact list rather than to it being empty, because a row that stopped being
+/// spelled for a reason this file chose would otherwise read the same as a
+/// row WebAssembly has no instruction for.
 #[test]
 fn nothing_is_refused_for_the_shape_of_this_walks_operands() {
     for simd in [false, true] {
@@ -545,12 +571,11 @@ fn nothing_is_refused_for_the_shape_of_this_walks_operands() {
                 !spells(&machine, *opcode) && !absent(&machine, *opcode)
             })
             .collect();
-        assert!(
-            confused.is_empty(),
-            "simd={simd}: {} opcodes are refused for the shape of a step \
-             rather than for the target: {:?}",
-            confused.len(),
+        assert_eq!(
             confused,
+            refused_for_the_shape_of_this_walks_step(),
+            "simd={simd}: the rows refused for this walk's own step are not \
+             the ones named beside it",
         );
     }
 }
@@ -786,13 +811,28 @@ fn the_census_of_this_machine_is_this() {
             counted(&integers, reads_a_site_no_module_holds),
             counted(&integers, has_no_instruction_at_all),
         ),
-        (363, 202, 5, 2, 47, 99, 2, 6),
+        (363, 200, 5, 2, 47, 99, 2, 6),
         "the integer census",
     );
     assert_eq!(
         5 + 2 + 47 + 99 + 2 + 6,
-        integers.len() - spelled(&integers),
-        "the six integer groups divide the refusals and share none of them",
+        integers
+            .iter()
+            .filter(|opcode| absent(&machine, **opcode))
+            .count(),
+        "the six integer groups divide the target's refusals and share none \
+         of them",
+    );
+    assert_eq!(
+        integers
+            .iter()
+            .filter(|opcode| !spells(&machine, **opcode))
+            .filter(|opcode| !absent(&machine, **opcode))
+            .copied()
+            .collect::<Vec<Opcode>>(),
+        refused_for_the_shape_of_this_walks_step(),
+        "the rows refused for this walk's own step are not the ones named \
+         beside it",
     );
     assert_eq!(
         (

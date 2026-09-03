@@ -28,6 +28,7 @@ use ::polyasm_format::{
     executable::{Opcode, OperandLayout},
     immediate::Immediate,
     ir::STEP_REGISTERS,
+    place::{Placement, moves, placement, places_constant},
     transfer::{branches, calls_direct},
 };
 use ::polytime_core::Result;
@@ -210,12 +211,17 @@ pub fn reached(opcode: Opcode) -> Result<()> {
 
 /// Answers the value one constant-placing step names.
 ///
-/// `Xzero` and `Xone` carry theirs in the opcode and nowhere else (their schema
-/// is one register and no immediate), so reading the immediate field answers
-/// zero for both and turns every `Xone` into an `Xzero`.
+/// Where the value is written down is [`placement`]'s answer and never this
+/// module's. Three rows carry theirs somewhere other than an immediate field
+/// and each of them is a place a lowering here went wrong: `Xzero` and `Xone`
+/// name theirs in the opcode and have no immediate field at all, so reading
+/// the field answered zero for both and turned every `Xone` into an `Xzero`;
+/// `Xpcadd` carries the address a relocation resolved in the field a branch
+/// spends on a landing, and this machine has no register that names an
+/// address of the image, so it is refused rather than placed.
 ///
-/// Which of the two immediate fields the rest carry is the schema's answer.
-/// The integer constants are signed schemas and are read out of
+/// Which of the immediate fields the rest carry is the schema's answer. The
+/// integer constants are signed schemas and are read out of
 /// [`Selected::immediate`]; `FConst32` is a `RegisterU32` and carries the
 /// thirty-two bits of a single-precision pattern in [`Selected::auxiliary`],
 /// which is where `polytime-machine-polyasm` writes it and therefore where a
@@ -226,16 +232,26 @@ pub fn reached(opcode: Opcode) -> Result<()> {
 /// other two. Its schema names the width, so this reads the schema for it the
 /// way it reads the schema for the other two and never the opcode's name.
 #[inline]
-fn constant_of(selected: &Selected, opcode: Opcode) -> u128 {
-    match opcode {
-        Opcode::Xzero => 0,
-        Opcode::Xone => 1,
-        _ => match opcode.operand_layout() {
+fn constant_of(selected: &Selected, opcode: Opcode) -> Result<u128> {
+    let value = match placement(opcode) {
+        Some(Placement::Opcode(named)) => named,
+        Some(Placement::Immediate) => match opcode.operand_layout() {
             OperandLayout::RegisterU128 => selected.mask,
             OperandLayout::RegisterU32 => u128::from(selected.auxiliary),
             _ => u128::from(selected.immediate.to_unsigned()),
         },
-    }
+        Some(Placement::Relocation) => bail!(
+            Unsupported,
+            "{opcode:?} places the address a relocation resolved in the \
+             linked image, and no register of this module names one: a record \
+             is reached by table index and memory is this module's own"
+        ),
+        None => bail!(
+            InvalidData,
+            "{opcode:?} places no constant and this step is directed as one"
+        ),
+    };
+    Ok(value)
 }
 
 /// Answers the constant one immediate-carrying step combines.
@@ -326,8 +342,21 @@ fn framed(selected: &Selected, opcode: Opcode) -> u32 {
 /// carries rather than out of a second list beside it, so a segment
 /// of the dispatch opens exactly where a transfer names one and the record
 /// never holds a segment nothing reaches or a transfer to none.
+///
+/// A target and a transfer are not the same fact, and reading the field alone
+/// is the thing this guards against: `Xpcadd` carries `BrIf`'s own schema and
+/// takes no branch, so the four bytes a branch spends on a landing hold an
+/// address a relocation resolved. A walk that took every filled target for a
+/// transfer would open a segment of the dispatch wherever such an address
+/// happened to number one of this record's own steps. The registry is asked
+/// which rows transfer, and only their targets are read.
 pub fn landed(emits: &[Selected], index: u32) -> bool {
-    emits.iter().any(|emit| emit.target == Some(index))
+    emits.iter().any(|emit| {
+        emit.target == Some(index)
+            && emit
+                .opcode()
+                .is_ok_and(|opcode| branches(opcode) || opcode == Opcode::Jump)
+    })
 }
 
 /// Writes the instructions one selected step becomes.
@@ -454,9 +483,12 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
         Opcode::Ret => assembler.emit_return(),
         Opcode::Trap => assembler.emit_trap(REFUSED_KIND, selected.pc),
         Opcode::XmovFp => assembler.emit_frame_pointer(*first),
-        Opcode::Xmov | Opcode::Fmov | Opcode::Vmov => {
-            assembler.emit_move(operation, *first, *second)
-        }
+        _ if moves(opcode) => assembler.emit_move(operation, *first, *second),
+        _ if places_constant(opcode) => assembler.emit_const(
+            operation,
+            *first,
+            constant_of(selected, opcode)?,
+        ),
         Opcode::Vselect => {
             assembler.emit_select(operation, *first, *second, *third, *fourth)
         }
@@ -466,19 +498,6 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
         Opcode::PopFrame | Opcode::PopFrameRestore | Opcode::StackFree32 => {
             assembler.emit_frame_close(framed(selected, opcode), SAVES_NOTHING)
         }
-        Opcode::Xzero
-        | Opcode::Xone
-        | Opcode::Xconst8
-        | Opcode::Xconst16
-        | Opcode::Xconst32
-        | Opcode::Xconst64
-        | Opcode::FConst32
-        | Opcode::FConst64
-        | Opcode::Vconst128 => assembler.emit_const(
-            operation,
-            *first,
-            constant_of(selected, opcode),
-        ),
         _ => match opcode.operand_layout() {
             OperandLayout::TwoRegisters => {
                 assembler.emit_unary(operation, *first, *second)

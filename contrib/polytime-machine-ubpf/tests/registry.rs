@@ -58,6 +58,7 @@ use ::polyasm_format::{
     bank::Bank,
     executable::Opcode,
     ir::{STEP_REGISTERS, Step},
+    place::{self, Placement},
     register::named,
     transfer::calls,
 };
@@ -553,6 +554,22 @@ fn no_step_naming_a_file_this_target_has_not_got_is_written() {
 /// answered apart and leaves a reader nothing to look for.
 type Directive = (&'static str, fn(&mut dyn Directed, u32) -> Result<()>);
 
+/// The value `emit_const` is handed for one opcode tag.
+///
+/// Two rows of the registry name their value in the opcode and carry no field
+/// for one, and a directive handed some other number for either of them is
+/// directing a row that does not exist. The registry answers which, so this
+/// walk hands `Xone` a one without knowing that it is `Xone`.
+fn placed(operation: u32) -> u128 {
+    match u16::try_from(operation).ok().and_then(Opcode::from_tag) {
+        Some(opcode) => match place::placement(opcode) {
+            Some(Placement::Opcode(named)) => named,
+            _ => 1,
+        },
+        None => 1,
+    }
+}
+
 /// Every directive that carries a PolyASM opcode tag, named.
 ///
 /// The whole surface of the road [`Emitter::select`] is not on. A walk
@@ -563,7 +580,7 @@ type Directive = (&'static str, fn(&mut dyn Directed, u32) -> Result<()>);
 /// opcode in them to ask about.
 const DIRECTIVES: [Directive; 16] = [
     ("emit_const", |machine, operation| {
-        machine.const_of(operation, 1, 1)
+        machine.const_of(operation, 1, placed(operation))
     }),
     ("emit_move", |machine, operation| {
         machine.move_of(operation, 1, 2)
@@ -954,5 +971,63 @@ fn the_two_machines_answer_every_directive_alike_and_neither_writes_another_file
         spelled > 100,
         "the directive road spells {spelled} opcodes, so the two claims above \
          are about a road nobody can reach",
+    );
+}
+
+/// Nothing this machine's selection road refuses for the target is written by
+/// any directive of it.
+///
+/// The two roads held against each other, on the machine that runs what it
+/// writes. It is not the delegation the walk above asserts: that one says the
+/// pair answers alike, and two machines answering alike are still two
+/// machines that write an instruction the target has not got. This says the
+/// directive road refuses what the selection road refuses, and the reading of
+/// "refuses for the target" is [`absent`]'s, which is `Unsupported` and never
+/// the text of an error.
+///
+/// This machine matters more than the kernel one for the claim, because it
+/// executes the words: a directive that wrote an instruction eBPF has not got
+/// is a word `run` either refuses or performs, and the second of those is a
+/// guest given an answer no eBPF would have given it.
+#[test]
+fn no_directive_writes_what_this_machines_selection_road_has_not_got() {
+    let options = UbpfMachineOptions::default();
+    let mut written: Vec<(Opcode, &str)> = Vec::new();
+    let mut walked = 0_usize;
+    for opcode in registry() {
+        let mut linear = vec![0_u8; LINEAR];
+        let judge =
+            UbpfMachine::<REGISTERS, ARENA, DEPTH>::new(&mut linear, options);
+        if !absent(&judge, opcode) {
+            continue;
+        }
+        walked += 1;
+        let operation = u32::from(opcode.tag());
+        for (name, act) in DIRECTIVES {
+            let mut arena = vec![0_u8; LINEAR];
+            let mut machine = Box::new(UbpfMachine::<
+                REGISTERS,
+                ARENA,
+                DEPTH,
+            >::new(&mut arena, options));
+            let wrote = machine
+                .opened(0)
+                .and_then(|()| act(&mut *machine, operation))
+                .is_ok();
+            if wrote {
+                written.push((opcode, name));
+            }
+        }
+    }
+    assert!(
+        walked > 100,
+        "the selection road calls only {walked} rows absent, so this walk is \
+         asserting about almost nothing",
+    );
+    assert!(
+        written.is_empty(),
+        "{} directives wrote a row the selection road says this target has \
+         no instruction for, at (opcode, directive): {written:?}",
+        written.len(),
     );
 }

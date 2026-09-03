@@ -4249,6 +4249,27 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     /// than the wide one, because that size clears the upper half of the
     /// register it writes, which is the whole of what a thirty-two-bit PolyASM
     /// step means when the file it writes into is sixty-four bits wide.
+    ///
+    /// Two rows cross the files here rather than staying inside one. The
+    /// bitmask reads a vector and writes an integer; the byte splat reads an
+    /// integer and writes a vector. Both are answered ahead of the cache,
+    /// because the cache places integer registers and the slot each of them
+    /// leaves in the vector file belongs to no host register it holds.
+    ///
+    /// A splat is three instructions and no constant. The word carrying the
+    /// byte is moved into a vector register's low lane, a second vector
+    /// register is emptied by taking the conjunction of its own complement
+    /// with itself, and the byte shuffle then reads every one of its lanes as
+    /// naming lane zero: an all-zero shuffle mask is exactly "every lane takes
+    /// the lowest byte", which is what the format's splat is. Building the
+    /// zero as a materialised constant would be four instructions to reach the
+    /// same vector, and this silicon has no broadcast of a byte to reach it in
+    /// one.
+    ///
+    /// The wider two splats are refused by name. This machine holds one vector
+    /// width and a wider row emitted into it would answer the low sixteen
+    /// lanes and leave the rest as it found them, which is a wrong answer
+    /// rather than a refused one.
     fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         let tag = u16::try_from(operation).ok().and_then(Opcode::from_tag);
         if let Some((single, precision)) = tag.and_then(floating_single) {
@@ -4256,6 +4277,36 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         }
         if matches!(tag, Some(Opcode::Fmov)) {
             return self.floating_move(into, from);
+        }
+        if matches!(
+            tag,
+            Some(Opcode::VectorSplat8X256 | Opcode::VectorSplat8X512)
+        ) {
+            bail!(
+                Unsupported,
+                "this machine holds one vector width and {operation} names a \
+                 wider one"
+            )
+        }
+        if matches!(tag, Some(Opcode::VectorSplat8X128)) {
+            self.step();
+            let (source, _pinned) =
+                self.cache.read(from, 0, &mut self.assembler)?;
+            self.assembler.vector_from_bits(VECTOR_SCRATCH, source, into)?;
+            self.assembler.vector_arithmetic(
+                Packed::AndNot,
+                VECTOR_OPERAND,
+                VECTOR_OPERAND,
+                into,
+            )?;
+            self.assembler.vector_arithmetic(
+                Packed::SwizzleBytes,
+                VECTOR_SCRATCH,
+                VECTOR_OPERAND,
+                into,
+            )?;
+            self.assembler.vector_file_store(VECTOR_SCRATCH, into)?;
+            return Ok(());
         }
         if matches!(tag, Some(Opcode::VectorBitmask8X128)) {
             self.step();

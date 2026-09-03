@@ -16,7 +16,9 @@ use polytime_core::{
     environment::Environment,
     placement::Placed,
 };
-use polytime_machine_gpu::{Emitter, GpuMachine, GpuMachineOptions, Selected};
+use polytime_machine_gpu::{
+    Emitter, GpuMachine, GpuMachineOptions, Selected, select::landed,
+};
 use wasm_direct_core::primitive::Primitive;
 
 /// The machine a placement is asked from.
@@ -1365,5 +1367,44 @@ fn a_record_reaches_only_the_records_that_closed_ahead_of_it() {
          closed ahead of it, so the refusal beside this assertion refuses \
          something that works:\n{text}\n{}",
         String::from_utf8_lossy(&answer.stderr)
+    );
+}
+
+/// A landing stands where a transfer names one and never where a resolved
+/// address happens to number a step.
+///
+/// `Xpcadd` carries `BrIf`'s own operand schema, which `polyasm-format`'s
+/// `place::placement` names as the reason a constant can live in the field a
+/// branch spends on a landing: what that field holds for `Xpcadd` is an
+/// address the linker resolved. A walk that read the field alone would call
+/// that address a landing and write a label wherever it happened to number
+/// one of this record's own steps, and the label would stand mid-body with
+/// nothing reaching it.
+///
+/// Two selections that differ in one thing, the row carrying the target. The
+/// one that transfers lands and the one that resolved an address does not, so
+/// this fails for a `landed` that asks the field and not the registry.
+#[test]
+fn a_resolved_address_that_numbers_a_step_is_no_landing() {
+    let transfers = Selected {
+        operation: tag(Opcode::Jump),
+        target: Some(1),
+        ..Selected::default()
+    };
+    let resolved = Selected {
+        operation: tag(Opcode::Xpcadd),
+        target: Some(1),
+        ..Selected::default()
+    };
+
+    assert!(
+        landed(&[transfers], 1),
+        "a jump naming step one wrote no landing there, so this machine \
+         spells a transfer that reaches nothing",
+    );
+    assert!(
+        !landed(&[resolved], 1),
+        "an address a relocation resolved was read as a transfer, so a label \
+         stands at step one that nothing reaches",
     );
 }

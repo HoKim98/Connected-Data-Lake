@@ -50,7 +50,10 @@ use crate::fixture::{
 };
 
 /// The guest integer register file every fixture here runs against.
-const REGISTERS: usize = 8;
+///
+/// The format's own width, for the reason the scalar fixtures state: the
+/// stack pointer is a slot of this file and the contract fixes which slot.
+const REGISTERS: usize = ::polyasm_format::executable::REGISTER_SET_WIDTH;
 
 /// How many vector registers the file lent below carries.
 const VECTORS: usize = 4;

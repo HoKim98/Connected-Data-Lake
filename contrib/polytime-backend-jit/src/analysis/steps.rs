@@ -10,7 +10,8 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use ::polyasm_format::executable::Opcode;
+use ::polyasm_format::bank::Bank;
+use ::polyasm_format::executable::{Opcode, STACK_POINTER};
 use ::polytime_core::Result;
 use ::polytime_core::portable::{container, decode, link};
 use ::wasm_direct_core::{
@@ -129,14 +130,53 @@ impl Step {
     }
 
     /// Answers whether this step reads the frame the body stands in.
-    pub const fn reads_frame(&self) -> bool {
+    ///
+    /// Two spellings reach one frame and both are asked here. `XmovFp` and
+    /// its three neighbours read the frame pointer, which is the reading a
+    /// producer that never names the stack pointer does. A producer that lays
+    /// its slots out against the register the ABI names as the stack pointer
+    /// reaches the same window with ordinary arithmetic and an ordinary
+    /// address, and a body of that shape carries no frame opcode among the
+    /// steps that touch it at all.
+    ///
+    /// Asking only the first spelling is what let a body's reservation be
+    /// dropped while its stores still stood at the stack pointer plus a
+    /// displacement. The stores then landed above the pointer the entry
+    /// seeded, which on the outermost frame is the first byte past the guest
+    /// reservation, and the run took a fault there rather than a refusal.
+    ///
+    /// The bank is read off the registry beside the register, because the
+    /// stack pointer is a number in the integer file and the same number in
+    /// the floating-point or vector file names something else entirely.
+    pub fn reads_frame(&self) -> bool {
         matches!(
             self.opcode,
             Opcode::XmovFp
                 | Opcode::XmovLr
                 | Opcode::PushFrameSave
                 | Opcode::PopFrameRestore
-        )
+        ) || self.names_stack_pointer()
+    }
+
+    /// Answers whether any slot of this step names the ABI's stack pointer.
+    ///
+    /// Slot by slot, so that a row naming an integer condition beside three
+    /// floats answers for the condition and not for the floats. A slot the
+    /// registry leaves unnamed answers nothing and is stepped over, and a slot
+    /// the decoder never filled holds [`NO_REGISTER`], which the stack pointer
+    /// is not.
+    ///
+    /// [`NO_REGISTER`]: ::polytime_core::consts::NO_REGISTER
+    fn names_stack_pointer(&self) -> bool {
+        self.opcode
+            .banks()
+            .slots()
+            .iter()
+            .zip(self.regs.iter())
+            .any(|(bank, register)| {
+                matches!(bank, Some(Bank::Integer))
+                    && usize::from(*register) == STACK_POINTER
+            })
     }
 
     /// Answers how many argument registers this step's entry carries.

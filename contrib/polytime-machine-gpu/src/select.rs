@@ -298,8 +298,21 @@ fn framed(selected: &Selected, opcode: Opcode) -> u32 {
 /// already carries rather than out of a second list beside it, so a landing
 /// exists exactly where a transfer names one and the assembler never sees a
 /// label nothing reaches or a name nothing defines.
+///
+/// A target and a transfer are not the same fact, and reading the field alone
+/// is the thing this guards against: `Xpcadd` carries `BrIf`'s own schema and
+/// takes no branch, so the four bytes a branch spends on a landing hold an
+/// address a relocation resolved. A walk that took every filled target for a
+/// transfer would write a label wherever such an address happened to number
+/// one of this record's own steps. The registry is asked which rows transfer,
+/// and only their targets are read.
 pub fn landed(emits: &[Selected], index: u32) -> bool {
-    emits.iter().any(|emit| emit.target == Some(index))
+    emits.iter().any(|emit| {
+        emit.target == Some(index)
+            && emit
+                .opcode()
+                .is_ok_and(|opcode| branches(opcode) || opcode == Opcode::Jump)
+    })
 }
 
 /// Writes the instructions one selected step becomes.

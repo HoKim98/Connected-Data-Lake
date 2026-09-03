@@ -35,7 +35,7 @@
 //! Both live on the opcode, in `opcode.rs`, beside the tag, the schema, the
 //! banks, the immediate and the access, for the reason every one of those is
 //! declared there: a table standing beside the registry goes incomplete with
-//! nothing saying so, and this tree has paid for that seven times. A row that
+//! nothing saying so, and every module here names one it replaced. A row that
 //! declares nothing here answers `None`, which is the ordinary answer for
 //! every scalar step and for every packed step that indexes no lane.
 //!

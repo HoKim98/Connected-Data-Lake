@@ -83,7 +83,7 @@ pub use self::{
     body::{Body, Emitted},
     consts::{
         ENTRY_RECORD, MEMORY_BYTES, OPERAND_OFFSET, RECORD_ALIGNMENT,
-        RECORD_NAME_BYTES,
+        RECORD_NAME_BYTES, SCRATCH,
     },
     emit::{Called, Fixup, Frame, Opened, PolyasmMachine},
     identity::{identity, passes_through},

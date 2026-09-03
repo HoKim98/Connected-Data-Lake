@@ -28,6 +28,7 @@ use ::polyasm_format::{
     bank::Bank,
     executable::{AtomicOperation, ByteOrder, Opcode, OperandLayout},
     ir::STEP_REGISTERS,
+    place::{Placement, moves, placement, places_constant},
     transfer::{branches, calls, calls_direct},
 };
 use ::polytime_core::Result;
@@ -393,7 +394,7 @@ pub fn reserved(
     bytes: u32,
     ceiling: u32,
 ) -> Result<(u32, u32)> {
-    let Some(reserved) = held.checked_add(bytes) else {
+    let Some(reserved) = ::polyasm_format::frame::reserved(held, bytes) else {
         bail!(InvalidInput, "a frame reservation outran its own counter")
     };
     if reserved > ceiling {
@@ -407,8 +408,13 @@ pub fn reserved(
 }
 
 /// The frame one release leaves open.
+///
+/// The count is [`::polyasm_format::frame::released`]'s and not this
+/// machine's. What a release standing on a body that reserved nothing means
+/// is a question about the rows and not about eBPF, and the format answers
+/// it once for every machine that lowers them.
 pub fn released(held: u32, bytes: u32) -> Result<u32> {
-    let Some(reserved) = held.checked_sub(bytes) else {
+    let Some(reserved) = ::polyasm_format::frame::released(held, bytes) else {
         bail!(
             InvalidInput,
             "a frame closed by {bytes} bytes, more than it had open"
@@ -594,16 +600,37 @@ pub fn sized(opcode: Opcode) -> Result<(u8, bool)> {
 
 /// Answers the value one constant-placing step names.
 ///
-/// `Xzero` and `Xone` carry theirs in the opcode and nowhere else (their schema
-/// is one register and no immediate), so reading the immediate field answers
-/// zero for both and turns every `Xone` into an `Xzero`.
+/// Where the value is written down is [`placement`]'s answer and never this
+/// module's. Three rows carry theirs somewhere other than an immediate field
+/// and each of them is a place a lowering went wrong: `Xzero` and `Xone` name
+/// theirs in the opcode and have no immediate field at all, so reading the
+/// field answered zero for both and turned every `Xone` into an `Xzero`;
+/// `Xpcadd` carries the address a relocation resolved in the field a branch
+/// spends on a landing, and an eBPF program names no address of the linked
+/// image, so it is refused rather than placed.
 #[inline]
-fn constant_of(selected: &Selected, opcode: Opcode) -> u64 {
-    match opcode {
-        Opcode::Xzero => 0,
-        Opcode::Xone => 1,
-        _ => selected.immediate.to_unsigned(),
-    }
+fn constant_of(selected: &Selected, opcode: Opcode) -> Result<u64> {
+    let value = match placement(opcode) {
+        Some(Placement::Opcode(named)) => {
+            let Ok(narrow) = u64::try_from(named) else {
+                bail!(Unsupported, "no eBPF constant is that wide")
+            };
+            narrow
+        }
+        Some(Placement::Immediate) => selected.immediate.to_unsigned(),
+        Some(Placement::Relocation) => bail!(
+            Unsupported,
+            "{opcode:?} places the address a relocation resolved in the \
+             linked image, and an eBPF program names no such address: a call \
+             is a displacement inside this program and every other pointer is \
+             one the verifier proved"
+        ),
+        None => bail!(
+            InvalidData,
+            "{opcode:?} places no constant and this step is directed as one"
+        ),
+    };
+    Ok(value)
 }
 
 /// Answers whether one word-wide folded operand can be negative.
@@ -1965,12 +1992,29 @@ impl<'a, S: Sink> Assembler<'a, S> {
     ///
     /// `distance` is what a transfer reaches, in slots relative to the slot
     /// after it; it is `None` where the step is no transfer.
+    ///
+    /// # The file is asked here and not left to the arms below
+    ///
+    /// [`integral`] stands at the head, the way it stands at the head of
+    /// every directive on the other road. Without it what answers for it is
+    /// the shape of the arms: a constant arm and a move arm that name their
+    /// opcodes one at a time let `FConst64` and `Vmov` fall past and refuse
+    /// them further down for some other reason. That is a cover and not a
+    /// check, since it holds only while those lists carry no row of another
+    /// file, and replacing either list with the registry's own answer writes
+    /// three float rows and two vector rows as integer instructions, which is
+    /// what the census hears.
+    ///
+    /// The check narrows and never widens. eBPF holds one file, so a row this
+    /// target spells names the integer file in every slot and reaches exactly
+    /// the arm it reached without this.
     pub fn lower(
         &mut self,
         selected: &Selected,
         distance: Option<i16>,
     ) -> Result<()> {
         let opcode = selected.opcode()?;
+        integral(opcode)?;
         let operation = selected.operation;
         let registers = selected.registers;
         let (
@@ -2070,20 +2114,15 @@ impl<'a, S: Sink> Assembler<'a, S> {
             Opcode::Ret => self.returned(),
             Opcode::Trap => self.trap(REFUSED_STATUS),
             Opcode::XmovFp => self.frame_pointer(*first),
-            Opcode::Xmov => self.moved(*first, *second),
+            _ if moves(opcode) => self.moved(*first, *second),
             Opcode::PushFrame
             | Opcode::PushFrameSave
             | Opcode::StackAlloc32 => self.frame_open(framed(selected, opcode)),
             Opcode::PopFrame
             | Opcode::PopFrameRestore
             | Opcode::StackFree32 => self.frame_close(framed(selected, opcode)),
-            Opcode::Xzero
-            | Opcode::Xone
-            | Opcode::Xconst8
-            | Opcode::Xconst16
-            | Opcode::Xconst32
-            | Opcode::Xconst64 => {
-                self.constant(*first, constant_of(selected, opcode))
+            _ if places_constant(opcode) => {
+                self.constant(*first, constant_of(selected, opcode)?)
             }
             Opcode::Zext8
             | Opcode::Zext16

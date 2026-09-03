@@ -933,32 +933,38 @@ mod tests {
         );
     }
 
-    /// A proof satisfies the bound it is issued for. `require` is a bound and
-    /// nothing else, so what is under test is the trait solver, and no
-    /// runtime behaviour.
-    #[test]
-    fn compiler_proof_satisfies_only_its_exact_public_bound() {
-        /// An empty function whose bound is the entire test.
+    /// A proof satisfies the exact public bound it is issued for.
+    ///
+    /// Not a `#[test]`. The trait solver answers this while the crate is
+    /// compiled, so there is no run in which it could pass or fail, and a
+    /// harness line reporting it green would report work that no runtime did.
+    /// It is spelled as an item the compiler has to accept, which is where the
+    /// judgment already lived: putting [`Rejected`] in the argument position
+    /// makes this item refuse with `E0277`, and that refusal is the whole of
+    /// what it asserts.
+    const _: () = {
+        /// An empty function whose bound is the entire judgment.
         ///
-        /// Calling it compiles only if the argument satisfies `Always`, so the
-        /// assertion is made by the trait solver at compile time and there is
-        /// nothing for the body to do.
-        fn require<T: Always<StaticMemory, arch::Polyasm>>() {}
+        /// Naming it compiles only if the argument satisfies `Always`.
+        const fn require<T: Always<StaticMemory, arch::Polyasm>>() {}
 
-        require::<Proof<StaticMemory, arch::Polyasm>>();
-    }
+        require::<Proof<StaticMemory, arch::Polyasm>>()
+    };
 
-    /// A rejection satisfies `NotAlways` and nothing else. Paired with the test
-    /// above because the two bounds must not collapse into each other: absence
-    /// of a proof is not a rejection, and this is the half that says so.
-    #[test]
-    fn compiler_rejection_satisfies_only_the_negative_bound() {
+    /// A rejection satisfies `NotAlways` and nothing else.
+    ///
+    /// Paired with the item above because the two bounds must not collapse
+    /// into each other: absence of a proof is not a rejection, and this is the
+    /// half that says so. It is not a `#[test]` for the reason given there,
+    /// and putting a [`Proof`] in the argument position is what makes it
+    /// refuse.
+    const _: () = {
         /// The negative mirror of the helper above, bound on `NotAlways` so
-        /// that passing a mere absence of proof would fail to compile.
-        fn require<T: NotAlways<StaticMemory, arch::Polyasm>>() {}
+        /// that naming a mere absence of proof would fail to compile.
+        const fn require<T: NotAlways<StaticMemory, arch::Polyasm>>() {}
 
-        require::<Rejected>();
-    }
+        require::<Rejected>()
+    };
 
     /// Both edges of [`checked_ceil_div`] in one test: a zero clock is refused
     /// rather than faulting, and one cycle at three hertz rounds up to

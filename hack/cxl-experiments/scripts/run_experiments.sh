@@ -84,9 +84,9 @@ for ((t=1; t<=K_THR+WARMUP; t++)); do
 
     # (b) matched-verification pipe (same folds + 2 boundary copies)
     a=$(now)
-    "$FOLDPIPE" stamp --run-tag "$RUN_TAG" --fold "$FOLD" < "$BIG" 2>/dev/null | "$FOLDPIPE" verify --run-tag "$RUN_TAG" --fold "$FOLD" >/dev/null 2>&1; rc=$?
+    "$FOLDPIPE" stamp --run-tag "$RUN_TAG" --fold "$FOLD" < "$BIG" 2>/dev/null | "$FOLDPIPE" verify --run-tag "$RUN_TAG" --fold "$FOLD" >/dev/null 2>&1; pipe_rc=$?
     b=$(now)
-    [ "$rc" = 0 ] && echo "$t,$wu,foldpipe_$FOLD,$(elapsed $a $b),$THR_STREAM" >> "$OUT/throughput.csv"
+    [ "$pipe_rc" = 0 ] && echo "$t,$wu,foldpipe_$FOLD,$(elapsed $a $b),$THR_STREAM" >> "$OUT/throughput.csv"
 
     # (c) matched-verification loopback TCP (same folds + 2 copies + TCP)
     port=$((sock_port + (t*4 + fi_) % 400))
@@ -130,8 +130,8 @@ for N in 1 2 4 6 8 12 16; do
       C=$(region "scl.$$.$i" "$SCALE_REGION"); CXLS+=("$C")
       ( "$RUN" produce --path "$C" --input "$SCL" --size "$SCALE_REGION" --ring-capacity "$SCALE_RING" >/dev/null 2>&1 & pp=$!
         "$RUN" consume --path "$C" --size "$SCALE_REGION" --ring-capacity "$SCALE_RING" >/dev/null 2>&1; cc=$?
-        wait $pp; pr=$?
-        [ "$cc" = 0 ] && [ "$pr" = 0 ] ) & PIDS+=($!)
+        wait $pp; scale_pr=$?
+        [ "$cc" = 0 ] && [ "$scale_pr" = 0 ] ) & PIDS+=($!)
     done
     ok=0; for p in "${PIDS[@]}"; do wait $p && ok=$((ok+1)); done
     b=$(now)

@@ -48,6 +48,53 @@ const EVALUATOR: &str = "lli";
 const NARROW_UNSIGNED_MULTIPLY: &str =
     include_str!("fixtures/narrow-unsigned-multiply.ll");
 
+/// Every ordering of two halves, answered a bit at a time.
+///
+/// A half occupies no PolyASM register, so this frontend carries one in the
+/// integer file as the sixteen bits it is. That makes an ordering comparison
+/// over halves the one floating operation whose operands are not in the
+/// floating file, and a lowering that reached for the floating comparison
+/// anyway would name integer register numbers in the other file entirely.
+const HALF_ORDERING: &str = include_str!("fixtures/half-ordering.ll");
+
+/// Each of the ten classes a half can be in, asked one at a time.
+///
+/// Every bound a classification reads is a place in the format, and a half
+/// puts those places somewhere a single or a double does not. Asking the ten
+/// separately is what tells a bound that moved from a bound that vanished:
+/// one wrong boundary shows as one wrong bit and never as a wrong answer
+/// somewhere else.
+const HALF_CLASS: &str = include_str!("fixtures/half-class.ll");
+
+/// The body `fmaximumf16` is, with the halves carried as their bits.
+///
+/// The shape that stood behind two of this image's stubs: an unordered
+/// comparison, an ordered one, a class test for a negative zero, a sign read
+/// off the bits, and a join over four arms. It is one fixture because the
+/// five only answer together, and a lowering that got any of them wrong
+/// answers the other operand at one of the arguments below.
+const HALF_MAXIMUM: &str = include_str!("fixtures/half-maximum.ll");
+
+/// A join over two arms that computed in the floating file.
+///
+/// A phi seated in a register is written by the edges entering its block, and
+/// what an edge writes is a move. PolyASM addresses its register files with
+/// the same field and the opcode says which one is meant, so a move spelled
+/// for the integer file over a value living in the floating one copies the
+/// integer register carrying the same number. Both arms here compute
+/// something the other cannot have left behind, so an edge that moved in the
+/// wrong file answers whatever the integer register held.
+const FLOAT_PHI_EDGE: &str = include_str!("fixtures/float-phi-edge.ll");
+
+/// A double built out of an integer's bits, added, and taken apart again.
+///
+/// The shape `f64::from_bits` and `f64::to_bits` are, and the one place a
+/// value crosses between the two register files without a conversion. Both
+/// ends are integers, so the two evaluators are compared on bits and not on
+/// two roundings.
+const FLOAT_THROUGH_BITS: &str =
+    include_str!("fixtures/float-through-bits.ll");
+
 /// Four folded constants, one per arithmetic spelling that carries one.
 const IMMEDIATES: &str = include_str!("fixtures/immediates.ll");
 
@@ -162,6 +209,64 @@ const CLASSED_SINGLES: &[&[u64]] = &[
     &[0x7fc0_0000],
     &[0xffc0_0000],
     &[0x7f80_0001],
+];
+
+/// One half-precision bit pattern from each class, and both ends of each.
+///
+/// The same walk [`CLASSED_SINGLES`] makes at the width above: the two
+/// zeroes, the two ones, the smallest and largest subnormal, the smallest and
+/// largest normal, both infinities, both quiet NaNs and a signalling one.
+const CLASSED_HALVES: &[&[u64]] = &[
+    &[0x0000],
+    &[0x8000],
+    &[0x3c00],
+    &[0xbc00],
+    &[0x0001],
+    &[0x8001],
+    &[0x03ff],
+    &[0x83ff],
+    &[0x0400],
+    &[0x8400],
+    &[0x7bff],
+    &[0xfbff],
+    &[0x7c00],
+    &[0xfc00],
+    &[0x7e00],
+    &[0xfe00],
+    &[0x7c01],
+];
+
+/// Pairs of half-precision bit patterns, one class against another.
+///
+/// A half has no register of its own, so its bits are carried through the
+/// integer file and the fixture makes the float back out of them. The pairs
+/// walk every ordering a comparison can answer and every one it cannot: two
+/// equal values, a greater and a lesser at each sign, the two zeroes against
+/// each other, and a quiet and a signalling NaN against a number. A lowering
+/// that read the bits as an integer answers the ordering correctly for two
+/// positive values and backwards for two negative ones, which is why both
+/// signs stand here.
+const PAIRED_HALVES: &[&[u64]] = &[
+    &[0x0000, 0x0000],
+    &[0x0000, 0x8000],
+    &[0x8000, 0x0000],
+    &[0x3c00, 0x3c00],
+    &[0x3c00, 0x4000],
+    &[0x4000, 0x3c00],
+    &[0xbc00, 0xc000],
+    &[0xc000, 0xbc00],
+    &[0xbc00, 0x3c00],
+    &[0x3c00, 0xbc00],
+    &[0x0001, 0x0000],
+    &[0x8001, 0x0000],
+    &[0x03ff, 0x0400],
+    &[0x7bff, 0x7c00],
+    &[0xfbff, 0xfc00],
+    &[0x7c00, 0xfc00],
+    &[0x7e00, 0x3c00],
+    &[0x3c00, 0x7e00],
+    &[0x7c01, 0x3c00],
+    &[0x7e00, 0x7e00],
 ];
 
 /// The bits of `1.0`.
@@ -1428,6 +1533,51 @@ const SUBJECTS: &[Subject] = &[
         widths: &[Width::Single],
         answer: Width::Wide,
         cases: CLASSED_SINGLES,
+    },
+    Subject {
+        source: HALF_ORDERING,
+        entry: "half_ordering",
+        widths: &[Width::Narrow, Width::Narrow],
+        answer: Width::Narrow,
+        cases: PAIRED_HALVES,
+    },
+    Subject {
+        source: HALF_CLASS,
+        entry: "half_class",
+        widths: &[Width::Narrow],
+        answer: Width::Narrow,
+        cases: CLASSED_HALVES,
+    },
+    Subject {
+        source: HALF_MAXIMUM,
+        entry: "half_maximum",
+        widths: &[Width::Narrow, Width::Narrow],
+        answer: Width::Narrow,
+        cases: PAIRED_HALVES,
+    },
+    Subject {
+        source: FLOAT_THROUGH_BITS,
+        entry: "float_through_bits",
+        widths: &[Width::Wide, Width::Wide],
+        answer: Width::Wide,
+        cases: &[
+            &[ONE, TWO_AND_A_HALF],
+            &[MINUS_THREE, TWO_AND_A_HALF],
+            &[0, 0],
+            &[ONE, ONE],
+        ],
+    },
+    Subject {
+        source: FLOAT_PHI_EDGE,
+        entry: "float_phi_edge",
+        widths: &[Width::Double, Width::Double, Width::Wide],
+        answer: Width::Double,
+        cases: &[
+            &[ONE, TWO_AND_A_HALF, 0],
+            &[ONE, TWO_AND_A_HALF, 1],
+            &[MINUS_THREE, TWO_AND_A_HALF, 0],
+            &[MINUS_THREE, TWO_AND_A_HALF, 1],
+        ],
     },
     Subject {
         source: WIDE_MULTIPLY_OVERFLOW,

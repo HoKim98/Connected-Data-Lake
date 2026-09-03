@@ -21,7 +21,40 @@
 //! they part on. A range whose end stops naming its family's last row keeps
 //! answering, and this is the only place that hears it.
 
-use crate::executable::{Opcode, OperandLayout};
+use crate::{
+    consts::TRANSFER_BYTES,
+    executable::{Opcode, OperandLayout},
+};
+
+/// Answers how many of one row's trailing operand bytes are its landing.
+///
+/// [`crate::consts::TRANSFER_BYTES`] states that a displacement is the tail of
+/// every schema that names a target, and states it in prose: nothing answered
+/// *which* schemas those are, so every writer that had to place a
+/// displacement and every reader that had to recover one carried its own list
+/// of them. Three lists of the same six schemas are three chances to be short
+/// by the one added last, and a writer short by one schema writes a landing
+/// into the field beside it.
+///
+/// `None` is the answer for a row whose schema spends no trailing bytes on a
+/// landing, and that is not the same claim as "reaches nowhere".
+/// [`Opcode::BrTable32`] carries a landing for every arm of its table, and
+/// carries none of them at the tail, so it answers `None` here and `true` to
+/// [`branches`]; a caller asking where a *single* displacement sits is
+/// asking this, and a caller asking whether the counter moves is asking
+/// those.
+#[inline]
+pub const fn trailing_landing_bytes(opcode: Opcode) -> Option<usize> {
+    match opcode.operand_layout() {
+        OperandLayout::Target
+        | OperandLayout::RegistersTarget(_)
+        | OperandLayout::RegisterTarget
+        | OperandLayout::TwoRegistersTarget
+        | OperandLayout::RegisterImmediate8Target
+        | OperandLayout::RegisterImmediate32Target => Some(TRANSFER_BYTES),
+        _ => None,
+    }
+}
 
 /// Answers whether one opcode takes a branch when its operands say so.
 ///

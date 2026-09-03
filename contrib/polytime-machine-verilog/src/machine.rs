@@ -623,6 +623,7 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
     }
 
     fn enter(&mut self, record: u32) -> Result<u32> {
+        #[cfg(feature = "tracing")]
         ::tracing::debug!(record, "starting a record");
 
         let (body, code_size) = self.body(record)?;
@@ -847,12 +848,22 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     /// registry has a constant that wide; the word this design synthesises is
     /// at most sixty-four, so a value past it is refused here rather than
     /// written with its top silently gone.
+    /// Writes the assignment one constant is, and refuses one this design
+    /// synthesises no file for.
+    ///
+    /// [`select::banked`] is asked here and not only on the selection road.
+    /// The two roads reach the same `case` arm, and a directive stream naming
+    /// `FConst32` carries the same register file a selected step does, so a
+    /// road that did not ask would spell a float constant as an integer
+    /// assignment and say nothing, which is exactly what asking on the other
+    /// road exists to prevent.
     fn emit_const(
         &mut self,
-        _operation: u32,
+        operation: u32,
         register: u8,
         value: u128,
     ) -> Result<()> {
+        select::banked(emit::named(operation)?)?;
         let Ok(held) = u64::try_from(value) else {
             bail!(
                 Unsupported,
@@ -872,8 +883,16 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })
     }
 
+    /// Writes the assignment one move is, and refuses one this design
+    /// synthesises no file for.
+    ///
+    /// Asked the same way [`Emitter::emit_const`] asks it and for the same
+    /// reason: `Fmov` and `Vmov` are moves the registry names, and a road
+    /// that read only the two register numbers would carry either through the
+    /// integer file.
     #[inline]
-    fn emit_move(&mut self, _operation: u32, into: u8, from: u8) -> Result<()> {
+    fn emit_move(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
+        select::banked(emit::named(operation)?)?;
         self.arm(|sink, options, position| {
             emit::moved(
                 sink,

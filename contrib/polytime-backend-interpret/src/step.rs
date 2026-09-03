@@ -39,7 +39,7 @@ use alloc::vec::Vec;
 use ::polyasm_format::{
     access::{Direction, Value},
     bank::Bank,
-    executable::{Opcode, OperandLayout},
+    executable::{Opcode, OperandLayout, STACK_POINTER},
 };
 use ::polytime_backend_jit::analysis::{
     Bodies, passes,
@@ -96,7 +96,7 @@ pub struct Ran {
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "interpret_run",
     level = tracing::Level::INFO,
-    skip(bodies, environment, options),
+    skip(bodies, environment, options, plugin),
     err(Display),
 ))]
 pub fn run<E, G>(
@@ -111,7 +111,12 @@ where
     G: Guard + ?Sized,
 {
     let windows = environment.capabilities().windows;
-    let mut stack = windows.stack_base.saturating_add(windows.stack_bytes);
+    let pointer = stack_pointer()?;
+    write(
+        environment,
+        pointer,
+        windows.stack_base.saturating_add(windows.stack_bytes),
+    )?;
     let mut frames: Vec<Frame> = Vec::new();
     let mut answer = Ran::default();
     let mut here = entered(bodies, record)?;
@@ -144,14 +149,14 @@ where
             index += 1;
             continue;
         }
-        match taken::<E>(bodies, step, environment, options, &mut stack)? {
+        match taken::<E>(bodies, step, environment, options)? {
             Next::Onward => index += 1,
             Next::At(target) => index = landing(bodies, body, target)?,
             Next::Enter(record) => {
                 frames.push(Frame {
                     record: body.record,
                     index: index + 1,
-                    stack,
+                    stack: read(environment, pointer)?,
                 });
                 let reached = u32::from_usize_or_max(frames.len());
                 if !plugin.admits_depth(reached) {
@@ -173,7 +178,7 @@ where
                 };
                 here = entered(bodies, frame.record)?;
                 index = frame.index;
-                stack = frame.stack;
+                write(environment, pointer, frame.stack)?;
             }
         }
     }
@@ -236,7 +241,6 @@ fn taken<E>(
     step: &Step,
     environment: &mut E,
     options: &InterpretOptions,
-    stack: &mut u64,
 ) -> Result<Next>
 where
     E: Environment + ?Sized,
@@ -294,15 +298,28 @@ where
         ),
         Opcode::PushFrame | Opcode::PopFrame => Next::Onward,
         Opcode::StackAlloc32 => {
-            *stack = stack.wrapping_sub(u64::from(step.aux));
+            let pointer = stack_pointer()?;
+            let stack = read(environment, pointer)?;
+            write(
+                environment,
+                pointer,
+                stack.wrapping_sub(u64::from(step.aux)),
+            )?;
             Next::Onward
         }
         Opcode::StackFree32 => {
-            *stack = stack.wrapping_add(u64::from(step.aux));
+            let pointer = stack_pointer()?;
+            let stack = read(environment, pointer)?;
+            write(
+                environment,
+                pointer,
+                stack.wrapping_add(u64::from(step.aux)),
+            )?;
             Next::Onward
         }
         Opcode::XmovFp => {
-            write(environment, step.regs[0], *stack)?;
+            let stack = read(environment, stack_pointer()?)?;
+            write(environment, step.regs[0], stack)?;
             Next::Onward
         }
         opcode => {
@@ -1621,6 +1638,30 @@ where
         *slot = *value;
     }
     Ok(())
+}
+
+/// Answers which register of the integer file the guest stack pointer is.
+///
+/// The number is the format's, because which register the stack lives in is
+/// part of the PolyASM calling contract and no one machine's choice. It is
+/// asked for rather than narrowed: a register number an operand byte cannot
+/// carry names a file this interpreter cannot address, and that is a refusal
+/// and not a value to truncate.
+///
+/// Nothing here keeps a stack pointer of its own beside the file. A body that
+/// takes the address of one of its locals is lowered as this register plus an
+/// offset, so an interpreter holding the pointer anywhere but the slot the
+/// contract names would hand such a body whatever the slot happened to carry
+/// while the run it was reading looked well.
+#[inline]
+fn stack_pointer() -> Result<u8> {
+    match u8::try_from(STACK_POINTER) {
+        Err(_) => bail!(
+            InvalidInput,
+            "the stack pointer is outside the register file a step can name"
+        ),
+        Ok(register) => Ok(register),
+    }
 }
 
 /// Reads one guest register.
