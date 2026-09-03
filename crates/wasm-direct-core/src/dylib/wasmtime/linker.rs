@@ -286,7 +286,7 @@ where
 /// whole on every machine this builds for. The two 32-bit slots narrow, so an
 /// offset past what they carry is refused here: written through, it would
 /// name a different byte of guest memory than the one the host meant, and the
-/// guest would read it as an address it was never given.
+/// guest would read it as an address the host never hands over.
 #[inline]
 fn write_wasm(ty: PrimitiveType, src: usize) -> ::wasmtime::Result<ValRaw> {
     match ty {

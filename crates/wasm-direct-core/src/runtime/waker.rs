@@ -9,11 +9,10 @@ use crate::primitive::{ShortPrimitive, SplitPrimitive, U64Primitive};
 /// Carries a work id into the data word a [`RawWaker`] holds.
 ///
 /// That word is an opaque `*const ()` the standard library never
-/// dereferences, and what this runtime puts there is a work id rather than an
-/// address, so it carries no provenance and names no allocation. The pair
-/// below is one fact written forwards and backwards: the id widens to the
-/// word here and is read back at its own width there, and nothing but an id
-/// ever lives in between.
+/// dereferences, and this runtime puts a work id in it, so it carries no
+/// provenance and names no allocation. The pair below is one fact written
+/// forwards and backwards: the id widens to the word here and is read back at
+/// its own width there, and nothing but an id ever lives in between.
 #[inline]
 const fn into_waker_data(work_id: RawWorkId) -> *const () {
     ptr::without_provenance(work_id.to_isize().cast_unsigned())

@@ -98,11 +98,10 @@ pub enum MmapPaging {
 impl MmapPaging {
     /// Answers the `mmap` flag bits this paging asks the kernel for.
     ///
-    /// Each arm names the `::libc` constant the variant was declared from, so
-    /// the bits leave here through the same name they entered by. Reading the
-    /// discriminant instead would answer whatever the layout happens to put
-    /// there and would keep answering after a variant gained a value the
-    /// kernel does not know.
+    /// Each arm names the `::libc` constant its variant carries, so the bits
+    /// leave here through the same name they enter by. Reading the
+    /// discriminant answers whatever the layout puts there, and keeps
+    /// answering it once a variant carries a value the kernel refuses.
     #[inline]
     const fn bits(self) -> i32 {
         match self {

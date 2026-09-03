@@ -1212,15 +1212,43 @@ fn final_contract_evidence(config: &Config) -> AppResult<(PathBuf, String)> {
     Ok((path, sha256_bytes(EMBEDDED_FINAL_CONTRACT.as_bytes())))
 }
 
+/// The identities a run reads off the machine it ran on rather than off the
+/// contract.
+///
+/// A tool's build and its version string are the disk's answer at the moment
+/// of the run. The record keeps them, because that is what a reader of the
+/// evidence wants; the contract does not pin them, because a pinned build
+/// names one installation and turns every toolchain or distribution update
+/// into a refusal that says nothing about the measurement. What the contract
+/// still pins is which program is run, by absolute path.
+fn observed_only_contract_keys() -> &'static [&'static str] {
+    &[
+        "time_tool_sha256",
+        "time_tool_version",
+        "strace_tool_sha256",
+        "strace_tool_version",
+        "systemd_run_tool_sha256",
+        "systemd_run_tool_version",
+        "toolchain_cargo_sha256",
+        "toolchain_cargo_release",
+        "toolchain_cargo_commit",
+        "toolchain_rustc_sha256",
+        "toolchain_rustc_release",
+        "toolchain_rustc_commit",
+    ]
+}
+
 fn final_contract_configuration_match(config: &Config) -> AppResult<bool> {
-    final_contract_evidence(config)?;
-    Ok(parse_final_contract(EMBEDDED_FINAL_CONTRACT)?
-        == observed_final_contract(config)?)
+    Ok(final_contract_differences(config)?.is_empty())
 }
 
 fn final_contract_differences(config: &Config) -> AppResult<String> {
+    final_contract_evidence(config)?;
     let expected = parse_final_contract(EMBEDDED_FINAL_CONTRACT)?;
-    let observed = observed_final_contract(config)?;
+    let mut observed = observed_final_contract(config)?;
+    for key in observed_only_contract_keys() {
+        observed.remove(*key);
+    }
     Ok(expected
         .keys()
         .chain(observed.keys())
@@ -20677,7 +20705,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             parse_final_contract(EMBEDDED_FINAL_CONTRACT).unwrap().len(),
-            125
+            113
         );
         let observed = observed_final_contract(&config).unwrap();
         assert_eq!(observed["build_environment_overrides"], "absent");

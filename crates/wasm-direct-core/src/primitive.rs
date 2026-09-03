@@ -351,8 +351,8 @@ where
 /// address carried through a narrower channel all say one thing: the whole is
 /// exactly its two halves and neither direction loses anything. Naming the
 /// halves is what puts that fact where a shift beside a truncating cast
-/// left it unsaid — such a pair says which bits it kept only by arithmetic
-/// the reader has to redo.
+/// leaves it unsaid. Such a pair says which bits it keeps only through
+/// arithmetic the reader redoes.
 pub const trait SplitPrimitive: [const] Primitive {
     /// The half this type's bits divide into.
     type Half: [const] Primitive;
@@ -886,7 +886,8 @@ mod narrowing {
         let beyond = f64::from(f32::MAX) * 2.0;
         assert!(beyond.to_f32_rounded().is_infinite());
 
-        let nearest = (1.0_f64 + f64::from(f32::EPSILON) / 2.0).to_f32_rounded();
+        let nearest =
+            (1.0_f64 + f64::from(f32::EPSILON) / 2.0).to_f32_rounded();
         assert_eq!(nearest, 1.0_f32);
     }
 
@@ -911,7 +912,10 @@ mod narrowing {
         assert_eq!(whole.high_half(), 0x0123_4567);
         assert_eq!(whole.low_half(), 0x89AB_CDEF);
         assert_eq!(u64::from_halves(0x0123_4567, 0x89AB_CDEF), whole);
-        assert_eq!(u64::from_halves(whole.high_half(), whole.low_half()), whole);
+        assert_eq!(
+            u64::from_halves(whole.high_half(), whole.low_half()),
+            whole
+        );
 
         assert_eq!(u128::MAX.high_half(), u64::MAX);
         assert_eq!(u128::MAX.low_half(), u64::MAX);

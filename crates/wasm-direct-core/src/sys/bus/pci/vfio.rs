@@ -336,9 +336,7 @@ impl VfioDevice {
         // Update the IOVA
         // SAFETY: Valid IOVA
         self.iova = self.iova.strict_add(len);
-        unsafe {
-            addr.set(ptr::with_exposed_provenance_mut(iova.to_usize()))
-        };
+        unsafe { addr.set(ptr::with_exposed_provenance_mut(iova.to_usize())) };
         Ok(())
     }
 

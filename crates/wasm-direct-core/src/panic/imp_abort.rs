@@ -58,7 +58,10 @@ impl fmt::Write for PanicRecord {
         let taken = count.min(PANIC_RECORD_BYTES - start);
         self.message[start..start + taken]
             .copy_from_slice(&s.as_bytes()[..taken]);
-        self.len = (start + taken) as u32;
+        // SAFETY: The record is `PANIC_RECORD_BYTES` long and `taken` is
+        // clamped to what remains of it, so the sum is a length that record
+        // names and its width holds.
+        self.len = unsafe { (start + taken).to_u32_unchecked() };
         // A full record is complete, not failed: the prefix that fits
         // names the file, the line and the column.
         Ok(())

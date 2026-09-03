@@ -590,9 +590,11 @@ unsafe extern "C" fn memset(
     value: ::core::ffi::c_int,
     len: usize,
 ) -> *mut ::core::ffi::c_void {
+    use crate::primitive::SplitPrimitive;
+
     let output = destination;
     let destination = destination.cast::<u8>();
-    let value = value as u8;
+    let value = value.cast_unsigned().low_half().low_half();
     let remaining = len;
     cfg_select! {
         target_arch = "x86_64" => unsafe {
@@ -680,8 +682,19 @@ mod tests {
     use core::alloc::GlobalAlloc;
 
     use super::*;
+    use crate::primitive::{SplitPrimitive, U64Primitive};
 
     static ALLOCATOR: LinuxAllocator = LinuxAllocator::new();
+
+    /// Answers the byte a filling test writes at a given index.
+    ///
+    /// The pattern repeats every two hundred and fifty-six bytes, which is the
+    /// whole of what a byte names, so the index reaches it by its least
+    /// significant eighth and the rest of it names which repetition this is.
+    #[inline]
+    fn byte_at(index: usize) -> u8 {
+        index.to_u64().low_half().low_half().low_half()
+    }
 
     #[test]
     fn honors_size_and_alignment_classes() {
@@ -736,7 +749,7 @@ mod tests {
         assert!(!pointer.is_null());
         for index in 0..old.size() {
             // SAFETY: Every index lies within `old`.
-            unsafe { pointer.add(index).write(index as u8) }
+            unsafe { pointer.add(index).write(byte_at(index)) }
         }
 
         // SAFETY: `pointer` belongs to `ALLOCATOR` with layout `old`.
@@ -745,7 +758,7 @@ mod tests {
         assert_eq!(grown.addr() % old.align(), 0);
         for index in 0..old.size() {
             // SAFETY: Every checked byte lies in the preserved prefix.
-            assert_eq!(unsafe { grown.add(index).read() }, index as u8);
+            assert_eq!(unsafe { grown.add(index).read() }, byte_at(index));
         }
         let grown_layout =
             Layout::from_size_align(200_000, old.align()).unwrap();
@@ -827,7 +840,7 @@ mod tests {
                     assert!(!pointer.is_null());
                     // SAFETY: This thread exclusively owns the allocation.
                     unsafe {
-                        pointer.write_bytes(thread as u8, size);
+                        pointer.write_bytes(byte_at(thread), size);
                         ALLOCATOR.dealloc(pointer, layout);
                     }
                 }

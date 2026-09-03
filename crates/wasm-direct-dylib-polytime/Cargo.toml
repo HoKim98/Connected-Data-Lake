@@ -63,6 +63,20 @@ tracing-debug = [
     "wasm-direct-core/tracing-debug",
 ]
 
+# The host operations this crate emits calls to are `extern "C"` imports: a
+# library leaves them unresolved and the embedding host defines them. A test
+# harness is an executable, so it has to be linked against a definition, and
+# the definition is the local runtime `wasm-direct-core` exports under
+# `runtime` (which needs an eDMA its target admits, hence `edma-blocking`).
+# Named here rather than as a feature of the library, because a measurement
+# build must keep leaving those symbols to its host.
+[dev-dependencies]
+wasm-direct-core = { workspace = true, features = [
+    "builtins-full",
+    "edma-blocking",
+    "runtime",
+] }
+
 [dependencies]
 wasm-direct-core = { workspace = true, features = ["alloc"] }
 

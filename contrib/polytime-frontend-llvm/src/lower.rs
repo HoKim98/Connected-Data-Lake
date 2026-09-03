@@ -1893,17 +1893,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects the step one comparison over byte lanes is the first half of.
     ///
-    /// Two shapes reach here and each names one row of the registry. A sign
+    /// Two shapes reach here and each names rows of the registry. A sign
     /// extension back to byte lanes is the lane-wise equality, which answers
     /// a whole lane or none of it; a bitcast of the bits into one integer is
     /// the bitmask, which gathers each lane's high bit with the lowest lane
-    /// in the lowest bit, and the comparison it gathers has to be the one
-    /// that asks for that bit and no other.
+    /// in the lowest bit.
+    ///
+    /// A bitcast reads `<N x i1>`, one bit per lane, and what it gathers is
+    /// each lane's own answer to the comparison rather than a byte's high
+    /// bit. So it is two steps and not always one. A sign comparison against
+    /// zero asks for the bit a lane already carries, and there the gather
+    /// stands alone. An equality asks for a bit no lane carries yet, and the
+    /// registry names the step that writes it: the lane-wise equality fills
+    /// an agreeing lane with ones, whose high bit is the answer, and the
+    /// gather reads that. Both are the same bit; they differ only in whether
+    /// a step had to put it there. That pair is what a byte search is
+    /// written as, so refusing it would leave every such search with no
+    /// spelling here at all.
     ///
     /// Everything else is refused by name. A zero extension answers one where
     /// the equality answers all ones, an ordering comparison has no vector
-    /// row at all, and a bitmask taken of an equality would gather a bit the
-    /// comparison never put there.
+    /// row at all, and a sign comparison against a register is no reading of
+    /// a lane's own sign.
     fn from_comparison(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -1963,24 +1974,60 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         "a comparison is cast to something that is no integer"
                     );
                 }
-                if held.predicate != IntPredicate::SLT || !is_zeroed(held.right)
-                {
-                    bail!(
+                match held.predicate {
+                    IntPredicate::SLT => {
+                        if !is_zeroed(held.right) {
+                            bail!(
+                                Unsupported,
+                                "a lane's own high bit is what a sign \
+                                 comparison against zero answers, and this \
+                                 one is answered against a register"
+                            );
+                        }
+                        let mut temporary = Vec::new();
+                        let source = self.value(held.left, &mut temporary)?;
+                        let destination = self.define(instruction, order)?;
+                        self.body.binary(
+                            held.width.bitmask(),
+                            destination,
+                            source,
+                        )?;
+                        self.discard(temporary);
+                        self.expire(instruction, order);
+                        self.retire(held.left, held.order);
+                        Ok(())
+                    }
+                    IntPredicate::EQ => {
+                        let mut temporary = Vec::new();
+                        let lanes = self.take()?;
+                        temporary.push(lanes);
+                        let left = self.value(held.left, &mut temporary)?;
+                        let right = self.value(held.right, &mut temporary)?;
+                        let destination = self.define(instruction, order)?;
+                        self.body.ternary(
+                            held.width.equality(),
+                            lanes,
+                            left,
+                            right,
+                        )?;
+                        self.body.binary(
+                            held.width.bitmask(),
+                            destination,
+                            lanes,
+                        )?;
+                        self.discard(temporary);
+                        self.expire(instruction, order);
+                        self.retire(held.left, held.order);
+                        self.retire(held.right, held.order);
+                        Ok(())
+                    }
+                    other => bail!(
                         Unsupported,
                         "a bitmask gathers each lane's high bit, and LLVM \
-                         {:?} does not ask for that bit",
-                        held.predicate
-                    );
+                         {other:?} neither reads that bit nor names a step \
+                         that writes it"
+                    ),
                 }
-                let mut temporary = Vec::new();
-                let source = self.value(held.left, &mut temporary)?;
-                let destination = self.define(instruction, order)?;
-                self.body
-                    .binary(held.width.bitmask(), destination, source)?;
-                self.discard(temporary);
-                self.expire(instruction, order);
-                self.retire(held.left, held.order);
-                Ok(())
             }
             other => bail!(
                 Unsupported,

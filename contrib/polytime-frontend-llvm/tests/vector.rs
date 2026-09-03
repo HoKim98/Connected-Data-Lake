@@ -100,8 +100,19 @@ const COMPARE_WIDENED: &str =
 /// Each lane's high bit gathered into an integer, at the three widths.
 const BITMASK: &str = include_str!("fixtures/vector-bitmask.ll");
 
-/// A bitmask taken of a comparison that asks for no high bit.
+/// A bitmask taken of a lane-wise equality, at the three widths and once
+/// over a broadcast needle, which is the shape a byte search is written as.
 const BITMASK_EQUAL: &str = include_str!("fixtures/vector-bitmask-equal.ll");
+
+/// A bitmask taken of an ordering comparison, which the vector registry
+/// carries no row for at all.
+const BITMASK_ORDERING: &str =
+    include_str!("fixtures/vector-bitmask-ordering.ll");
+
+/// A bitmask taken of a sign comparison against a register rather than
+/// against zero, which is no reading of a lane's own high bit.
+const BITMASK_SIGNED_PAIR: &str =
+    include_str!("fixtures/vector-bitmask-signed-pair.ll");
 
 /// Two lane orders over a pair of registers, at the narrowest width.
 const SHUFFLE: &str = include_str!("fixtures/vector-shuffle.ll");
@@ -802,10 +813,125 @@ fn a_bitmask_reaches_the_step_its_own_width_names() {
 }
 
 #[test]
-fn a_bitmask_of_a_comparison_that_asks_for_no_high_bit_is_refused() {
+fn a_bitmask_of_a_lanes_own_sign_is_the_gather_alone_and_names_no_equality() {
+    let held = frames(BITMASK, "bitmask_bytes");
+
+    assert!(held.contains(&Opcode::VectorBitmask8X128), "{held:?}");
     assert!(
-        !lowers(BITMASK_EQUAL),
-        "a bitmask gathers the bit its comparison put there"
+        !held.contains(&Opcode::VectorCompareEq8X128),
+        "a lane's own sign is the bit already, so nothing is compared: \
+         {held:?}"
+    );
+}
+
+#[test]
+fn a_bitmask_of_an_equality_is_the_comparison_and_the_gather_both() {
+    let held = frames(BITMASK_EQUAL, "bitmask_equal_bytes");
+
+    assert!(
+        held.contains(&Opcode::VectorCompareEq8X128),
+        "the equality writes the bit the gather then reads: {held:?}"
+    );
+    assert!(held.contains(&Opcode::VectorBitmask8X128), "{held:?}");
+}
+
+#[test]
+fn a_bitmask_of_an_equality_reaches_the_steps_its_own_width_names() {
+    for (entry, equality, bitmask) in [
+        (
+            "bitmask_equal_bytes",
+            Opcode::VectorCompareEq8X128,
+            Opcode::VectorBitmask8X128,
+        ),
+        (
+            "bitmask_equal_thirty_two",
+            Opcode::VectorCompareEq8X256,
+            Opcode::VectorBitmask8X256,
+        ),
+        (
+            "bitmask_equal_sixty_four",
+            Opcode::VectorCompareEq8X512,
+            Opcode::VectorBitmask8X512,
+        ),
+    ] {
+        let held = frames(BITMASK_EQUAL, entry);
+
+        assert!(held.contains(&equality), "{entry} emitted {held:?}");
+        assert!(held.contains(&bitmask), "{entry} emitted {held:?}");
+    }
+}
+
+#[test]
+fn a_bitmask_of_an_equality_names_the_lanes_that_agree_and_no_others() {
+    for (entry, bytes) in [
+        ("bitmask_equal_bytes", 16_usize),
+        ("bitmask_equal_thirty_two", 32),
+        ("bitmask_equal_sixty_four", 64),
+    ] {
+        let left = spanning(bytes, 17, 3);
+        let right = partly_agreeing(&left);
+        let agreeing: Vec<u8> = left
+            .iter()
+            .zip(&right)
+            .map(|(first, second)| if first == second { 0xff } else { 0x00 })
+            .collect();
+        let expected = gathered(&agreeing);
+        assert_ne!(expected, 0, "{entry} is asked lanes that agree");
+        assert_ne!(
+            expected,
+            gathered(&left),
+            "{entry} tells the equality's answer apart from its left side's \
+             own signs"
+        );
+
+        let memory =
+            ran(BITMASK_EQUAL, entry, bytes, &[], &[&left, &right, &[0u8; 8]]);
+
+        assert_eq!(word(&memory, 2), expected, "{entry}");
+    }
+}
+
+#[test]
+fn a_bitmask_of_an_equality_against_a_broadcast_finds_the_byte_it_spreads() {
+    let needle = 0x5au8;
+    let mut held = spanning(16, 17, 3);
+    for lane in [1_usize, 7, 12] {
+        match held.get_mut(lane) {
+            Some(byte) => *byte = needle,
+            None => panic!("the fixture holds sixteen lanes"),
+        }
+    }
+    let agreeing: Vec<u8> = held
+        .iter()
+        .map(|byte| if *byte == needle { 0xff } else { 0x00 })
+        .collect();
+    let expected = gathered(&agreeing);
+
+    let memory = ran(
+        BITMASK_EQUAL,
+        "bitmask_splatted_needle",
+        16,
+        &[u64::from(needle)],
+        &[&held, &[0u8; 8]],
+    );
+
+    assert_eq!(word(&memory, 1), expected);
+}
+
+#[test]
+fn a_bitmask_of_an_ordering_comparison_is_refused() {
+    assert!(
+        !lowers(BITMASK_ORDERING),
+        "the vector registry carries an equality and no ordering"
+    );
+}
+
+#[test]
+fn a_bitmask_of_a_sign_comparison_against_a_register_is_refused() {
+    assert!(
+        !lowers(BITMASK_SIGNED_PAIR),
+        "a lane's own high bit is what it is compared against zero, and a \
+         register is no zero"
     );
 }
 

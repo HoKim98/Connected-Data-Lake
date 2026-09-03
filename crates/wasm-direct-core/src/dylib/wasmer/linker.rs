@@ -14,7 +14,10 @@ use wasmer::{
 };
 
 use crate::{
-    primitive::{ShortPrimitive, SignedPrimitive, UnsignedPrimitive},
+    primitive::{
+        BigPrimitive, Primitive, ShortPrimitive, SignedPrimitive,
+        UnsignedPrimitive,
+    },
     result::Result,
     runtime::{
         self, Func, GenericType, KnownTypeTuple, PointerWidth, PrimitiveType,
@@ -246,43 +249,43 @@ where
 
             // Copy
             let guest = base.saturating_sub(host);
-            let src = write_wasm(P::PRIMITIVE, guest);
-            Ok(src)
+            write_wasm(P::PRIMITIVE, guest)
         }
     }
 }
 
+/// Places a host-side offset in the value slot the signature declares.
+///
+/// The offset is a [`usize`], and only the 64-bit and 128-bit slots hold one
+/// whole on every machine this builds for. The two 32-bit slots narrow, so an
+/// offset past what they carry is refused here: written through, it would
+/// name a different byte of guest memory than the one the host meant, and the
+/// guest would read it as an address the host never hands over.
 #[inline]
-fn write_wasm(ty: PrimitiveType, src: usize) -> Value {
+fn write_wasm(
+    ty: PrimitiveType,
+    src: usize,
+) -> ::core::result::Result<Value, RuntimeError> {
     match ty {
-        PrimitiveType::Bool => {
-            let src = (src != 0).into();
-            Value::I32(src)
-        }
-        PrimitiveType::I32 => {
-            let src = src as i32;
-            Value::I32(src)
-        }
-        PrimitiveType::I64 => {
-            let src = src as i64;
-            Value::I64(src)
-        }
+        PrimitiveType::Bool => Ok(Value::I32((src != 0).into())),
+        PrimitiveType::I32 => match src.try_to_i32() {
+            Some(src) => Ok(Value::I32(src)),
+            None => Err(RuntimeError::new(
+                "host pointer beyond a 32-bit signed value",
+            )),
+        },
+        PrimitiveType::I64 => Ok(Value::I64(i64::from_usize(src))),
         PrimitiveType::I128 => {
-            let src = src as i128;
-            Value::V128(src.to_unsigned())
+            Ok(Value::V128(i128::from_usize(src).to_unsigned()))
         }
-        PrimitiveType::U32 => {
-            let src = src as u32;
-            Value::I32(src.to_signed())
-        }
-        PrimitiveType::U64 => {
-            let src = src as u64;
-            Value::I64(src.to_signed())
-        }
-        PrimitiveType::U128 => {
-            let src = src as u128;
-            Value::V128(src)
-        }
+        PrimitiveType::U32 => match src.try_to_u32() {
+            Some(src) => Ok(Value::I32(src.to_signed())),
+            None => Err(RuntimeError::new(
+                "host pointer beyond a 32-bit unsigned value",
+            )),
+        },
+        PrimitiveType::U64 => Ok(Value::I64(u64::from_usize(src).to_signed())),
+        PrimitiveType::U128 => Ok(Value::V128(u128::from_usize(src))),
     }
 }
 

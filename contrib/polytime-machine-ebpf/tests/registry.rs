@@ -20,6 +20,20 @@
 //! turns this file red; an opcode this machine learns to spell leaves it and
 //! turns this file red the other way. Neither can happen quietly, which is
 //! what a fixture-per-shape file cannot say.
+//!
+//! # A predicate is this crate agreeing with itself
+//!
+//! Forty-three of the hundred and eighty-six refusals below are written down
+//! by name. The other hundred and forty-three are answered by a predicate
+//! reading the registry, and a predicate saying "eBPF spells six atomic
+//! operations" is a sentence in this crate and never a fact about eBPF: it
+//! reads exactly as true whether the target holds six or fourteen.
+//!
+//! `vocabulary.rs` beside this file is what settles them. It sweeps the atomic
+//! modifier field and the memory opcode byte, hands every word to LLVM's
+//! decoder, and reads the vocabulary back out of the answer. The eighty-six
+//! atomic rows and the fifty-seven memory rows are then split against it, and
+//! not one of them is a word the target holds.
 
 use ::polyasm_format::{
     access::{AddressFamily, access},
@@ -196,12 +210,29 @@ fn enters_a_record_this_road_cannot_place(opcode: Opcode) -> bool {
 /// eBPF forms one address: a whole base register and a signed displacement.
 ///
 /// Read off the registry's own access declaration and never off the opcode's
-/// spelling. An opcode that forms a four-byte address asks for the low half
-/// of a register eBPF reads whole; a guarded one carries a bound and eBPF has
-/// no conditional access, because the verifier proves every pointer instead
-/// and that proof is not something a step can carry; a zero-based one names
-/// no base at all; and a big-endian one is the little-endian access and a
-/// byte swap, which is two steps and not an addressing mode.
+/// spelling, and read against the instruction set itself in
+/// `vocabulary.rs`, which sweeps the memory word and answers what the target
+/// holds: every decode addresses through one register and a displacement, and
+/// the thirty-two immediate bits change nothing about what the instruction
+/// does. Fifty-seven of the refusals this census makes are this predicate's,
+/// and that sweep is what separates them from spellings this machine is
+/// missing.
+///
+/// Three shapes are refused and each is a field the word has no room for. A
+/// guarded access carries a bound register beside the base, and the immediate
+/// those bits would ride in names nothing the instruction reads. A big-endian
+/// access carries an order, and no decode in the sweep names one: the swap is
+/// an arithmetic instruction of its own, so a big-endian access is the
+/// little-endian one and a second step. And an access forming a four-byte
+/// address asks for the low half of a register eBPF reads whole, which no
+/// memory word says how to do.
+///
+/// The zero-based family is refused for the address width and never for the
+/// base. [`::polyasm_format::access::AddressFamily::Zero`] names a base
+/// register and faults on a null one, exactly as the offset family does with
+/// no fault, and eBPF's verifier already refuses a load through a pointer it
+/// cannot prove; what leaves those ten rows here is the four bytes their
+/// address is formed in.
 fn addresses_what_ebpf_cannot(opcode: Opcode) -> bool {
     let Some(shape) = access(opcode) else {
         return false;
@@ -222,6 +253,14 @@ fn addresses_what_ebpf_cannot(opcode: Opcode) -> bool {
 /// expansion without a lock would not be atomic, and rather than widened,
 /// because a wider word touches bytes the guest never named. There is no
 /// fence, since every atomic eBPF spells is already ordered.
+///
+/// Eighty-six of the refusals this census makes are this predicate's, and the
+/// sentence above is this crate agreeing with itself. `vocabulary.rs` sweeps
+/// the whole modifier field at all four widths and reads back what an outside
+/// decoder names: six operations, at four bytes and at eight, and a word for
+/// each of the twelve rows this machine writes and for none of the
+/// eighty-six it refuses. The word carries a size and a modifier and nothing
+/// else, so there is no order to name and no narrower width to reach.
 fn is_an_atomic_ebpf_has_not(opcode: Opcode) -> bool {
     if opcode == Opcode::AtomicFence {
         return true;

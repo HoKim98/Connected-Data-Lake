@@ -16,7 +16,7 @@ BUILD_ROOT='/mnt/build'
 BENCH_ARTIFACT_ROOT="${BUILD_ROOT}/connected-data-lake/bench-artifacts-custom-2"
 export EPIPE_FS_SRC="${BENCH_ARTIFACT_ROOT}/demo-guest-yield.src"
 export EPIPE_FS_SINK="${BENCH_ARTIFACT_ROOT}/demo-guest-yield.sink"
-POLYASM_TOOLCHAIN='polyasm-stage1'  # polyasm-stage1-llvm
+POLYASM_TOOLCHAIN='polyasm-stage1-llvm'  # polyasm-stage1-llvm
 REPO_ROOT='/home/h/Library/Connected-Data-Lake'
 
 BENCH_PROFILE='profile'

@@ -616,7 +616,7 @@ mod shared_mapping_tests {
                 )
             };
             assert_ne!(ptr, ::libc::MAP_FAILED);
-            assert_eq!(ptr as usize, addr);
+            assert_eq!(ptr.addr(), addr);
             Self {
                 ptr: ptr.cast(),
                 len,
@@ -644,7 +644,7 @@ mod shared_mapping_tests {
         const PAYLOAD: &[u8] = b"position-independent ePipe handoff";
 
         let file = ::tempfile::tempfile().unwrap();
-        file.set_len(REGION_LEN as u64).unwrap();
+        file.set_len(REGION_LEN.to_u64()).unwrap();
         let creator_map =
             Mapping::shared_at(file.as_raw_fd(), REGION_LEN, CREATOR_ADDR);
         let attacher_map =
@@ -675,7 +675,7 @@ mod shared_mapping_tests {
         let mut sent = creator.try_alloc().unwrap();
         sent.extend_from_slice(PAYLOAD).unwrap();
         let expected_index = sent.index();
-        let len = sent.len() as u64;
+        let len = sent.len().to_u64();
         let index = sent.freeze().leak();
         assert_eq!(index, expected_index);
 
@@ -704,7 +704,7 @@ mod shared_mapping_tests {
         assert_eq!(CREATOR_ADDR % CHUNK_SIZE, 0);
         assert_ne!(ATTACHER_ADDR % CHUNK_SIZE, 0);
         let file = ::tempfile::tempfile().unwrap();
-        file.set_len(REGION_LEN as u64).unwrap();
+        file.set_len(REGION_LEN.to_u64()).unwrap();
         let creator_map =
             Mapping::shared_at(file.as_raw_fd(), REGION_LEN, CREATOR_ADDR);
         let attacher_map =
