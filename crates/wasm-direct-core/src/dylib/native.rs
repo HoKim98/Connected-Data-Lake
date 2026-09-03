@@ -92,7 +92,7 @@ impl NativeWorkModule {
         ) -> Result<*const c_void> {
             let symbol_name = super::get_symbol(namespace, name, kind);
             match unsafe { lib.get::<*const ()>(&symbol_name) } {
-                Ok(symbol) => Ok(symbol.into_raw() as *const c_void),
+                Ok(symbol) => Ok(symbol.into_raw().cast::<c_void>()),
                 Err(error) => Err(error!(
                     InvalidData,
                     "invalid {kind:?} symbol: {error:?}"

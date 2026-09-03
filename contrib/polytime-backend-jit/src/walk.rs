@@ -940,6 +940,7 @@ where
     let mut joined = Vec::new();
     self::arrivals(bodies, scratch, &mut joined)?;
 
+    machine.pressure(self::touching(bodies, scratch, M::REGISTERS)?);
     machine.open(body.record)?;
     let mut at_cell = Vec::new();
     machine.promote(self::promotable(
@@ -2377,6 +2378,43 @@ fn settles(
         }
     }
     Ok(())
+}
+
+/// Answers how many distinct guest registers one record names.
+///
+/// The union of what [`traffic`] says every step reads and writes, counted
+/// once. It bounds how many host registers a record can usefully hold guest
+/// ones in: a slot standing for a register the record never names holds
+/// nothing, and a machine that buys its widest slots with a save at the head
+/// of a record and a restore at each of its exits pays for those slots
+/// whether or not anything fills them.
+///
+/// A step that surrenders the file is left out, exactly as [`residents`]
+/// leaves it out and for the same reason: the set it is answered with is
+/// every register, which is a statement about what a caller may read and not
+/// about what this record names. Leaving it out can only make the answer
+/// smaller, and a smaller answer buys a narrower bank, which is the bank
+/// every record had before there was a wider one to buy.
+fn touching(
+    bodies: &Bodies,
+    plan: &[(u32, Shape)],
+    width: usize,
+) -> Result<u32> {
+    if width == 0 || width > u32::BITS.to_usize() {
+        return Ok(u32::BITS);
+    }
+    let mut named = 0_u32;
+    for (index, shape) in plan.iter() {
+        let Some(step) = bodies.steps().get(index.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        if self::foreign(shape) || self::surrenders(shape) {
+            continue;
+        }
+        let (reads, writes) = self::traffic(shape, step, width);
+        named |= reads | writes;
+    }
+    Ok(named.count_ones())
 }
 
 /// Answers the guest registers a machine may keep in host ones for the whole

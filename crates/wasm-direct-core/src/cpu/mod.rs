@@ -1,5 +1,7 @@
 use core::{fmt, mem};
 
+use crate::primitive::ShortPrimitive;
+
 const MAX_CPUS: usize = 1024;
 
 #[derive(Clone)]
@@ -111,7 +113,7 @@ impl CpuSet {
     #[inline]
     pub fn len(&self) -> usize {
         // SAFETY: Valid cpuset
-        unsafe { ::libc::CPU_COUNT(&self.0) as _ }
+        unsafe { ::libc::CPU_COUNT(&self.0).to_usize() }
     }
 
     /// Creates a new [CpuSet] with specific CPU core set.

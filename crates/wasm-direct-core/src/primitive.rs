@@ -859,6 +859,93 @@ impl_u64_primitive![
 impl_u64_primitive![isize, usize];
 
 #[cfg(test)]
+mod narrowing {
+    use super::{FloatPrimitive, Primitive, SplitPrimitive};
+
+    /// Holds [`FloatPrimitive`] to the rounding its name promises.
+    ///
+    /// The two halves are asserted apart. Widening keeps every bit, so an
+    /// [`f32`] and the [`f64`] it names compare equal; narrowing does not, so
+    /// the checks below name the neighbour a tie rounds to, the value just
+    /// past the narrower type's range that answers an infinity, and a value
+    /// that survives both directions unchanged. A body that answered the
+    /// widening where the narrowing is asked, or truncated instead of
+    /// rounding, disagrees with at least two of them.
+    #[test]
+    fn a_float_narrows_by_rounding_and_widens_exactly() {
+        assert_eq!(1.0_f32.to_f64(), 1.0_f64);
+        assert_eq!(0.5_f32.to_f64(), 0.5_f64);
+        assert_eq!(1.0_f64.to_f32_rounded(), 1.0_f32);
+        assert_eq!(0.5_f64.to_f32_rounded(), 0.5_f32);
+        assert_eq!(1.0_f32.to_f32_rounded(), 1.0_f32);
+        assert_eq!(1.0_f64.to_f64(), 1.0_f64);
+
+        let rounded = f64::from(f32::MAX).to_f32_rounded();
+        assert_eq!(rounded, f32::MAX);
+
+        let beyond = f64::from(f32::MAX) * 2.0;
+        assert!(beyond.to_f32_rounded().is_infinite());
+
+        let nearest = (1.0_f64 + f64::from(f32::EPSILON) / 2.0).to_f32_rounded();
+        assert_eq!(nearest, 1.0_f32);
+    }
+
+    /// Holds [`SplitPrimitive`] to a whole that is exactly its two halves.
+    ///
+    /// Every check names both halves of one value with the halves swapped
+    /// between them, so a body that answered the low half where the high one
+    /// is asked, or shifted by the wrong width, disagrees. The round trip
+    /// closes the pair: nothing is lost either way, which is the fact that
+    /// separates this from a truncating cast.
+    #[test]
+    fn a_whole_is_exactly_its_two_halves() {
+        assert_eq!(0xABCD_u16.high_half(), 0xAB);
+        assert_eq!(0xABCD_u16.low_half(), 0xCD);
+        assert_eq!(u16::from_halves(0xAB, 0xCD), 0xABCD);
+
+        assert_eq!(0x1234_5678_u32.high_half(), 0x1234);
+        assert_eq!(0x1234_5678_u32.low_half(), 0x5678);
+        assert_eq!(u32::from_halves(0x1234, 0x5678), 0x1234_5678);
+
+        let whole = 0x0123_4567_89AB_CDEF_u64;
+        assert_eq!(whole.high_half(), 0x0123_4567);
+        assert_eq!(whole.low_half(), 0x89AB_CDEF);
+        assert_eq!(u64::from_halves(0x0123_4567, 0x89AB_CDEF), whole);
+        assert_eq!(u64::from_halves(whole.high_half(), whole.low_half()), whole);
+
+        assert_eq!(u128::MAX.high_half(), u64::MAX);
+        assert_eq!(u128::MAX.low_half(), u64::MAX);
+        assert_eq!(u128::from_halves(u64::MAX, u64::MAX), u128::MAX);
+    }
+
+    /// Holds the unchecked narrowings to the value the checked one names.
+    ///
+    /// Where [`Primitive::try_to_u16`] answers [`Some`], the unchecked call
+    /// answers the same number; that is the whole of its contract, and it is
+    /// what makes a site legitimate only when something outside the type
+    /// keeps the value in range.
+    #[test]
+    fn an_unchecked_narrowing_agrees_with_the_checked_one() {
+        for value in [0_u64, 1, 999_999_999, u64::from(u16::MAX)] {
+            // SAFETY: Every value listed is inside `u16`'s range but the last
+            // two, which the assertion below skips.
+            if let Some(checked) = value.try_to_u16() {
+                assert_eq!(unsafe { value.to_u16_unchecked() }, checked);
+            }
+            if let Some(checked) = value.try_to_u32() {
+                assert_eq!(unsafe { value.to_u32_unchecked() }, checked);
+            }
+            if let Some(checked) = value.try_to_i32() {
+                assert_eq!(unsafe { value.to_i32_unchecked() }, checked);
+            }
+        }
+
+        let nsecs = 999_999_999_i64;
+        assert_eq!(unsafe { nsecs.to_i32_unchecked() }, 999_999_999_i32);
+    }
+}
+
+#[cfg(test)]
 mod names {
     use super::{
         BigPrimitive, Primitive, ShortPrimitive, SignedPrimitive, U64Primitive,

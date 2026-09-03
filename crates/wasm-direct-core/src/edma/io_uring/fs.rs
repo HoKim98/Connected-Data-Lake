@@ -84,7 +84,7 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
         let flags = options.flags() | ::libc::O_CLOEXEC;
         if flags & ::libc::O_CREAT == ::libc::O_CREAT {
             let how = types::OpenHow::new()
-                .flags(flags as u64)
+                .flags(i64::from(flags).cast_unsigned())
                 .mode(const { FILE_MODE.into() });
             let entry = opcode::OpenAt2::new(dirfd, pathname, &how).build();
             super::try_block_on(entry).await

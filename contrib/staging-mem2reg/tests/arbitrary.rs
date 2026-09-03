@@ -177,9 +177,14 @@ impl Body {
                 }
                 _ => {
                     let value = self.pick(choices);
+                    let three = self.name();
                     let name = self.name();
-                    let _written =
-                        writeln!(self.text, "    {name} = iadd_imm {value}, 3");
+                    let _constant =
+                        writeln!(self.text, "    {three} = iconst.i32 3");
+                    let _written = writeln!(
+                        self.text,
+                        "    {name} = iadd {value}, {three}"
+                    );
                     let _stored = writeln!(
                         self.text,
                         "    store {name}, {addr}+{offset}"
@@ -210,7 +215,8 @@ fn generate(seed: u64) -> String {
     let _enter = writeln!(text, "    jump block1(v102)\n");
 
     let _header = writeln!(text, "block1(v200: i32):");
-    let _test = writeln!(text, "    v201 = icmp_imm ult v200, 8");
+    let _limit = writeln!(text, "    v202 = iconst.i32 8");
+    let _test = writeln!(text, "    v201 = icmp ult v200, v202");
     let _branch = writeln!(text, "    brif v201, block2(v200), block6\n");
 
     let mut next = 300;
@@ -238,8 +244,12 @@ fn generate(seed: u64) -> String {
         blocks.push_str(&body.text);
         if label == "block2" {
             let cond = body.next.saturating_add(1);
-            let _compare =
-                writeln!(blocks, "    v{cond} = icmp_imm ugt v{counter}, 3");
+            let limit = cond.saturating_add(1);
+            let _constant = writeln!(blocks, "    v{limit} = iconst.i32 3");
+            let _compare = writeln!(
+                blocks,
+                "    v{cond} = icmp ugt v{counter}, v{limit}"
+            );
             let _leave = writeln!(
                 blocks,
                 "{}",
@@ -273,7 +283,9 @@ fn generate(seed: u64) -> String {
     let _open = writeln!(text, "block5(v{counter}: i32):");
     text.push_str(&tail.text);
     let stepped = tail.next.saturating_add(1);
-    let _step = writeln!(text, "    v{stepped} = iadd_imm v{counter}, 1");
+    let one = stepped.saturating_add(1);
+    let _constant = writeln!(text, "    v{one} = iconst.i32 1");
+    let _step = writeln!(text, "    v{stepped} = iadd v{counter}, v{one}");
     let _back = writeln!(text, "    jump block1(v{stepped})\n");
 
     let mut total = stepped.saturating_add(100);
@@ -387,7 +399,8 @@ function %arith(i32) -> i64 {
 block0(v0: i32):
     v1 = stack_addr.i64 ss0
     store v0, v1
-    v2 = iadd_imm v1, 4
+    v5 = iconst.i64 4
+    v2 = iadd v1, v5
     v3 = load.i32 v2
     v4 = uextend.i64 v3
     return v4

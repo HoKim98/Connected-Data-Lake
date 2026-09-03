@@ -39,7 +39,7 @@ use ::alloc::{
 use ::polyasm_format::{ir::Program, syscall};
 use ::wasm_direct_core::{
     error::bail,
-    primitive::{Primitive, ShortPrimitive},
+    primitive::{FloatPrimitive, Primitive, ShortPrimitive},
     result::Result,
 };
 
@@ -463,12 +463,7 @@ pub(crate) fn constant_address(base: u64, offset: u32) -> Result<i64> {
 /// conversion nobody chose.
 #[inline]
 pub(crate) fn narrowed_to_single(value: f64) -> f32 {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "C rounds a wider constant to `float` when it initialises one"
-    )]
-    let narrowed = value as f32;
-    narrowed
+    value.to_f32_rounded()
 }
 
 /// Answers the displacement one frame slot is loaded and stored at.

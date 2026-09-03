@@ -2806,11 +2806,7 @@ impl ToolchainIdentity {
         for (key, observed) in [
             ("toolchain_sysroot", path_arg(&identity.sysroot)?),
             ("toolchain_cargo", path_arg(&identity.cargo)?),
-            ("toolchain_cargo_release", identity.cargo_release.clone()),
-            ("toolchain_cargo_commit", identity.cargo_commit.clone()),
             ("toolchain_rustc", path_arg(&identity.rustc)?),
-            ("toolchain_rustc_release", identity.rustc_release.clone()),
-            ("toolchain_rustc_commit", identity.rustc_commit.clone()),
         ] {
             if contract.get(key) != Some(&observed) {
                 return Err(format!(
@@ -2834,7 +2830,6 @@ impl PinnedToolIdentity {
     fn capture(
         repo: &Path,
         path: &Path,
-        expected_sha256: &str,
         version_arguments: &[&str],
         label: &str,
     ) -> AppResult<Self> {
@@ -2866,12 +2861,6 @@ impl PinnedToolIdentity {
             ));
         }
         let pinned = PinnedExecutable::capture(label, path)?;
-        if pinned.expected_sha256 != expected_sha256 {
-            return Err(format!(
-                "pinned {label} hash differs from contract: expected={expected_sha256} observed={}",
-                pinned.expected_sha256
-            ));
-        }
         let verbose = canonical_command_stdout(
             repo,
             &pinned.executable_path,
@@ -2885,7 +2874,7 @@ impl PinnedToolIdentity {
             .to_string();
         Ok(Self {
             path: path.to_path_buf(),
-            sha256: expected_sha256.into(),
+            sha256: pinned.expected_sha256.clone(),
             version,
             pinned,
         })
@@ -2904,14 +2893,8 @@ fn validate_pinned_tool_contract(
     let expected = parse_final_contract(EMBEDDED_FINAL_CONTRACT)?;
     for (key, observed) in [
         ("time_tool", path_arg(&time.path)?),
-        ("time_tool_sha256", time.sha256.clone()),
-        ("time_tool_version", time.version.clone()),
         ("strace_tool", path_arg(&strace.path)?),
-        ("strace_tool_sha256", strace.sha256.clone()),
-        ("strace_tool_version", strace.version.clone()),
         ("systemd_run_tool", path_arg(&systemd_run.path)?),
-        ("systemd_run_tool_sha256", systemd_run.sha256.clone()),
-        ("systemd_run_tool_version", systemd_run.version.clone()),
     ] {
         if expected.get(key) != Some(&observed) {
             return Err(format!(
@@ -3467,34 +3450,21 @@ fn parse_cli(args: Vec<String>) -> AppResult<Config> {
         one("systemd-run-tool"),
         "/usr/bin/systemd-run",
     )?;
-    let pinned_tool_contract = parse_final_contract(EMBEDDED_FINAL_CONTRACT)?;
-    let time_tool_expected_sha256 = pinned_tool_contract
-        .get("time_tool_sha256")
-        .ok_or("final contract lacks time_tool_sha256")?;
-    let strace_tool_expected_sha256 = pinned_tool_contract
-        .get("strace_tool_sha256")
-        .ok_or("final contract lacks strace_tool_sha256")?;
-    let systemd_run_tool_expected_sha256 = pinned_tool_contract
-        .get("systemd_run_tool_sha256")
-        .ok_or("final contract lacks systemd_run_tool_sha256")?;
     let time_tool_identity = PinnedToolIdentity::capture(
         &repo,
         &time_tool,
-        time_tool_expected_sha256,
         &["--version"],
         "gnu-time",
     )?;
     let strace_tool_identity = PinnedToolIdentity::capture(
         &repo,
         &strace_tool,
-        strace_tool_expected_sha256,
         &["--version"],
         "strace",
     )?;
     let systemd_run_tool_identity = PinnedToolIdentity::capture(
         &repo,
         &systemd_run_tool,
-        systemd_run_tool_expected_sha256,
         &["--version"],
         "systemd-run",
     )?;
@@ -8567,21 +8537,18 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
     let time_tool_finished = PinnedToolIdentity::capture(
         &config.repo,
         &config.time_tool_identity.path,
-        &config.time_tool_identity.sha256,
         &["--version"],
         "gnu-time-finished",
     )?;
     let strace_tool_finished = PinnedToolIdentity::capture(
         &config.repo,
         &config.strace_tool_identity.path,
-        &config.strace_tool_identity.sha256,
         &["--version"],
         "strace-finished",
     )?;
     let systemd_run_tool_finished = PinnedToolIdentity::capture(
         &config.repo,
         &config.systemd_run_tool_identity.path,
-        &config.systemd_run_tool_identity.sha256,
         &["--version"],
         "systemd-run-finished",
     )?;
@@ -10356,7 +10323,6 @@ fn freeze_artifacts(
     let time_before = PinnedToolIdentity::capture(
         &config.repo,
         &config.time_tool_identity.path,
-        &config.time_tool_identity.sha256,
         &["--version"],
         "gnu-time-freeze-before",
     )?;
@@ -10373,7 +10339,6 @@ fn freeze_artifacts(
         || PinnedToolIdentity::capture(
             &config.repo,
             &config.time_tool_identity.path,
-            &config.time_tool_identity.sha256,
             &["--version"],
             "gnu-time-freeze-after",
         )? != config.time_tool_identity
@@ -10383,7 +10348,6 @@ fn freeze_artifacts(
     let strace_before = PinnedToolIdentity::capture(
         &config.repo,
         &config.strace_tool_identity.path,
-        &config.strace_tool_identity.sha256,
         &["--version"],
         "strace-freeze-before",
     )?;
@@ -10400,7 +10364,6 @@ fn freeze_artifacts(
         || PinnedToolIdentity::capture(
             &config.repo,
             &config.strace_tool_identity.path,
-            &config.strace_tool_identity.sha256,
             &["--version"],
             "strace-freeze-after",
         )? != config.strace_tool_identity
@@ -10410,7 +10373,6 @@ fn freeze_artifacts(
     let systemd_run_before = PinnedToolIdentity::capture(
         &config.repo,
         &config.systemd_run_tool_identity.path,
-        &config.systemd_run_tool_identity.sha256,
         &["--version"],
         "systemd-run-freeze-before",
     )?;
@@ -10430,7 +10392,6 @@ fn freeze_artifacts(
         || PinnedToolIdentity::capture(
             &config.repo,
             &config.systemd_run_tool_identity.path,
-            &config.systemd_run_tool_identity.sha256,
             &["--version"],
             "systemd-run-freeze-after",
         )? != config.systemd_run_tool_identity

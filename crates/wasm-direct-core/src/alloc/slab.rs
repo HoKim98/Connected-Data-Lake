@@ -1276,23 +1276,23 @@ mod tests {
     #[test]
     fn guard_ptr_within_pool() {
         let mut alloc = static_alloc!(64, 4).unwrap();
-        let base = alloc.data_ptr() as usize;
+        let base = alloc.data_ptr().addr();
         let end = base + alloc.chunk_size() * alloc.chunk_total();
 
         let g = alloc.alloc().unwrap();
-        let p = g.as_ptr() as usize;
+        let p = g.as_ptr().addr();
         assert!(p >= base && p + g.len() <= end);
     }
 
     #[test]
     fn all_guards_within_pool() {
         let mut alloc = static_alloc!(64, 4).unwrap();
-        let base = alloc.data_ptr() as usize;
+        let base = alloc.data_ptr().addr();
         let end = base + alloc.chunk_size() * alloc.chunk_total();
 
         let mut guards = vec![];
         while let Ok(g) = alloc.alloc() {
-            let p = g.as_ptr() as usize;
+            let p = g.as_ptr().addr();
             assert!(p >= base && p + g.len() <= end);
             guards.push(g);
         }
@@ -1310,7 +1310,7 @@ mod tests {
     #[test]
     fn wrap_around() {
         let mut alloc = static_alloc!(64, 4).unwrap();
-        let base = alloc.data_ptr() as usize;
+        let base = alloc.data_ptr().addr();
         let end = base + alloc.chunk_size() * alloc.chunk_total();
 
         for _ in 0..16 {
@@ -1319,7 +1319,7 @@ mod tests {
         }
 
         let g = alloc.alloc().unwrap();
-        let p = g.as_ptr() as usize;
+        let p = g.as_ptr().addr();
         assert!(p >= base && p + g.len() <= end);
     }
 
@@ -1344,11 +1344,11 @@ mod tests {
     #[test]
     fn index_round_robin() {
         let mut alloc = static_alloc!(64, 4).unwrap();
-        let base = alloc.data_ptr() as usize;
+        let base = alloc.data_ptr().addr();
 
         for i in 0..16 {
             let g = alloc.alloc().unwrap();
-            assert_eq!(g.as_ptr() as usize - base, (i % 4) * 64);
+            assert_eq!(g.as_ptr().addr() - base, (i % 4) * 64);
             drop(g);
         }
     }

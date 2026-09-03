@@ -488,6 +488,22 @@ pub trait Emitter: Environment {
     #[inline]
     fn at_cell(&mut self, _reaches: bool) {}
 
+    /// Names how many guest registers are live at once at the busiest point
+    /// of the record about to be opened.
+    ///
+    /// Directed before [`Self::open`], because what a machine does with it is
+    /// decide how wide a record's own bank is, and a bank is stood up when
+    /// the record opens. A machine whose bank costs the record nothing may
+    /// ignore it; a machine whose widest slots are bought with a save at the
+    /// opening and a restore at every exit reads it to buy none for a record
+    /// that could not fill them.
+    ///
+    /// The default accepts it and does nothing, for the reason [`Self::live`]
+    /// has one: a machine that gives every record its whole bank is correct
+    /// whatever this says.
+    #[inline]
+    fn pressure(&mut self, _registers: u32) {}
+
     /// Names whether the landing directed next is arrived at from more than
     /// one place.
     ///
@@ -1479,6 +1495,12 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
 
     /// Forwards to the value borrowed.
     #[inline]
+    fn pressure(&mut self, registers: u32) {
+        (**self).pressure(registers)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
     fn joined(&mut self, elsewhere: bool) {
         (**self).joined(elsewhere)
     }
@@ -1906,6 +1928,12 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     #[inline]
     fn at_cell(&mut self, reaches: bool) {
         (**self).at_cell(reaches)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn pressure(&mut self, registers: u32) {
+        (**self).pressure(registers)
     }
 
     /// Forwards to the value borrowed.

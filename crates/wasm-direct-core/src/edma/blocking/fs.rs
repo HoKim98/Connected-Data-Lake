@@ -4,7 +4,7 @@ use crate::{
     dylib::abi::CURRENT_GUEST,
     fd::RawFd,
     fs::{File, FileMetadata, FileOptions, OpenHow},
-    primitive::ShortPrimitive,
+    primitive::{Primitive, ShortPrimitive},
     result::Result,
 };
 
@@ -132,14 +132,17 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
                 let how = OpenHow::new(flags);
                 let size = size_of::<OpenHow>();
 
-                // SAFETY: Valid parameters
+                // SAFETY: Valid parameters, and `openat2` answers either a
+                // file descriptor or a negated `errno`, both of which a
+                // `c_int` names whole.
                 ::libc::syscall(
                     ::libc::SYS_openat2,
                     dirfd,
                     pathname,
                     &how,
                     size,
-                ) as ::core::ffi::c_int
+                )
+                .to_i32_unchecked()
             } else {
                 // SAFETY: Valid parameters
                 ::libc::openat(dirfd, pathname, flags)

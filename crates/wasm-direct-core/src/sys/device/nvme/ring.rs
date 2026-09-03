@@ -146,13 +146,13 @@ impl NvmeRing {
                 "invalid NVMe command cqueue entry size",
             );
 
-            const SQE_EXP: u32 = SQE_SIZE.highest_one().unwrap() as _;
+            const SQE_EXP: u32 = SQE_SIZE.highest_one().unwrap();
             debug_assert_eq!(
                 SQE_EXP, 6,
                 "invalid NVMe command squeue entry alignment"
             );
 
-            const CQE_EXP: u32 = CQE_SIZE.highest_one().unwrap() as _;
+            const CQE_EXP: u32 = CQE_SIZE.highest_one().unwrap();
             debug_assert_eq!(
                 CQE_EXP, 4,
                 "invalid NVMe command cqueue entry alignment"

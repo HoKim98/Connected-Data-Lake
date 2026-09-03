@@ -118,7 +118,8 @@ block2:
     v8 = load.i32 v6+4
     v9 = iadd v8, v7
     store v9, v6+4
-    v10 = iadd_imm v7, 1
+    v13 = iconst.i32 1
+    v10 = iadd v7, v13
     store v10, v6
     jump block1
 
@@ -161,7 +162,8 @@ function %pick(i32) -> i32 {
 
 block0(v0: i32):
     v1 = stack_addr.i64 ss0
-    v2 = icmp_imm ugt v0, 10
+    v6 = iconst.i32 10
+    v2 = icmp ugt v0, v6
     brif v2, block1, block2
 
 block1:
@@ -360,14 +362,16 @@ block4:
     v13 = load.i32 v12+4
     v14 = iadd v13, v11
     store v14, v12+4
-    v15 = iadd_imm v11, 1
+    v21 = iconst.i32 1
+    v15 = iadd v11, v21
     store v15, v3
     jump block3
 
 block5:
     v16 = stack_addr.i64 ss0
     v17 = load.i32 v16
-    v18 = iadd_imm v17, 1
+    v22 = iconst.i32 1
+    v18 = iadd v17, v22
     store v18, v16
     jump block1
 

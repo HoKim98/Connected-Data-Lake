@@ -1216,6 +1216,25 @@ pub struct NativeMachine<'a, const REGISTERS: usize> {
     /// would have got before this was here.
     joined: bool,
     live: u32,
+    /// How many guest registers are live at once at the busiest point of the
+    /// record about to be opened.
+    ///
+    /// An absence and not a number, because a walk that says nothing is not a
+    /// walk that answered none: a record opened with nothing said gets this
+    /// machine's whole bank, which is what every record got before the answer
+    /// existed. Taken at the opening, so an answer cannot outlive the record
+    /// it was given for.
+    pressure: Option<u32>,
+    /// How many host registers the open record may hold guest registers in.
+    ///
+    /// Read off [`Self::pressure`] at the opening and never after, because
+    /// what it decides is emitted there: the saves at the head of the record
+    /// and the restores at each of its exits are the same set, and a width
+    /// that moved between them would answer a caller with a stack this
+    /// machine moved. It never falls below the volatile half of [`HELD`], so
+    /// a record that could not fill a wider bank is emitted exactly as it was
+    /// before there was one to fill.
+    width: usize,
     linear: &'a mut [u8],
     open: Option<(u32, u32, u32)>,
     options: NativeMachineOptions,
@@ -1263,6 +1282,8 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
             holding: None,
             joined: true,
             linear,
+            pressure: None,
+            width: held,
             live: EVERY_REGISTER,
             open: None,
             options,
@@ -2412,7 +2433,7 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
         if self.frame {
             self.assembler.epilogue()?;
         }
-        let saved = self::saving(self.held);
+        let saved = self::saving(self.width);
         for host in saved.iter().rev() {
             self.assembler.restore(*host)?;
         }
@@ -2610,15 +2631,21 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         }
         self.open =
             Some((record, self.assembler.here(), self.assembler.entries()));
+        let asked = self.pressure.take();
+        let wanted = match asked.map(|peak| peak.to_usize()) {
+            Some(peak) => peak.max(HELD_VOLATILE.len()).min(self.held),
+            None => self.held,
+        };
+        self.width = self::saveable(Cache::new(wanted).held);
         self.at_cell = false;
-        self.cache = Cache::new(self.held);
+        self.cache = Cache::new(self.width);
         self.cell = None;
         self.frame = false;
         self.holding = None;
         self.joined = true;
         self.standing = false;
         self.steps = 0;
-        let saved = self::saving(self.held);
+        let saved = self::saving(self.width);
         self.assembler.stepping(self.steps);
         for host in saved {
             self.assembler.save(*host)?;
@@ -2646,13 +2673,13 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     fn promote(&mut self, cell: Option<Promoted>) {
         let wanted = cell.filter(|cell| {
             self.options.promote_frame_cell
-                && self.held > FLOOR
+                && self.width > FLOOR
                 && matches!(cell.bytes, 4 | 8)
                 && self::clears_bank(cell)
         });
         self.cell = wanted;
-        if wanted.is_some() {
-            self.cache = Cache::new(self.held - 1);
+        if let Some(narrower) = wanted.and(self.width.checked_sub(1)) {
+            self.cache = Cache::new(narrower);
         }
     }
 
@@ -3496,6 +3523,26 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         self.joined = elsewhere;
     }
 
+    /// Takes how many guest registers are live at once at the busiest point
+    /// of the record about to be opened.
+    ///
+    /// The widest slots of this machine's bank are bought with a save at a
+    /// record's head and a restore at each of its exits, and a record whose
+    /// busiest point holds fewer registers than the volatile half already
+    /// offers can never fill them. Such a record is given the volatile half
+    /// and pays nothing, which is the whole of what it paid before the wider
+    /// bank existed.
+    ///
+    /// The answer is never taken as a reason to go *below* that half. A
+    /// liveness count is a count of guest registers, and the slots a step
+    /// needs are host ones: the widest step this machine spells writes a
+    /// register its own reads do not keep alive, so a bank sized to the
+    /// arriving set alone would refuse a step this machine can spell.
+    #[inline]
+    fn pressure(&mut self, registers: u32) {
+        self.pressure = Some(registers);
+    }
+
     /// Takes the registers a later step may still read.
     ///
     /// The answer is gated here rather than where it is read, so every
@@ -3729,7 +3776,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         let (Ok(above), Ok(window), Some(host)) = (
             i32::try_from(cell.offset),
             i32::try_from(bytes),
-            self.held
+            self.width
                 .checked_sub(1)
                 .and_then(|slot| Cache::host(slot).ok()),
         ) else {
