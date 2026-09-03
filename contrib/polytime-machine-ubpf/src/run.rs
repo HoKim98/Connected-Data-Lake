@@ -18,11 +18,13 @@ use ::polytime_machine_ebpf::{
     Insn,
     consts::{
         ALU32, ALU64, ATOMIC_CMPXCHG, ATOMIC_FETCH, ATOMIC_XCHG, CALL_PSEUDO,
-        JMP, JMP32, LD, LDX, MODE_ATOMIC, MODE_IMM, MODE_MEM, OP_ADD, OP_AND,
+        JMP, JMP32, LD, LDX, MODE_ATOMIC, MODE_IMM, MODE_MEM, MODE_MEMSX,
+        OP_ADD, OP_AND,
         OP_ARSH, OP_CALL, OP_DIV, OP_END, OP_EXIT, OP_JA, OP_JEQ, OP_JGE,
-        OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSGE, OP_JSGT, OP_JSLE, OP_JSLT,
-        OP_LSH, OP_MOD, OP_MOV, OP_MUL, OP_NEG, OP_OR, OP_RSH, OP_SUB, OP_XOR,
-        SIGNED, SIZE_B, SIZE_DW, SIZE_H, SIZE_W, SOURCE_REGISTER, STX,
+        OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSET, OP_JSGE, OP_JSGT, OP_JSLE,
+        OP_JSLT, OP_LSH, OP_MOD, OP_MOV, OP_MUL, OP_NEG, OP_OR, OP_RSH, OP_SUB,
+        OP_XOR, SIGNED, SIZE_B, SIZE_DW, SIZE_H, SIZE_W, SOURCE_REGISTER, ST,
+        STX,
     },
 };
 use ::wasm_direct_core::{
@@ -38,16 +40,16 @@ use crate::consts::{
 /// What one instruction word asks the runtime to do.
 ///
 /// Named rather than left as an opcode byte, so the fetch-execute loop reads
-/// a decision this module already made instead of masking the same byte four
+/// a decision this module makes instead of masking the same byte four
 /// times over.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Shape {
     /// A read-modify-write of `width` bytes of memory.
     ///
-    /// The width was not carried here at all once, and neither was anything
-    /// else about the word: the runtime met this variant and refused, so an
-    /// atomic was the one family the emitter beside it wrote that nothing
-    /// ever executed. What that cost is written on [`Shape::Atomic::width`].
+    /// A variant carrying no width, and nothing else about the word either,
+    /// is one the runtime meets and refuses, which leaves the atomic family
+    /// the one thing the emitter beside it writes and nothing runs. What that
+    /// costs is written on [`Shape::Atomic::width`].
     Atomic {
         /// How many bytes the read-modify-write touches.
         ///
@@ -67,6 +69,21 @@ pub enum Shape {
 
     /// A read of memory of `width` bytes into the destination register.
     Load {
+        /// Whether the bytes read fill the register by their own top bit.
+        ///
+        /// The addressing mode's, and not the size field's. eBPF spells one
+        /// load two ways: `BPF_MEM` widens by zero and `BPF_MEMSX` widens by
+        /// the value's own sign, and the two form the same address out of the
+        /// same operands, so nothing but this tells them apart.
+        ///
+        /// It is carried here because a width alone cannot say it. A variant
+        /// holding a width and nothing else refuses all three `ldsx` words
+        /// for that reason alone: a runtime reading only the width widens
+        /// every narrow load by zero and answers the wrong number for half of
+        /// a program the instruction set allows, which is worse than refusing
+        /// it.
+        signed: bool,
+
         /// How many bytes the access moves.
         width: u32,
     },
@@ -91,6 +108,18 @@ pub enum Shape {
 
     /// A write of `width` bytes of the source register into memory.
     Store {
+        /// How many bytes the access moves.
+        width: u32,
+    },
+
+    /// A write of `width` bytes of the word's own immediate into memory.
+    ///
+    /// The one memory class the emitter beside this runtime writes no word
+    /// of, because PolyASM's stores name a register. It is read here anyway:
+    /// a program handed to this runtime does not have to have come from that
+    /// emitter, and a store of a constant is an instruction the set holds, so
+    /// refusing it would stop a program every other eBPF runs.
+    StoreImmediate {
         /// How many bytes the access moves.
         width: u32,
     },
@@ -127,33 +156,80 @@ pub fn shape(insn: Insn) -> Result<Shape> {
     let operation = insn.opcode & OPERATION;
     let register = insn.opcode & SOURCE == SOURCE_REGISTER;
     let wide = class == ALU64 || class == JMP;
+    let size = insn.opcode & SIZE;
     let answer = match class {
-        LD if insn.opcode & MODE == MODE_IMM => {
-            if insn.opcode & SIZE == SIZE_DW {
-                Shape::Wide
-            } else {
-                Shape::Continuation
-            }
+        LD if insn.opcode & MODE == MODE_IMM && size == SIZE_DW => Shape::Wide,
+        LD if insn.opcode & MODE == MODE_IMM && size == SIZE_W => {
+            Shape::Continuation
         }
         LDX if insn.opcode & MODE == MODE_MEM => Shape::Load {
-            width: width(insn.opcode & SIZE)?,
+            signed: false,
+            width: width(size)?,
         },
-        STX if insn.opcode & MODE == MODE_ATOMIC => Shape::Atomic {
-            width: width(insn.opcode & SIZE)?,
+        LDX if insn.opcode & MODE == MODE_MEMSX && size == SIZE_DW => bail!(
+            InvalidData,
+            "eBPF widens one, two or four bytes by their own top bit, and \
+             {:#04x} names eight, which fill the register and leave nothing \
+             above them",
+            insn.opcode
+        ),
+        LDX if insn.opcode & MODE == MODE_MEMSX => Shape::Load {
+            signed: true,
+            width: width(size)?,
         },
+        ST if insn.opcode & MODE == MODE_MEM => Shape::StoreImmediate {
+            width: width(size)?,
+        },
+        STX if insn.opcode & MODE == MODE_ATOMIC => {
+            if !matches!(size, SIZE_W | SIZE_DW) {
+                bail!(
+                    InvalidData,
+                    "eBPF reads and writes four or eight bytes indivisibly, \
+                     and this word names {} of them",
+                    width(size)?
+                )
+            }
+            Shape::Atomic {
+                width: width(size)?,
+            }
+        }
         STX if insn.opcode & MODE == MODE_MEM => Shape::Store {
-            width: width(insn.opcode & SIZE)?,
+            width: width(size)?,
         },
-        ALU32 | ALU64 if operation == OP_END => Shape::Swap {
+        ALU32 if operation == OP_END => Shape::Swap {
             bits: insn.immediate.to_unsigned(),
             big: register,
         },
+        ALU64 if operation == OP_END && !register => Shape::Swap {
+            bits: insn.immediate.to_unsigned(),
+            big: false,
+        },
+        ALU32 | ALU64 if operation == OP_NEG && register => bail!(
+            InvalidData,
+            "eBPF negates one register in place and reads no second one, so \
+             {:#04x} names a source it has no operand for",
+            insn.opcode
+        ),
         ALU32 | ALU64 => Shape::Operate {
             operation,
             register,
             signed: insn.offset == SIGNED,
             wide,
         },
+        JMP32 if matches!(operation, OP_CALL | OP_EXIT) => bail!(
+            InvalidData,
+            "eBPF enters and leaves a body with a whole word, and {:#04x} \
+             names the narrow comparison class for it",
+            insn.opcode
+        ),
+        JMP | JMP32 if matches!(operation, OP_JA | OP_EXIT) && register => {
+            bail!(
+                InvalidData,
+                "{:#04x} names a source register, and eBPF reads none in a \
+                 transfer that always holds or in an answer",
+                insn.opcode
+            )
+        }
         JMP | JMP32 => match operation {
             OP_EXIT => Shape::Leave,
             OP_CALL if insn.source() == CALL_PSEUDO => Shape::Call,
@@ -236,6 +312,7 @@ pub fn taken(operation: u8, wide: bool, left: u64, right: u64) -> Result<bool> {
         OP_JLE => left <= right,
         OP_JLT => left < right,
         OP_JNE => left != right,
+        OP_JSET => left & right != 0,
         OP_JSGE => extend(left, bits) >= extend(right, bits),
         OP_JSGT => extend(left, bits) > extend(right, bits),
         OP_JSLE => extend(left, bits) <= extend(right, bits),
@@ -265,9 +342,9 @@ pub fn swapped(value: u64, bits: u32, big: bool) -> Result<u64> {
 /// What one atomic word's immediate asks of memory.
 ///
 /// The operation an atomic performs is not in its opcode byte; eBPF puts it
-/// in the immediate, beside a bit saying whether the old value is answered.
-/// Two of the six carry that bit inside their own number, so they are named
-/// here rather than composed.
+/// in the immediate, beside a bit saying whether the value the cell held is
+/// answered. Two of the six carry that bit inside their own number, so they are
+/// named here rather than composed.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Atomic {
     /// A store of the source where the cell still holds what `r0` holds.
@@ -281,10 +358,11 @@ pub enum Atomic {
 
     /// A read, an arithmetic step and a write back.
     Operate {
-        /// Whether the old value is written back into the source register.
+        /// Whether the value the cell held is written back into the source
+        /// register.
         fetch: bool,
 
-        /// The arithmetic operation, in the high nibble it was carried in.
+        /// The arithmetic operation, in the high nibble that carries it.
         operation: u8,
     },
 }
@@ -292,7 +370,7 @@ pub enum Atomic {
 /// Answers what one atomic word's immediate names, or refuses it.
 ///
 /// eBPF spells six and no more. A number naming none of them is a word this
-/// runtime was handed and cannot run, which for a program this tree emitted
+/// runtime is handed and cannot run, which for a program this tree emitted
 /// means the emitter and the runtime have drifted, so it is refused rather
 /// than performed as whichever operation the nibble happens to collide with.
 pub fn atomic(immediate: i32) -> Result<Atomic> {
@@ -311,6 +389,31 @@ pub fn atomic(immediate: i32) -> Result<Atomic> {
         bail!(InvalidData, "no eBPF atomic is spelled {immediate:#04x}")
     }
     Ok(Atomic::Operate { fetch, operation })
+}
+
+/// Answers what one sign-extending load leaves in its destination.
+///
+/// The bytes a load moved are the low `width` of a register and the bits above
+/// them are the value's own top bit repeated, which is the whole of what
+/// `BPF_MEMSX` adds to `BPF_MEM`. A load that is not the signed one never
+/// reaches here, so this widens rather than choosing whether to.
+///
+/// The width is turned into a bit count through [`u8::BITS`] rather than
+/// through a number written here, and the three counts it reaches are the
+/// three [`swapped`] names beside it. A width reaching any other
+/// count is refused rather than widened by however many bits it asked for:
+/// [`shape`] answers no such load, so reaching this is a word built by hand,
+/// and a register has no room above its eighth byte for one to widen into.
+pub fn widened(value: u64, width: u32) -> Result<u64> {
+    let bits = match width.checked_mul(u8::BITS) {
+        Some(bits @ (u8::BITS | HALF_WORD_BITS | WORD_BITS)) => bits,
+        _ => bail!(
+            InvalidData,
+            "eBPF widens one, two or four bytes by their own top bit, and \
+             this load moved {width}"
+        ),
+    };
+    Ok(extend(value, bits).to_unsigned())
 }
 
 /// Answers how many bytes one access size names.
@@ -355,7 +458,7 @@ fn extend(value: u64, bits: u32) -> i64 {
 
 /// The low half of a register, which is the operand a 32-bit step reads.
 ///
-/// The narrowing is spelled through the bytes the value already has, so what
+/// The narrowing is spelled through the bytes the value carries, so what
 /// is kept and what is dropped is written down instead of implied.
 #[inline]
 const fn low(value: u64) -> u32 {

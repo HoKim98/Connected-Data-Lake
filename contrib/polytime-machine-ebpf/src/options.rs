@@ -29,6 +29,27 @@ pub struct BpfMachineOptions {
     )]
     pub signed_division: bool,
 
+    /// Whether a signed narrow load is the one word that widens it.
+    ///
+    /// `BPF_MEMSX` reads one, two or four bytes and fills the register above
+    /// them with their own top bit, which is what a signed narrow load means.
+    /// It arrived in the fourth instruction set revision, so leaving this off
+    /// spells the same answer as the plain load and the shift pair that
+    /// follows it, at three words instead of one, and a kernel of any
+    /// revision runs it.
+    ///
+    /// The choice is the same shape as [`Self::signed_division`]: which
+    /// revision the thing underneath implements, answered by the caller
+    /// because this crate cannot see it. It changes no answer, only how many
+    /// words the answer takes.
+    #[arg(
+        long = "machine-ebpf-sign-extending-loads",
+        env = "POLYTIME_MACHINE_EBPF_SIGN_EXTENDING_LOADS",
+        default_value_t = crate::consts::SIGN_EXTENDING_LOADS,
+        action = ::clap::ArgAction::Set
+    )]
+    pub sign_extending_loads: bool,
+
     /// How many bytes of stack frame a record may reserve.
     ///
     /// The verifier fixes this at five hundred and twelve and gives a program
@@ -86,6 +107,7 @@ impl BpfMachineOptions {
     #[inline]
     pub const fn literal() -> Self {
         Self {
+            sign_extending_loads: crate::consts::SIGN_EXTENDING_LOADS,
             signed_division: crate::consts::SIGNED_DIVISION,
             stack_bytes: crate::consts::MAX_STACK_BYTES,
             synthesise_compares: false,

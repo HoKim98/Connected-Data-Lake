@@ -1,4 +1,4 @@
-use core::{ffi, panic::PanicInfo};
+use core::{ffi, panic::PanicInfo, ptr};
 
 use unwinding::abi;
 pub use unwinding::panic::catch_unwind;
@@ -74,7 +74,7 @@ impl RustPanicGuard {
             arg: *mut ffi::c_void,
         ) -> abi::UnwindReasonCode {
             // Increase the counter
-            let data = unsafe { &mut *(arg as *mut CallbackData) };
+            let data = unsafe { arg.cast::<CallbackData>().as_mut_unchecked() };
             data.counter = data.counter.saturating_add(1);
 
             let counter = data.counter;
@@ -118,7 +118,7 @@ impl RustPanicGuard {
         // Backtrace
         {
             let mut data = CallbackData { counter: 0 };
-            let data = &mut data as *mut _ as _;
+            let data = ptr::from_mut(&mut data).cast::<ffi::c_void>();
             abi::_Unwind_Backtrace(callback, data);
         }
 

@@ -110,7 +110,9 @@ mod tests {
             | OperandLayout::U32
             | OperandLayout::Byte
             | OperandLayout::RegisterU32
+            | OperandLayout::RegisterU128
             | OperandLayout::U32Register
+            | OperandLayout::ThreeRegistersU8
             | OperandLayout::ThreeRegistersU128
             | OperandLayout::JumpTable => Some(Immediate::Unsigned),
             OperandLayout::Atomic
@@ -144,8 +146,8 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 333);
-        assert_eq!(685 - covered, 352);
+        assert_eq!(covered, 359);
+        assert_eq!(685 - covered, 326);
     }
 
     /// The six schemas one answer is unable to cover, named one by one.

@@ -447,7 +447,8 @@ impl LocalIoUring {
         if let Err(error) = self.rt.submit_and_wait(want) {
             #[cfg(feature = "tracing")]
             ::tracing::error!("failed to submit io-uring entries: {error}");
-            let _ = error;
+            #[cfg(not(feature = "tracing"))]
+            crate::error::unsaid_error(error);
 
             // retry
             cx.waker().wake_by_ref();

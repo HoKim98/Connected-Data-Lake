@@ -100,6 +100,7 @@ fn step_of(opcode: Opcode) -> Step {
         registers: named(SLOTS),
         immediate: IMMEDIATE,
         auxiliary: 1,
+        mask: 0,
         target: (!calls(opcode)).then_some(0),
         callee: calls(opcode).then_some(0),
         pc: 0,
@@ -120,7 +121,7 @@ fn names_another_file(opcode: Opcode) -> bool {
         .any(|bank| !matches!(bank, Bank::Integer))
 }
 
-/// Answers what this machine said when it was put one opcode.
+/// Answers what this machine says when it is put one opcode.
 fn answered(machine: &Walked, opcode: Opcode) -> Result<()> {
     let mut emits = [Selected::default(); 1];
     let count = Emitter::select(machine, step_of(opcode), &mut emits)?;
@@ -138,9 +139,9 @@ fn spells(machine: &Walked, opcode: Opcode) -> bool {
 /// instruction for it, rather than because this walk's operands did not suit
 /// the one it has.
 ///
-/// The two are different claims and the error already separates them:
+/// The two are different claims and the error separates them:
 /// `Unsupported` is the target, and everything else is the step. Reading the
-/// kind is what lets the list below be about eBPF rather than about the
+/// kind is what lets the list below be about eBPF and never about the
 /// registers this file happens to fill a step with.
 fn absent(machine: &Walked, opcode: Opcode) -> bool {
     matches!(
@@ -197,12 +198,12 @@ fn reaches_what_a_value_chose(opcode: Opcode) -> bool {
 /// first slot is a fact about all of them, and it has no relocation channel
 /// to defer through: `finish` takes `&self` and answers a byte count.
 ///
-/// What stood here before was worse than the refusal. The word was written
-/// with its immediate left at zero and nothing patched it, and a pseudo-call
-/// whose displacement is zero is a call to the instruction after it: a
-/// well-formed word `llvm-mc` names and the verifier admits, entering
-/// whichever body happened to follow. The fixtures in `call.rs` hold this
-/// road to the refusal and hold the directive road to still writing the call.
+/// Writing the word anyway is worse than the refusal. Its immediate stays at
+/// zero and nothing patches it, and a pseudo-call whose displacement is zero
+/// is a call to the instruction after it: a well-formed word `llvm-mc` names
+/// and the verifier admits, entering whichever body follows. The fixtures in
+/// `call.rs` hold this road to the refusal and hold the directive road to
+/// writing the call.
 fn enters_a_record_this_road_cannot_place(opcode: Opcode) -> bool {
     calls_direct(opcode)
 }
@@ -230,7 +231,7 @@ fn enters_a_record_this_road_cannot_place(opcode: Opcode) -> bool {
 /// The zero-based family is refused for the address width and never for the
 /// base. [`::polyasm_format::access::AddressFamily::Zero`] names a base
 /// register and faults on a null one, exactly as the offset family does with
-/// no fault, and eBPF's verifier already refuses a load through a pointer it
+/// no fault, and eBPF's verifier refuses a load through a pointer it
 /// cannot prove; what leaves those ten rows here is the four bytes their
 /// address is formed in.
 fn addresses_what_ebpf_cannot(opcode: Opcode) -> bool {
@@ -252,7 +253,7 @@ fn addresses_what_ebpf_cannot(opcode: Opcode) -> bool {
 /// other row of the atomic run is refused rather than expanded, because an
 /// expansion without a lock would not be atomic, and rather than widened,
 /// because a wider word touches bytes the guest never named. There is no
-/// fence, since every atomic eBPF spells is already ordered.
+/// fence, since every atomic eBPF spells carries its own order.
 ///
 /// Eighty-six of the refusals this census makes are this predicate's, and the
 /// sentence above is this crate agreeing with itself. `vocabulary.rs` sweeps
@@ -356,7 +357,7 @@ fn needs_more_registers_than_this_file_leaves(opcode: Opcode) -> bool {
 }
 
 /// Not one opcode in the registry makes this machine panic, hang or write
-/// past the room it was lent.
+/// past the room it is lent.
 ///
 /// The weakest claim here and the one nothing else can make: every fixture
 /// beside this file names an opcode somebody chose, and this one names the
@@ -377,15 +378,14 @@ fn every_opcode_in_the_registry_is_answered_and_none_of_them_is_a_panic() {
         if let Ok(count) = selected {
             assert!(
                 count <= emits.len(),
-                "{opcode:?} claims {count} emits and was lent {}",
+                "{opcode:?} claims {count} emits and is lent {}",
                 emits.len(),
             );
         }
     }
 }
 
-/// The opcodes eBPF refuses are exactly the ones another file has already
-/// said it refuses.
+/// The opcodes eBPF refuses are exactly the ones the list above names.
 ///
 /// Two declarations meet here and neither is this file's own reading of a
 /// refusal message. `Opcode::banks` says which file a slot names, so every
@@ -428,6 +428,113 @@ fn the_integer_opcodes_this_target_refuses_are_the_ones_named_here() {
         stale.len(),
         stale,
     );
+}
+
+/// The census of this machine, row by row and refusal by refusal.
+///
+/// The test above holds one list against another, which says nothing about
+/// how many rows the registry has or how the refusals divide. This says both,
+/// as one table, so what this machine *is* reads in one place and never out
+/// of seven predicates a reader has to assemble.
+///
+/// Every number is counted off the registry through the same predicates that
+/// test uses, and the sum is asserted beside them: seven groups that add to
+/// something other than the refusals are seven groups where one has begun
+/// swallowing another's rows.
+#[test]
+fn the_census_of_this_machine_is_this() {
+    let machine = Walked::new(BpfMachineOptions::default());
+    let rows = registry();
+    let integers: Vec<Opcode> = rows
+        .iter()
+        .filter(|opcode| !names_another_file(**opcode))
+        .copied()
+        .collect();
+    let others = rows.len() - integers.len();
+    let counted = |group: fn(Opcode) -> bool| -> usize {
+        integers.iter().filter(|opcode| group(**opcode)).count()
+    };
+    let spelled = integers
+        .iter()
+        .filter(|opcode| spells(&machine, **opcode))
+        .count();
+
+    assert_eq!(
+        (
+            rows.len(),
+            others,
+            integers.len(),
+            spelled,
+            counted(reaches_what_a_value_chose),
+            counted(enters_a_record_this_road_cannot_place),
+            counted(addresses_what_ebpf_cannot),
+            counted(is_an_atomic_ebpf_has_not),
+            counted(has_no_instruction_at_all),
+            counted(is_gated_behind_a_policy),
+            counted(needs_more_registers_than_this_file_leaves),
+        ),
+        (685, 322, 363, 167, 3, 5, 57, 87, 28, 4, 2),
+        "the eBPF census",
+    );
+    assert_eq!(
+        3 + 5 + 57 + 87 + 28 + 4 + 2,
+        integers
+            .iter()
+            .filter(|opcode| absent(&machine, **opcode))
+            .count(),
+        "the seven groups divide the target's refusals and share none of them",
+    );
+    assert_eq!(
+        integers
+            .iter()
+            .filter(|opcode| !spells(&machine, **opcode))
+            .filter(|opcode| !absent(&machine, **opcode))
+            .copied()
+            .collect::<Vec<Opcode>>(),
+        refused_for_the_shape_of_this_walks_step(),
+        "the rows refused for this walk's own step are not the ones named \
+         beside it",
+    );
+}
+
+/// The rows this walk refuses for the step it built and not for the target.
+///
+/// Ten, and every refusal above them is `Unsupported`, which is the kind that
+/// says eBPF has no instruction. These ten answer a different kind, so they
+/// belong to this file and not to the instruction set, and counting them
+/// among the target's absences would make the census say eBPF is missing ten
+/// things it has.
+///
+/// Two are the frame directives. `PopFrameRestore` and `StackFree32` close a
+/// frame, and what they close is the reservation the record opened; a walk
+/// handing one step to a machine with no open reservation is asking a
+/// question about a program and not about an opcode.
+///
+/// Eight are the fetching atomics, at four operations and two widths. eBPF
+/// spells every one of them and this machine writes every one of them. What
+/// it refuses is the *slots*: a fetching atomic answers the value the cell
+/// held into its own source register, so a step whose destination differs
+/// from its operand is asking for the value the cell held in one register and
+/// the operand out of another, which the instruction has no room to say.
+/// [`SLOTS`] fills distinct registers into every slot on purpose, so this
+/// walk asks for exactly that.
+///
+/// The list is the claim, the same way the target's groups are. A row joining
+/// it is a row this machine stopped spelling for a reason this walk chose,
+/// which is the failure the whole census would otherwise hide.
+fn refused_for_the_shape_of_this_walks_step() -> Vec<Opcode> {
+    Vec::from([
+        Opcode::PopFrameRestore,
+        Opcode::StackFree32,
+        Opcode::AtomicAddI32Little,
+        Opcode::AtomicAddI64Little,
+        Opcode::AtomicAndI32Little,
+        Opcode::AtomicAndI64Little,
+        Opcode::AtomicOrI32Little,
+        Opcode::AtomicOrI64Little,
+        Opcode::AtomicXorI32Little,
+        Opcode::AtomicXorI64Little,
+    ])
 }
 
 /// Every opcode naming the float or the vector file is refused, and the

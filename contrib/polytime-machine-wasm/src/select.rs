@@ -7,7 +7,7 @@
 //! target it never has to be: WebAssembly has no transfer that names a distance
 //! at all. A transfer here writes a segment number into a local and re-enters
 //! the dispatch, and the segment is patched once the record is whole, which is
-//! what [`crate::emit::Assembler::close`] already does for the directive road.
+//! what [`crate::emit::Assembler::close`] does for the directive road.
 //!
 //! The lowering lives on that assembler and nowhere else. Both roads into this
 //! machine (the directive family a backend walks, and the selection the design
@@ -38,7 +38,9 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{REFUSED_KIND, SAVES_NOTHING},
-    emit::{Assembler, VectorReads, vector_reads},
+    emit::{
+        Assembler, VectorReads, lane_of, mask_slot_of, shuffling, vector_reads,
+    },
 };
 
 /// One PolyASM step this machine has decided to write.
@@ -69,6 +71,21 @@ pub struct Selected {
 
     /// The unsigned immediate the step's schema named.
     pub auxiliary: u32,
+
+    /// The hundred-and-twenty-eight-bit immediate the step's schema named.
+    ///
+    /// [`Selected::immediate`] and [`Selected::auxiliary`] hold ninety-six
+    /// bits between them, and three rows carry more: a vector constant is
+    /// sixteen bytes and a byte shuffle names one source lane per output
+    /// lane over the same sixteen. This machine refused all three while a
+    /// selection could not hold them, and the refusal said so: it was a fact
+    /// about the step and not about WebAssembly, which spells `v128.const`
+    /// and `i8x16.shuffle` and has since the proposal existed.
+    ///
+    /// Spelled the way the directive road spells it, so the two roads into
+    /// this machine hand [`crate::emit::Assembler::emit_shuffle`] the same
+    /// value under the same name.
+    pub mask: u128,
 
     /// The step index a transfer reaches, absent where this is no transfer.
     ///
@@ -178,12 +195,17 @@ pub fn reached(opcode: Opcode) -> Result<()> {
 /// which is where `polytime-machine-polyasm` writes it and therefore where a
 /// record encoded back into `.poly` reads it. A machine that read the signed
 /// field for it would place zero into every float register a constant names.
+///
+/// `Vconst128` is the third field, because sixteen bytes fit in neither of the
+/// other two. Its schema names the width, so this reads the schema for it the
+/// way it reads the schema for the other two and never the opcode's name.
 #[inline]
 fn constant_of(selected: &Selected, opcode: Opcode) -> u128 {
     match opcode {
         Opcode::Xzero => 0,
         Opcode::Xone => 1,
         _ => match opcode.operand_layout() {
+            OperandLayout::RegisterU128 => selected.mask,
             OperandLayout::RegisterU32 => u128::from(selected.auxiliary),
             _ => u128::from(selected.immediate.to_unsigned()),
         },
@@ -275,7 +297,7 @@ fn framed(selected: &Selected, opcode: Opcode) -> u32 {
 /// Answers whether some transfer in the selection lands on one index.
 ///
 /// What decides where a landing is marked. Read off the targets the selection
-/// already carries rather than out of a second list beside it, so a segment
+/// carries rather than out of a second list beside it, so a segment
 /// of the dispatch opens exactly where a transfer names one and the record
 /// never holds a segment nothing reaches or a transfer to none.
 pub fn landed(emits: &[Selected], index: u32) -> bool {
@@ -365,6 +387,29 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
             }
         };
     }
+    if lane_of(opcode).is_some() {
+        return assembler.emit_lane(
+            operation,
+            *first,
+            *second,
+            *third,
+            selected.auxiliary,
+        );
+    }
+    if mask_slot_of(opcode).is_some() {
+        return assembler.emit_select(
+            operation, *first, *second, *third, *fourth,
+        );
+    }
+    if shuffling(opcode) {
+        return assembler.emit_shuffle(
+            operation,
+            *first,
+            *second,
+            *third,
+            selected.mask,
+        );
+    }
     match opcode {
         Opcode::Nop => Ok(()),
         Opcode::CallIndirect => assembler.emit_call_indirect(*first),
@@ -403,7 +448,8 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
         | Opcode::Xconst32
         | Opcode::Xconst64
         | Opcode::FConst32
-        | Opcode::FConst64 => assembler.emit_const(
+        | Opcode::FConst64
+        | Opcode::Vconst128 => assembler.emit_const(
             operation,
             *first,
             constant_of(selected, opcode),
@@ -456,10 +502,9 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
             ),
             OperandLayout::ThreeRegistersU128 => bail!(
                 Unsupported,
-                "{opcode:?} permutes by a hundred-and-twenty-eight-bit \
-                 constant, which a step does not carry and a selection \
-                 therefore cannot hold; this machine spells it from the \
-                 directive that is handed the constant"
+                "{opcode:?} permutes a register wider than the one \
+                 `simd128` has, and the sixteen lanes its constant names are \
+                 not the lanes it would permute"
             ),
             layout => bail!(
                 Unsupported,

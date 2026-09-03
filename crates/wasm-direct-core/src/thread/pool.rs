@@ -183,7 +183,8 @@ impl PoolBuilder {
                         ::tracing::error!(
                             "Failed to pin the local worker thread {name} into the CPU Affinity {cpuset:?}: {error}"
                         );
-                        let _ = error;
+                        #[cfg(not(feature = "tracing"))]
+                        crate::error::unsaid_error(error);
                     }
                 }
 
@@ -211,7 +212,8 @@ impl PoolBuilder {
                 if let Err(error) = rt.try_block_on(future) {
                     #[cfg(feature = "tracing")]
                     ::tracing::error!("{error}");
-                    let _ = error;
+                    #[cfg(not(feature = "tracing"))]
+                    crate::error::unsaid_error(error);
                 };
 
                 // Destroy

@@ -15,11 +15,11 @@
 //! The runtime beside it could have seen it and did not, because it refused
 //! every atomic on the grounds that one thread serves none. That is backwards
 //! (indivisibility is a claim about what another thread observes in the
-//! middle, and a run with no other thread has no middle), and the cost of it
-//! was that no atomic the shared emitter wrote was ever executed by anything.
-//! The emitter put `BPF_DW` in the size field of every atomic it emitted,
-//! whatever width the opcode named, and stayed green for exactly as long as
-//! nothing read the cell afterwards.
+//! middle, and a run with no other thread has no middle), and it costs every
+//! atomic the shared emitter writes its only chance of running. An emitter
+//! putting `BPF_DW` in the size field of every atomic, whatever width the
+//! opcode names, then stays green for exactly as long as nothing reads the
+//! cell afterwards.
 //!
 //! So every fixture here reads the cell afterwards. Each one is written so
 //! that the width is the only thing it can be measuring: the low half is left
@@ -63,7 +63,7 @@ const NARROWED: u64 = 0x0000_0001_0000_0000;
 ///
 /// Named so the assertion below can say which wrong answer it is refusing,
 /// rather than only that the right one did not appear. This is the value the
-/// emitter produced before the size field was read off the opcode.
+/// emitter produced before the size field reads off the opcode.
 const WIDENED: u64 = 0x0000_0002_0000_0000;
 
 /// The low half of [`PLANTED`], which is what a four-byte fetch answers.
@@ -77,8 +77,8 @@ fn tag(opcode: Opcode) -> u32 {
 /// A machine with [`PLANTED`] in the cell and a record open over it.
 ///
 /// Register one holds the frame pointer and register two the operand, which
-/// is also where a fetching atomic answers: eBPF writes the old value into
-/// the source register, which is why the emitter refuses a fetching atomic
+/// is also where a fetching atomic answers: eBPF writes the value the cell held
+/// into the source register, which is why the emitter refuses a fetching atomic
 /// whose destination is not its operand.
 fn planted(
     linear: &mut [u8],
@@ -138,17 +138,17 @@ fn a_four_byte_atomic_add_wraps_inside_its_own_half_and_carries_into_nothing() {
     assert_ne!(
         held, WIDENED,
         "the atomic carried out of the half its opcode names, which is the \
-         eight-byte word written where a four-byte one was asked for",
+         eight-byte word written where a four-byte one is asked for",
     );
     assert_eq!(
         held, NARROWED,
         "a four-byte atomic add wraps inside its own four bytes and leaves \
-         the four above them exactly as they were",
+         the four above them exactly as they stand",
     );
     assert_eq!(
         user.registers()[2],
         FETCHED,
-        "a fetching atomic answers the old value at the width it read, and \
+        "a fetching atomic answers the value the cell held at the width it reads, and \
          the four bytes above the cell are not part of that answer",
     );
 }
@@ -217,7 +217,7 @@ fn a_four_byte_exchange_swaps_only_the_half_its_opcode_names() {
     assert_eq!(
         user.registers()[2],
         FETCHED,
-        "an exchange always answers the old value, at the width it read it",
+        "an exchange always answers the value the cell held, at the width it reads it",
     );
 }
 
@@ -227,7 +227,7 @@ fn a_four_byte_exchange_swaps_only_the_half_its_opcode_names() {
 /// eBPF fills two of the four sizes in `BPF_ATOMIC` and this is one of the
 /// two it does not. Emitting the double-word word for it is the same fault
 /// the fixtures above measure, one size further from what the guest asked:
-/// an atomic increment of one byte became an atomic increment of eight.
+/// an atomic increment of one byte is an atomic increment of eight.
 #[test]
 fn a_one_byte_atomic_is_refused_rather_than_widened_to_one_ebpf_has() {
     let mut linear = vec![0_u8; LINEAR];
@@ -275,7 +275,7 @@ fn a_big_endian_atomic_is_refused_rather_than_spelled_the_other_way_round() {
 }
 
 /// A compare-and-swap that finds what it expected stores, and one that does
-/// not leaves the cell alone; both answer the old value.
+/// not leaves the cell alone; both answer the value the cell held.
 ///
 /// The third arm, and the one whose expected value comes from a register the
 /// step never names: `r0` holds it and `r0` receives the answer, which is the
@@ -316,8 +316,8 @@ fn a_compare_and_swap_stores_only_when_the_cell_still_holds_what_it_expected() {
         assert_eq!(
             user.registers()[0],
             FETCHED,
-            "a compare-and-swap answers the old value whether or not it \
-             stored, at the width it read it",
+            "a compare-and-swap answers the value the cell held whether or not it \
+             stored, at the width it reads it",
         );
     }
 }

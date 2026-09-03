@@ -55,9 +55,18 @@ const DATA_STRUCT_TAIL: &str = include_str!("fixtures/data-struct-tail.ll");
 
 const POISON_PHI: &str = include_str!("fixtures/poison-phi.ll");
 
+/// The same edge at the two float widths, where the value LLVM names carries
+/// no number for a register to be given.
+const POISON_FLOAT_PHI: &str =
+    include_str!("fixtures/poison-float-phi.ll");
+
 const IMMEDIATES: &str = include_str!("fixtures/immediates.ll");
 
 const LIFECYCLE: &str = include_str!("fixtures/lifecycle.ll");
+
+/// A body carrying an operand no register holds: the metadata argument the
+/// inliner writes beside every inlined `&mut`.
+const METADATA_OPERAND: &str = include_str!("fixtures/metadata-operand.ll");
 
 /// Lowers one scenario and answers the container it becomes.
 ///
@@ -118,6 +127,17 @@ fn a_body_that_does_nothing_never_touches_the_stack_pointer() {
     assert_eq!(empty_body.loads, 0);
     assert_eq!(empty_body.stores, 0);
     assert_eq!(empty_body.stack_bytes, 0);
+}
+
+#[test]
+fn an_operand_no_register_holds_is_read_past_and_never_a_panic() {
+    let mut options = LlvmFrontendOptions::default();
+    options.opt_level = 0;
+    let image = lowered_with(METADATA_OPERAND, options);
+    let copy = record(&image, "copy_under_a_scope");
+
+    assert_eq!(copy.loads, 1, "{copy:?}");
+    assert_eq!(copy.stores, 1, "{copy:?}");
 }
 
 #[test]
@@ -473,6 +493,23 @@ fn a_phi_that_names_poison_lowers_rather_than_being_refused() {
     assert!(
         record.instructions != 0,
         "a body whose unreachable edge names poison is still a body"
+    );
+}
+
+#[test]
+fn a_float_edge_naming_no_number_is_a_register_and_never_a_read_of_one() {
+    let held = emitted_at(POISON_FLOAT_PHI, "choose_double", 0);
+    let wide = shape(&held).expect("the image reads back");
+    assert!(
+        record(&wide, "choose_double").instructions != 0,
+        "a double edge naming poison is still a body"
+    );
+
+    let held = emitted_at(POISON_FLOAT_PHI, "choose_float", 0);
+    let narrow = shape(&held).expect("the image reads back");
+    assert!(
+        record(&narrow, "choose_float").instructions != 0,
+        "a float edge naming undef is still a body"
     );
 }
 

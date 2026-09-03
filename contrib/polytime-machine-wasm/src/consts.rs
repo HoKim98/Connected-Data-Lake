@@ -222,6 +222,14 @@ pub(crate) const INITIAL_VECTOR: [u8; 16] = [0; 16];
 /// puts it.
 pub(crate) const SHUFFLE_RIGHT_SLOT: usize = 2;
 
+/// The operand slot a lane insert names the value it writes into a lane.
+///
+/// The third. An insert names the vector it answers, the vector it starts
+/// from and the scalar it puts into one lane, and only the last of those is
+/// read out of a file the destination does not name: `VInsertF64` writes the
+/// vector file and reads the float one here.
+pub(crate) const INSERT_VALUE_SLOT: usize = 2;
+
 /// The value every register global is initialised to.
 ///
 /// Zero, because a record begins with its file cleared. It is the value the
@@ -760,6 +768,14 @@ pub(crate) const OP_I64_EXTEND8_S: u8 = 0xc2;
 /// The instruction that answers a thirty-two-bit integer widened with zeroes.
 pub(crate) const OP_I64_EXTEND_I32_U: u8 = 0xad;
 
+/// The instruction that widens a thirty-two-bit integer, carrying its sign.
+///
+/// The twin of [`OP_I64_EXTEND_I32_U`], and the one a step whose registry row
+/// declares a signed narrow lane needs: a lane extracted with its sign
+/// arrives as a negative `i32`, and widening it without the sign would put a
+/// number above four thousand million into the register instead.
+pub(crate) const OP_I64_EXTEND_I32_S: u8 = 0xac;
+
 /// The instruction that answers a signed sixty-four-bit greater-or-equal.
 pub(crate) const OP_I64_GE_S: u8 = 0x59;
 
@@ -1031,11 +1047,29 @@ pub(crate) const TYPE_FUNCTION: u8 = 0x60;
 ///
 /// One byte, and the instruction after it is an unsigned LEB128 selector, the
 /// same shape [`OP_PREFIX_MISC`] has. The simd proposal is spelled this way
-/// because the single-byte opcode space was already full when it was written.
+/// because the single-byte opcode space is full where the proposal stands.
 pub(crate) const OP_PREFIX_VECTOR: u8 = 0xfd;
 
 /// The selector that reads a whole vector out of memory.
 pub(crate) const VECTOR_V128_LOAD: u32 = 0;
+
+/// The selector that reads eight signed byte lanes into eight halfword ones.
+pub(crate) const VECTOR_V128_LOAD8X8_S: u32 = 1;
+
+/// The selector that reads eight unsigned byte lanes into eight halfword ones.
+pub(crate) const VECTOR_V128_LOAD8X8_U: u32 = 2;
+
+/// The selector that reads four signed halfword lanes into four word ones.
+pub(crate) const VECTOR_V128_LOAD16X4_S: u32 = 3;
+
+/// The selector that reads four unsigned halfword lanes into four word ones.
+pub(crate) const VECTOR_V128_LOAD16X4_U: u32 = 4;
+
+/// The selector that reads two signed word lanes into two doubleword ones.
+pub(crate) const VECTOR_V128_LOAD32X2_S: u32 = 5;
+
+/// The selector that reads two unsigned word lanes into two doubleword ones.
+pub(crate) const VECTOR_V128_LOAD32X2_U: u32 = 6;
 
 /// The selector that writes a whole vector into memory.
 pub(crate) const VECTOR_V128_STORE: u32 = 11;
@@ -1074,6 +1108,56 @@ pub(crate) const VECTOR_F32X4_SPLAT: u32 = 19;
 
 /// The selector that repeats one double-precision float into both lanes.
 pub(crate) const VECTOR_F64X2_SPLAT: u32 = 20;
+
+/// The selector that reads one of sixteen byte lanes, carrying its sign.
+pub(crate) const VECTOR_I8X16_EXTRACT_LANE_S: u32 = 21;
+
+/// The selector that reads one of sixteen byte lanes, carrying no sign.
+///
+/// The twin of [`VECTOR_I8X16_EXTRACT_LANE_S`], and which of the two a step
+/// is written as is `polyasm-format`'s answer and not a name's: the registry
+/// declares the sign a narrow lane crosses with, and both spellings are one
+/// row.
+pub(crate) const VECTOR_I8X16_EXTRACT_LANE_U: u32 = 22;
+
+/// The selector that writes one of sixteen byte lanes.
+pub(crate) const VECTOR_I8X16_REPLACE_LANE: u32 = 23;
+
+/// The selector that reads one of eight halfword lanes, carrying its sign.
+pub(crate) const VECTOR_I16X8_EXTRACT_LANE_S: u32 = 24;
+
+/// The selector that reads one of eight halfword lanes, carrying no sign.
+pub(crate) const VECTOR_I16X8_EXTRACT_LANE_U: u32 = 25;
+
+/// The selector that writes one of eight halfword lanes.
+pub(crate) const VECTOR_I16X8_REPLACE_LANE: u32 = 26;
+
+/// The selector that reads one of four word lanes.
+///
+/// One instruction and not two, because a word lane fills the thirty-two-bit
+/// value it answers and there is no sign to carry.
+pub(crate) const VECTOR_I32X4_EXTRACT_LANE: u32 = 27;
+
+/// The selector that writes one of four word lanes.
+pub(crate) const VECTOR_I32X4_REPLACE_LANE: u32 = 28;
+
+/// The selector that reads one of two doubleword lanes.
+pub(crate) const VECTOR_I64X2_EXTRACT_LANE: u32 = 29;
+
+/// The selector that writes one of two doubleword lanes.
+pub(crate) const VECTOR_I64X2_REPLACE_LANE: u32 = 30;
+
+/// The selector that reads one of four single-precision lanes.
+pub(crate) const VECTOR_F32X4_EXTRACT_LANE: u32 = 31;
+
+/// The selector that writes one of four single-precision lanes.
+pub(crate) const VECTOR_F32X4_REPLACE_LANE: u32 = 32;
+
+/// The selector that reads one of two double-precision lanes.
+pub(crate) const VECTOR_F64X2_EXTRACT_LANE: u32 = 33;
+
+/// The selector that writes one of two double-precision lanes.
+pub(crate) const VECTOR_F64X2_REPLACE_LANE: u32 = 34;
 
 /// The selector that compares sixteen byte lanes for equality.
 pub(crate) const VECTOR_I8X16_EQ: u32 = 35;
@@ -1164,6 +1248,14 @@ pub(crate) const VECTOR_V128_OR: u32 = 80;
 
 /// The selector that exclusive-ors two vectors bit for bit.
 pub(crate) const VECTOR_V128_XOR: u32 = 81;
+
+/// The selector that picks each bit from one of two vectors by a third.
+///
+/// Three operands: the vector each set bit of the mask reads, the vector each
+/// clear bit reads, and the mask, in that order. Which register of the step is
+/// the mask is `polyasm-format`'s answer, because all three name the vector
+/// file and nothing else can tell them apart.
+pub(crate) const VECTOR_V128_BITSELECT: u32 = 82;
 
 /// The selector that answers whether any bit of a vector is set.
 pub(crate) const VECTOR_V128_ANY_TRUE: u32 = 83;

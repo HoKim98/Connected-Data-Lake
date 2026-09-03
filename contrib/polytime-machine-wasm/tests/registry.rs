@@ -28,26 +28,25 @@
 //! [`::polytime_core::capability::Capabilities`] is what a placement reads
 //! before a record is sent here, and nothing above this machine checks it
 //! against what the machine then emits: a flag claimed and not spelled sends
-//! a record that is refused after it was placed, and a flag spelled and not
-//! claimed keeps a record away from a machine that would have taken it.
+//! a record a placement then has refused, and a flag spelled and not claimed
+//! keeps a record away from a machine that takes it.
 //! [`what_this_machine_claims_is_what_it_spells`] reads the two against each
-//! other over the whole registry, and it is not hypothetical. Two answers
-//! were wrong when it was written:
+//! other over the whole registry, and it is not hypothetical. Two answers go
+//! wrong the moment nothing holds them together:
 //!
-//! * `banks` answered no float bank and no vector bank, while the module
-//!   declares the guest file once per bank and every float step below is
-//!   spelled.
+//! * `banks` answering no float bank and no vector bank, while the module
+//!   declares the guest file once per bank and spells every float step below.
 //! * `VectorLoadX256`, `VectorStoreX256`, `VectorLoadX512` and
-//!   `VectorStoreX512` were emitted as `v128.load` and `v128.store`, which move
-//!   sixteen bytes. The guest asked for thirty-two or sixty-four, the module
-//!   validated, an engine ran it, and the bytes past the first sixteen were
-//!   never moved. `Capabilities` had said so all along by carrying `VECTOR128`
-//!   and neither wider flag; nothing read the two together.
+//!   `VectorStoreX512` emitted as `v128.load` and `v128.store`, which move
+//!   sixteen bytes. The guest names thirty-two or sixty-four, the module
+//!   validates, an engine runs it, and the bytes past the first sixteen stay
+//!   where they are. `Capabilities` says as much by carrying `VECTOR128` and
+//!   neither wider flag, and only a walk reading the two together hears it.
 
 use ::polyasm_format::{
     access::{AddressFamily, Value, access},
     bank::Bank,
-    executable::{ByteOrder, Opcode, OperandLayout},
+    executable::{ByteOrder, Opcode},
     ir::{STEP_REGISTERS, Step},
     register::named,
     transfer::{calls, calls_direct},
@@ -95,6 +94,17 @@ const SLOTS: [u8; STEP_REGISTERS] = [1, 2, 3, 4, 5, 6];
 /// that does not fit is the business of the fixtures beside this file.
 const IMMEDIATE: i64 = 1;
 
+/// The hundred-and-twenty-eight-bit immediate every step carries.
+///
+/// The identity permutation: output lane `i` reads byte `i` of the first
+/// source. Every index is inside the two operands laid end to end, so a
+/// shuffle refused here is refused for the target and never for a lane this
+/// walk chose badly, and the same sixteen bytes are an ordinary vector
+/// constant.
+const MASK: u128 = u128::from_le_bytes([
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+]);
+
 /// Answers every opcode `polyasm-format` holds, in wire order.
 ///
 /// Walked over the whole tag space rather than read from a list this file
@@ -112,6 +122,7 @@ fn step_of(opcode: Opcode) -> Step {
         registers: named(SLOTS),
         immediate: IMMEDIATE,
         auxiliary: 1,
+        mask: MASK,
         target: (!calls(opcode)).then_some(0),
         callee: calls(opcode).then_some(0),
         pc: 0,
@@ -136,7 +147,7 @@ fn policy(simd: bool) -> WasmMachineOptions {
     }
 }
 
-/// Answers what this machine said when it was put one opcode.
+/// Answers what this machine says when it is put one opcode.
 fn answered(machine: &Walked, opcode: Opcode) -> Result<usize> {
     let mut emits = [Selected::default(); 1];
     let count = machine.select(step_of(opcode), &mut emits)?;
@@ -153,9 +164,9 @@ fn spells(machine: &Walked, opcode: Opcode) -> bool {
 /// instruction for it, rather than because this walk's operands did not suit
 /// the one it has.
 ///
-/// The two are different claims and the error already separates them:
+/// The two are different claims and the error separates them:
 /// `Unsupported` is the target, and everything else is the step. Reading the
-/// kind is what lets the lists below be about WebAssembly rather than about
+/// kind is what lets the lists below be about WebAssembly and never about
 /// the registers this file happens to fill a step with.
 fn absent(machine: &Walked, opcode: Opcode) -> bool {
     matches!(
@@ -201,7 +212,7 @@ fn refused_though_integer() -> Vec<Opcode> {
 /// which is after every record is written. The directive road is handed the
 /// record by the walk that owns the program and writes the call; a selection
 /// is handed one step, and [`::polyasm_format::ir::Step::callee`] gives it
-/// the record ordinal but not the index that record was placed at.
+/// the record ordinal and never the index that record is placed at.
 ///
 /// This is the one entry in this list that is a road and not the target, and
 /// it is the same shape `polytime-machine-ebpf` refuses for the same reason.
@@ -296,7 +307,7 @@ fn has_no_instruction_at_all(opcode: Opcode) -> bool {
 /// The float-file opcodes this machine refuses, each for the module's own
 /// addressing.
 ///
-/// Every float row left is one [`addresses_what_this_module_cannot`] already
+/// Every float row left is one [`addresses_what_this_module_cannot`]
 /// answers for, and the predicate is the claim: the four big-endian rows are
 /// the little-endian access and a byte swap, which is two steps and no
 /// addressing mode, and the four guarded rows carry a bound beside the address
@@ -318,104 +329,66 @@ fn refused_though_float() -> Vec<Opcode> {
 
 /// The vector-file opcodes this machine refuses, and the reason for each.
 ///
-/// Written as what is refused rather than as what is spelled, because
+/// Written as what is refused and never as what is spelled, because
 /// `simd128` and PolyASM's named packed family are two spellings of one
-/// sixteen-byte lane vocabulary: a hundred and seventy-one of the two hundred
-/// and thirty-five rows are one instruction each, and the sixty-four here are
-/// the list a reader finishes.
+/// sixteen-byte lane vocabulary: a hundred and ninety-seven of the two hundred
+/// and thirty-five rows are one instruction each, and the thirty-eight here
+/// are the list a reader finishes.
+///
+/// Twenty-six rows left this list when the registry learned to declare what
+/// they name. Every one of them was refused for something that was true of
+/// the *step* and not of WebAssembly: an access the registry described
+/// nowhere, a constant no step carried, a lane index no schema named, a mask
+/// no slot was named as. `simd128` had `v128.load`, `v128.const`,
+/// `i8x16.extract_lane_u` and `v128.bitselect` the whole time.
 fn refused_though_vector() -> Vec<Opcode> {
     registry()
         .into_iter()
         .filter(|opcode| names(*opcode, Bank::Vector))
         .filter(|opcode| {
-            moves_bytes_the_registry_does_not_describe(*opcode)
-                || carries_a_constant_a_step_does_not(*opcode)
-                || names_a_lane_a_step_does_not(*opcode)
-                || orders_sources_the_registry_does_not(*opcode)
+            carries_a_bound_this_module_does_not_take(*opcode)
+                || permutes_more_than_one_vector(*opcode)
                 || has_no_instruction_in_the_proposal(*opcode)
                 || is_wider_than_one_vector_register(*opcode)
         })
         .collect()
 }
 
-/// The packed rows whose memory the registry describes nowhere.
+/// The two packed accesses handed a bound this module has no use for.
 ///
-/// Each of them reads or writes the guest's linear memory by its name, and
-/// [`::polyasm_format::access::access`] answers `None` for every one: no
-/// width, no direction, no address family and no byte order. This machine
-/// reads what an access moves off the registry and never off the opcode's
-/// spelling, so a row the registry says nothing about is a row it writes
-/// nothing for. `simd128` has `v128.load`, `v128.load8x8_s` and their
-/// neighbours waiting for the declaration.
-fn moves_bytes_the_registry_does_not_describe(opcode: Opcode) -> bool {
+/// A guarded access carries the base of the linear memory and the byte limit
+/// beside the address, so a machine that has no bounds check of its own can
+/// write one. WebAssembly bounds-checks every access itself against the
+/// memory it declares, so those three registers name nothing here and an
+/// access written from them would be checked twice against two different
+/// limits. It is the same refusal the guarded integer and guarded float rows
+/// meet, read off [`AddressFamily::Guarded`] and not off a list.
+fn carries_a_bound_this_module_does_not_take(opcode: Opcode) -> bool {
+    access(opcode).is_some_and(|shape| {
+        matches!(shape.value, Value::Vector { .. })
+            && matches!(shape.family, AddressFamily::Guarded)
+    })
+}
+
+/// The two byte shuffles that permute a register wider than one vector.
+///
+/// All three shuffles carry the same `ThreeRegistersU128` operands and the
+/// same sixteen-byte constant, and one of them permutes sixteen bytes.
+/// `VectorShuffle8X256` and `VectorShuffle8X512` permute thirty-two and
+/// sixty-four, so their constant names lanes of a register `simd128` has not
+/// got, and `i8x16.shuffle` written for one of them would permute the first
+/// sixteen bytes and leave the rest.
+///
+/// They are apart from [`is_wider_than_one_vector_register`] because they are
+/// the rows that used to say a step could not carry their constant. A step
+/// carries it now, [`Selected::mask`] holds it, `VShuffle` and
+/// `VectorShuffle8X128` are written out of it, and what is left of that group
+/// is the width.
+fn permutes_more_than_one_vector(opcode: Opcode) -> bool {
     matches!(
         opcode,
-        Opcode::VLoad128O32
-            | Opcode::Vstore128LeO32
-            | Opcode::VLoad128Z
-            | Opcode::Vstore128LeZ
-            | Opcode::VLoad128G32
-            | Opcode::Vstore128LeG32
-            | Opcode::VLoad8x8SZ
-            | Opcode::VLoad8x8UZ
-            | Opcode::VLoad16x4LeSZ
-            | Opcode::VLoad16x4LeUZ
-            | Opcode::VLoad32x2LeSZ
-            | Opcode::VLoad32x2LeUZ
+        Opcode::VectorShuffle8X256 | Opcode::VectorShuffle8X512
     )
-}
-
-/// A hundred-and-twenty-eight-bit constant is wider than a step's immediates.
-///
-/// A vector constant and a byte shuffle each name sixteen lanes, and the two
-/// immediate fields a step carries hold ninety-six bits between them. The
-/// shuffle whose schema is `ThreeRegistersU128` is handed its constant by the
-/// directive that carries one and is written there; the two rows named here
-/// have no directive that carries one at all.
-fn carries_a_constant_a_step_does_not(opcode: Opcode) -> bool {
-    matches!(opcode.operand_layout(), OperandLayout::ThreeRegistersU128)
-        || matches!(opcode, Opcode::Vconst128 | Opcode::VShuffle)
-}
-
-/// A lane index is an immediate, and which sign a narrow lane crosses with is
-/// the registry's to declare.
-///
-/// `i8x16.extract_lane_s` and `i8x16.extract_lane_u` are two instructions and
-/// `XExtractV8x16` is one row, so a machine picking between them picks by
-/// something the registry does not say. The wider extracts and every insert
-/// are unambiguous in the proposal and stay here beside them: a family spelled
-/// for four of its six rows is a family a body cannot rely on.
-fn names_a_lane_a_step_does_not(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::XExtractV8x16
-            | Opcode::XExtractV16x8
-            | Opcode::XExtractV32x4
-            | Opcode::XExtractV64x2
-            | Opcode::FExtractV32x4
-            | Opcode::FExtractV64x2
-            | Opcode::VInsertX8
-            | Opcode::VInsertX16
-            | Opcode::VInsertX32
-            | Opcode::VInsertX64
-            | Opcode::VInsertF32
-            | Opcode::VInsertF64
-    )
-}
-
-/// A bitwise select reads three vectors and the registry names no mask among
-/// them.
-///
-/// `v128.bitselect` takes two values and a mask, in that order, and
-/// `VBitselect128` declares four slots of one file. Which of its three sources
-/// the mask is is the difference between the answer and its opposite, and a
-/// machine that guessed would write a module every validator accepts.
-///
-/// `Vselect` is the row beside it that *is* written, because its banks name
-/// the condition: `four(Vector, Integer, Vector, Vector)` puts the integer in
-/// the slot a condition lives in and leaves nothing to guess.
-fn orders_sources_the_registry_does_not(opcode: Opcode) -> bool {
-    matches!(opcode, Opcode::VBitselect128)
 }
 
 /// The packed steps `simd128` has no instruction for.
@@ -483,7 +456,7 @@ fn is_wider_than_one_vector_register(opcode: Opcode) -> bool {
 }
 
 /// Not one opcode in the registry makes this machine panic, hang or write
-/// past the room it was lent.
+/// past the room it is lent.
 ///
 /// The weakest claim here and the one nothing else can make: every fixture
 /// beside this file names an opcode somebody chose, and this one names the
@@ -503,7 +476,7 @@ fn every_opcode_in_the_registry_is_answered_and_none_of_them_is_a_panic() {
         if let Ok(count) = machine.select(step_of(*opcode), &mut emits) {
             assert!(
                 count <= emits.len(),
-                "{opcode:?} claims {count} emits and was lent {}",
+                "{opcode:?} claims {count} emits and is lent {}",
                 emits.len(),
             );
         }
@@ -528,7 +501,7 @@ fn nothing_is_refused_for_the_shape_of_this_walks_operands() {
             .collect();
         assert!(
             confused.is_empty(),
-            "simd={simd}: {} opcodes were refused for the shape of a step \
+            "simd={simd}: {} opcodes are refused for the shape of a step \
              rather than for the target: {:?}",
             confused.len(),
             confused,
@@ -640,10 +613,10 @@ fn a_float_body_gets_its_constants_and_its_accesses() {
 
 /// The vector-file opcodes this target refuses are the ones named above.
 ///
-/// The census inverted, because the spelled side is a hundred and seventy-one
-/// names and this side is sixty-four. Each of the six groups above says which
-/// absence it is, and an opcode this machine stops spelling joins the observed
-/// side without joining a group, which fails here by name.
+/// The census inverted, because the spelled side is a hundred and ninety-seven
+/// names and this side is thirty-eight. Each of the four groups above says
+/// which absence it is, and an opcode this machine stops spelling joins the
+/// observed side without joining a group, which fails here by name.
 #[test]
 fn the_vector_opcodes_this_target_refuses_are_the_ones_named_here() {
     let machine = Walked::new(policy(true));
@@ -674,9 +647,106 @@ fn the_vector_opcodes_this_target_refuses_are_the_ones_named_here() {
         .filter(|opcode| spells(&machine, *opcode))
         .count();
     assert!(
-        spelled > 150,
+        spelled > 190,
         "only {spelled} vector steps are spelled, so the groups above are a \
          census of a machine that writes a handful of them",
+    );
+}
+
+/// The census of this machine, bank by bank and refusal by refusal.
+///
+/// The three tests above each hold one bank's refusals against one list, which
+/// says nothing about how many rows there are or how the refusals divide. This
+/// says both, as one table, so what this machine *is* reads in one place and
+/// never out of six predicates a reader has to assemble.
+///
+/// Every number is counted off the registry and none is a second statement of
+/// anything above: the predicates are the same functions those tests use. What
+/// this adds is that the parts sum to the whole and that no group quietly
+/// swallows another's rows.
+#[test]
+fn the_census_of_this_machine_is_this() {
+    let machine = Walked::new(policy(true));
+    let rows = registry();
+    let vectors: Vec<Opcode> = rows
+        .iter()
+        .filter(|opcode| names(**opcode, Bank::Vector))
+        .copied()
+        .collect();
+    let floats: Vec<Opcode> = rows
+        .iter()
+        .filter(|opcode| names(**opcode, Bank::Float))
+        .filter(|opcode| !names(**opcode, Bank::Vector))
+        .copied()
+        .collect();
+
+    let counted = |these: &[Opcode], group: fn(Opcode) -> bool| -> usize {
+        these.iter().filter(|opcode| group(**opcode)).count()
+    };
+    let spelled = |these: &[Opcode]| -> usize {
+        these
+            .iter()
+            .filter(|opcode| spells(&machine, **opcode))
+            .count()
+    };
+
+    assert_eq!(
+        (
+            vectors.len(),
+            spelled(&vectors),
+            counted(&vectors, carries_a_bound_this_module_does_not_take),
+            counted(&vectors, permutes_more_than_one_vector),
+            counted(&vectors, has_no_instruction_in_the_proposal),
+            counted(&vectors, is_wider_than_one_vector_register),
+        ),
+        (235, 197, 2, 2, 12, 22),
+        "the vector census",
+    );
+    assert_eq!(
+        2 + 2 + 12 + 22,
+        vectors.len() - spelled(&vectors),
+        "the four vector groups divide the refusals and share none of them",
+    );
+
+    let integers: Vec<Opcode> = rows
+        .iter()
+        .filter(|opcode| !names(**opcode, Bank::Float))
+        .filter(|opcode| !names(**opcode, Bank::Vector))
+        .copied()
+        .collect();
+    assert_eq!(
+        (
+            floats.len(),
+            spelled(&floats),
+            counted(&floats, addresses_what_this_module_cannot),
+        ),
+        (87, 79, 8),
+        "the float census",
+    );
+    assert_eq!(
+        (
+            integers.len(),
+            spelled(&integers),
+            counted(&integers, enters_a_record_a_step_does_not_place),
+            counted(&integers, reaches_what_a_value_chose),
+            counted(&integers, addresses_what_this_module_cannot),
+            counted(&integers, runs_beside_something),
+            counted(&integers, reads_a_site_no_module_holds),
+            counted(&integers, has_no_instruction_at_all),
+        ),
+        (363, 202, 5, 2, 47, 99, 2, 6),
+        "the integer census",
+    );
+    assert_eq!(
+        5 + 2 + 47 + 99 + 2 + 6,
+        integers.len() - spelled(&integers),
+        "the six integer groups divide the refusals and share none of them",
+    );
+    assert_eq!(
+        rows.len(),
+        integers.len() + floats.len() + vectors.len(),
+        "every row this machine is put names the integer file, the float \
+         file or the vector file",
     );
 }
 
@@ -696,7 +766,7 @@ fn a_module_without_the_proposal_spells_no_vector_step() {
         .collect();
     assert!(
         spelled.is_empty(),
-        "{} vector steps were written into a module that declares no vector \
+        "{} vector steps are written into a module that declares no vector \
          global: {:?}",
         spelled.len(),
         spelled,
@@ -709,7 +779,7 @@ fn a_module_without_the_proposal_spells_no_vector_step() {
 /// placement before a record is sent, and the machine that answers it is the
 /// machine that then refuses the record; until this walk, the two could
 /// disagree in either direction and the only report would be a body that
-/// failed to place after it had been placed.
+/// fails to place after a placement chooses it.
 ///
 /// Each pair is a claim and its emission, read over the whole registry rather
 /// than over an opcode somebody picked. Both directions are asserted, because
@@ -760,8 +830,8 @@ fn what_this_machine_claims_is_what_it_spells() {
         assert!(
             !wider,
             "simd={simd}: an access wider than the {} bytes this machine \
-             says it moves at once was written anyway, so the bytes past \
-             that many were never moved",
+             says it moves at once is written anyway, so the bytes past \
+             that many stay where they are",
             claimed.windows.max_access_bytes,
         );
         assert!(

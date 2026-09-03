@@ -179,6 +179,7 @@ fn selected(opcode: Opcode, planted: u128, amount: u8) -> Vec<u8> {
             registers: named([FROM, 0, 0, 0, 0, 0]),
             immediate: i64::try_from(planted).expect("the word fits"),
             auxiliary: 0,
+            mask: 0,
             target: None,
             callee: None,
             pc: 0,
@@ -188,6 +189,7 @@ fn selected(opcode: Opcode, planted: u128, amount: u8) -> Vec<u8> {
             registers: named([INTO, FROM, amount, 0, 0, 0]),
             immediate: 0,
             auxiliary: 0,
+            mask: 0,
             target: None,
             callee: None,
             pc: 1,
@@ -197,6 +199,7 @@ fn selected(opcode: Opcode, planted: u128, amount: u8) -> Vec<u8> {
             registers: named([0, 0, 0, 0, 0, 0]),
             immediate: 0,
             auxiliary: 0,
+            mask: 0,
             target: None,
             callee: None,
             pc: 2,
@@ -216,7 +219,7 @@ fn selected(opcode: Opcode, planted: u128, amount: u8) -> Vec<u8> {
     bytes[..length].to_vec()
 }
 
-/// A left shift by a packed amount runs and answers the amount it was given.
+/// A left shift by a packed amount runs and answers the amount it is given.
 ///
 /// The claim the refusal denied. WebAssembly has `i64.shl`, and a shift of
 /// one by seven is a hundred and twenty-eight in any engine that runs it.
@@ -304,10 +307,10 @@ fn a_packed_right_shift_reads_the_sign_its_opcode_named() {
 /// The road the design names writes the same body the road a backend walks
 /// does.
 ///
-/// The two reached the shift by different dispatches and only one of them was
-/// mended once. This is what says both were: the selection road reads the
-/// amount out of the third slot and the directive road is handed it, and the
-/// bytes that come out are the same bytes.
+/// The two reach the shift by different dispatches, so a mend to one of them
+/// leaves the other where it stands. This is what holds them together: the
+/// selection road reads the amount out of the third slot and the directive
+/// road is handed it, and the bytes that come out are the same bytes.
 #[test]
 fn a_selection_writes_the_body_the_directive_road_wrote_for_the_same_shift() {
     for opcode in [

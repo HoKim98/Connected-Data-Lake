@@ -35,10 +35,10 @@
 //! whatever records are given to it and nothing more, so a guest whose other
 //! records went to a design, a kernel or a fallback still works: what it needs
 //! at that seam is an entry ordinal it can be called with and a frame it does
-//! not share, both of which it already has. What it cannot do is call *out* to
+//! not share, both of which it holds. What it cannot do is call *out* to
 //! a record placed elsewhere (an eBPF call is a displacement within one
 //! program), so a boundary crossing has to arrive as a host call, which is the
-//! one directive here that already means "leave this machine".
+//! one directive here that means "leave this machine".
 //!
 //! # It allocates nothing
 //!

@@ -112,7 +112,7 @@ impl Insn {
         ]
     }
 
-    /// Reads one instruction back out of the eight bytes it was written as.
+    /// Reads one instruction back out of the eight bytes that spell it.
     ///
     /// The inverse of [`Insn::bytes`] and beside it, so the field layout is
     /// stated once and a reader cannot drift from the writer. It exists
@@ -624,7 +624,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
     ))]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
-            bail!(InvalidInput, "a record opened while one is already open")
+            bail!(InvalidInput, "a record opens while another stands open")
         }
         if self.opened_count == STEPS {
             bail!(OutOfMemory, "this machine holds no further record")

@@ -641,7 +641,7 @@ mod tests {
             }
         }
 
-        assert_eq!(plain, 89);
+        assert_eq!(plain, 101);
         assert_eq!(atomics, 98);
         assert_eq!(unguarded_narrow_plain, 20);
     }
@@ -659,17 +659,12 @@ mod tests {
     ///
     /// The registry's memory opcodes are not all laid out as families of ten.
     /// The big-endian integer forms, the floating-point loads and stores and
-    /// the vector accesses each occupy runs of their own shape, and a row in
-    /// [`ACCESS_FAMILIES`] cannot describe them. They therefore answer `None`,
-    /// the same answer an arithmetic opcode gives, which is why this test
-    /// exists: an unstated hole is how the guarded family went missing, and the
-    /// only difference between that defect and this limit is that this one is
-    /// written down and counted.
-    ///
-    /// A consumer that must handle one of these has to name the opcode
-    /// itself. Extending the classification to cover them is an ISA decision
-    /// about what `signed`, `whole` and `width` mean for a vector or a float,
-    /// not a mechanical widening of this table.
+    /// the vector accesses each occupy runs of their own shape, which is why
+    /// a family table outside the registry could not reach them and why the
+    /// answer moved onto the row. Every one of them now states an access, so
+    /// this test has nothing to permit: an addressed opcode arriving without
+    /// one is a hole, and an unstated hole is how the guarded family went
+    /// missing.
     #[test]
     fn the_memory_opcodes_this_classification_does_not_describe() {
         let mut undescribed = Vec::new();
@@ -722,6 +717,87 @@ mod tests {
                     lane_bytes: 1,
                     lane_register_bytes: 1,
                     lanes: bytes,
+                    signed: false,
+                }
+            );
+        }
+    }
+
+    /// The six widening vector loads read half a register and define a whole
+    /// one.
+    ///
+    /// The case the lane shape exists for, and the case a single width could
+    /// not carry: eight bytes cross the address and sixteen land in the
+    /// register, so a bounds check reading [`Access::width`] and a machine
+    /// sizing the destination read two different numbers off one declaration.
+    /// The sign is per lane, and the signed spelling and the unsigned one are
+    /// two instructions at every one of the three widths.
+    #[test]
+    fn a_widening_vector_load_reads_eight_bytes_and_defines_sixteen() {
+        for (opcode, lane_bytes, lane_register_bytes, lanes, signed) in [
+            (Opcode::VLoad8x8SZ, 1, 2, 8, true),
+            (Opcode::VLoad8x8UZ, 1, 2, 8, false),
+            (Opcode::VLoad16x4LeSZ, 2, 4, 4, true),
+            (Opcode::VLoad16x4LeUZ, 2, 4, 4, false),
+            (Opcode::VLoad32x2LeSZ, 4, 8, 2, true),
+            (Opcode::VLoad32x2LeUZ, 4, 8, 2, false),
+        ] {
+            let shape = access(opcode).expect("a widening load accesses");
+
+            assert_eq!(shape.direction, Direction::Read);
+            assert_eq!(shape.family, AddressFamily::Zero);
+            assert_eq!(shape.address_bytes, 4);
+            assert_eq!(shape.width, 8);
+            assert_eq!(
+                shape.value,
+                Value::Vector {
+                    lane_bytes,
+                    lane_register_bytes,
+                    lanes,
+                    signed,
+                }
+            );
+            assert_eq!(
+                u32::from(lane_register_bytes) * u32::from(lanes),
+                16,
+                "{opcode:?} defines a register that is not one vector"
+            );
+        }
+    }
+
+    /// The whole-vector moves are declared at each of the three families.
+    ///
+    /// Six rows, two directions and three ways of forming an address, and the
+    /// guarded pair is what separates a machine that bounds-checks for itself
+    /// from one that is handed the bound. Every one of them moves sixteen
+    /// bytes of one-byte lanes, which is the identity case of the lane shape.
+    #[test]
+    fn the_whole_vector_moves_are_declared_at_all_three_families() {
+        for (opcode, direction, family) in [
+            (Opcode::VLoad128O32, Direction::Read, AddressFamily::Offset),
+            (Opcode::Vstore128LeO32, Direction::Write, AddressFamily::Offset),
+            (Opcode::VLoad128Z, Direction::Read, AddressFamily::Zero),
+            (Opcode::Vstore128LeZ, Direction::Write, AddressFamily::Zero),
+            (Opcode::VLoad128G32, Direction::Read, AddressFamily::Guarded),
+            (
+                Opcode::Vstore128LeG32,
+                Direction::Write,
+                AddressFamily::Guarded,
+            ),
+        ] {
+            let shape = access(opcode).expect("a vector move accesses");
+
+            assert_eq!(shape.direction, direction);
+            assert_eq!(shape.family, family);
+            assert_eq!(shape.address_bytes, 4);
+            assert_eq!(shape.width, 16);
+            assert!(shape.whole);
+            assert_eq!(
+                shape.value,
+                Value::Vector {
+                    lane_bytes: 1,
+                    lane_register_bytes: 1,
+                    lanes: 16,
                     signed: false,
                 }
             );
@@ -809,7 +885,7 @@ mod tests {
             assert_eq!(opcode.banks().named(), 1 + GUARDED_REGISTERS);
         }
 
-        assert_eq!(guarded, 34);
+        assert_eq!(guarded, 36);
     }
 
     /// A plain load and a plain store carry no atomic operation.

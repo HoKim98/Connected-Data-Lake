@@ -36,8 +36,8 @@ pub const fn stack_align_upper(value: usize) -> usize {
 /// differently, because the limit is inherited from whoever started the
 /// process and a thread spawned with its own attribute carries a third
 /// answer. So this is asked and never written down, and a caller that needs
-/// the number holds what it was answered rather than a constant that agreed
-/// on the day it was written.
+/// the number holds the answer this call hands it, never a constant that
+/// stands in for the host.
 ///
 /// Absent where the host states no limit. That is one answer and not a
 /// failure: a stack the kernel lets grow until it meets another mapping has

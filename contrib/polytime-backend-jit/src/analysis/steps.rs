@@ -27,7 +27,8 @@ use ::wasm_direct_core::{
 fn carries_mask(opcode: Opcode) -> bool {
     matches!(
         opcode.operand_layout(),
-        ::polyasm_format::executable::OperandLayout::ThreeRegistersU128
+        ::polyasm_format::executable::OperandLayout::RegisterU128
+            | ::polyasm_format::executable::OperandLayout::ThreeRegistersU128
     )
 }
 

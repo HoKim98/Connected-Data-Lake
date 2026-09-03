@@ -36,7 +36,10 @@ use ::wasm_direct_core::{
 use crate::{
     consts::{HOST_CALL_WIDTH, MACHINE_REGISTERS, STATUS},
     options::UbpfMachineOptions,
-    run::{Atomic, Shape, atomic, narrowed, operate, shape, swapped, taken},
+    run::{
+        Atomic, Shape, atomic, narrowed, operate, shape, swapped, taken,
+        widened,
+    },
 };
 
 /// One suspended caller.
@@ -216,17 +219,17 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     /// another thread can observe in the middle, and a run with no other
     /// thread has no middle anything can observe: the read, the step and the
     /// write back *are* the atomic here, and performing them is exactly
-    /// right. Refusing them meant the two machines were not the same machine
-    /// after all, because the kernel runs a program holding an atomic and this
-    /// would not.
+    /// right. Refusing them makes the two machines two machines, because the
+    /// kernel runs a program holding an atomic and a refusing runtime stops
+    /// on one.
     ///
-    /// It also meant no atomic the shared emitter wrote was ever executed by
-    /// anything, and that is what let the emitter put `BPF_DW` in the size
-    /// field of a four-byte atomic and stay green: the disassembler named the
-    /// word, the verifier admitted it, and nothing anywhere read the cell
-    /// afterwards to find eight bytes changed where four were asked for.
+    /// It also leaves every atomic the shared emitter writes unrun, which is
+    /// what lets an emitter put `BPF_DW` in the size field of a four-byte
+    /// atomic and stay green: the disassembler names the word, the verifier
+    /// admits it, and nothing reads the cell afterwards to find eight bytes
+    /// changed where four are asked for.
     ///
-    /// # Which register the old value lands in
+    /// # Which register the value the cell held lands in
     ///
     /// The source register, for a fetching operation and for an exchange,
     /// which is the eBPF rule and why the emitter refuses a fetching atomic
@@ -351,7 +354,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
     /// runtime implements, and the runtime is the one in this crate.
     ///
     /// [`Capabilities::requires`] is the last difference and the one this
-    /// pair was built to produce. It is empty here and it is
+    /// pair is built to produce. It is empty here and it is
     /// [`::polytime_machine_ebpf::consts::REQUIRES`] on the kernel machine,
     /// and that one field is the whole of what a verifier is to a placement:
     /// the kernel machine names `Role::Loops`, `Demands::met_by` reads the
@@ -362,7 +365,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
     /// Naming the role *is* the demand, and no field of this machine's says
     /// it a second time. Whether a body's loops are bounded is a question
     /// answered over the body's own steps, which is a plugin's subject and
-    /// never a machine's; a `bounded_loops` beside the name was a second
+    /// never a machine's; a `bounded_loops` beside the name is a second
     /// answer to one question and is gone. So is every ceiling: how many
     /// instructions a body may hold and how deep it may call are numbers a
     /// check enforces, so they are a plugin's too.
@@ -517,8 +520,13 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     slot = frame.slot.to_usize();
                     continue;
                 }
-                Shape::Load { width } => {
+                Shape::Load { signed, width } => {
                     let value = self.peek(source, insn.offset, width)?;
+                    let value = if signed {
+                        widened(value, width)?
+                    } else {
+                        value
+                    };
                     self.write(destination, value)?;
                 }
                 Shape::Operate {
@@ -539,6 +547,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 Shape::Store { width } => {
                     let value = self.read(source)?;
                     self.poke(destination, insn.offset, width, value)?;
+                }
+                Shape::StoreImmediate { width } => {
+                    self.poke(destination, insn.offset, width, immediate)?;
                 }
                 Shape::Swap { bits, big } => {
                     let value = self.read(destination)?;
@@ -712,8 +723,8 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     /// though this runtime is the one in this crate. An eBPF `call` is a
     /// displacement inside one program, so a boundary crossing has to arrive
     /// as a host call, and a host call names a syscall the format declares
-    /// rather than a record and a machine. That is the one directive here
-    /// that already means "leave this machine", and it is not this one.
+    /// and never a record and a machine. That is the one directive here
+    /// that means "leave this machine", and it is not this one.
     #[inline]
     fn emit_call_foreign(
         &mut self,

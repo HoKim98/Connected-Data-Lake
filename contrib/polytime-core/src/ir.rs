@@ -239,6 +239,7 @@ impl Image {
                     registers,
                     immediate: decoded.immediate,
                     auxiliary: decoded.aux,
+                    mask: decoded.mask,
                     target: local_target(
                         decoded.target_index,
                         function.first,

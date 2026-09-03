@@ -442,6 +442,7 @@ impl CIr {
             registers: carried,
             immediate,
             auxiliary: *self.auxiliaries.get(position)?,
+            mask: 0,
             target: *self.targets.get(position)?,
             callee: entered(opcode, immediate),
             pc: u32::try_from_usize(position)?,

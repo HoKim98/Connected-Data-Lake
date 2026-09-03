@@ -46,8 +46,8 @@ pub const ATOMIC_FETCH: i32 = 0x01;
 
 /// The atomic immediate that names an unconditional exchange.
 ///
-/// `BPF_XCHG`. It always answers the old value, so its number already carries
-/// the fetch bit.
+/// `BPF_XCHG`. It always answers the value the cell held, so its number
+/// carries the fetch bit.
 pub const ATOMIC_XCHG: i32 = 0xe1;
 
 /// The source nibble a call carries when it enters another record.
@@ -117,6 +117,25 @@ pub const MODE_IMM: u8 = 0x00;
 /// offset, and nothing else.
 pub const MODE_MEM: u8 = 0x60;
 
+/// The addressing mode of a sign-extending memory access.
+///
+/// `BPF_MEMSX`: the address is formed exactly as [`MODE_MEM`] forms it, and
+/// what the mode changes is the answer rather than the address, because the
+/// bytes read are widened into the whole destination register by their own
+/// top bit instead of by zero.
+///
+/// It is the fourth revision's, so this machine writes no word carrying it
+/// until a caller says its kernel reads that revision, through
+/// [`crate::options::BpfMachineOptions::sign_extending_loads`]. The mode is
+/// named here because it is part of the encoding this
+/// crate is the single statement of, and because
+/// `polytime-machine-ubpf`'s decoder reads a program it did not write and has
+/// to be able to say what one of these words is.
+///
+/// One, two and four bytes only. Eight bytes fill the register and have
+/// nothing above them to widen, so the instruction set spells no such word.
+pub const MODE_MEMSX: u8 = 0x80;
+
 /// The bits one register nibble occupies in the register byte.
 ///
 /// Four. The destination sits in the low nibble and the source in the high
@@ -182,6 +201,14 @@ pub const OP_JLT: u8 = 0xa0;
 /// The transfer operation `jne`.
 pub const OP_JNE: u8 = 0x50;
 
+/// The comparison that holds where the two values share a set bit.
+///
+/// The one eBPF comparison PolyASM's registry names no step for, so nothing
+/// above this machine asks for it and the emitter writes none. The runtime
+/// beside it reads a word it did not write, which is where the constant is
+/// needed.
+pub const OP_JSET: u8 = 0x40;
+
 /// The transfer operation `jsge`, a signed comparison.
 pub const OP_JSGE: u8 = 0x70;
 
@@ -245,6 +272,22 @@ pub const SIGNED: i16 = 1;
 /// raises only where it knows its kernel carries the newer instruction set.
 pub const SIGNED_DIVISION: bool = false;
 
+/// Whether a narrow load is spelled as the one word that widens it.
+///
+/// False, for the reason [`SIGNED_DIVISION`] is false: `BPF_MEMSX` belongs to
+/// the fourth revision and this machine writes for whichever kernel a caller
+/// has, so the default spelling is the load and the two shifts that follow
+/// it, which every revision runs.
+///
+/// What raising it buys is exactly two instructions per signed narrow load
+/// and nothing else. The word this names widens the bytes it read into the
+/// whole register by their own top bit, and the shift pair shifts up by
+/// [`WORD_BITS`] less the width and arithmetically back down, which leaves
+/// the same sixty-four bits. So the two spellings are one answer at two
+/// lengths, and a caller that knows its runtime reads the fourth revision
+/// takes the short one.
+pub const SIGN_EXTENDING_LOADS: bool = false;
+
 /// The access size of one byte.
 pub const SIZE_B: u8 = 0x10;
 
@@ -272,6 +315,14 @@ pub const SOURCE_REGISTER: u8 = 0x08;
 ///
 /// `BPF_STX`.
 pub const STX: u8 = 0x03;
+
+/// The instruction class an immediate store carries.
+///
+/// The one memory class this machine writes no word of: PolyASM's stores name
+/// a register, so a store of a constant is a constant placed and a register
+/// stored. The runtime beside this machine reads words it did not write, and
+/// this is the class it reads them out of.
+pub const ST: u8 = 0x02;
 
 /// Whether a comparison is materialised as a three-instruction run.
 ///
@@ -311,7 +362,7 @@ pub const SKIPS_ONE: i16 = 1;
 /// Thirty-two. A widening multiply builds its upper half out of the four
 /// partial products of its operands' halves, and this is the shift that
 /// separates them. A property of the register width and not of any
-/// instruction, which is why it is one name rather than a number at each of
+/// instruction, which is why each of them is one name and never a number at
 /// the sites that shift by it.
 pub const HALF_WORD_BITS: i32 = 32;
 
@@ -326,7 +377,7 @@ pub const SIGN_SHIFT: i32 = 63;
 ///
 /// One, and it is the carry itself and not a count: a sum of two registers
 /// wraps at most once, so what crosses into the high half is either this or
-/// nothing. Named so the increment reads as the carry rather than as an
+/// nothing. Named so the increment reads as the carry and never as an
 /// immediate that happens to be one.
 pub const CARRY: i32 = 1;
 
@@ -341,7 +392,7 @@ pub const FIRST_SCRATCH: u8 = 0;
 /// The second register such a directive claims.
 ///
 /// A doubled-width sum holds both halves of its answer while it still has to
-/// read operands that either half may be written over, so it claims two.
+/// read operands that either half is free to be written over, so it claims two.
 pub const SECOND_SCRATCH: u8 = 1;
 
 /// The third register such a directive claims.

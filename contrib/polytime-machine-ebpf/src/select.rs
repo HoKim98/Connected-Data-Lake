@@ -44,7 +44,8 @@ use crate::{
         ADDRESS_BYTES, ALU32, ALU64, ATOMIC_CMPXCHG, ATOMIC_FETCH, ATOMIC_XCHG,
         CALL_PSEUDO, CARRY, FIRST_SCRATCH, FOURTH_SCRATCH, FRAME_POINTER,
         HALF_WORD_BITS, INSTRUCTION_BYTES, JMP, JMP32, LD, LDX, LOW_WORD_MASK,
-        MODE_ATOMIC, MODE_IMM, MODE_MEM, NO_FRAME_BYTES, OP_ADD, OP_AND,
+        MODE_ATOMIC, MODE_IMM, MODE_MEM, MODE_MEMSX, NO_FRAME_BYTES, OP_ADD,
+        OP_AND,
         OP_ARSH, OP_CALL, OP_DIV, OP_END, OP_EXIT, OP_JA, OP_JEQ, OP_JGE,
         OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSGE, OP_JSGT, OP_JSLE, OP_JSLT,
         OP_LSH, OP_MOD, OP_MOV, OP_MUL, OP_NEG, OP_OR, OP_RSH, OP_SUB, OP_XOR,
@@ -101,7 +102,7 @@ pub struct Selected {
     /// displacement, because the callee's first slot is a fact about every
     /// record and not about this one; it is carried so the refusal in
     /// [`Assembler::lower`] can say which record went unwritten instead of
-    /// handing the caller back the step it already had.
+    /// handing the caller back the step it holds.
     pub callee: Option<u32>,
 
     /// The program counter the guest's own image gave the step.
@@ -259,7 +260,7 @@ const fn accumulating(opcode: Opcode) -> Option<u8> {
     })
 }
 
-/// Answers whether one doubled-width step subtracts rather than adds.
+/// Answers whether one doubled-width step subtracts where its twin adds.
 ///
 /// An `Option` of a `bool` and not a `bool`: the absence says this is no
 /// doubled-width step at all, which is a different answer from a step that
@@ -287,7 +288,7 @@ const fn widening_product(opcode: Opcode) -> Option<bool> {
 /// directive arriving here may name a float or a vector register and the
 /// number it carries indexes nothing: `R3` of the float file and `R3` of the
 /// integer file are the same three, and a machine that never asked which file
-/// it was handed wrote the integer one.
+/// it is handed writes the integer one.
 ///
 /// That is not a hypothetical. `FConst64` reaches
 /// [`::polytime_core::machine::Emitter::emit_const`] exactly as `Xconst64`
@@ -343,7 +344,7 @@ fn entered(selected: &Selected) -> Result<u32> {
 /// as a value, off the same selection and the same field
 /// [`::polyasm_format::ir::Step::callee`] filled, so a caller holding an
 /// `Unsupported` from `finish` learns which body went unwritten instead of
-/// being handed back the steps it already had.
+/// being handed back the steps it holds.
 ///
 /// The absence says the selection holds no direct call at all, which is a
 /// different answer from a direct call naming no record: that one is refused
@@ -750,10 +751,11 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// many they need and the difference is the whole of what a narrow file
     /// costs. A staged binary step needs one; a doubled-width sum needs two,
     /// because it holds both halves of its answer while it still has to read
-    /// the operands one of them may be written over; a widening multiply needs
-    /// four, because its upper half is built out of four partial products and
-    /// the carries between them. Stating the number per directive is what lets
-    /// a guest file of eight take the first two and be refused only the third.
+    /// the operands one of them is free to be written over; a widening multiply
+    /// needs four, because its upper half is built out of four partial
+    /// products and the carries between them. Stating the number per
+    /// directive is what lets a guest file of eight take the first two and
+    /// be refused only the third.
     #[inline]
     const fn scratch(&self, index: u8) -> Option<u8> {
         let Some(top) = FRAME_POINTER.checked_sub(1) else {
@@ -895,7 +897,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         Ok(answer)
     }
 
-    /// Moves one register into another, unless they are already the same.
+    /// Moves one register into another, unless the two are the same.
     fn stage(&mut self, into: u8, from: u8) -> Result<()> {
         if into == from {
             return Ok(());
@@ -988,7 +990,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// Writes a three-operand step as the two-operand run eBPF has.
     ///
     /// `dst = dst op src` is the only arithmetic form, so a directive is one
-    /// instruction where the destination is already the left operand, two
+    /// instruction where the destination is the left operand, two
     /// where it is neither operand, and either two or a refusal where it is
     /// the right one: a commuting operation reads them the other way round,
     /// and everything else needs a register to stage the left operand in.
@@ -1085,8 +1087,8 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// Folds an immediate into the instruction that carries one.
     ///
     /// eBPF's arithmetic is two-operand here as well, so the destination is
-    /// staged first where it is not already the left operand. Nothing is
-    /// declined: the capability set already said this machine folds.
+    /// staged first where it is not the left operand. Nothing is
+    /// declined: the capability set says this machine folds.
     /// Writes one two-operand arithmetic step between two registers.
     fn combined(
         &mut self,
@@ -1208,8 +1210,9 @@ impl<'a, S: Sink> Assembler<'a, S> {
 
     /// Writes a multiply and the add that accumulates it.
     ///
-    /// The directive exists because the register written may be the one
-    /// accumulated into, and on a two-operand machine that is exactly what a
+    /// The directive exists because the register written is free to be the
+    /// one accumulated into, and on a two-operand machine that is exactly
+    /// what a
     /// multiply directive followed by an add directive cannot express: the
     /// product would land on the addend before the add read it. So the product
     /// is built in a register of this machine's own and the addend is read
@@ -1261,18 +1264,19 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// Writes a sum or a difference twice as wide as a register.
     ///
     /// eBPF has no carry flag and no add-with-carry, so the carry is a jump: a
-    /// sum wrapped exactly where it came out below the operand it was added to,
+    /// sum wrapped exactly where it came out below the operand added to it,
     /// and a difference borrowed exactly where the left operand stood below the
     /// right. `JGE` over an increment of the high half is that, and the
     /// difference between the two is only *when* the comparison is made, before
-    /// the subtraction rather than after the addition.
+    /// the subtraction and never after the addition.
     ///
     /// Both halves are built in registers of this machine's own and written
     /// into the guest file last. That is not caution. The step names six
-    /// registers and any of the four it reads may be one of the two it writes,
-    /// which is what a running hundred-and-twenty-eight-bit accumulator is, so
-    /// a lowering that wrote either half before it had read every operand would
-    /// build the other half out of a register it had already overwritten.
+    /// registers and any of the four it reads is free to be one of the two it
+    /// writes, which is what a running hundred-and-twenty-eight-bit
+    /// accumulator is, so a lowering that wrote either half before it had
+    /// read every operand would build the other half out of a register it
+    /// overwrote.
     pub fn add_wide(
         &mut self,
         operation: u32,
@@ -1300,7 +1304,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         if low == high {
             bail!(
                 InvalidInput,
-                "{opcode:?} answers in two registers and was directed at \
+                "{opcode:?} answers in two registers and is directed at \
                  register {low} twice, which keeps half of the answer"
             )
         }
@@ -1310,7 +1314,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
             bail!(
                 Unsupported,
                 "{opcode:?} holds both halves of its answer while it still \
-                 reads operands either half may be written over, and the guest \
+                 reads operands either half is free to be written over, and the guest \
                  file leaves eBPF fewer than two registers to hold them in"
             )
         };
@@ -1363,7 +1367,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// Six registers are live at once and four of them are this machine's own:
     /// the two operands, which are read four times each, and the two column
     /// accumulators. The other two are the step's own destinations, which are
-    /// free the moment both operands have been copied and are used as
+    /// free the moment a copy of both operands stands and are used as
     /// temporaries until the halves are written into them at the end. Where
     /// the guest file leaves fewer than four spare, the step is refused and
     /// what is missing is said.
@@ -1390,7 +1394,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         if low == high {
             bail!(
                 InvalidInput,
-                "{opcode:?} answers in two registers and was directed at \
+                "{opcode:?} answers in two registers and is directed at \
                  register {low} twice, which keeps half of the answer"
             )
         }
@@ -1482,9 +1486,20 @@ impl<'a, S: Sink> Assembler<'a, S> {
 
     /// Writes a load, widening it afterwards where the tag asked for a sign.
     ///
-    /// Every eBPF load zero-extends, so a signed narrow load is the load and
-    /// the two shifts that follow it. The tag says which, so the machine
+    /// The plain eBPF load zero-extends, so a signed narrow load is the load
+    /// and the two shifts that follow it. The tag says which, so the machine
     /// never guesses.
+    ///
+    /// The fourth revision spells the whole of that in one word, `BPF_MEMSX`,
+    /// and [`crate::options::BpfMachineOptions::sign_extending_loads`] is
+    /// where a caller says its kernel reads it. The two spellings leave the
+    /// same sixty-four bits, so which one is written is a length and never an
+    /// answer, and nothing above has to be told which it got.
+    ///
+    /// Only one, two and four bytes take the short spelling. An eight-byte
+    /// load fills the register and has nothing above it to widen, so the
+    /// instruction set spells no such word and the registry declares no such
+    /// access; the long path keeps that case exactly as it had it.
     pub fn load(
         &mut self,
         operation: u32,
@@ -1497,6 +1512,16 @@ impl<'a, S: Sink> Assembler<'a, S> {
         let base = self.holds(base)?;
         let (size, signed) = sized(opcode)?;
         let displacement = self.displacement(offset)?;
+        if signed && self.options.sign_extending_loads && size != SIZE_DW {
+            self.put(Insn::new(
+                LDX | MODE_MEMSX | size,
+                into,
+                base,
+                displacement,
+                0,
+            ))?;
+            return Ok(());
+        }
         self.put(Insn::new(
             LDX | MODE_MEM | size,
             into,
@@ -1738,12 +1763,13 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// Writes an atomic as the one read-modify-write class eBPF has.
     ///
     /// Which atomic it is lives in the immediate rather than in the opcode, and
-    /// whether the old value is answered is one bit of that immediate. So a
-    /// PolyASM atomic naming a destination carries the fetch bit and one naming
-    /// none does not. The four operations eBPF spells are add, and, or and xor,
-    /// plus exchange and compare-and-swap; the rest (subtract, nand, the minima
-    /// and the maxima) have no instruction and are refused rather than
-    /// expanded, because expanding one without a lock would not be atomic.
+    /// whether the value the cell held is answered is one bit of that
+    /// immediate. So a PolyASM atomic naming a destination carries the
+    /// fetch bit and one naming none does not. The four operations eBPF
+    /// spells are add, and, or and xor, plus exchange and compare-and-swap;
+    /// the rest (subtract, nand, the minima and the maxima) have no
+    /// instruction and are refused rather than expanded, because expanding
+    /// one without a lock would not be atomic.
     ///
     /// # The width is the opcode's and never this word's default
     ///
@@ -1762,7 +1788,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// guest put there. The width comes off
     /// [`::polyasm_format::access::Access`] now, which is the registry's
     /// own declaration, and the two widths eBPF has not got are refused
-    /// where they used to be silently widened.
+    /// where a machine reading the opcode alone widens them in silence.
     pub fn atomic(
         &mut self,
         operation: u32,
@@ -1781,8 +1807,8 @@ impl<'a, S: Sink> Assembler<'a, S> {
         if opcode == Opcode::AtomicFence {
             bail!(
                 Unsupported,
-                "eBPF has no fence instruction: every atomic it spells is \
-                 already ordered"
+                "eBPF has no fence instruction: every atomic it spells \
+                 carries its own order"
             )
         }
         let Some(shape) = access(opcode) else {

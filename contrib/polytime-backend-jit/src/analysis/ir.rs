@@ -256,6 +256,7 @@ impl Program for Bodies {
             registers: narrowed(step.regs),
             immediate: step.immediate,
             auxiliary: step.aux,
+            mask: Bodies::mask_of(self, step),
             target: if ::polyasm_format::transfer::calls_direct(step.opcode) {
                 None
             } else {

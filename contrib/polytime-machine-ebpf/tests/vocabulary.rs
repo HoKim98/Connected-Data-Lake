@@ -27,13 +27,13 @@
 //! needs a field for the order, and a narrow-address access needs the base
 //! read at half its width. The word has room for none of the three.
 //!
-//! # Why a sweep rather than a fixture
+//! # Why a sweep and not a fixture
 //!
 //! A fixture names the word it expects and asks whether the decoder agrees,
 //! which finds a spelling that is wrong and never a spelling that is absent.
 //! The sweep names no word: it walks the field and collects whatever the
 //! decoder answers, so an instruction nobody in this tree thought of shows up
-//! in the answer, and the assertion is about the set rather than about a
+//! in the answer, and the assertion is about the set and never about a
 //! member of it.
 
 use ::polyasm_format::{
@@ -177,7 +177,10 @@ fn every_atomic_word() -> Vec<[u8; INSTRUCTION_BYTES]> {
     let mut words = Vec::new();
     for size in SIZES {
         for modifier in 0..MODIFIERS {
-            words.push(word(CLASS_STORE_REGISTER | size | MODE_ATOMIC, modifier));
+            words.push(word(
+                CLASS_STORE_REGISTER | size | MODE_ATOMIC,
+                modifier,
+            ));
         }
     }
     words
@@ -239,11 +242,7 @@ fn registry() -> Vec<Opcode> {
 }
 
 /// Answers whether the swept vocabulary holds one operation at one width.
-fn holds(
-    vocabulary: &[String],
-    operation: AtomicOperation,
-    width: u8,
-) -> bool {
+fn holds(vocabulary: &[String], operation: AtomicOperation, width: u8) -> bool {
     vocabulary.iter().any(|text| {
         marked(operation).iter().any(|named| text.contains(named))
             && sized(width).iter().any(|size| text.contains(size))
@@ -417,9 +416,7 @@ fn every_memory_word_addresses_through_one_register_and_a_displacement() {
         };
         let named = inside
             .split(|held: char| !held.is_ascii_alphanumeric())
-            .filter(|token| {
-                token.starts_with('r') || token.starts_with('w')
-            })
+            .filter(|token| token.starts_with('r') || token.starts_with('w'))
             .count();
         assert!(
             named <= 1,

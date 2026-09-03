@@ -89,7 +89,7 @@ use wasm_direct_core::{
     mmap::Mmap,
     page::PAGE_SIZE,
     path::PathBuf,
-    primitive::{BigPrimitive, U64Primitive},
+    primitive::{BigPrimitive, ShortPrimitive, U64Primitive},
     result::Result,
 };
 
@@ -435,7 +435,7 @@ unsafe fn epoch_table<'a>(
 #[inline]
 fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
-        h ^= b as u64;
+        h ^= u64::from(b);
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     h
@@ -466,25 +466,36 @@ unsafe fn crc32c_hw(h: u64, bytes: &[u8]) -> u64 {
     for word in words {
         c = _mm_crc32_u64(c, u64::from_le_bytes(*word));
     }
-    let mut c32 = c as u32;
+    let mut c32 = low32(c);
     for &b in remainder {
         c32 = _mm_crc32_u8(c32, b);
     }
-    c32 as u64
+    u64::from(c32)
+}
+
+/// The low thirty-two bits, which is the whole of a CRC32 accumulator.
+///
+/// The wider word is what the intrinsic and the accumulator are spelled in;
+/// the value in it never needs more than this, so taking the half is the
+/// value, not a loss of one.
+#[inline]
+const fn low32(value: u64) -> u32 {
+    let [byte0, byte1, byte2, byte3, ..] = value.to_le_bytes();
+    u32::from_le_bytes([byte0, byte1, byte2, byte3])
 }
 
 /// Portable reflected-CRC32C fallback (Castagnoli polynomial 0x82F63B78),
 /// bit-for-bit identical to [`crc32c_hw`] so the two are interchangeable.
 fn crc32c_sw(h: u64, bytes: &[u8]) -> u64 {
-    let mut crc = h as u32;
+    let mut crc = low32(h);
     for &b in bytes {
-        crc ^= b as u32;
+        crc ^= u32::from(b);
         for _ in 0..8 {
             let mask = (crc & 1).wrapping_neg();
             crc = (crc >> 1) ^ (0x82F6_3B78 & mask);
         }
     }
-    crc as u64
+    u64::from(crc)
 }
 
 /// Integrity-fold algorithm, chosen per run (producer and consumer must agree,
@@ -908,7 +919,7 @@ fn checked_capability_window(
             "region capability request size must be non-zero"
         )
     }
-    let size = size as u64;
+    let size = size.to_u64();
     let relative_end = match relative_offset.checked_add(size) {
         Some(v) => v,
         None => {
@@ -934,7 +945,8 @@ fn checked_capability_window(
         Some(v) => v,
         None => bail!(InvalidInput, "region capability mmap end overflows"),
     };
-    if absolute > i64::MAX as u64 || absolute_end > i64::MAX as u64 {
+    if i64::try_from(absolute).is_err() || i64::try_from(absolute_end).is_err()
+    {
         bail!(
             InvalidInput,
             "region capability mmap offset is out of range"
@@ -992,17 +1004,21 @@ fn map_registered_capability(
     };
     let mut arena =
         Mmap::anonymous().capacity(reserve_len).private().build()?;
-    let raw = arena.as_mut_ptr().cast::<u8>() as usize;
+    let base = arena.as_mut_ptr().cast::<u8>();
+    let raw = base.addr();
     let target = match raw.checked_add(alignment - 1) {
         Some(v) => v & !(alignment - 1),
         None => {
             bail!(InvalidInput, "region capability mapping address overflows")
         }
     };
+    let Ok(file_offset) = i64::try_from(offset) else {
+        bail!(InvalidInput, "region capability mmap offset is out of range")
+    };
     let overlay = Mmap::with_capacity(size)
-        .addr(target as *mut c_void)
+        .addr(base.with_addr(target).cast::<c_void>())
         .fd(cap.fd.as_raw_fd())
-        .offset(offset as i64)
+        .offset(file_offset)
         .shared()
         .build()?;
     mem::forget(overlay);
@@ -1049,34 +1065,34 @@ fn stamp_header(h: &Header, layout: &RegionLayout, fold: FoldKind) {
     h.fold_kind.v.store(fold.wire(), Ordering::Relaxed);
     h.chunk_size
         .v
-        .store(layout.chunk_size as u64, Ordering::Relaxed);
+        .store(layout.chunk_size.to_u64(), Ordering::Relaxed);
     h.region_size
         .v
-        .store(layout.region_size as u64, Ordering::Relaxed);
+        .store(layout.region_size.to_u64(), Ordering::Relaxed);
     h.ring_offset
         .v
-        .store(layout.ring_offset as u64, Ordering::Relaxed);
+        .store(layout.ring_offset.to_u64(), Ordering::Relaxed);
     h.ring_capacity
         .v
-        .store(layout.ring_capacity as u64, Ordering::Relaxed);
+        .store(layout.ring_capacity.to_u64(), Ordering::Relaxed);
     h.epoch_offset
         .v
-        .store(layout.epoch_offset as u64, Ordering::Relaxed);
+        .store(layout.epoch_offset.to_u64(), Ordering::Relaxed);
     h.epoch_slots
         .v
-        .store(layout.epoch_slots as u64, Ordering::Relaxed);
+        .store(layout.epoch_slots.to_u64(), Ordering::Relaxed);
     h.pool_offset
         .v
-        .store(layout.pool_offset as u64, Ordering::Relaxed);
+        .store(layout.pool_offset.to_u64(), Ordering::Relaxed);
     h.pool_len
         .v
-        .store(layout.pool_len as u64, Ordering::Relaxed);
+        .store(layout.pool_len.to_u64(), Ordering::Relaxed);
     h.pool_chunks
         .v
-        .store(layout.pool_chunks as u64, Ordering::Relaxed);
+        .store(layout.pool_chunks.to_u64(), Ordering::Relaxed);
     h.pool_min_chunks
         .v
-        .store(layout.pool_min_chunks as u64, Ordering::Relaxed);
+        .store(layout.pool_min_chunks.to_u64(), Ordering::Relaxed);
     h.magic.v.store(MAGIC, Ordering::Release);
 }
 
@@ -1229,23 +1245,23 @@ fn validate_header(
     let checks = [
         ("layout-version", &h.layout_version, LAYOUT_VERSION),
         ("fold", &h.fold_kind, fold.wire()),
-        ("chunk-size", &h.chunk_size, layout.chunk_size as u64),
-        ("region-size", &h.region_size, layout.region_size as u64),
-        ("ring-offset", &h.ring_offset, layout.ring_offset as u64),
+        ("chunk-size", &h.chunk_size, layout.chunk_size.to_u64()),
+        ("region-size", &h.region_size, layout.region_size.to_u64()),
+        ("ring-offset", &h.ring_offset, layout.ring_offset.to_u64()),
         (
             "ring-capacity",
             &h.ring_capacity,
-            layout.ring_capacity as u64,
+            layout.ring_capacity.to_u64(),
         ),
-        ("epoch-offset", &h.epoch_offset, layout.epoch_offset as u64),
-        ("epoch-slots", &h.epoch_slots, layout.epoch_slots as u64),
-        ("pool-offset", &h.pool_offset, layout.pool_offset as u64),
-        ("pool-len", &h.pool_len, layout.pool_len as u64),
-        ("pool-chunks", &h.pool_chunks, layout.pool_chunks as u64),
+        ("epoch-offset", &h.epoch_offset, layout.epoch_offset.to_u64()),
+        ("epoch-slots", &h.epoch_slots, layout.epoch_slots.to_u64()),
+        ("pool-offset", &h.pool_offset, layout.pool_offset.to_u64()),
+        ("pool-len", &h.pool_len, layout.pool_len.to_u64()),
+        ("pool-chunks", &h.pool_chunks, layout.pool_chunks.to_u64()),
         (
             "pool-min-chunks",
             &h.pool_min_chunks,
-            layout.pool_min_chunks as u64,
+            layout.pool_min_chunks.to_u64(),
         ),
     ];
     for (name, slot, expected) in checks {
@@ -1379,7 +1395,7 @@ impl StaticElement for Cxlfilesrc {
         )?;
         let base = map.as_mut_ptr();
         let layout = derive_layout(
-            base as usize,
+            base.addr(),
             config.region_size,
             config.chunk_size,
             config.ring_capacity,
@@ -1532,7 +1548,7 @@ impl StaticElement for Cxlfilesrc {
         // additionally waits for a free chunk, so the producer never overruns.
         loop {
             let cons = h.cons.v.load(Ordering::Acquire);
-            if prod.wrapping_sub(cons) < layout.ring_capacity as u64 {
+            if prod.wrapping_sub(cons) < layout.ring_capacity.to_u64() {
                 break;
             }
             if Instant::now() >= deadline {
@@ -1569,7 +1585,7 @@ impl StaticElement for Cxlfilesrc {
                             "cxlfilesrc: allocator returned out-of-layout index {index}"
                         )
                     }
-                    et[index as usize].store(publish_epoch, Ordering::Release);
+                    et[index.to_usize()].store(publish_epoch, Ordering::Release);
                     finish_epoch_prepare(h, prepare);
                     break (chunk, index);
                 }
@@ -1592,7 +1608,7 @@ impl StaticElement for Cxlfilesrc {
         // boundary. The fresh epoch already makes every older descriptor fail
         // closed while these mutable writes occur.
         let cap = chunk.capacity().to_u64();
-        let count = (chunk_size as u64).min(remaining).min(cap);
+        let count = chunk_size.to_u64().min(remaining).min(cap);
         let read = f.read_buf(&mut chunk, *offset, count).await?;
 
         if read == 0 {
@@ -1606,13 +1622,13 @@ impl StaticElement for Cxlfilesrc {
         // Fold the checksum over the bytes we just read (reads the CXL slot in
         // place), freeze, and hand off by INDEX.
         *csum = fold.fold(*csum, chunk.as_slice());
-        let len = chunk.len() as u64;
+        let len = chunk.len().to_u64();
         let frozen = chunk.freeze();
         let index = frozen.leak(); // keeps refcount 1; consumer adopts below
         debug_assert_eq!(index, allocated_index);
 
         // Publish the descriptor, then bump the producer cursor (Release).
-        let desc = &r[(*prod % layout.ring_capacity as u64) as usize];
+        let desc = &r[(*prod % layout.ring_capacity.to_u64()).to_usize()];
         desc.index.store(index, Ordering::Relaxed);
         desc.len.store(len, Ordering::Relaxed);
         desc.epoch.store(publish_epoch, Ordering::Relaxed);
@@ -1653,7 +1669,7 @@ fn attach_consumer(
 ) -> Result<EPipeBufQueue> {
     let base = map.as_mut_ptr();
     let layout = derive_layout(
-        base as usize,
+        base.addr(),
         config.region_size,
         config.chunk_size,
         config.ring_capacity,
@@ -1789,7 +1805,7 @@ async fn consumer_call(
         validate_run_nonce(h, *run_nonce)?;
         let prod = h.prod.v.load(Ordering::Acquire);
         let available = prod.wrapping_sub(*cons);
-        if available > layout.ring_capacity as u64 {
+        if available > layout.ring_capacity.to_u64() {
             bail!(
                 InvalidData,
                 "{element}: producer cursor exceeds descriptor ring capacity"
@@ -1818,11 +1834,11 @@ async fn consumer_call(
                 continue;
             }
 
-            let desc = &r[(*cons % layout.ring_capacity as u64) as usize];
+            let desc = &r[(*cons % layout.ring_capacity.to_u64()).to_usize()];
             let index = desc.index.load(Ordering::Relaxed);
             let len = desc.len.load(Ordering::Relaxed);
             let desc_epoch = desc.epoch.load(Ordering::Acquire);
-            if len > layout.chunk_size as u64 {
+            if len > layout.chunk_size.to_u64() {
                 bail!(
                     InvalidData,
                     "{element}: handoff length {len} exceeds chunk-size"
@@ -2154,11 +2170,16 @@ mod early_contain_tests {
         }
     }
 
+    /// The low byte, which is the whole of a filler pattern's value.
+    fn low8(value: u64) -> u8 {
+        value.to_le_bytes()[0]
+    }
+
     fn test_layout(base: *mut u8) -> RegionLayout {
         derive_layout(
-            base as usize,
+            base.addr(),
             REGION,
-            CHUNK as usize,
+            CHUNK.to_usize(),
             TEST_RING_CAPACITY,
             TEST_POOL_MIN_CHUNKS,
         )
@@ -2172,7 +2193,7 @@ mod early_contain_tests {
             EPipeBufQueue::create_in(
                 pool_region,
                 pool_len,
-                CHUNK as usize,
+                CHUNK.to_usize(),
                 layout.pool_chunks,
             )
         }
@@ -2181,7 +2202,7 @@ mod early_contain_tests {
             EPipeBufQueue::attach(
                 pool_region,
                 pool_len,
-                CHUNK as usize,
+                CHUNK.to_usize(),
                 layout.pool_chunks,
             )
         }
@@ -2194,9 +2215,9 @@ mod early_contain_tests {
         *ep = ep.wrapping_add(1);
         let layout = test_layout(base);
         let et = unsafe { epoch_table(base, &layout) };
-        et[index as usize].store(*ep, Ordering::Release);
+        et[index.to_usize()].store(*ep, Ordering::Release);
         let r = unsafe { ring(base, &layout) };
-        let d = &r[(slot % layout.ring_capacity as u64) as usize];
+        let d = &r[(slot % layout.ring_capacity.to_u64()).to_usize()];
         d.index.store(index, Ordering::Relaxed);
         d.len.store(len, Ordering::Relaxed);
         d.epoch.store(*ep, Ordering::Relaxed);
@@ -2207,11 +2228,11 @@ mod early_contain_tests {
     fn epoch_gate_fires(base: *mut u8, slot: u64) -> bool {
         let layout = test_layout(base);
         let r = unsafe { ring(base, &layout) };
-        let d = &r[(slot % layout.ring_capacity as u64) as usize];
+        let d = &r[(slot % layout.ring_capacity.to_u64()).to_usize()];
         let index = d.index.load(Ordering::Relaxed);
         let desc_epoch = d.epoch.load(Ordering::Acquire);
         let et = unsafe { epoch_table(base, &layout) };
-        let live = et[index as usize].load(Ordering::Acquire);
+        let live = et[index.to_usize()].load(Ordering::Acquire);
         live != desc_epoch
     }
 
@@ -2227,23 +2248,27 @@ mod early_contain_tests {
         let mut a = prod.try_alloc().unwrap();
         let cap = a.capacity();
         let pat_a: Vec<u8> = (0..cap)
-            .map(|i| (seed as u8).wrapping_add(0xA0).wrapping_add(i as u8))
+            .map(|i| {
+                low8(seed).wrapping_add(0xA0).wrapping_add(low8(i.to_u64()))
+            })
             .collect();
         a.extend_from_slice(&pat_a).unwrap();
         let intended = fnv1a(FNV_OFFSET, a.as_slice()); // producer folds INTENDED bytes
         let index = a.freeze().leak();
-        assert!((index as usize) < test_layout(base).epoch_slots);
-        publish(base, &mut ep, 0, index, cap as u64);
+        assert!(index.to_usize() < test_layout(base).epoch_slots);
+        publish(base, &mut ep, 0, index, cap.to_u64());
         {
             assert!(!epoch_gate_fires(base, 0), "in-order: no false positive");
-            let buf = unsafe { cons.get_raw(index, cap as u64) }.unwrap();
+            let buf = unsafe { cons.get_raw(index, cap.to_u64()) }.unwrap();
             assert_eq!(intended, fnv1a(FNV_OFFSET, buf.as_slice()));
         }
 
         // Reuse the slot with DIFFERENT bytes + fresh epoch; the stale
         // descriptor at ring slot 0 still names `index`.
         let pat_b: Vec<u8> = (0..cap)
-            .map(|i| (seed as u8).wrapping_add(0x0B).wrapping_add(i as u8))
+            .map(|i| {
+                low8(seed).wrapping_add(0x0B).wrapping_add(low8(i.to_u64()))
+            })
             .collect();
         let mut relanded = false;
         for _ in 0..1_000_000 {
@@ -2251,7 +2276,7 @@ mod early_contain_tests {
             if b.index() == index {
                 b.extend_from_slice(&pat_b).unwrap();
                 let _ = b.freeze().leak();
-                publish(base, &mut ep, 1, index, cap as u64);
+                publish(base, &mut ep, 1, index, cap.to_u64());
                 relanded = true;
                 break;
             }
@@ -2261,7 +2286,7 @@ mod early_contain_tests {
 
         // Consumer replays the STALE descriptor (ring slot 0).
         let stale =
-            unsafe { cons.get_raw(index, cap as u64) }.expect("stale Some");
+            unsafe { cons.get_raw(index, cap.to_u64()) }.expect("stale Some");
         let reread = fnv1a(FNV_OFFSET, stale.as_slice());
         let bytes_differ = reread != intended;
 
@@ -2296,16 +2321,16 @@ mod early_contain_tests {
             let cap = a.capacity();
             let pat: Vec<u8> = (0..cap)
                 .map(|i| {
-                    (seed as u8).wrapping_add(k as u8).wrapping_add(i as u8)
+                    low8(seed).wrapping_add(low8(k)).wrapping_add(low8(i.to_u64()))
                 })
                 .collect();
             a.extend_from_slice(&pat).unwrap();
             let index = a.freeze().leak();
-            publish(base, &mut ep, k, index, cap as u64);
+            publish(base, &mut ep, k, index, cap.to_u64());
             if epoch_gate_fires(base, k) {
                 fp = true;
             }
-            let _ = unsafe { cons.get_raw(index, cap as u64) }.unwrap();
+            let _ = unsafe { cons.get_raw(index, cap.to_u64()) }.unwrap();
         }
         fp
     }
@@ -2328,11 +2353,11 @@ mod early_contain_tests {
         let mut a = prod.try_alloc().unwrap();
         let cap = a.capacity();
         let pat: Vec<u8> = (0..cap)
-            .map(|i| (seed as u8).wrapping_add(i as u8))
+            .map(|i| low8(seed).wrapping_add(low8(i.to_u64())))
             .collect();
         a.extend_from_slice(&pat).unwrap();
         let index = a.freeze().leak();
-        publish(base, &mut ep, 0, index, cap as u64);
+        publish(base, &mut ep, 0, index, cap.to_u64());
 
         // Eight hostile indices per trial, spanning every magnitude above the
         // pool (the pool holds well under 2^16 chunks of this geometry).
@@ -2343,7 +2368,7 @@ mod early_contain_tests {
                 | (seed.wrapping_mul(0x9e3779b97f4a7c15).rotate_left(k)
                     >> (64 - span.min(63)));
             let bad = bad.max(1u64 << 16);
-            let rejected = unsafe { cons.get_raw(bad, cap as u64) }.is_none();
+            let rejected = unsafe { cons.get_raw(bad, cap.to_u64()) }.is_none();
             all_rejected &= rejected;
         }
         all_rejected
@@ -2742,14 +2767,14 @@ mod early_contain_tests {
             let mut arena =
                 Mmap::anonymous().capacity(REGION).private().build()?;
             let base = arena.as_mut_ptr().cast::<u8>();
-            let base_addr = base as usize;
+            let base_addr = base.expose_provenance();
             let layout = test_layout(base);
             let (pool_region, pool_len) = pool_region(base, &layout);
             let producer: EPipeBufQueue = unsafe {
                 EPipeBufQueue::create_in(
                     pool_region,
                     pool_len,
-                    CHUNK as usize,
+                    CHUNK.to_usize(),
                     layout.pool_chunks,
                 )?
             };
@@ -2757,7 +2782,7 @@ mod early_contain_tests {
                 EPipeBufQueue::attach(
                     pool_region,
                     pool_len,
-                    CHUNK as usize,
+                    CHUNK.to_usize(),
                     layout.pool_chunks,
                 )?
             };
@@ -2802,7 +2827,7 @@ mod early_contain_tests {
                     Some(alloc::boxed::Box::new(move |index, len, epoch| {
                         assert_eq!((index, len, epoch), (0, 1, OLD_EPOCH));
                         *calls_for_hook.borrow_mut() += 1;
-                        let h = unsafe { header(base_addr as *mut u8) };
+                        let h = unsafe { header(::core::ptr::with_exposed_provenance_mut::<u8>(base_addr)) };
                         let prepare = begin_epoch_prepare(h).unwrap();
                         let chunk = producer_for_hook
                             .borrow_mut()
@@ -2810,9 +2835,9 @@ mod early_contain_tests {
                             .expect("reverse schedule must allocate slot zero");
                         assert_eq!(chunk.index(), index);
                         let epochs = unsafe {
-                            epoch_table(base_addr as *mut u8, &layout)
+                            epoch_table(::core::ptr::with_exposed_provenance_mut::<u8>(base_addr), &layout)
                         };
-                        epochs[index as usize]
+                        epochs[index.to_usize()]
                             .store(NEW_EPOCH, Ordering::Release);
                         finish_epoch_prepare(h, prepare);
                         *prepared_for_hook.borrow_mut() = Some(chunk);
@@ -2862,7 +2887,9 @@ mod early_contain_tests {
         // Runtime teardown completes the aborted eDMA owner work. Reusing the
         // exact VA afterwards proves the consumer error left no mapping live.
         let remap = Mmap::anonymous()
-            .addr_noreplace(base_addr as *mut c_void)
+            .addr_noreplace(::core::ptr::with_exposed_provenance_mut::<c_void>(
+                base_addr,
+            ))
             .capacity(REGION)
             .private()
             .build();
@@ -2879,11 +2906,11 @@ mod early_contain_tests {
         let base_addr = ::wasm_direct_core::block_on(async {
             let mut arena =
                 Mmap::anonymous().capacity(REGION).private().build()?;
-            let base_addr = arena.as_mut_ptr() as usize;
+            let base_addr = arena.as_mut_ptr().expose_provenance();
             let map = EdmaMmap::from_mmap_region(arena, 0, REGION)?;
             let config = TransportConfig {
                 region_size: REGION,
-                chunk_size: CHUNK as usize,
+                chunk_size: CHUNK.to_usize(),
                 ring_capacity: TEST_RING_CAPACITY,
                 pool_min_chunks: TEST_POOL_MIN_CHUNKS,
                 timeout: Duration::from_millis(5),
@@ -2911,7 +2938,9 @@ mod early_contain_tests {
         });
 
         let remap = Mmap::anonymous()
-            .addr_noreplace(base_addr as *mut c_void)
+            .addr_noreplace(::core::ptr::with_exposed_provenance_mut::<c_void>(
+                base_addr,
+            ))
             .capacity(REGION)
             .private()
             .build();
@@ -2922,21 +2951,22 @@ mod early_contain_tests {
     fn epoch_contains_recycled_slot_before_emit() {
         let (mut emit_bare, mut emit_epoch, mut eof, mut differ) =
             (0usize, 0usize, 0usize, 0usize);
-        for s in 0..TRIALS as u64 {
+        for s in 0..TRIALS.to_u64() {
             let (eb, ee, ed, di) = trial(s.wrapping_mul(2654435761) ^ 0x9e37);
-            emit_bare += eb as usize;
-            emit_epoch += ee as usize;
-            eof += ed as usize;
-            differ += di as usize;
+            emit_bare += usize::from(eb);
+            emit_epoch += usize::from(ee);
+            eof += usize::from(ed);
+            differ += usize::from(di);
         }
         let mut fp = 0usize;
-        for s in 0..TRIALS as u64 {
-            fp += clean_fp(s.wrapping_mul(40503) ^ 0x1234) as usize;
+        for s in 0..TRIALS.to_u64() {
+            fp += usize::from(clean_fp(s.wrapping_mul(40503) ^ 0x1234));
         }
         let mut oob_ok = 0usize;
-        for s in 0..TRIALS as u64 {
-            oob_ok += oob_trial(s.wrapping_mul(6364136223846793005) ^ 0x5bd1)
-                as usize;
+        for s in 0..TRIALS.to_u64() {
+            oob_ok += usize::from(oob_trial(
+                s.wrapping_mul(6364136223846793005) ^ 0x5bd1,
+            ));
         }
         // Anchor on the crate manifest so the CSV lands in the workspace's
         // experiment-data directory regardless of the test binary's CWD

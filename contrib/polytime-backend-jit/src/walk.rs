@@ -939,6 +939,10 @@ where
     self::liveness(bodies, scratch, M::REGISTERS, &mut arriving, &mut leaving)?;
     let mut joined = Vec::new();
     self::arrivals(bodies, scratch, &mut joined)?;
+    let mut narrow = Vec::new();
+    self::narrowed(bodies, scratch, M::REGISTERS, &mut narrow)?;
+    let mut chained = Vec::new();
+    self::chained(bodies, scratch, M::REGISTERS, &arriving, &mut chained)?;
 
     machine.pressure(self::touching(bodies, scratch, M::REGISTERS)?);
     machine.open(body.record)?;
@@ -964,6 +968,7 @@ where
                 arriving.get(position).copied().unwrap_or(EVERY_REGISTER),
             );
             machine.joined(joined.get(position).copied().unwrap_or(true));
+            machine.counted(narrow.get(position).copied().unwrap_or_default());
             machine.emit_label(ordinal)?;
             directives += 1;
         }
@@ -972,6 +977,7 @@ where
             arriving.get(position).copied().unwrap_or(EVERY_REGISTER),
         );
         machine.at_cell(at_cell.get(position).copied().unwrap_or(false));
+        machine.chained(chained.get(position).copied().unwrap_or(true));
         let operation = u32::from(step.opcode.tag());
         match shape {
             Shape::Folded => {}
@@ -1395,6 +1401,113 @@ fn liveness(
     Ok(())
 }
 
+/// Answers, position by position, whether a step sits on a chain some loop
+/// carries around its own back edge.
+///
+/// Two additions that compute the same number are not the same instruction to
+/// this host. A three-operand form spells the sum without the copy that a
+/// two-operand one needs ahead of it, so it is one instruction where the pair
+/// was two; it is also longer in latency and narrower in the ports it issues
+/// on, while the copy it removes is the kind this host's renamer answers
+/// without executing. Which of the two is cheaper is therefore not a property
+/// of the addition at all. It is a property of what the addition's answer is
+/// waited on by: a sum whose own operand is the previous turn's sum is a
+/// distance every turn of the loop pays, and a sum nothing waits a turn for is
+/// paid for in instructions alone.
+///
+/// So the question this answers is which sums the loop waits a turn for. A
+/// register a loop *carries* is one that is live where the loop is arrived at
+/// and written somewhere inside it: the turn reads what the previous turn
+/// left, which is the definition of going round. A step whose written register
+/// is carried and whose read registers include a carried one is a link of that
+/// cycle. A step that reads a carried register and writes one nothing reads
+/// next turn hangs off the cycle rather than sitting on it, and a step that
+/// writes a carried register out of nothing carried begins the value afresh
+/// every turn; neither is waited on.
+///
+/// A back edge is an edge to a position at or before the one it leaves, which
+/// this plan's own numbering makes exact: [`plan`] holds the surviving steps
+/// in the order the record spells them and [`successors`] answers a transfer
+/// in that same numbering, so an edge that does not go forward is an edge that
+/// goes round. The span between the two ends is taken as the loop, which names
+/// more positions than the loop holds wherever a body sits between the header
+/// and the back edge without being reached from it. Every such position only
+/// adds registers to the carried set, and a register wrongly carried only
+/// moves a step onto a chain, which is the answer the machine had before this
+/// walk existed.
+///
+/// A width this walk cannot spell one bit per register for answers every
+/// position chained, which leaves the machine exactly where it was.
+fn chained(
+    bodies: &Bodies,
+    plan: &[(u32, Shape)],
+    width: usize,
+    arriving: &[u32],
+    into: &mut Vec<bool>,
+) -> Result<()> {
+    let steps = plan.len();
+    into.clear();
+    into.resize(steps, true);
+    if width > u32::BITS.to_usize() {
+        return Ok(());
+    }
+    for slot in into.iter_mut() {
+        *slot = false;
+    }
+
+    let mut indices = Vec::with_capacity(steps);
+    let mut read = Vec::with_capacity(steps);
+    let mut written = Vec::with_capacity(steps);
+    for (index, shape) in plan {
+        indices.push(*index);
+        let Some(step) = bodies.steps().get(index.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        let (reads, writes) = match surrenders(shape) {
+            true => (EVERY_REGISTER, 0),
+            false => self::traffic(shape, step, width),
+        };
+        read.push(reads);
+        written.push(writes);
+    }
+
+    let mut next = Vec::new();
+    for tail in 0..steps {
+        self::successors(bodies, plan, &indices, tail, &mut next)?;
+        for head in next.iter() {
+            if *head > tail {
+                continue;
+            }
+            let Some(span) = written.get(*head..=tail) else {
+                bail!(InvalidData, "a back edge spans no planned position")
+            };
+            let mut defined = 0_u32;
+            for writes in span {
+                defined |= *writes;
+            }
+            let entering =
+                arriving.get(*head).copied().unwrap_or(EVERY_REGISTER);
+            let carried = entering & defined;
+            if carried == 0 {
+                continue;
+            }
+            for position in *head..=tail {
+                let writes = written.get(position).copied().unwrap_or_default();
+                let reads =
+                    read.get(position).copied().unwrap_or(EVERY_REGISTER);
+                if writes & carried == 0 || reads & carried == 0 {
+                    continue;
+                }
+                let Some(slot) = into.get_mut(position) else {
+                    bail!(InvalidData, "a spanned position holds no answer")
+                };
+                *slot = true;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Answers the record one call enters.
 ///
 /// The body is found by the range the target sits inside, not by matching a
@@ -1460,7 +1573,14 @@ where
                 answer.widest_access = width;
             }
         }
-        if matches!(step.opcode.operand_layout(), OperandLayout::Unsupported) {
+        if step
+            .opcode
+            .banks()
+            .slots()
+            .iter()
+            .flatten()
+            .any(|bank| matches!(bank, Bank::Vector))
+        {
             answer.needs |= Needs::VECTOR;
         } else if step.opcode.tag() >= Opcode::Fload32BeO32.tag() {
             answer.needs |= Needs::FLOATING;
@@ -2122,6 +2242,129 @@ fn arrivals(
             Some(edges) => *edges > 1,
             None => true,
         };
+    }
+    Ok(())
+}
+
+/// Whether one step is the one that leaves a register's upper half zero.
+///
+/// The three widening moves and nothing else. Each writes a value whose upper
+/// thirty-two bits are zero by what the format says the step *means*, so the
+/// answer holds of the value and not of any host that carries it: it is still
+/// true after the value is written into the register file and read back out.
+///
+/// The thirty-two-bit arithmetic of some hosts leaves the same zeros behind,
+/// and none of it is named here. That is a property of one host's encoding and
+/// not of the step, and a walk that read it would be stating a machine's
+/// instruction selection a second time. The set this answers is therefore
+/// smaller than the truth, which is the direction that costs an instruction
+/// rather than a value.
+fn widening(shape: &Shape, step: &Step) -> bool {
+    matches!(shape, Shape::Unary)
+        && matches!(
+            step.opcode,
+            Opcode::Zext8 | Opcode::Zext16 | Opcode::Zext32
+        )
+}
+
+/// Answers, position by position, the guest registers every edge into that
+/// position agrees are already counted narrow.
+///
+/// A machine that holds "this register's upper half is zero" holds it for as
+/// long as it walked every instruction that could have written the register.
+/// At a landing it did not, so the whole set is dropped there, and that is why
+/// the set is empty at every truncation the guest states: measured on
+/// `demo-guest-yield`, 35,784 truncations have their operand and their answer
+/// in one host register and *not one* of them names a register the same run had
+/// already counted. The guest re-states the extension at every access and never
+/// twice inside one run, so the only question that can answer it is what the
+/// edges into the landing agree on.
+///
+/// This is that question. Each position carries the set every path into it
+/// agrees on: an unreached position takes the first answer that arrives, and a
+/// reached one keeps the intersection. Intersection is the only direction a set
+/// moves after the first arrival, so a position changes at most thirty-two
+/// times and the worklist empties. The record's own entry starts empty, because
+/// a caller walked none of this body's steps.
+///
+/// A step [`widening`] names puts its written register in; every other write
+/// takes its register out; and a step that [`surrenders`] the file empties the
+/// set outright, because whoever the file is handed to may write any of it and
+/// this walk has no plan of what they do.
+///
+/// A width this walk cannot spell one bit per register for answers the empty
+/// set everywhere, which leaves the machine exactly where it was.
+fn narrowed(
+    bodies: &Bodies,
+    plan: &[(u32, Shape)],
+    width: usize,
+    into: &mut Vec<u32>,
+) -> Result<()> {
+    into.clear();
+    into.resize(plan.len(), 0);
+    if width > u32::BITS.to_usize() {
+        return Ok(());
+    }
+
+    let mut indices = Vec::with_capacity(plan.len());
+    for (index, _) in plan {
+        indices.push(*index);
+    }
+    let mut visited = Vec::new();
+    visited.resize(plan.len(), false);
+    let Some(entry) = visited.first_mut() else {
+        return Ok(());
+    };
+    *entry = true;
+
+    let mut pending = alloc::vec![0_usize];
+    let mut leaving = Vec::new();
+    while let Some(position) = pending.pop() {
+        let Some((index, shape)) = plan.get(position) else {
+            bail!(InvalidData, "a planned position names no step")
+        };
+        let Some(step) = bodies.steps().get(index.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        let Some(arriving) = into.get(position).copied() else {
+            bail!(InvalidData, "a reached position carries no counted set")
+        };
+        let carried = match self::surrenders(shape) {
+            true => 0,
+            false => {
+                let (_, writes) = self::traffic(shape, step, width);
+                match self::widening(shape, step) {
+                    true => (arriving & !writes) | writes,
+                    false => arriving & !writes,
+                }
+            }
+        };
+        self::successors(bodies, plan, &indices, position, &mut leaving)?;
+        for there in leaving.iter() {
+            let Some(seen) = visited.get(*there).copied() else {
+                bail!(InvalidData, "a transfer names a position off the plan")
+            };
+            let Some(state) = into.get_mut(*there) else {
+                bail!(InvalidData, "a reached position carries no counted set")
+            };
+            let agreed = match seen {
+                true => *state & carried,
+                false => carried,
+            };
+            let moved = !seen || agreed != *state;
+            *state = agreed;
+            if let Some(slot) = visited.get_mut(*there) {
+                *slot = true;
+            }
+            if moved {
+                pending.push(*there);
+            }
+        }
+    }
+    for (position, slot) in into.iter_mut().enumerate() {
+        if !visited.get(position).copied().unwrap_or(false) {
+            *slot = 0;
+        }
     }
     Ok(())
 }

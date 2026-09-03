@@ -26,6 +26,24 @@ pub struct UbpfMachineOptions {
     )]
     pub frame_bytes: u32,
 
+    /// Whether a signed narrow load is the one word that widens it.
+    ///
+    /// On here and off for the kernel machine, for the reason
+    /// [`Self::signed_division`] is: the question is which instruction set
+    /// revision the runtime implements, and this runtime is
+    /// [`crate::run`], which reads `BPF_MEMSX`.
+    ///
+    /// Turning it off spells the same load as three words rather than one and
+    /// answers the same number, so it is the one option here whose effect a
+    /// run cannot observe except by counting.
+    #[arg(
+        long = "machine-ubpf-sign-extending-loads",
+        env = "POLYTIME_MACHINE_UBPF_SIGN_EXTENDING_LOADS",
+        default_value_t = crate::consts::SIGN_EXTENDING_LOADS,
+        action = ::clap::ArgAction::Set
+    )]
+    pub sign_extending_loads: bool,
+
     /// Whether a signed divide or remainder can be spelled.
     ///
     /// It is on here and off for the kernel machine, because the choice is
@@ -73,7 +91,10 @@ impl UbpfMachineOptions {
     pub const fn as_the_kernel_would() -> Self {
         Self {
             frame_bytes: ::polytime_machine_ebpf::MAX_STACK_BYTES,
-            signed_division: false,
+            sign_extending_loads:
+                ::polytime_machine_ebpf::consts::SIGN_EXTENDING_LOADS,
+            signed_division:
+                ::polytime_machine_ebpf::consts::SIGNED_DIVISION,
         }
     }
 
@@ -86,6 +107,7 @@ impl UbpfMachineOptions {
     #[inline]
     pub const fn emission(&self) -> ::polytime_machine_ebpf::BpfMachineOptions {
         ::polytime_machine_ebpf::BpfMachineOptions {
+            sign_extending_loads: self.sign_extending_loads,
             signed_division: self.signed_division,
             stack_bytes: self.frame_bytes,
             synthesise_compares: true,

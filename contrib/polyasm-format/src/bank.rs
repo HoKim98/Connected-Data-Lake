@@ -262,6 +262,7 @@ mod tests {
             | OperandLayout::RegisterImmediate8Target
             | OperandLayout::RegisterImmediate32Target
             | OperandLayout::RegisterU32
+            | OperandLayout::RegisterU128
             | OperandLayout::U32Register
             | OperandLayout::AddressGuarded => 1,
             OperandLayout::TwoRegisters
@@ -273,6 +274,7 @@ mod tests {
             | OperandLayout::PackedU6 => 2,
             OperandLayout::PackedRegisters
             | OperandLayout::ThreeRegisters
+            | OperandLayout::ThreeRegistersU8
             | OperandLayout::ThreeRegistersU128 => 3,
             OperandLayout::FourRegisters => 4,
             OperandLayout::SixRegisters => 6,
@@ -327,8 +329,8 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 387);
-        assert_eq!(guarded, 34);
+        assert_eq!(covered, 413);
+        assert_eq!(guarded, 36);
     }
 
     /// No row names a slot past the width a step carries.
@@ -406,7 +408,7 @@ mod tests {
             }
         }
 
-        assert_eq!(checked, 89);
+        assert_eq!(checked, 101);
     }
 
     /// An atomic names a destination and a source exactly when its operation

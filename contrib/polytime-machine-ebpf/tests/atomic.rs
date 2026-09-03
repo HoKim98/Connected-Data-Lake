@@ -19,12 +19,12 @@
 //!
 //! # The decoder has to be pointed at the right instruction set
 //!
-//! `llvm-mc` decodes for whichever revision it was told, and told nothing it
+//! `llvm-mc` decodes for whichever revision it is told, and told nothing it
 //! decodes for the first. That revision has no four-byte atomic exchange and
 //! no four-byte compare-and-swap, so it refuses both outright; worse, it
 //! reads a four-byte *fetching* add as the plain `lock ... +=` that answers
-//! nothing, because the bit saying the old value is returned is not a bit it
-//! knows to look at. Two different words come back as one text.
+//! nothing, because the bit saying the value the cell held is returned is not a
+//! bit it knows to look at. Two different words come back as one text.
 //!
 //! So a fixture that asked the default decoder about these would be reading a
 //! decoder that cannot tell them apart, which is a judge that agrees with
@@ -235,10 +235,10 @@ fn every_atomic_spelling_carries_the_width_and_not_only_the_fetching_add() {
 /// the plain one beside it.
 ///
 /// Two words that differ in one bit of the immediate, and the revision this
-/// file names spells them differently: one answers the old value into a
-/// register and one answers nothing. A decoder told nothing about the
+/// file names spells them differently: one answers the value the cell held into
+/// a register and one answers nothing. A decoder told nothing about the
 /// revision reads both as the second, which is why this fixture would pass
-/// against a machine that dropped the bit entirely if the decoder were not
+/// against a machine that dropped the bit entirely where the decoder is not
 /// pointed where it is.
 #[test]
 fn a_fetching_atomic_is_read_as_one_that_answers_and_not_as_the_plain_step() {
@@ -246,7 +246,7 @@ fn a_fetching_atomic_is_read_as_one_that_answers_and_not_as_the_plain_step() {
     assert!(
         read.contains("atomic_fetch_add"),
         "the decoder read a fetching four-byte add as {read:?}, which is the \
-         step that answers nothing; the bit saying the old value comes back \
+         step that answers nothing; the bit saying the value the cell held comes back \
          did not reach it",
     );
     let read = disassembled(&atomic_words(Opcode::AtomicAddI64Little));
@@ -284,7 +284,7 @@ fn an_atomic_of_a_width_ebpf_has_not_got_is_refused_and_never_widened() {
         );
         assert!(
             refusal.is_err(),
-            "{opcode:?} was written as some word eBPF has, and every word it \
+            "{opcode:?} is written as some word eBPF has, and every word it \
              has touches more bytes than this opcode names",
         );
     }
@@ -320,7 +320,7 @@ fn a_big_endian_atomic_is_refused_because_the_word_would_read_as_the_other() {
         );
         assert!(
             refusal.is_err(),
-            "{opcode:?} was spelled, and the only word this machine could \
+            "{opcode:?} is spelled, and the only word this machine can \
              have spelled it as reads back as the little-endian opcode",
         );
     }

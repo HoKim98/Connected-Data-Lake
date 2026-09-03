@@ -26,6 +26,7 @@ use crate::{
     },
     executable::{AtomicOperation, ByteOrder},
     immediate::Immediate::{self, Signed, Unsigned},
+    packed::{Packed, lane, mask},
 };
 
 /// Operand schema attached to one named PolyASM instruction.
@@ -57,8 +58,10 @@ pub enum OperandLayout {
     U32,
     Byte,
     RegisterU32,
+    RegisterU128,
     U32Register,
     ThreeRegisters,
+    ThreeRegistersU8,
     ThreeRegistersU128,
     SixRegisters,
     Atomic,
@@ -68,7 +71,8 @@ pub enum OperandLayout {
 macro_rules! define_opcodes {
     (
         $($name:ident = $tag:literal => $layout:ident $(($value:literal))?
-            => $banks:expr => $immediate:expr $(=> $access:expr)?;)+
+            => $banks:expr => $immediate:expr
+            $(, $packed:expr)? $(=> $access:expr)?;)+
     ) => {
         /// A named instruction in the public PolyASM executable ISA.
         ///
@@ -181,6 +185,28 @@ macro_rules! define_opcodes {
                 }
             }
 
+            /// Answers what this instruction says about its lanes and its
+            /// mask slot, or `None` where it says neither.
+            ///
+            /// Declared beside the opcode and optional, the way
+            /// [`Opcode::access`] is and for the same reason: a row that says
+            /// nothing here indexes no lane and carries no mask, which is the
+            /// ordinary case for every scalar step and for most packed ones.
+            ///
+            /// The two facts that live here are the two a machine cannot get
+            /// anywhere else. `VInsertX8` and `VInsertX64` share a schema and
+            /// a bank list and write different numbers of bytes into
+            /// different numbers of lanes; `XExtractV8x16` is one row where
+            /// `simd128` has a signed instruction and an unsigned one; and
+            /// `VBitselect128` names the vector file in all four slots, so
+            /// [`Opcode::banks`] cannot say which of its three sources is the
+            /// mask the way it says which of `Vselect`'s is the condition.
+            pub const fn packed(self) -> Option<Packed> {
+                match self {
+                    $(Self::$name => define_opcodes!(@packed $($packed)?),)+
+                }
+            }
+
             /// Returns the named operand schema owned by this opcode.
             #[doc(hidden)]
             pub const fn operand_layout(self) -> OperandLayout {
@@ -192,6 +218,8 @@ macro_rules! define_opcodes {
     };
     (@access) => { None };
     (@access $access:expr) => { Some($access) };
+    (@packed) => { None };
+    (@packed $packed:expr) => { Some($packed) };
 }
 
 macro_rules! opcode_registry {
@@ -660,20 +688,26 @@ macro_rules! opcode_registry {
                     => four(Float, Integer, Integer, Integer)
                     => Some(Unsigned)
                     => float(Write, Guarded, 4, 8, ByteOrder::Little);
-                VLoad128O32 = 4352 => Unsupported => two(Vector, Integer)
-                    => Some(Signed);
-                Vstore128LeO32 = 4353 => Unsupported => two(Vector, Integer)
-                    => Some(Signed);
-                VLoad128Z = 4354 => Unsupported => two(Vector, Integer)
-                    => Some(Signed);
-                Vstore128LeZ = 4355 => Unsupported => two(Vector, Integer)
-                    => Some(Signed);
-                VLoad128G32 = 4356 => Unsupported
+                VLoad128O32 = 4352 => AddressOffset => two(Vector, Integer)
+                    => Some(Signed)
+                    => vector(Read, Offset, 4, 1, 1, 16, false);
+                Vstore128LeO32 = 4353 => AddressOffset => two(Vector, Integer)
+                    => Some(Signed)
+                    => vector(Write, Offset, 4, 1, 1, 16, false);
+                VLoad128Z = 4354 => AddressOffset => two(Vector, Integer)
+                    => Some(Signed)
+                    => vector(Read, Zero, 4, 1, 1, 16, false);
+                Vstore128LeZ = 4355 => AddressOffset => two(Vector, Integer)
+                    => Some(Signed)
+                    => vector(Write, Zero, 4, 1, 1, 16, false);
+                VLoad128G32 = 4356 => AddressGuarded
                     => four(Vector, Integer, Integer, Integer)
-                    => Some(Unsigned);
-                Vstore128LeG32 = 4357 => Unsupported
+                    => Some(Unsigned)
+                    => vector(Read, Guarded, 4, 1, 1, 16, false);
+                Vstore128LeG32 = 4357 => AddressGuarded
                     => four(Vector, Integer, Integer, Integer)
-                    => Some(Unsigned);
+                    => Some(Unsigned)
+                    => vector(Write, Guarded, 4, 1, 1, 16, false);
                 Fmov = 4358 => TwoRegisters => floats(2) => None;
                 Vmov = 4359 => Unsupported => vectors(2) => None;
                 BitcastIntFromFloat32 = 4360 => TwoRegisters
@@ -805,7 +839,8 @@ macro_rules! opcode_registry {
                 Fsqrt64 = 4442 => TwoRegisters => floats(2) => None;
                 Fneg64 = 4443 => TwoRegisters => floats(2) => None;
                 Fabs64 = 4444 => TwoRegisters => floats(2) => None;
-                Vconst128 = 4445 => Unsupported => vectors(1) => Some(Unsigned);
+                Vconst128 = 4445 => RegisterU128 => vectors(1)
+                    => Some(Unsigned);
                 VAddI8x16 = 4446 => Unsupported => vectors(3) => None;
                 VAddI16x8 = 4447 => Unsupported => vectors(3) => None;
                 VAddI32x4 = 4448 => Unsupported => vectors(3) => None;
@@ -860,23 +895,30 @@ macro_rules! opcode_registry {
                 VSplatX64 = 4473 => Unsupported => two(Vector, Integer) => None;
                 VSplatF32 = 4474 => Unsupported => two(Vector, Float) => None;
                 VSplatF64 = 4475 => Unsupported => two(Vector, Float) => None;
-                VLoad8x8SZ = 4476 => Unsupported => two(Vector, Integer)
-                    => Some(Signed);
-                VLoad8x8UZ = 4477 => Unsupported => two(Vector, Integer)
-                    => Some(Signed);
-                VLoad16x4LeSZ = 4478 => Unsupported => two(Vector, Integer)
-                    => Some(Signed);
-                VLoad16x4LeUZ = 4479 => Unsupported => two(Vector, Integer)
-                    => Some(Signed);
-                VLoad32x2LeSZ = 4480 => Unsupported => two(Vector, Integer)
-                    => Some(Signed);
-                VLoad32x2LeUZ = 4481 => Unsupported => two(Vector, Integer)
-                    => Some(Signed);
+                VLoad8x8SZ = 4476 => AddressOffset => two(Vector, Integer)
+                    => Some(Signed)
+                    => vector(Read, Zero, 4, 1, 2, 8, true);
+                VLoad8x8UZ = 4477 => AddressOffset => two(Vector, Integer)
+                    => Some(Signed)
+                    => vector(Read, Zero, 4, 1, 2, 8, false);
+                VLoad16x4LeSZ = 4478 => AddressOffset => two(Vector, Integer)
+                    => Some(Signed)
+                    => vector(Read, Zero, 4, 2, 4, 4, true);
+                VLoad16x4LeUZ = 4479 => AddressOffset => two(Vector, Integer)
+                    => Some(Signed)
+                    => vector(Read, Zero, 4, 2, 4, 4, false);
+                VLoad32x2LeSZ = 4480 => AddressOffset => two(Vector, Integer)
+                    => Some(Signed)
+                    => vector(Read, Zero, 4, 4, 8, 2, true);
+                VLoad32x2LeUZ = 4481 => AddressOffset => two(Vector, Integer)
+                    => Some(Signed)
+                    => vector(Read, Zero, 4, 4, 8, 2, false);
                 VBand128 = 4482 => Unsupported => vectors(3) => None;
                 VBor128 = 4483 => Unsupported => vectors(3) => None;
                 VBxor128 = 4484 => Unsupported => vectors(3) => None;
                 VBnot128 = 4485 => Unsupported => vectors(2) => None;
-                VBitselect128 = 4486 => Unsupported => vectors(4) => None;
+                VBitselect128 = 4486 => Unsupported => vectors(4) => None,
+                    mask(1);
                 Vbitmask8x16 = 4487 => Unsupported => two(Integer, Vector)
                     => None;
                 Vbitmask16x8 = 4488 => Unsupported => two(Integer, Vector)
@@ -946,34 +988,36 @@ macro_rules! opcode_registry {
                 VMulF64x2 = 4541 => Unsupported => vectors(3) => None;
                 VQmulrsI16x8 = 4542 => Unsupported => vectors(3) => None;
                 VPopcnt8x16 = 4543 => Unsupported => vectors(2) => None;
-                XExtractV8x16 = 4544 => Unsupported => two(Integer, Vector)
-                    => Some(Unsigned);
-                XExtractV16x8 = 4545 => Unsupported => two(Integer, Vector)
-                    => Some(Unsigned);
-                XExtractV32x4 = 4546 => Unsupported => two(Integer, Vector)
-                    => Some(Unsigned);
-                XExtractV64x2 = 4547 => Unsupported => two(Integer, Vector)
-                    => Some(Unsigned);
-                FExtractV32x4 = 4548 => Unsupported => two(Float, Vector)
-                    => Some(Unsigned);
-                FExtractV64x2 = 4549 => Unsupported => two(Float, Vector)
-                    => Some(Unsigned);
-                VInsertX8 = 4550 => Unsupported
+                XExtractV8x16 = 4544 => TwoRegistersU8 => two(Integer, Vector)
+                    => Some(Unsigned), lane(16, 1, Some(false));
+                XExtractV16x8 = 4545 => TwoRegistersU8 => two(Integer, Vector)
+                    => Some(Unsigned), lane(8, 2, Some(false));
+                XExtractV32x4 = 4546 => TwoRegistersU8 => two(Integer, Vector)
+                    => Some(Unsigned), lane(4, 4, None);
+                XExtractV64x2 = 4547 => TwoRegistersU8 => two(Integer, Vector)
+                    => Some(Unsigned), lane(2, 8, None);
+                FExtractV32x4 = 4548 => TwoRegistersU8 => two(Float, Vector)
+                    => Some(Unsigned), lane(4, 4, None);
+                FExtractV64x2 = 4549 => TwoRegistersU8 => two(Float, Vector)
+                    => Some(Unsigned), lane(2, 8, None);
+                VInsertX8 = 4550 => ThreeRegistersU8
                     => three(Vector, Vector, Integer)
-                    => Some(Unsigned);
-                VInsertX16 = 4551 => Unsupported
+                    => Some(Unsigned), lane(16, 1, None);
+                VInsertX16 = 4551 => ThreeRegistersU8
                     => three(Vector, Vector, Integer)
-                    => Some(Unsigned);
-                VInsertX32 = 4552 => Unsupported
+                    => Some(Unsigned), lane(8, 2, None);
+                VInsertX32 = 4552 => ThreeRegistersU8
                     => three(Vector, Vector, Integer)
-                    => Some(Unsigned);
-                VInsertX64 = 4553 => Unsupported
+                    => Some(Unsigned), lane(4, 4, None);
+                VInsertX64 = 4553 => ThreeRegistersU8
                     => three(Vector, Vector, Integer)
-                    => Some(Unsigned);
-                VInsertF32 = 4554 => Unsupported => three(Vector, Vector, Float)
-                    => Some(Unsigned);
-                VInsertF64 = 4555 => Unsupported => three(Vector, Vector, Float)
-                    => Some(Unsigned);
+                    => Some(Unsigned), lane(2, 8, None);
+                VInsertF32 = 4554 => ThreeRegistersU8
+                    => three(Vector, Vector, Float)
+                    => Some(Unsigned), lane(4, 4, None);
+                VInsertF64 = 4555 => ThreeRegistersU8
+                    => three(Vector, Vector, Float)
+                    => Some(Unsigned), lane(2, 8, None);
                 Veq8x16 = 4556 => Unsupported => vectors(3) => None;
                 Vneq8x16 = 4557 => Unsupported => vectors(3) => None;
                 Vslt8x16 = 4558 => Unsupported => vectors(3) => None;
@@ -1025,7 +1069,8 @@ macro_rules! opcode_registry {
                 Vmaximumf64x2 = 4604 => Unsupported => vectors(3) => None;
                 Vminimumf32x4 = 4605 => Unsupported => vectors(3) => None;
                 Vminimumf64x2 = 4606 => Unsupported => vectors(3) => None;
-                VShuffle = 4607 => Unsupported => vectors(3) => Some(Unsigned);
+                VShuffle = 4607 => ThreeRegistersU128 => vectors(3)
+                    => Some(Unsigned);
                 Vswizzlei8x16 = 4608 => Unsupported => vectors(3) => None;
                 Vavground8x16 = 4609 => Unsupported => vectors(3) => None;
                 Vavground16x8 = 4610 => Unsupported => vectors(3) => None;

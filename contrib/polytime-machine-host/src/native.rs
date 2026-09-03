@@ -665,6 +665,23 @@ struct Cache {
     /// narrows it, so a cache nobody tells anything writes every evicted
     /// register back.
     live: u32,
+    /// The guest registers whose value this run has already counted the upper
+    /// half of, and found it zero.
+    ///
+    /// A thirty-two-bit step of this host writes the low half of a register
+    /// and clears the high half, so a guest register a zero extension wrote
+    /// carries a value the *next* zero extension of the same register would
+    /// answer unchanged. The guest re-states the extension at every access of
+    /// an index it already narrowed, and this is what lets the second
+    /// statement emit nothing.
+    ///
+    /// A bit is set only where a zero extension wrote the register and
+    /// cleared wherever the register is written by anything else, wherever
+    /// the file is emptied at a landing, and wherever it is handed to
+    /// somebody who may write it. A register the set cannot speak about is
+    /// never in it, so a file wider than the set costs a truncation rather
+    /// than losing one.
+    narrow: u32,
     next: usize,
     slots: [Option<Held>; HELD.len()],
 }
@@ -690,6 +707,7 @@ impl Cache {
                 held
             },
             live: EVERY_REGISTER,
+            narrow: !EVERY_REGISTER,
             next: 0,
             slots: [None; HELD.len()],
         }
@@ -727,6 +745,7 @@ impl Cache {
         registers: u32,
         assembler: &mut Assembler<'_>,
     ) -> Result<()> {
+        self.forget_narrow();
         let Some(room) = self.held.checked_sub(FLOOR + 1) else {
             return Ok(());
         };
@@ -889,6 +908,9 @@ impl Cache {
             Some(slot) => slot,
             None => self.allocate(pinned, assembler)?,
         };
+        if let Some(bit) = Self::bit(guest) {
+            self.narrow &= !bit;
+        }
         *self.slot_mut(slot)? = Some(Held { dirty: true, guest });
         Self::host(slot)
     }
@@ -907,6 +929,7 @@ impl Cache {
         live: u32,
         assembler: &mut Assembler<'_>,
     ) -> Result<()> {
+        self.forget_narrow();
         for (slot, host) in HELD.iter().enumerate().take(self.dynamic()) {
             let taken = self.slots.get_mut(slot).and_then(Option::take);
             if let Some(held) = taken
@@ -933,6 +956,7 @@ impl Cache {
     /// a register afterwards and a second handover with nothing written
     /// between them costs nothing.
     fn hand_over(&mut self, assembler: &mut Assembler<'_>) -> Result<()> {
+        self.forget_narrow();
         for slot in self.dynamic()..self.held {
             let Some(host) = HELD.get(slot).copied() else {
                 bail!(StorageFull, "no host register holds {slot}")
@@ -958,6 +982,7 @@ impl Cache {
     /// found, and not what it left. A return and a trap come back from
     /// nowhere and read this never.
     fn take_back(&mut self, assembler: &mut Assembler<'_>) -> Result<()> {
+        self.forget_narrow();
         for slot in self.dynamic()..self.held {
             let Some(host) = HELD.get(slot).copied() else {
                 bail!(StorageFull, "no host register holds {slot}")
@@ -988,6 +1013,46 @@ impl Cache {
         }
     }
 
+    /// The bit one guest register stands in, and nothing for a register this
+    /// set cannot speak about.
+    ///
+    /// The set is one bit per register and a file wider than it has registers
+    /// no bit names. Answering nothing for those is what keeps every reader
+    /// of the set on the side that costs an instruction rather than the side
+    /// that loses a value.
+    #[inline]
+    fn bit(guest: u8) -> Option<u32> {
+        match u32::from(guest) < u32::BITS {
+            true => Some(1_u32 << u32::from(guest)),
+            false => None,
+        }
+    }
+
+    /// Whether this run already counted the upper half of one guest register
+    /// and found it zero.
+    #[inline]
+    fn is_narrow(&self, guest: u8) -> bool {
+        Self::bit(guest).is_some_and(|bit| self.narrow & bit != 0)
+    }
+
+    /// Records that a zero extension just wrote one guest register.
+    #[inline]
+    fn made_narrow(&mut self, guest: u8) {
+        if let Some(bit) = Self::bit(guest) {
+            self.narrow |= bit;
+        }
+    }
+
+    /// Forgets what every guest register's upper half held.
+    ///
+    /// Called wherever the file stops being this run's to know: a landing an
+    /// edge arrives at carrying its own values, and every handover to
+    /// somebody who reads and writes the whole file.
+    #[inline]
+    fn forget_narrow(&mut self) {
+        self.narrow = !EVERY_REGISTER;
+    }
+
     /// Writes every dirty slot back to the register file and keeps holding it.
     ///
     /// Called where control leaves on one edge and falls through on the other.
@@ -1005,6 +1070,7 @@ impl Cache {
         live: u32,
         assembler: &mut Assembler<'_>,
     ) -> Result<()> {
+        self.forget_narrow();
         for (slot, host) in HELD.iter().enumerate().take(self.dynamic()) {
             let carried = self.slots.get(slot).copied().flatten();
             let Some(held) = carried.filter(|held| held.dirty) else {
@@ -1201,6 +1267,13 @@ pub struct NativeMachine<'a, const REGISTERS: usize> {
     assembler: Assembler<'a>,
     at_cell: bool,
     cache: Cache,
+    /// Whether the step directed next sits on a chain a loop carries.
+    ///
+    /// Answered by the walk one step at a time and read where this machine
+    /// holds two spellings of an addition. A walk that says nothing leaves it
+    /// carried, which is the spelling every addition had before the answer
+    /// existed.
+    chained: bool,
     capabilities: Capabilities,
     cell: Option<Promoted>,
     frame: bool,
@@ -1215,6 +1288,15 @@ pub struct NativeMachine<'a, const REGISTERS: usize> {
     /// so a walk that says nothing about a landing gets the write-back it
     /// would have got before this was here.
     joined: bool,
+    /// The guest registers every edge into the landing directed next agrees
+    /// are already counted narrow.
+    ///
+    /// Answered by the walk one landing at a time and read once, for the
+    /// reason [`Self::joined`] is: a set carried to the *next* landing would
+    /// be an agreement nothing reached. Every read puts it back to the empty
+    /// set, so a walk that says nothing about a landing counts nothing across
+    /// it, which is what every landing did before this was here.
+    counted: u32,
     live: u32,
     /// How many guest registers are live at once at the busiest point of the
     /// record about to be opened.
@@ -1275,12 +1357,14 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
             assembler: Assembler::new(code, map),
             at_cell: false,
             cache: Cache::new(held),
+            chained: true,
             capabilities,
             cell: None,
             frame: false,
             held,
             holding: None,
             joined: true,
+            counted: !EVERY_REGISTER,
             linear,
             pressure: None,
             width: held,
@@ -2640,6 +2724,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         self.at_cell = false;
         self.cache = Cache::new(self.width);
         self.cell = None;
+        self.chained = true;
         self.frame = false;
         self.holding = None;
         self.joined = true;
@@ -2713,6 +2798,19 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     #[inline]
     fn at_cell(&mut self, reaches: bool) {
         self.at_cell = reaches;
+    }
+
+    /// Takes the walk's answer about what waits on the step directed next.
+    ///
+    /// Read by [`Self::emit_binary`] alone, where an addition whose
+    /// destination is not its left operand can be spelled either as a copy and
+    /// a two-operand sum or as one three-operand one. The second is one
+    /// instruction where the first is two and is longer in latency, so it goes
+    /// where nothing waits a turn of a loop for the answer, and the first goes
+    /// where a turn does.
+    #[inline]
+    fn chained(&mut self, carried: bool) {
+        self.chained = carried;
     }
 
     /// Closes the record and writes every distance still unwritten inside it.
@@ -3062,6 +3160,15 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         }
         let destination =
             self.cache.write(into, pinned | held, &mut self.assembler)?;
+        if matches!(opcode, Opcode::Xadd64 | Opcode::Xadd32)
+            && destination != first
+            && self.options.indexed_add
+            && !self.chained
+        {
+            self.assembler
+                .add_indexed(destination, first, second, wide, into)?;
+            return Ok(());
+        }
         let second = self.protect(destination, first, second, right)?;
         if destination != first {
             self.assembler.copy(destination, first, into)?;
@@ -3883,17 +3990,26 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         }
         self.step();
         let (source, pinned) = self.cache.read(from, 0, &mut self.assembler)?;
+        let counted = self.cache.is_narrow(from);
         let destination =
             self.cache.write(into, pinned, &mut self.assembler)?;
         match tag {
             Some(Opcode::Zext32) => {
-                self.assembler.extend(destination, source, into)?;
+                let told = self.options.counted_extension
+                    && counted
+                    && destination == source;
+                if !told {
+                    self.assembler.extend(destination, source, into)?;
+                }
+                self.cache.made_narrow(into);
             }
             Some(Opcode::Zext8) => {
                 self.assembler.widen(destination, source, 1, false, into)?;
+                self.cache.made_narrow(into);
             }
             Some(Opcode::Zext16) => {
                 self.assembler.widen(destination, source, 2, false, into)?;
+                self.cache.made_narrow(into);
             }
             Some(Opcode::Sext8) => {
                 self.assembler.widen(destination, source, 1, true, into)?;

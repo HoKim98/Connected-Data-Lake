@@ -130,6 +130,52 @@ const SWIZZLE: &str = include_str!("fixtures/vector-swizzle.ll");
 /// More live vector registers than the file this frontend allocates holds.
 const CROWDED: &str = include_str!("fixtures/vector-crowded.ll");
 
+/// Two lane-wise equalities combined bit by bit and then gathered, which is
+/// the shape a two-byte prefilter is written as.
+const LANE_CONJUNCTION: &str =
+    include_str!("fixtures/vector-lane-conjunction.ll");
+
+/// The same combination where one side is an ordering comparison, which the
+/// vector registry carries no row for.
+const LANE_CONJUNCTION_ORDERING: &str =
+    include_str!("fixtures/vector-lane-conjunction-ordering.ll");
+
+/// The same combination widened back to byte lanes instead of gathered.
+const LANE_CONJUNCTION_WIDENED: &str =
+    include_str!("fixtures/vector-lane-conjunction-widened.ll");
+
+/// Two lane-wise equalities told apart bit by bit, which the vector registry
+/// carries no row for either.
+const LANE_EXCLUSIVE: &str = include_str!("fixtures/vector-lane-exclusive.ll");
+
+/// A whole register of one constant byte, read as an operand rather than
+/// loaded from anywhere.
+const CONSTANT_LANES: &str = include_str!("fixtures/vector-constant-lanes.ll");
+
+/// A constant register whose lanes are not all the same byte, which no step
+/// here writes.
+const CONSTANT_LANES_DIFFER: &str =
+    include_str!("fixtures/vector-constant-lanes-differ.ll");
+
+/// Four windows of one buffer compared against one broadcast needle and
+/// combined, which is the shape a rare-byte prefilter's wide stride is
+/// written as.
+const LANE_WINDOW: &str = include_str!("fixtures/vector-lane-window.ll");
+
+/// A comparison whose side is read once more after it, so the side's own last
+/// use stands before the step the comparison becomes.
+const LANE_KEPT: &str = include_str!("fixtures/vector-lane-kept.ll");
+
+/// A comparison standing in one block and read in another, so the step it
+/// becomes is emitted where neither of its sides was defined.
+const LANE_ACROSS: &str = include_str!("fixtures/vector-lane-across.ll");
+
+/// The same, with the comparison's block laid out after the block that reads
+/// it, which is a layout LLVM is free to write and this selection walks in
+/// the order it finds.
+const LANE_LATE_BLOCK: &str =
+    include_str!("fixtures/vector-lane-late-block.ll");
+
 /// Bytes of linear memory a run is lent.
 const LINEAR_WIDTH: u64 = 4096;
 
@@ -1249,4 +1295,485 @@ fn the_widths_this_frontend_reaches_are_the_ones_the_registry_settles() {
             "{opcode:?} carries a settled operand schema"
         );
     }
+}
+
+/// A pattern agreeing with `held` on every second lane and nowhere else.
+///
+/// The counterpart of [`partly_agreeing`], which agrees on every third. Two
+/// runs that agree on different lanes are what tells a conjunction from a
+/// disjunction and either of them from one side alone.
+fn evenly_agreeing(held: &[u8]) -> Vec<u8> {
+    held.iter()
+        .enumerate()
+        .map(|(lane, byte)| if lane % 2 == 0 { *byte } else { byte ^ 0x33 })
+        .collect()
+}
+
+/// The lanes two runs of bytes both agree on, as whole lanes.
+fn both(left: &[u8], right: &[u8], third: &[u8], fourth: &[u8]) -> Vec<u8> {
+    left.iter()
+        .zip(right)
+        .zip(third.iter().zip(fourth))
+        .map(|((first, second), (near, far))| {
+            if first == second && near == far { 0xff } else { 0x00 }
+        })
+        .collect()
+}
+
+/// The lanes either of two runs of bytes agrees on, as whole lanes.
+fn either(left: &[u8], right: &[u8], third: &[u8], fourth: &[u8]) -> Vec<u8> {
+    left.iter()
+        .zip(right)
+        .zip(third.iter().zip(fourth))
+        .map(|((first, second), (near, far))| {
+            if first == second || near == far { 0xff } else { 0x00 }
+        })
+        .collect()
+}
+
+#[test]
+fn a_conjunction_of_two_lane_comparisons_is_two_equalities_and_one_gather() {
+    let held = frames(LANE_CONJUNCTION, "conjoined_lanes_bytes");
+
+    assert_eq!(
+        held.iter()
+            .filter(|opcode| **opcode == Opcode::VectorCompareEq8X128)
+            .count(),
+        2,
+        "each side is compared where it stands: {held:?}"
+    );
+    assert!(held.contains(&Opcode::VectorAndX128), "{held:?}");
+    assert!(held.contains(&Opcode::VectorBitmask8X128), "{held:?}");
+}
+
+#[test]
+fn a_conjunction_and_a_disjunction_of_lanes_reach_different_steps() {
+    let conjoined = frames(LANE_CONJUNCTION, "conjoined_lanes_bytes");
+    let disjoined = frames(LANE_CONJUNCTION, "disjoined_lanes_bytes");
+
+    assert!(conjoined.contains(&Opcode::VectorAndX128), "{conjoined:?}");
+    assert!(!conjoined.contains(&Opcode::VectorOrX128), "{conjoined:?}");
+    assert!(disjoined.contains(&Opcode::VectorOrX128), "{disjoined:?}");
+    assert!(!disjoined.contains(&Opcode::VectorAndX128), "{disjoined:?}");
+}
+
+#[test]
+fn a_conjunction_of_lanes_reaches_the_steps_its_own_width_names() {
+    for (entry, conjunction, bitmask) in [
+        (
+            "conjoined_lanes_bytes",
+            Opcode::VectorAndX128,
+            Opcode::VectorBitmask8X128,
+        ),
+        (
+            "conjoined_lanes_thirty_two",
+            Opcode::VectorAndX256,
+            Opcode::VectorBitmask8X256,
+        ),
+        (
+            "conjoined_lanes_sixty_four",
+            Opcode::VectorAndX512,
+            Opcode::VectorBitmask8X512,
+        ),
+    ] {
+        let held = frames(LANE_CONJUNCTION, entry);
+
+        assert!(held.contains(&conjunction), "{entry} emitted {held:?}");
+        assert!(held.contains(&bitmask), "{entry} emitted {held:?}");
+    }
+}
+
+#[test]
+fn a_conjunction_of_lanes_names_the_lanes_both_comparisons_agree_on() {
+    for (entry, bytes) in [
+        ("conjoined_lanes_bytes", 16_usize),
+        ("conjoined_lanes_thirty_two", 32),
+        ("conjoined_lanes_sixty_four", 64),
+    ] {
+        let left = spanning(bytes, 17, 3);
+        let right = partly_agreeing(&left);
+        let third = spanning(bytes, 29, 101);
+        let fourth = evenly_agreeing(&third);
+        let expected = gathered(&both(&left, &right, &third, &fourth));
+        assert_ne!(expected, 0, "{entry} is asked lanes both agree on");
+        assert_ne!(
+            expected,
+            gathered(&either(&left, &right, &third, &fourth)),
+            "{entry} tells a conjunction from a disjunction"
+        );
+
+        let memory = ran(
+            LANE_CONJUNCTION,
+            entry,
+            bytes,
+            &[],
+            &[&left, &right, &third, &fourth, &[0u8; 8]],
+        );
+
+        assert_eq!(word(&memory, 4), expected, "{entry}");
+    }
+}
+
+#[test]
+fn a_disjunction_of_lanes_names_the_lanes_either_comparison_agrees_on() {
+    let bytes = 16_usize;
+    let left = spanning(bytes, 17, 3);
+    let right = partly_agreeing(&left);
+    let third = spanning(bytes, 29, 101);
+    let fourth = evenly_agreeing(&third);
+    let expected = gathered(&either(&left, &right, &third, &fourth));
+    assert_ne!(
+        expected,
+        gathered(&both(&left, &right, &third, &fourth)),
+        "a disjunction is told from a conjunction"
+    );
+
+    let memory = ran(
+        LANE_CONJUNCTION,
+        "disjoined_lanes_bytes",
+        bytes,
+        &[],
+        &[&left, &right, &third, &fourth, &[0u8; 8]],
+    );
+
+    assert_eq!(word(&memory, 4), expected);
+}
+
+#[test]
+fn a_combination_naming_the_later_comparison_first_keeps_what_both_read() {
+    let bytes = 16_usize;
+    let held = spanning(bytes, 17, 3);
+    let first = partly_agreeing(&held);
+    let second = evenly_agreeing(&held);
+    let expected = gathered(&either(&held, &first, &held, &second));
+    assert_ne!(expected, 0, "the fixture holds lanes that agree");
+
+    let memory = ran(
+        LANE_CONJUNCTION,
+        "conjoined_needle_named_last_first",
+        bytes,
+        &[],
+        &[&held, &first, &second, &[0u8; 8]],
+    );
+
+    assert_eq!(word(&memory, 3), expected);
+}
+
+#[test]
+fn a_chain_of_disjunctions_keeps_the_needle_every_link_reads() {
+    let bytes = 16_usize;
+    let needle = spanning(bytes, 17, 3);
+    let mut haystack = Vec::new();
+    haystack.extend(partly_agreeing(&needle));
+    haystack.extend(evenly_agreeing(&needle));
+    haystack.extend(spanning(bytes, 29, 101));
+    haystack.extend(needle.clone());
+    let mut agreeing = ::std::vec![0u8; bytes];
+    for chunk in haystack.chunks(bytes) {
+        for (lane, byte) in chunk.iter().enumerate() {
+            if needle.get(lane) == Some(byte)
+                && let Some(held) = agreeing.get_mut(lane)
+            {
+                *held = 0xff;
+            }
+        }
+    }
+    let expected = gathered(&agreeing);
+    assert_ne!(expected, 0, "the fixture holds lanes that agree");
+
+    let memory = ran(
+        LANE_CONJUNCTION,
+        "disjoined_four_ways",
+        bytes,
+        &[],
+        &[&haystack, &needle, &[0u8; 8]],
+    );
+
+    assert_eq!(word(&memory, 2), expected);
+}
+
+#[test]
+fn a_comparison_gathered_in_another_block_still_has_both_its_sides() {
+    let left = spanning(16, 17, 3);
+    let right = partly_agreeing(&left);
+    let agreeing: Vec<u8> = left
+        .iter()
+        .zip(&right)
+        .map(|(first, second)| if first == second { 0xff } else { 0x00 })
+        .collect();
+    let expected = gathered(&agreeing);
+    assert_ne!(expected, 0, "the fixture holds lanes that agree");
+
+    let memory = ran(
+        LANE_ACROSS,
+        "a_comparison_gathered_in_another_block",
+        16,
+        &[0],
+        &[&left, &right, &[0u8; 8]],
+    );
+
+    assert_eq!(word(&memory, 2), expected);
+}
+
+#[test]
+fn a_comparison_standing_in_a_block_laid_out_later_is_refused() {
+    assert!(
+        !lowers(LANE_LATE_BLOCK),
+        "a mask read before the block its comparison stands in has been \
+         selected reaches no register, and this says so rather than \
+         answering the bytes of whatever stood there"
+    );
+}
+
+#[test]
+fn a_comparison_combined_in_another_block_still_has_both_its_sides() {
+    let held = spanning(16, 17, 3);
+    let first = partly_agreeing(&held);
+    let second = evenly_agreeing(&held);
+    let expected = gathered(&either(&held, &first, &held, &second));
+    assert_ne!(expected, 0, "the fixture holds lanes that agree");
+
+    let memory = ran(
+        LANE_ACROSS,
+        "a_comparison_combined_in_another_block",
+        16,
+        &[0],
+        &[&held, &first, &second, &[0u8; 8]],
+    );
+
+    assert_eq!(word(&memory, 3), expected);
+}
+
+#[test]
+fn a_side_read_again_after_its_comparison_is_still_there_to_compare() {
+    let left = spanning(16, 17, 3);
+    let right = partly_agreeing(&left);
+    let agreeing: Vec<u8> = left
+        .iter()
+        .zip(&right)
+        .map(|(first, second)| if first == second { 0xff } else { 0x00 })
+        .collect();
+    let expected = gathered(&agreeing);
+    assert_ne!(expected, 0, "the fixture holds lanes that agree");
+
+    let memory = ran(
+        LANE_KEPT,
+        "a_side_used_after_the_comparison_it_feeds",
+        16,
+        &[],
+        &[&left, &right, &[0u8; 16], &[0u8; 8]],
+    );
+
+    assert_eq!(read(&memory, 2, 16), left, "the side is kept whole");
+    assert_eq!(word(&memory, 3), expected);
+}
+
+#[test]
+fn a_side_read_again_after_the_comparison_it_widens_is_still_there() {
+    let left = spanning(16, 17, 3);
+    let right = partly_agreeing(&left);
+    let agreeing: Vec<u8> = left
+        .iter()
+        .zip(&right)
+        .map(|(first, second)| if first == second { 0xff } else { 0x00 })
+        .collect();
+
+    let memory = ran(
+        LANE_KEPT,
+        "a_side_used_after_the_comparison_it_widens",
+        16,
+        &[],
+        &[&left, &right, &[0u8; 16], &[0u8; 16]],
+    );
+
+    assert_eq!(read(&memory, 2, 16), left, "the side is kept whole");
+    assert_eq!(read(&memory, 3, 16), agreeing);
+}
+
+#[test]
+fn a_side_read_again_after_the_masks_that_combine_it_is_still_there() {
+    let held = spanning(16, 17, 3);
+    let first = partly_agreeing(&held);
+    let second = evenly_agreeing(&held);
+    let expected = gathered(&either(&held, &first, &held, &second));
+    assert_ne!(expected, 0, "the fixture holds lanes that agree");
+
+    let memory = ran(
+        LANE_KEPT,
+        "a_side_used_after_the_masks_that_read_it",
+        16,
+        &[],
+        &[&held, &first, &second, &[0u8; 16], &[0u8; 8]],
+    );
+
+    assert_eq!(read(&memory, 3, 16), held, "the side is kept whole");
+    assert_eq!(word(&memory, 4), expected);
+}
+
+#[test]
+fn four_windows_of_one_broadcast_needle_name_every_lane_that_holds_it() {
+    let needle = 0x5au8;
+    let mut haystack = spanning(64, 17, 3);
+    for lane in [1_usize, 20, 35, 60] {
+        match haystack.get_mut(lane) {
+            Some(byte) => *byte = needle,
+            None => panic!("the fixture holds four windows"),
+        }
+    }
+    let mut agreeing = ::std::vec![0u8; 16];
+    for chunk in haystack.chunks(16) {
+        for (lane, byte) in chunk.iter().enumerate() {
+            if *byte == needle && let Some(held) = agreeing.get_mut(lane) {
+                *held = 0xff;
+            }
+        }
+    }
+    let expected = gathered(&agreeing);
+    assert_ne!(expected, 0, "the fixture holds lanes that agree");
+
+    let memory = ran(
+        LANE_WINDOW,
+        "four_windows_of_one_needle",
+        16,
+        &[u64::from(needle)],
+        &[&haystack, &[0u8; 8]],
+    );
+
+    assert_eq!(word(&memory, 1), expected);
+}
+
+#[test]
+fn a_constant_register_of_one_byte_is_spread_rather_than_loaded() {
+    let held = frames(CONSTANT_LANES, "equal_to_one_constant_byte");
+
+    assert!(held.contains(&Opcode::VectorSplat8X128), "{held:?}");
+    assert!(held.contains(&Opcode::VectorCompareEq8X128), "{held:?}");
+    assert_eq!(
+        held.iter()
+            .filter(|opcode| **opcode == Opcode::VectorLoadX128)
+            .count(),
+        1,
+        "only the argument is loaded, the constant is spread: {held:?}"
+    );
+}
+
+#[test]
+fn a_constant_register_of_one_byte_names_the_lanes_that_hold_it() {
+    let needle = 36u8;
+    let mut held = spanning(16, 17, 3);
+    for lane in [0_usize, 5, 11] {
+        match held.get_mut(lane) {
+            Some(byte) => *byte = needle,
+            None => panic!("the fixture holds sixteen lanes"),
+        }
+    }
+    let agreeing: Vec<u8> = held
+        .iter()
+        .map(|byte| if *byte == needle { 0xff } else { 0x00 })
+        .collect();
+    let expected = gathered(&agreeing);
+    assert_ne!(expected, 0, "the fixture holds lanes that agree");
+
+    let memory = ran(
+        CONSTANT_LANES,
+        "equal_to_one_constant_byte",
+        16,
+        &[],
+        &[&held, &[0u8; 8]],
+    );
+
+    assert_eq!(word(&memory, 1), expected);
+}
+
+#[test]
+fn a_constant_register_of_zeroed_lanes_is_spread_like_any_other_byte() {
+    let mut held = spanning(16, 17, 3);
+    for lane in [2_usize, 9] {
+        match held.get_mut(lane) {
+            Some(byte) => *byte = 0,
+            None => panic!("the fixture holds sixteen lanes"),
+        }
+    }
+    let agreeing: Vec<u8> = held
+        .iter()
+        .map(|byte| if *byte == 0 { 0xff } else { 0x00 })
+        .collect();
+    let expected = gathered(&agreeing);
+    assert_ne!(expected, 0, "the fixture holds lanes that are zero");
+
+    let memory = ran(
+        CONSTANT_LANES,
+        "equal_to_zeroed_lanes",
+        16,
+        &[],
+        &[&held, &[0u8; 8]],
+    );
+
+    assert_eq!(word(&memory, 1), expected);
+}
+
+#[test]
+fn a_constant_register_reaches_a_bitwise_step_as_well_as_a_comparison() {
+    let held = spanning(16, 17, 3);
+    let expected: Vec<u8> = held.iter().map(|byte| byte & 15).collect();
+    assert_ne!(expected, held, "the mask changes what the buffer held");
+
+    let memory = ran(
+        CONSTANT_LANES,
+        "masked_by_one_constant_byte",
+        16,
+        &[],
+        &[&held, &[0u8; 16]],
+    );
+
+    assert_eq!(read(&memory, 1, 16), expected);
+}
+
+#[test]
+fn a_constant_register_reaches_the_splat_its_own_width_names() {
+    let held = frames(CONSTANT_LANES, "equal_to_one_constant_byte_thirty_two");
+
+    assert!(held.contains(&Opcode::VectorSplat8X256), "{held:?}");
+    assert!(!held.contains(&Opcode::VectorSplat8X128), "{held:?}");
+}
+
+#[test]
+fn the_lane_shapes_this_judge_refuses_are_told_apart_from_ones_it_accepts() {
+    assert!(
+        lowers(LANE_CONJUNCTION) && lowers(CONSTANT_LANES),
+        "the question this judge asks has a yes as well as a no"
+    );
+}
+
+#[test]
+fn a_conjunction_with_an_ordering_comparison_is_refused() {
+    assert!(
+        !lowers(LANE_CONJUNCTION_ORDERING),
+        "the vector registry carries an equality and no ordering"
+    );
+}
+
+#[test]
+fn lanes_told_apart_bit_by_bit_are_refused() {
+    assert!(
+        !lowers(LANE_EXCLUSIVE),
+        "the vector registry carries a conjunction and a disjunction and \
+         nothing else over a mask"
+    );
+}
+
+#[test]
+fn a_combined_mask_widened_back_to_byte_lanes_is_refused() {
+    assert!(
+        !lowers(LANE_CONJUNCTION_WIDENED),
+        "a combined mask is gathered, and no step here widens one"
+    );
+}
+
+#[test]
+fn a_constant_register_whose_lanes_differ_is_refused() {
+    assert!(
+        !lowers(CONSTANT_LANES_DIFFER),
+        "the splat writes one byte everywhere and no step writes sixteen"
+    );
 }

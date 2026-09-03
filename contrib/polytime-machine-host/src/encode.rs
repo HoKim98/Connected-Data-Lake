@@ -716,6 +716,54 @@ impl<'a> Assembler<'a> {
         self.close(at, Kind::Recovered, None)
     }
 
+    /// Adds two host registers into a third without touching either.
+    ///
+    /// The guest's addition names three registers and this host's `add` names
+    /// two, one of which it overwrites, so a destination that is neither
+    /// operand is reached by copying one operand into it and adding the
+    /// other, and a destination that is the *right* operand needs a third
+    /// instruction to hold that operand out of the way first. The address
+    /// arithmetic this host does for addressing is the missing form: it reads
+    /// a base and an index and writes somewhere else, in one instruction and
+    /// with no copy.
+    ///
+    /// It is not the same instruction in one respect: it leaves the flags
+    /// exactly as it found them, where `add` writes them. Every directive
+    /// this machine emits that reads a flag writes the comparison that sets
+    /// it first, so nothing here reads an addition's flags, and the caller
+    /// that hands a step whose flags are read has to say so by not asking for
+    /// this.
+    ///
+    /// A base whose low three bits name this host's frame register cannot be
+    /// spelled with no displacement at all: that encoding means an absolute
+    /// address and no base. Such a base is given a one-byte displacement of
+    /// zero, which is one byte longer and the same address.
+    #[inline]
+    pub fn add_indexed(
+        &mut self,
+        into: u8,
+        base: u8,
+        index: u8,
+        wide: bool,
+        guest: u8,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(wide, into, index, base)?;
+        self.put(&[0x8d])?;
+        match base & 7 == FRAME & 7 {
+            true => {
+                self.modrm(0b01, into, 0b100)?;
+                self.sib(0, index, base)?;
+                self.put(&[0])?;
+            }
+            false => {
+                self.modrm(0b00, into, 0b100)?;
+                self.sib(0, index, base)?;
+            }
+        }
+        self.close(at, Kind::Arithmetic, Some(guest))
+    }
+
     /// Puts one host register a record holds throughout on this host's stack.
     ///
     /// The same bytes [`Self::preserve`] writes under a different name, so

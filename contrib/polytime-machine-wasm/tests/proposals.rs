@@ -7,17 +7,16 @@
 //! directions and both are quiet.
 //!
 //! The vector proposal is **on** by default. This machine spells a module for
-//! an engine without it by declaring no vector file at all, and such a module
-//! was being handed to a validator perfectly happy to see a `v128`. A vector
-//! global or a vector instruction leaking into it is the exact fault
-//! `WasmMachineOptions::simd` exists to prevent, and the judge was blind to
-//! it: the module would validate, and the engine that actually lacks the
-//! proposal would refuse it whole at load time, far from any fixture.
+//! an engine without it by declaring no vector file at all, and a validator
+//! told nothing is perfectly happy to see a `v128` in one. A vector global or
+//! a vector instruction leaking into such a module is the exact fault
+//! `WasmMachineOptions::simd` exists to prevent, and a judge told nothing is
+//! blind to it: the module validates, and the engine that lacks the proposal
+//! refuses it whole at load time, far from any fixture.
 //!
-//! Sixty-four-bit memory is **off** by default. So a wide module could not
-//! reach the validator at all, and the one fixture that writes one settled
-//! for asserting that more than sixteen bytes came out. That is not a
-//! judgement; it is a length.
+//! Sixty-four-bit memory is **off** by default. So a wide module reaches such
+//! a validator not at all, and a fixture writing one is left asserting that
+//! more than sixteen bytes come out. That is not a judgement; it is a length.
 //!
 //! # What these fixtures claim
 //!
@@ -69,7 +68,7 @@ const WITHOUT_VECTORS: &str = "--disable-simd";
 /// The flag that gives the validator sixty-four-bit memory.
 const WITH_WIDE_MEMORY: &str = "--enable-memory64";
 
-/// What the validator says about a wide memory it was not told about.
+/// What the validator says about a wide memory nothing told it about.
 const REFUSED_WIDE: &str = "memory64 not allowed";
 
 /// Answers the wire tag one opcode carries.
@@ -175,11 +174,11 @@ fn taking_the_vector_proposal_away_is_what_the_fixture_above_measures() {
     );
 }
 
-/// A wide module reaches the validator, which it could not before.
+/// A wide module reaches the validator.
 ///
-/// Sixty-four-bit memory is off by default, so the only wide module this
-/// crate writes was never validated at all. It is now, and the flag that
-/// makes it possible is the one derived from the module's own policy.
+/// Sixty-four-bit memory is off by default, so a validator told nothing sees
+/// no wide module this crate writes. The flag that carries one to it is the
+/// one derived from the module's own policy.
 #[test]
 fn a_wide_module_is_judged_rather_than_measured_by_its_length() {
     let wide = written(WasmMachineOptions::wasm64());
@@ -200,7 +199,7 @@ fn a_wide_module_is_judged_rather_than_measured_by_its_length() {
     assert!(
         String::from_utf8_lossy(&untold.stderr).contains(REFUSED_WIDE),
         "the validator refused the wide module for some reason other than \
-         the memory it was not told about: {}",
+         the memory nothing told it about: {}",
         String::from_utf8_lossy(&untold.stderr),
     );
 }

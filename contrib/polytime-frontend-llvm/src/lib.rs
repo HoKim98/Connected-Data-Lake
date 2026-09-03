@@ -79,6 +79,7 @@ use self::{
 use crate::consts::{
     ANONYMOUS_FUNCTION_PREFIX, ANONYMOUS_GLOBAL_PREFIX, FIRST_RECORD,
 };
+use crate::lower::BasicOperand;
 
 /// The LLVM implementation of the source-to-PolyASM boundary.
 #[derive(Clone, Debug, Default)]
@@ -667,7 +668,7 @@ fn is_named(module: &Module<'_>, name: &str) -> bool {
                 let arity = instruction.get_num_operands().saturating_sub(1);
                 let Some(::inkwell::values::BasicValueEnum::PointerValue(
                     pointer,
-                )) = instruction.get_operand(arity).and_then(|op| op.value())
+                )) = instruction.basic_operand(arity).and_then(|op| op.value())
                 else {
                     continue;
                 };

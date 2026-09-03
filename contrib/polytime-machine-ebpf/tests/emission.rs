@@ -552,6 +552,7 @@ fn a_selection_becomes_words_with_its_transfers_resolved() {
         registers: [Register::ZERO; STEP_REGISTERS],
         immediate: 0,
         auxiliary: 0,
+        mask: 0,
         target: None,
         callee: None,
         pc: 0,
@@ -561,6 +562,7 @@ fn a_selection_becomes_words_with_its_transfers_resolved() {
         registers: [Register::ZERO; STEP_REGISTERS],
         immediate: 0,
         auxiliary: 0,
+        mask: 0,
         target: Some(0),
         callee: None,
         pc: 1,
@@ -616,13 +618,13 @@ const TRIPLE: &str = "-triple=bpfel";
 /// four-byte compare-and-swap arrived in the third revision, so the first
 /// revision's decoder answers `invalid instruction encoding` for two words
 /// eBPF has had for years. A fixture reading that would report a fault in
-/// this machine that is a fault in how the decoder was called.
+/// this machine that is a fault in how the decoder is called.
 ///
 /// And it **accepts words that are wrong**. A four-byte *fetching* add comes
 /// back as the plain `lock ... +=` that answers nothing, because the bit
-/// saying the old value is returned is not a bit the first revision knows to
-/// look at. Two different words, one text: a machine that dropped the fetch
-/// bit entirely would read identically here.
+/// saying the value the cell held is returned is not a bit the first revision
+/// knows to look at. Two different words, one text: a machine that dropped the
+/// fetch bit entirely would read identically here.
 ///
 /// So the revision is named. It is the one whose instructions this machine
 /// writes, and naming it is what makes the disassembler a judge of them
@@ -1112,16 +1114,187 @@ fn the_verifier_refuses_a_frame_reached_past_the_stack_it_was_lent() {
     );
 }
 
+/// Where every hand-built fixture below puts its cell.
+///
+/// Eight bytes below the frame pointer, which is inside the five hundred and
+/// twelve the kernel lends and is the same slot [`frame_body`] uses, so a
+/// refusal from any of them is about the word and never about the address.
+const HAND_BUILT_CELL: i16 = -8;
+
+/// The bits a hand-built bit test looks for.
+///
+/// One bit, and which one does not matter. What matters is that the value it
+/// is tested against is one the verifier cannot know, which is why it is read
+/// out of the program's own context and not out of the frame: the verifier
+/// tracks a constant it watched being stored, and a bit test against a
+/// constant is folded away before the program is admitted. A folded word is
+/// not a word the verifier read, so the fixture would be admitting nothing.
+const TESTED_BITS: i32 = 4;
+
+/// The displacement into a socket filter's context that answers an unknown.
+///
+/// Zero, which is `__sk_buff::len`. A socket filter is entered with that
+/// structure in `r1` and the verifier admits a four-byte read of it while
+/// knowing nothing about the number that comes back, which is exactly what a
+/// bit test needs to survive as an instruction.
+const CONTEXT_LENGTH: i16 = 0;
+
+/// A program that stores a constant into its frame and tests bits of a
+/// number the verifier cannot know.
+///
+/// Built word by word out of [`::polytime_machine_ebpf::consts`] rather than
+/// through [`Emitter`], because these are the two words this machine's
+/// emitter does not write. PolyASM's stores all name a register, so nothing
+/// selects `BPF_ST`; and PolyASM has no branch on a bit mask, so nothing
+/// selects `BPF_JSET`. `polytime-machine-ubpf`'s runtime learned to execute
+/// both because a program handed to it need not have come from here, and the
+/// question this fixture asks is the one that claim rests on: are they words
+/// the kernel takes, or words only that runtime believes in?
+///
+/// So the words are composed from the same constants the emitter composes
+/// with, which keeps this from being a second spelling of the instruction
+/// set, and the whole thing is handed to the verifier.
+fn stores_a_constant_and_tests_its_bits() -> Vec<Insn> {
+    use ::polytime_machine_ebpf::consts::{
+        ALU64, FRAME_POINTER, JMP, LDX, MODE_MEM, OP_EXIT, OP_JSET, OP_MOV,
+        SIZE_W, SOURCE_IMMEDIATE, SOURCE_REGISTER, ST,
+    };
+
+    Vec::from([
+        Insn::new(LDX | MODE_MEM | SIZE_W, 2, 1, CONTEXT_LENGTH, 0),
+        Insn::new(
+            ST | MODE_MEM | SIZE_W,
+            FRAME_POINTER,
+            0,
+            HAND_BUILT_CELL,
+            TESTED_BITS,
+        ),
+        Insn::new(
+            LDX | MODE_MEM | SIZE_W,
+            3,
+            FRAME_POINTER,
+            HAND_BUILT_CELL,
+            0,
+        ),
+        Insn::new(ALU64 | OP_MOV | SOURCE_IMMEDIATE, 0, 0, 0, 0),
+        Insn::new(JMP | OP_JSET | SOURCE_IMMEDIATE, 2, 0, 1, TESTED_BITS),
+        Insn::new(ALU64 | OP_MOV | SOURCE_REGISTER, 0, 3, 0, 0),
+        Insn::new(JMP | OP_EXIT, 0, 0, 0, 0),
+    ])
+}
+
+/// The store of a constant and the bit test are words the kernel verifier
+/// admits.
+///
+/// The two the userspace runtime beside this crate opened. It reads them
+/// because the instruction set holds them and a program reaching it need not
+/// have come from this emitter, and that reasoning is only as good as the
+/// claim that the kernel holds them too. This is where that claim is settled,
+/// by the kernel and not by a disassembler: `llvm-mc` would name both words
+/// whatever the kernel thought of them.
+#[test]
+fn the_store_of_a_constant_and_the_bit_test_are_words_the_verifier_admits() {
+    let written = stores_a_constant_and_tests_its_bits();
+    let answer = verified(&written, "hand_built");
+    assert!(
+        answer.status.success(),
+        "the kernel verifier refused a store of a constant or a bit test:\n{}",
+        String::from_utf8_lossy(&answer.stderr)
+    );
+}
+
+/// The verifier refuses the same program with its cell moved above the frame.
+///
+/// The control on the fixture above. A verifier that took anything would take
+/// that program too, so the one displacement that separates a legal frame
+/// from an illegal one is moved, exactly as
+/// [`the_verifier_refuses_a_frame_reached_past_the_stack_it_was_lent`] moves
+/// it, and the refusal names the store.
+#[test]
+fn the_verifier_refuses_a_stored_constant_placed_above_the_frame() {
+    let mut written = stores_a_constant_and_tests_its_bits();
+    let mut moved = 0;
+    for insn in &mut written {
+        if insn.offset == HAND_BUILT_CELL {
+            insn.offset = -HAND_BUILT_CELL;
+            moved += 1;
+        }
+    }
+    assert_eq!(moved, 2, "the body carries one store and one load");
+
+    let answer = verified(&written, "hand_built_escaped");
+    assert!(
+        !answer.status.success(),
+        "the kernel verifier admitted a stored constant above the frame, so \
+         the fixture above it is checking nothing"
+    );
+    let said = String::from_utf8_lossy(&answer.stderr);
+    assert!(
+        said.contains("invalid write to stack"),
+        "the verifier refused for some reason other than the frame:\n{said}"
+    );
+}
+
+/// The one-word spelling of a signed narrow load is one the verifier admits.
+///
+/// `BPF_MEMSX`, which this machine writes only where
+/// [`BpfMachineOptions::sign_extending_loads`] says the kernel underneath
+/// reads the fourth instruction set revision. That is a claim about a kernel,
+/// so it is put to one: the same body [`frame_body`] hands over, with the
+/// load reading a signed byte where that one reads a whole word.
+///
+/// A kernel older than the fourth revision refuses this and is right to. What
+/// the fixture then says is that the option does what it claims and that this
+/// kernel carries the word, which is the same reading the `sudo` fixtures
+/// above take of their own environment, and is why a refusal here is reported
+/// in the verifier's own words.
+#[test]
+fn the_one_word_signed_narrow_load_is_one_the_kernel_verifier_admits() {
+    let mut machine = Box::new(Narrow::new(BpfMachineOptions {
+        sign_extending_loads: true,
+        ..BpfMachineOptions::default()
+    }));
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_frame_open(&mut machine, 16, SAVES_NOTHING).expect("a frame");
+    Emitter::emit_frame_pointer(&mut machine, 1).expect("a frame pointer");
+    Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 2, 7)
+        .expect("a constant is refused");
+    Emitter::emit_store(&mut machine, tag(Opcode::XStore64LeO64), 2, 1, -8)
+        .expect("a store is refused");
+    let opened = machine.instructions().len();
+    Emitter::emit_load(&mut machine, tag(Opcode::XLoad8S32O64), 3, 1, -8)
+        .expect("a signed narrow load is refused");
+    assert_eq!(
+        machine.instructions().len() - opened,
+        1,
+        "this policy spells a signed narrow load in one word",
+    );
+    Emitter::emit_frame_close(&mut machine, 16, SAVES_NOTHING)
+        .expect("a frame");
+    Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 0, 0)
+        .expect("a constant is refused");
+    Emitter::emit_return(&mut machine).expect("a return is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
+
+    let answer = verified(machine.instructions(), "signed_load");
+    assert!(
+        answer.status.success(),
+        "the kernel verifier refused the one-word spelling of a signed \
+         narrow load:\n{}",
+        String::from_utf8_lossy(&answer.stderr)
+    );
+}
+
 /// A step naming a file this instruction set has not got is refused, not
 /// written as an integer one.
 ///
 /// The refusal is the assertion. A walk classifies `FConst64` and `Xconst64`
-/// as the same kind of directive and hands both to `emit_const`, which for a
-/// long time read only the register number: the bits of a double went into an
-/// integer register, the word that carried them was a well-formed `mov`, an
-/// eBPF disassembler read it back, and the kernel verifier took the program.
-/// Nothing downstream of the emission can catch that, which is why the check
-/// stands at the emission and reads
+/// as the same kind of directive and hands both to `emit_const`, and an
+/// `emit_const` reading only the register number puts the bits of a double
+/// into an integer register: the word carrying them is a well-formed `mov`,
+/// an eBPF disassembler reads it back, and the kernel verifier takes the
+/// program. Nothing downstream of the emission catches that, which is why the
+/// check stands at the emission and reads
 /// [`polyasm_format::bank::banks`] rather than the opcode's name.
 ///
 /// Four opcodes are asked for, and they are not four spellings of one case.
@@ -1173,7 +1346,7 @@ fn a_step_naming_a_file_ebpf_has_not_got_is_refused_before_a_word_is_written() {
     assert_eq!(
         machine.instructions().len(),
         1,
-        "exactly the one integer constant reached the arena, so nothing was \
+        "exactly the one integer constant reaches the arena, so nothing is \
          written for the three refusals"
     );
 }
@@ -1181,8 +1354,7 @@ fn a_step_naming_a_file_ebpf_has_not_got_is_refused_before_a_word_is_written() {
 /// The words a conditional move, a fused multiply-add, a doubled-width sum
 /// and a widening multiply become are words the kernel verifier admits.
 ///
-/// Four directives that had no lowering at all until now, so this is the first
-/// time the verifier has been asked about any of them, and each asks it
+/// Four directives the verifier is asked about nowhere else, and each asks it
 /// something the others do not. The conditional move is a jump of one, which
 /// the verifier has to walk both arms of. The doubled-width sum is a jump over
 /// an increment, so the register the high half lands in holds a different
@@ -1236,7 +1408,7 @@ fn the_words_a_wide_step_becomes_are_words_the_kernel_verifier_admits() {
     let answer = verified(machine.instructions(), "wide");
     assert!(
         answer.status.success(),
-        "the kernel verifier refused the words four wide steps became:\n{}",
+        "the kernel verifier refused the words four wide steps spell:\n{}",
         String::from_utf8_lossy(&answer.stderr)
     );
 }
@@ -1250,8 +1422,8 @@ fn the_words_a_wide_step_becomes_are_words_the_kernel_verifier_admits() {
 /// on another machine", and the helper table is the running kernel's, so no
 /// such number exists to write. The other four are written, and the fixture
 /// asks for all six together because the claim is about the *set*: a machine
-/// that answered four of them and left two at a default would look, from the
-/// signature, exactly like a machine that had been finished.
+/// answering four of them and leaving two at a default looks, from the
+/// signature, exactly like a machine that answers all six.
 #[test]
 fn every_directive_the_trait_defaults_is_answered_in_this_targets_own_words() {
     let mut machine =

@@ -185,7 +185,7 @@ impl Builder {
         #[cfg(feature = "tracing")]
         ::wasm_direct_core::edma::EDMABuilder::observe(rt.edma.openark);
         #[cfg(not(feature = "tracing"))]
-        let _ = rt;
+        drop(rt);
 
         let Self {
             artifact_dir,

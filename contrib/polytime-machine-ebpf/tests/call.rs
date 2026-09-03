@@ -4,29 +4,29 @@
 //!
 //! eBPF spells a call into another body of the same program as
 //! `BPF_PSEUDO_CALL`: the source nibble says the immediate is a *relative
-//! instruction displacement* rather than a kernel helper number. Which
+//! instruction displacement* and never a kernel helper number. Which
 //! displacement is not knowable while one record is being written, so the
 //! directive road writes the word with a zero and records a
 //! [`::polytime_machine_ebpf::Relocation`] naming the record; the link step
 //! fills it in once every record's first slot is known.
 //!
-//! The selection road recorded nothing. [`Selected`] carries no record
-//! ordinal and no relocation channel, so `finish` wrote the pseudo-call with
-//! its immediate still zero and nothing ever patched it. A pseudo-call whose
+//! The selection road records nothing. [`Selected`] carries no record
+//! ordinal and no relocation channel, so a `finish` writing the pseudo-call
+//! leaves its immediate at zero and nothing patches it. A pseudo-call whose
 //! displacement is zero is a call to the instruction immediately after it.
 //!
-//! Nothing could see it. The word is a valid `BPF_PSEUDO_CALL`, `llvm-mc`
-//! names it, and the kernel verifier admits it, because calling the next
+//! Nothing sees it. The word is a valid `BPF_PSEUDO_CALL`, `llvm-mc` names
+//! it, and the kernel verifier admits it, because calling the next
 //! instruction is a perfectly good program. It is simply not the program the
-//! guest asked for: every direct call in a selection entered the wrong body,
-//! and the one it entered was whichever body happened to follow.
+//! guest asked for: such a call enters the wrong body, and the body it enters
+//! is whichever one follows.
 //!
-//! # The record is on the step and was not being carried
+//! # The record is on the step and this road carries none of it
 //!
 //! `Step::callee` exists for exactly this. Its own documentation records that
-//! four machines refused every direct call because a step did not carry where
-//! it went, and the field was added so they would not have to. This machine
-//! does not read it, and neither does its `Selected`.
+//! four machines refuse every direct call while a step carries nowhere to say
+//! where it goes, and the field is what lifts that. This machine reads none
+//! of it, and neither does its `Selected`.
 //!
 //! Carrying it is not enough on its own, because a displacement to another
 //! record cannot be computed from one record's selection: the callee's first
@@ -39,7 +39,7 @@
 //!
 //! It cannot say it in its own text. `::wasm_direct_core::error::Error` holds
 //! an [`ErrorKind`] and nothing else: `Display` answers the kind's own
-//! sentence, the words a `bail!` was written with go to the log, and every
+//! sentence, the words a `bail!` names go to the log, and every
 //! `Unsupported` therefore reads exactly `"unsupported"`. That crate is read
 //! only here, so a refusal carrying an ordinal in its text is not a thing
 //! this machine can be made to produce, and a fixture asserting on the text
@@ -48,7 +48,7 @@
 //! So the ordinal is read as a value, from
 //! [`::polytime_machine_ebpf::select::unresolved`], which walks the same
 //! selection `finish` walks and answers the record the direct call in it
-//! enters. That is a stricter judge than the text ever was: a substring holds
+//! enters. That is a stricter judge than the text: a substring holds
 //! for any refusal whose sentence happens to contain the digit, and this is
 //! the ordinal itself, so a machine answering the record before or after, or
 //! the zero an unfilled field holds, is caught. The kind is read too, because
@@ -88,6 +88,7 @@ fn calling(record: Option<u32>) -> Step {
         registers: named([0, 0, 0, 0, 0, 0]),
         immediate: 0,
         auxiliary: 0,
+        mask: 0,
         target: None,
         callee: record,
         pc: 0,
@@ -106,10 +107,10 @@ fn selecting(machine: &Narrow, step: Step) -> [Selected; 1] {
 /// A direct call is refused on the road that cannot resolve it, and the
 /// refusal names the record.
 ///
-/// The claim. What this road wrote before was a word, and the word was a call
-/// to whatever followed it. A refusal is worse for a caller that wanted the
-/// call and better for every caller that would otherwise have shipped one,
-/// which is all of them, because nothing downstream was going to notice.
+/// The claim. What this road writes where it refuses nothing is a word, and
+/// the word is a call to whatever follows it. A refusal is worse for a caller
+/// that wants the call and better for every caller that would otherwise ship
+/// one, which is all of them, because nothing downstream notices.
 #[test]
 fn a_direct_call_is_refused_on_the_road_that_cannot_resolve_its_record() {
     let machine = Narrow::new(BpfMachineOptions::default());
@@ -120,19 +121,19 @@ fn a_direct_call_is_refused_on_the_road_that_cannot_resolve_its_record() {
     assert_eq!(
         refusal.kind(),
         &ErrorKind::Unsupported,
-        "a direct call was written on a road that cannot know where the \
+        "a direct call is written on a road that cannot know where the \
          record it enters begins, so its displacement is whatever the word \
-         was left holding",
+         is left holding",
     );
 }
 
 /// The refusal says which record, so a caller can act on it.
 ///
-/// A refusal that named nothing would send a caller back to the step it
-/// already had. This reads the ordinal `Step::callee` answered off the same
-/// selection the refusal was raised on, which is what the selection road was
-/// throwing away, and it is read as the number rather than as text because a
-/// refusal in this tree is a category and carries no text to read.
+/// A refusal naming nothing sends a caller back to the step it holds. This
+/// reads the ordinal `Step::callee` answers off the same selection the
+/// refusal is raised on, which is what the selection road otherwise throws
+/// away, and it is read as the number and never as text, because a refusal in
+/// this tree is a category and carries no text to read.
 #[test]
 fn the_refusal_carries_the_record_the_step_named() {
     let machine = Narrow::new(BpfMachineOptions::default());
@@ -143,9 +144,9 @@ fn the_refusal_carries_the_record_the_step_named() {
     assert_eq!(
         unresolved(&emits).expect("the selection names a record"),
         Some(CALLEE),
-        "the refusal was raised on a selection that cannot say which record \
-         went unwritten, so a caller reading it learns nothing it did not \
-         already have",
+        "the refusal is raised on a selection that cannot say which record \
+         goes unwritten, so a caller reading it learns nothing the step \
+         withholds",
     );
 }
 
@@ -170,10 +171,10 @@ fn a_second_record_is_answered_as_itself_and_not_as_the_first() {
 
 /// A direct call naming no record is a different refusal.
 ///
-/// An absent `Step::callee` is not record zero. A machine that read the
-/// absence as a number would answer a call into whichever body was placed
-/// first and would be refusing for the reason above, so the two are held
-/// apart by the one thing a refusal here does carry: its kind.
+/// An absent `Step::callee` is not record zero. A machine reading the
+/// absence as a number answers a call into whichever body stands first and
+/// refuses for the reason above, so the two are held apart by the one thing a
+/// refusal here does carry: its kind.
 #[test]
 fn a_direct_call_naming_no_record_is_refused_as_invalid_and_not_unsupported() {
     let machine = Narrow::new(BpfMachineOptions::default());
@@ -184,8 +185,8 @@ fn a_direct_call_naming_no_record_is_refused_as_invalid_and_not_unsupported() {
     assert_eq!(
         refusal.kind(),
         &ErrorKind::InvalidData,
-        "a direct call carrying no record was refused as though it named \
-         one, so an absence is being read as an ordinal somewhere",
+        "a direct call carrying no record is refused as though it named one, \
+         so an absence reads as an ordinal somewhere",
     );
     assert!(
         unresolved(&emits).is_err(),
@@ -205,6 +206,7 @@ fn a_selection_with_no_direct_call_answers_no_record() {
         registers: named([1, 0, 0, 0, 0, 0]),
         immediate: 0,
         auxiliary: 7,
+        mask: 0,
         target: None,
         callee: None,
         pc: 0,
@@ -216,17 +218,17 @@ fn a_selection_with_no_direct_call_answers_no_record() {
                                    nothing"
         ),
         None,
-        "a host call was read as a record this road could not enter",
+        "a host call reads as a record this road cannot enter",
     );
 }
 
-/// The road that *can* resolve the record still does.
+/// The road that *can* resolve the record does.
 ///
 /// The refusal above is about one road and not about the machine. A directive
 /// stream names the record as it goes and this machine records a relocation
 /// for it, which is how the displacement is filled in later. Without this
-/// fixture the one above would pass against a machine that had simply stopped
-/// spelling direct calls.
+/// fixture the one above passes against a machine that simply stops spelling
+/// direct calls.
 #[test]
 fn the_directive_road_still_spells_a_direct_call_and_records_where_it_goes() {
     let mut machine = Box::new(Narrow::new(BpfMachineOptions::default()));
@@ -238,7 +240,7 @@ fn the_directive_road_still_spells_a_direct_call_and_records_where_it_goes() {
     assert_eq!(
         machine.relocations().len(),
         1,
-        "a direct call was written and nothing recorded where it goes",
+        "a direct call is written and nothing records where it goes",
     );
     assert_eq!(
         machine.relocations()[0].record,
@@ -252,7 +254,7 @@ fn the_directive_road_still_spells_a_direct_call_and_records_where_it_goes() {
 /// The one call whose destination *is* on the step: a helper number is an
 /// operand, so nothing has to be resolved later and neither road has anything
 /// to refuse. Naming it here keeps the refusal above narrow, so a machine
-/// that started refusing every call would be caught.
+/// refusing every call is caught.
 #[test]
 fn a_host_call_names_its_helper_on_the_step_and_is_written_on_both_roads() {
     let machine = Narrow::new(BpfMachineOptions::default());
@@ -262,6 +264,7 @@ fn a_host_call_names_its_helper_on_the_step_and_is_written_on_both_roads() {
         registers: named([1, 0, 0, 0, 0, 0]),
         immediate: 0,
         auxiliary: 7,
+        mask: 0,
         target: None,
         callee: None,
         pc: 0,
@@ -273,7 +276,7 @@ fn a_host_call_names_its_helper_on_the_step_and_is_written_on_both_roads() {
         .expect("a host call is written");
     assert_eq!(
         written, INSTRUCTION_BYTES,
-        "a host call is one word and this became {written} bytes",
+        "a host call is one word and this is {written} bytes",
     );
     let [_, _, _, _, first, second, third, fourth, ..] = bytes;
     assert_eq!(

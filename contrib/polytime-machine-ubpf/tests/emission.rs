@@ -85,6 +85,39 @@ const DEPTH: usize = 8;
 /// How many bytes of memory a run is lent.
 const LINEAR: usize = 1 << 16;
 
+/// Where a narrow load's fixture puts the byte it reads back.
+///
+/// Below the frame pointer, which is the one address a record can name
+/// without being lent one.
+const CELL: i64 = -8;
+
+/// The byte a signed narrow load is pointed at.
+///
+/// Its top bit is set, which is the whole of what makes the two loads
+/// different: a plain load answers this and a sign-extending one answers
+/// [`WIDENED_BYTE`]. A byte below `0x80` would make both spellings answer
+/// alike and the fixture would pass without reading anything.
+///
+/// Held at the width a directive carries a constant at, which is the widest
+/// PolyASM names, so the fixture states the byte once and never converts it.
+const PLANTED_BYTE: u128 = 0xff;
+
+/// What a signed load of [`PLANTED_BYTE`] leaves in the whole register.
+///
+/// Every bit, because the byte's top bit is set and a sign-extending load
+/// fills the fifty-six bits above it with that bit.
+const WIDENED_BYTE: u64 = u64::MAX;
+
+/// How the disassembler writes the pointer a sign-extending byte load reads.
+///
+/// LLVM prints an eBPF load as its pointer type and never as a mnemonic, so
+/// this is the whole of what `BPF_MEMSX` looks like from outside: one letter
+/// against [`UNSIGNED_BYTE`].
+const SIGNED_BYTE: &str = "*(s8 *)";
+
+/// How the disassembler writes the pointer a plain byte load reads.
+const UNSIGNED_BYTE: &str = "*(u8 *)";
+
 /// Answers the wire tag one opcode carries.
 fn tag(opcode: Opcode) -> u32 {
     u32::from(opcode.tag())
@@ -281,6 +314,113 @@ fn a_load_reads_what_a_store_wrote_through_the_frame_pointer() {
     Emitter::close(&mut user).expect("the record closes");
     assert_eq!(user.enter(0).expect("the record runs"), 8);
     assert_eq!(user.registers()[3], 0x0102_0304_0506_0708);
+}
+
+/// A signed narrow load answers the same number at one word and at three.
+///
+/// The fixture that runs `BPF_MEMSX`. The instruction set holds three of
+/// those words and this runtime refused all three until [`Shape::Load`]
+/// carried a sign as well as a width, because a width alone cannot tell the
+/// mode that widens by zero from the mode that widens by the value's own top
+/// bit.
+///
+/// Decoding one is not the claim. The claim is the number, so this plants a
+/// byte whose top bit is set, reads it back under each policy and holds the
+/// two answers against each other and against [`WIDENED_BYTE`]. The long
+/// spelling is a plain load and a shift pair, the short one is a single word,
+/// and this is what says so the moment the two stop meaning the same thing:
+/// a machine widening by zero answers [`PLANTED_BYTE`] and a
+/// machine widening the wrong number of bits answers neither.
+///
+/// The word counts are asserted beside the answers because they are the only
+/// difference the policy makes. Were the short spelling never written, both
+/// runs would be three words and both would still be right, and the fixture
+/// would be measuring nothing.
+#[test]
+fn a_signed_narrow_load_answers_the_same_number_at_one_word_and_at_three() {
+    let policies = [
+        UbpfMachineOptions::default(),
+        UbpfMachineOptions {
+            sign_extending_loads: false,
+            ..UbpfMachineOptions::default()
+        },
+    ];
+    let mut answered = Vec::new();
+    for options in policies {
+        let mut linear = vec![0_u8; LINEAR];
+        let mut user =
+            UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(&mut linear, options);
+        Emitter::open(&mut user, 0).expect("the record opens");
+        Emitter::emit_frame_pointer(&mut user, 1).expect("the frame pointer");
+        Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 2, PLANTED_BYTE)
+            .expect("the byte that is read back");
+        Emitter::emit_store(&mut user, tag(Opcode::XStore8O64), 2, 1, CELL)
+            .expect("the cell is planted");
+        let opened = user.instructions().len();
+        Emitter::emit_load(&mut user, tag(Opcode::XLoad8S32O64), 3, 1, CELL)
+            .expect("a signed narrow load");
+        let words = user.instructions().len() - opened;
+        Emitter::emit_return(&mut user).expect("a return");
+        Emitter::close(&mut user).expect("the record closes");
+        user.enter(0).expect("the record runs");
+        answered.push((user.registers()[3], words));
+    }
+    assert_eq!(
+        answered,
+        [(WIDENED_BYTE, 1), (WIDENED_BYTE, 3)],
+        "one word and three words are one answer at two lengths, and a byte \
+         whose top bit is set fills the register above it",
+    );
+}
+
+/// The one word a userspace policy writes where the kernel's writes three,
+/// read back out of the disassembler.
+///
+/// The fixture above this one reads the number a run left in a register,
+/// which is the answer. This one reads the word, from a decoder written
+/// against eBPF and not against this tree, so what is asserted is the
+/// instruction the outside world names and never the opcode byte this crate
+/// happened to compose.
+///
+/// The two spellings are told apart by the width the decoder prints and not
+/// by a mnemonic. LLVM writes a load as its pointer type, so the whole of the
+/// difference between the modes is one letter: [`SIGNED_BYTE`] for the mode
+/// that widens by the value's own top bit and [`UNSIGNED_BYTE`] for the mode
+/// that widens by zero. That is exactly the field [`Shape::Load`] had to
+/// start carrying, which is why it is the thing read here.
+#[test]
+fn the_short_spelling_of_a_signed_narrow_load_reads_a_signed_byte() {
+    let mut linear = vec![0_u8; LINEAR];
+    let mut user = UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
+        &mut linear,
+        UbpfMachineOptions::default(),
+    );
+    Emitter::open(&mut user, 0).expect("the record opens");
+    Emitter::emit_load(&mut user, tag(Opcode::XLoad8S32O64), 3, 1, CELL)
+        .expect("a signed narrow load");
+    let short = disassembled(user.instructions());
+    assert_eq!(user.instructions().len(), 1, "one word says the whole of it");
+    assert!(
+        short.contains(SIGNED_BYTE) && !short.contains(UNSIGNED_BYTE),
+        "a userspace policy reads a signed byte in one word and the \
+         disassembler reads {short:?}",
+    );
+
+    let mut linear = vec![0_u8; LINEAR];
+    let mut kernel = UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
+        &mut linear,
+        UbpfMachineOptions::as_the_kernel_would(),
+    );
+    Emitter::open(&mut kernel, 0).expect("the record opens");
+    Emitter::emit_load(&mut kernel, tag(Opcode::XLoad8S32O64), 3, 1, CELL)
+        .expect("a signed narrow load");
+    let long = disassembled(kernel.instructions());
+    assert_eq!(kernel.instructions().len(), 3, "a load and a shift pair");
+    assert!(
+        long.contains(UNSIGNED_BYTE) && !long.contains(SIGNED_BYTE),
+        "the kernel policy reads an unsigned byte and widens it afterwards, \
+         and the disassembler reads {long:?}",
+    );
 }
 
 #[test]
@@ -583,6 +723,7 @@ fn a_selection_becomes_the_words_this_machine_alone_may_write() {
         registers: ::polyasm_format::register::named(registers),
         immediate: 0,
         auxiliary: 0,
+        mask: 0,
         target: None,
         callee: None,
         pc: 0,
@@ -640,7 +781,20 @@ const TRIPLE: &str = "-triple=bpfel";
 /// It matters more here than there. This runtime *executes* what it decodes,
 /// so a word the decoder cannot name is a word the pair of machines disagree
 /// about, and the whole subject of this file is that they do not.
-const REVISION: &str = "-mcpu=v3";
+///
+/// The fourth rather than the third, because the third is the kernel
+/// machine's revision and this is not the kernel machine. Its policy claims
+/// the signed divide and the sign-extending load, both of which are the
+/// fourth revision's and neither of which a decoder told the third can name,
+/// and it is the revision `vocabulary.rs` beside this file sweeps the
+/// whole opcode byte at. Reading the two files at one revision is what makes
+/// the census there a statement about the words these fixtures write.
+///
+/// A word of the third revision reads the same at the fourth: the revisions
+/// add spellings and redefine none, which is why
+/// [`an_outside_decoder_reads_the_same_text_out_of_both_machines`] still holds
+/// the kernel machine's words against this one's through the same decoder.
+const REVISION: &str = "-mcpu=v4";
 
 /// What the disassembler says about a word outside the instruction set.
 ///
@@ -979,7 +1133,7 @@ fn a_multiply_that_accumulates_into_its_own_answer_runs_and_so_does_one_that_doe
 /// registers it reads its left operand out of, which is what a running
 /// hundred-and-twenty-eight-bit accumulator is, so a lowering that wrote
 /// either half before it had read every operand answers the other half out of
-/// a register it had already overwritten.
+/// a register it overwrote.
 #[test]
 fn a_doubled_width_sum_carries_and_a_difference_borrows_while_they_accumulate()
 {
@@ -1128,7 +1282,7 @@ fn a_widening_multiply_runs_and_reads_the_sign_the_opcode_names() {
 /// spare is what the file does not claim. Four partial products and the
 /// carries between them need four spare registers; a file of eight leaves two.
 /// The refusal is the honest answer, and a machine that emitted anyway would
-/// have built the product out of registers the guest was using.
+/// have built the product out of registers the guest holds.
 #[test]
 fn a_widening_multiply_is_refused_where_the_file_leaves_too_few_registers() {
     let mut wide = vec![0_u8; LINEAR];

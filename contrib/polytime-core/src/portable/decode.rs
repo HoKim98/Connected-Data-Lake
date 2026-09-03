@@ -35,12 +35,15 @@ use crate::{
 pub struct Instruction {
     pub aux: u32,
     pub immediate: i64,
-    /// Wide immediate of the byte shuffle, zero for every other opcode.
+    /// Wide immediate of the byte shuffles and the vector constant, zero for
+    /// every other opcode.
     ///
-    /// Byte `i` of the mask names where output lane `i` reads from: zero
-    /// through fifteen index the first source, sixteen through thirty-one the
-    /// second, and a vector wider than 128 bits applies the same mask to every
-    /// 128-bit lane on its own.
+    /// For a shuffle, byte `i` of the mask names where output lane `i` reads
+    /// from: zero through fifteen index the first source, sixteen through
+    /// thirty-one the second, and a vector wider than 128 bits applies the
+    /// same mask to every 128-bit lane on its own. For `Vconst128` the sixteen
+    /// bytes are the value itself, which is the same shape read a lane at a
+    /// time and the reason one field carries both.
     pub mask: u128,
     /// Record number of the function this instruction is decoded from.
     ///
@@ -646,6 +649,16 @@ fn decode_instruction(
                 *register = cursor.reg()?;
             }
         }
+        OperandLayout::ThreeRegistersU8 => {
+            for register in &mut instruction.regs[..3] {
+                *register = cursor.reg()?;
+            }
+            instruction.aux = u32::from(cursor.byte()?);
+        }
+        OperandLayout::RegisterU128 => {
+            instruction.regs[0] = cursor.reg()?;
+            instruction.mask = cursor.u128()?;
+        }
         OperandLayout::ThreeRegistersU128 => {
             for register in &mut instruction.regs[..3] {
                 *register = cursor.reg()?;
@@ -1191,6 +1204,7 @@ impl IrProgram for Program {
             registers,
             immediate: instruction.immediate,
             auxiliary: instruction.aux,
+            mask: instruction.mask,
             target: local_target(function, instruction.target_index),
             callee: self.entered(instruction),
             pc: instruction.pc,

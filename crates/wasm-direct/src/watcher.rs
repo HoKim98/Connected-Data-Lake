@@ -19,6 +19,8 @@ use wasm_direct_core::{
     result::Result,
 };
 
+use crate::say::failed;
+
 #[inline]
 pub(crate) fn validate_filename(path: &Path) -> Option<ModuleType> {
     match path.extension()?.to_str()? {
@@ -166,9 +168,7 @@ impl Watcher {
 
             let recursive_mode = RecursiveMode::NonRecursive;
             if let Err(error) = watcher.watch(&watcher_dir, recursive_mode) {
-                #[cfg(feature = "tracing")]
-                ::tracing::error!("Crashed filesystem watcher: {error}");
-                let _ = error;
+                failed!("Crashed filesystem watcher: {error}");
                 return Ok(());
             }
 
@@ -180,7 +180,9 @@ impl Watcher {
             // Terminate
             #[cfg(feature = "tracing")]
             ::tracing::info!("Terminating filesystem watcher...");
-            let _ = tx.close().await;
+            if let Err(error) = tx.close().await {
+                failed!("Failed to close the watcher channel: {error}");
+            }
 
             // Complete
             #[cfg(feature = "tracing")]

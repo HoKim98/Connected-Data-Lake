@@ -20,7 +20,7 @@ fn addr_noreplace_fails_clean_on_collision_succeeds_when_free() {
     // Occupy ADDR (held for the duration of the test). Whether this reservation
     // wins or something is already there, ADDR ends up occupied.
     let _occupied = Mmap::anonymous()
-        .addr_noreplace(ADDR as *mut c_void)
+        .addr_noreplace(::core::ptr::without_provenance_mut::<c_void>(ADDR))
         .capacity(ALIGN)
         .private()
         .build();
@@ -29,7 +29,7 @@ fn addr_noreplace_fails_clean_on_collision_succeeds_when_free() {
     // clobber — this is the guard that protects the shared slab's absolute
     // pointers from a colliding peer mapping.
     let collide = Mmap::anonymous()
-        .addr_noreplace(ADDR as *mut c_void)
+        .addr_noreplace(::core::ptr::without_provenance_mut::<c_void>(ADDR))
         .capacity(ALIGN)
         .private()
         .build();
@@ -40,7 +40,7 @@ fn addr_noreplace_fails_clean_on_collision_succeeds_when_free() {
 
     // At a free, aligned VA it MUST succeed (the normal `from_cxl` path).
     let free = Mmap::anonymous()
-        .addr_noreplace(FREE as *mut c_void)
+        .addr_noreplace(::core::ptr::without_provenance_mut::<c_void>(FREE))
         .capacity(ALIGN)
         .private()
         .build();

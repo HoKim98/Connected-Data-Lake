@@ -607,7 +607,7 @@ mod shared_mapping_tests {
             // mapping or fails without replacing an existing mapping.
             let ptr = unsafe {
                 ::libc::mmap(
-                    addr as *mut c_void,
+                    ptr::with_exposed_provenance_mut::<c_void>(addr),
                     len,
                     ::libc::PROT_READ | ::libc::PROT_WRITE,
                     ::libc::MAP_SHARED | ::libc::MAP_FIXED_NOREPLACE,

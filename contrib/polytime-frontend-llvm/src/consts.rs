@@ -309,6 +309,15 @@ pub(crate) const WIDE_TURN_MASK: i8 = 127;
 /// widening it would change the bits the softfloat body reading it expects.
 pub(crate) const NARROW_FLOAT_BITS: u32 = 16;
 
+/// Bits LLVM states one lane's answer to a comparison in.
+///
+/// One, which is LLVM's reading and not a width this frontend chose: an
+/// `icmp` over a vector answers `<N x i1>` whatever the lanes it compared
+/// were. It is named here so that the one place that recognizes a lane mask
+/// reads as recognizing LLVM's own spelling of a predicate rather than as
+/// testing a number somebody picked.
+pub(crate) const LANE_PREDICATE_BITS: u32 = 1;
+
 /// The largest thirty-two bit number a signed reading answers.
 ///
 /// A saturating signed operation answers one of the two ends of the range,

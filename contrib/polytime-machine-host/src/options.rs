@@ -127,6 +127,149 @@ pub struct NativeMachineOptions {
     )]
     pub hold_across_branch: bool,
 
+    /// Whether an addition whose answer is neither operand is spelled as
+    /// address arithmetic.
+    ///
+    /// The guest's addition names three registers. This host's `add` names
+    /// two and overwrites one, so an answer that is neither operand costs a
+    /// copy ahead of the add, and an answer that is the right operand costs a
+    /// second copy to hold that operand out of the way. Its address
+    /// arithmetic reads two registers and writes a third in one instruction,
+    /// which is the form the guest asked for.
+    ///
+    /// The one difference is the flags, which address arithmetic leaves alone
+    /// and `add` writes. Every directive this machine emits that reads a flag
+    /// writes the comparison that sets it first, so no addition's flags are
+    /// read, and the measurement says so: with this on, all twenty-nine works
+    /// of `demo-guest-yield` answer three, the sink is 262,144 bytes, `run`
+    /// and `bench --oneshot` answer zero, and the whole answer file is
+    /// byte-identical to the one this off produces.
+    ///
+    /// It takes out more than it was asked to. 2,365 bodies shrink and
+    /// **none grows**, for 220,528 fewer bytes, and the register-to-register
+    /// moves in the image fall from 176,185 to 83,546, which is 92,639 gone
+    /// and 52.6% of them: the copy ahead of the add and the second copy that
+    /// held the right operand out of the way both go.
+    ///
+    /// It stood off, because fewer instructions is not less time here and the
+    /// measurement said which way each family went.
+    /// `copy-8-1000-x` was 3.2451, 3.2114 and 3.2218 µs with it off against
+    /// 2.9674, 3.0357 and 3.0614 µs with it on, which is 6.0% off the turn.
+    /// `malloc-64-uninit-1000-x` was 88.431, 86.699 and 86.837 µs off against
+    /// 92.886, 93.131 and 91.894 µs on, which is 6.5% *added* to the turn.
+    /// Every one of those twelve confidence bands is inside 1.6% of its own
+    /// median and the load average fell across the run, so neither direction
+    /// is noise.
+    ///
+    /// What separates them is the one thing this instruction is not: the
+    /// three-operand form of it is not the two-operand form with the copy
+    /// removed. The copy it removes is the kind this host's renamer answers
+    /// without executing, while the form that replaces the pair is longer in
+    /// latency and narrower in the ports it issues on. A body whose turn is a
+    /// dependency chain therefore pays for it and a body whose turn is a
+    /// stream of independent work is paid by it, which is exactly the two
+    /// families measured. Turning it on everywhere is the wrong shape; the
+    /// answer it is waiting for is which additions sit on a chain.
+    ///
+    /// That answer now exists and this reads it. A walk names, one step at a
+    /// time, whether the step sits on a chain a loop carries around its own
+    /// back edge, and an addition named as carried keeps the copy and the
+    /// two-operand sum whatever this says. So this no longer means *every*
+    /// addition whose answer is neither operand; it means every such addition
+    /// nothing waits a turn of a loop for.
+    ///
+    /// The gate is a third of them. On the same image, with every other flag
+    /// held: 2,354 bodies shrink and **none grows**, for 142,465 fewer bytes
+    /// against the 220,528 the ungated form takes, and the
+    /// register-to-register moves fall from 176,185 to 116,257, which is
+    /// 59,928 gone where the ungated form takes 92,639. All twenty-nine works
+    /// answer three, the sink is 262,144 bytes, `run` and `bench --oneshot`
+    /// answer zero and the whole answer file is byte-identical to the one
+    /// this off produces.
+    ///
+    /// The gate is what turned the default on, and it is on by measurement.
+    /// The family that paid stops paying: `malloc-64-uninit-1000-x` is 86.581,
+    /// 88.083 and 86.510 µs with it off against 87.098, 86.963 and 86.625 µs
+    /// with it on, which is the 6.5% gone and 0.4% left in its place, on a
+    /// load average that fell from 4.05 to 3.20 across the run. The family
+    /// that was paid keeps being paid: `copy-8-1000-x` is 3.2450, 3.2680 and
+    /// 4.1475 µs off against 2.9164, 3.7301 and 3.0794 µs on, which is 8.8%
+    /// off the turn by the mean of the three pairs and 10.1% by the median of
+    /// the three differences.
+    ///
+    /// What that second measurement also shows, and what is *not* named, is
+    /// that `copy-8-1000-x` runs in two modes here. Every one of its six
+    /// confidence bands is inside 1.5% of its own median except one, so no
+    /// round is noisy inside itself, and yet one round of each answer sits
+    /// about 28% above the other two rounds of that same answer. One slow
+    /// round fell to each side, which is what says the mode belongs to the
+    /// process and not to the emission: each round is a fresh one with its own
+    /// environment, and this host places a body differently for it. Naming
+    /// that mode is what would turn the 8.8% into a number with one reading.
+    ///
+    /// The two answers differ in the emitted body and in nothing else, so one
+    /// build measures both.
+    #[arg(
+        long = "machine-native-indexed-add",
+        env = "POLYTIME_MACHINE_NATIVE_INDEXED_ADD",
+        default_value_t = true,
+        action = ::clap::ArgAction::Set
+    )]
+    pub indexed_add: bool,
+
+    /// Whether a zero extension of a register a zero extension already wrote
+    /// emits nothing.
+    ///
+    /// A thirty-two-bit step of this host writes the low half of a register
+    /// and clears the high half, so the value a zero extension leaves in a
+    /// guest register is already the value the *next* zero extension of that
+    /// same register would answer. The guest states the extension again at
+    /// every access of an index it has already narrowed, and every one of
+    /// those after the first is a truncation of a half that is zero.
+    ///
+    /// The set this reads is the machine's own and not a walk's: a bit is set
+    /// where a zero extension wrote the register, cleared where anything else
+    /// writes it, cleared at every landing, because an edge arriving from
+    /// elsewhere carries its own values, and cleared at every handover of the
+    /// file to somebody who may write it. A register the set cannot speak
+    /// about is never in it, so a file wider than the set pays the truncation
+    /// rather than losing the half.
+    ///
+    /// The elision is only where the cache places the answer and the operand
+    /// in one host register, which is where the emitted instruction would be
+    /// a truncation and nothing else. Where they land in two, the move is
+    /// still the whole of what the step means and is still emitted.
+    ///
+    /// Measured on `demo-guest-yield`, it is worth **exactly zero bytes**:
+    /// the image this on emits is byte-identical to the one this off emits,
+    /// fingerprint `6e768fe79a0f86f6` and all, across 5,582 records, and all
+    /// twenty-nine works answer three either way. The guest carries 35,784
+    /// truncations whose operand and answer are one host register, which is
+    /// 2.8% of its 1,284,179 instructions and 30% of its 119,794 narrow
+    /// moves, and *not one of them* names a register this run had already
+    /// counted. So the set is empty at every one of them, and what empties it
+    /// is the run boundary: a landing, a call, a host operation and every
+    /// other point that hands the file over. The guest does re-state the
+    /// extension at every access, but never twice inside one run, so what
+    /// this handle asks is not the question that would answer it. That
+    /// question is the same one the write-back at a landing asks, which is
+    /// agreement between the edges that arrive there, and a set the machine
+    /// remembers by itself cannot reach it.
+    ///
+    /// It stays off, and it is kept rather than deleted because the zero is
+    /// the measurement: a later walk that answers what a landing's edges
+    /// agree on has a place to be read.
+    ///
+    /// The two answers differ in the emitted body and in nothing else, so one
+    /// build measures both.
+    #[arg(
+        long = "machine-native-counted-extension",
+        env = "POLYTIME_MACHINE_NATIVE_COUNTED_EXTENSION",
+        default_value_t = false,
+        action = ::clap::ArgAction::Set
+    )]
+    pub counted_extension: bool,
+
     /// Whether a landing one edge reaches keeps what the cache holds.
     ///
     /// A landing is where control can arrive from somewhere else, so the
@@ -143,8 +286,26 @@ pub struct NativeMachineOptions {
     /// write-back and neither needs an emptying.
     ///
     /// A walk that says nothing leaves every landing joined, which makes the
-    /// two answers identical rather than one of them wrong. The two differ in
-    /// the emitted body and in nothing else, so one build measures both.
+    /// two answers identical rather than one of them wrong.
+    ///
+    /// Measured on `demo-guest-yield`, it is worth **exactly zero bytes**:
+    /// the image this on emits is byte-identical to the one this off emits,
+    /// fingerprint and all, across 5,582 records. Counting the edge that
+    /// *falls into* a landing is what makes it so. A landing is written
+    /// because a transfer names it, and almost every one of those also has
+    /// the step above it falling in, which is a second edge; a landing with
+    /// only the transfer edge is one the step above it jumped away from, and
+    /// that jump already emptied the cache, so keeping it is keeping nothing.
+    ///
+    /// What the same build says is that the landings themselves are not
+    /// cheap: emptying the cache at *no* landing at all takes the emitted
+    /// bytes from 7,401,802 to 7,299,628, which is 102,174 bytes of
+    /// write-back that a landing is where control arrives from elsewhere. So
+    /// the write-back is real and it wants agreement between the edges, and
+    /// not the absence of one.
+    ///
+    /// The two differ in the emitted body and in nothing else, so one build
+    /// measures both.
     #[arg(
         long = "machine-native-hold-across-landing",
         env = "POLYTIME_MACHINE_NATIVE_HOLD_ACROSS_LANDING",
@@ -165,6 +326,62 @@ pub struct NativeMachineOptions {
     /// Turning this on adds the callee-saved half, which a body pays for with
     /// a push at its opening and a pop at each of its exits, and which
     /// survives an entry into anything written to this host's own convention.
+    /// A record buys it only where [`crate::native`]'s answer to
+    /// `Emitter::pressure` says the record names more distinct guest
+    /// registers than the volatile half already holds, so a record that could
+    /// not fill the wider bank pays nothing at all for it.
+    ///
+    /// Measured on `demo-guest-yield`, with every other flag held: 1,283
+    /// bodies grow and 534 shrink for **1,769 more bytes**, the file stores
+    /// fall from 270,004 to 262,728 and the loads from 190,170 to 173,572,
+    /// which is 23,874 fewer file round-trips. All twenty-nine works answer
+    /// three, the sink is 262,144 bytes and the answer file is
+    /// byte-identical. `copy-8-1000-x` is 5.1608, 5.1507 and 5.4568 µs with
+    /// it off against 4.9513, 4.9586 and 4.9680 µs with it on, which is 3.9%
+    /// off the turn.
+    ///
+    /// It stays off, and it now stays off by measurement rather than for want
+    /// of one. Re-measured against the emission [`Self::indexed_add`] settled,
+    /// with the eight `malloc` families and the three `copy` families
+    /// alternating so no arm holds the machine while the other waits: 1,283
+    /// bodies grow becomes 1,317 and 534 shrink becomes 492, for **22,607
+    /// more bytes**, and the pushes go from 5,800 to 12,198. The image this
+    /// off emits carries fingerprint `6e768fe79a0f86f6` and the one this on
+    /// emits `ce35cd8ec36dc6db`; both answer three at all twenty-nine works,
+    /// both leave a 262,144-byte sink, and the answer files are identical.
+    ///
+    /// The `malloc` family does not answer for the wider bank at all.
+    /// `malloc-0-uninit-1000-x`, `malloc-0-zeroed-1000-x`,
+    /// `malloc-64-zeroed-1000-x`, `malloc-4-kib-uninit-1000-x` and
+    /// `malloc-4-kib-zeroed-1000-x` are a wash inside a percent;
+    /// `malloc-8-uninit-1000-x` is 84.612, 83.960 and 84.046 µs off against
+    /// 85.533, 85.235 and 85.848 µs on, and `malloc-8-zeroed-1000-x` is
+    /// 78.650, 78.545 and 78.824 µs against 79.745, 80.196 and 79.920 µs,
+    /// which is 1.6% and 1.5% *lost*. `malloc-64-uninit-1000-x`, the name that
+    /// pointed both ways, still does: 89.888, 87.181 and 89.342 µs off
+    /// against 87.118, 89.684 and 87.479 µs on, two arms whose rounds
+    /// interleave. So the contradiction was never a disagreement between the
+    /// families; it was one family carrying a mode of its own at a load
+    /// average above ten, and it is gone at a load average of four.
+    ///
+    /// The family that answers is `copy`, and it is split by size.
+    /// `copy-8-1000-x` is 3.0093, 2.9865 and 3.0741 µs off against 4.1766,
+    /// 3.9516 and 3.9563 µs on, which is 31.5% lost with every round of one
+    /// arm above every round of the other; `copy-64-1000-x` is 9.4398, 9.4037
+    /// and 9.4541 µs against 10.117, 10.101 and 10.691 µs, 7.4% lost the same
+    /// way. `copy-4-kib-1000-x` is the one that gains: 363.16, 434.17 and
+    /// 367.53 µs off against 347.86, 348.14 and 354.72 µs on, where the off
+    /// arm's own three rounds spread 19.6% and the on arm's spread 2.0%, so
+    /// what that pair carries is the ordering, every on round below every off
+    /// round, and not the size of the difference.
+    ///
+    /// What that reverses is this handle's own earlier 3.9%, and the reversal
+    /// is the reading: that number was measured with [`Self::indexed_add`]
+    /// off. Splitting the add outside the chain already took what the wider
+    /// bank was buying `copy-8-1000-x`, and what the wider bank still charges
+    /// is the push at the head of a record and the pop at each of its exits.
+    /// A body entered a thousand times pays that a thousand times over, and a
+    /// body that moves four kilobytes a turn does not notice it.
     ///
     /// The two answers differ in the emitted body and in nothing else, so one
     /// build measures both.
@@ -189,17 +406,35 @@ pub struct NativeMachineOptions {
     /// named, which makes the two answers identical rather than one of them
     /// wrong.
     ///
-    /// The default is off because turning it on miscompiles. `epipe-stage-1`
-    /// of `demo-guest-yield` answers zero under `run` and dies of an illegal
-    /// instruction under `bench` with this on, and answers zero under both
-    /// with it off, every other flag held. So the walk this reads calls a
-    /// register dead that something still reads, and the set it answers is
-    /// wrong somewhere this measurement leaves open. It stays behind the flag
-    /// until a measurement names that somewhere.
+    /// The default is on, and it is on by measurement and not by argument.
+    /// It stood off because turning it on miscompiled: `epipe-stage-1` of
+    /// `demo-guest-yield` answered zero under `run` and died of an illegal
+    /// instruction under `bench`. That is gone. On the same image, with every
+    /// other flag held, this on compiles 5,582 of 5,582 records, shrinks
+    /// 1,371 bodies and grows 7 for **135,937 fewer bytes**, takes the file
+    /// stores from 270,004 to 250,358 and leaves the loads at 190,170 against
+    /// 190,207, and answers `run` and `bench --oneshot` with zero. All
+    /// twenty-nine works answer three, the sink is 262,144 bytes, and the
+    /// whole answer file is byte-identical to the one this off produces.
+    ///
+    /// It is faster by the same measurement: `copy-8-1000-x` is 5.0777,
+    /// 5.1088 and 5.1363 µs with it off against 3.8431, 3.9667 and 3.8784 µs
+    /// with it on across three alternating rounds of one binary, which is
+    /// 24.0% off the turn; `malloc-64-uninit-1000-x` is 91.347 and 95.506 µs
+    /// against 86.629 and 87.539 µs in the two rounds whose confidence band
+    /// stayed inside one percent.
+    ///
+    /// What is *not* named is why the illegal instruction went away. The
+    /// answer file being identical across all twenty-nine works says the set
+    /// this reads is right on everything measured here, and says nothing
+    /// about what made it right. The disappearance itself reproduces: with
+    /// this at its default and [`Self::resident_bank`] off, all twenty-nine
+    /// works answer zero and the sink is 262,144 bytes, and `epipe-stage-1` is
+    /// among them. So what is missing is a name and not a repeat.
     #[arg(
         long = "machine-native-live-write-back",
         env = "POLYTIME_MACHINE_NATIVE_LIVE_WRITE_BACK",
-        default_value_t = false,
+        default_value_t = true,
         action = ::clap::ArgAction::Set
     )]
     pub live_write_back: bool,
@@ -264,6 +499,27 @@ pub struct NativeMachineOptions {
     /// fewer to allocate from point to point, and it is bounded by the floor
     /// a three-operand step needs. The two answers differ in the emitted body
     /// and in nothing else, so one build measures both.
+    ///
+    /// It stays off, and it is not a collision with a wider bank: this handle
+    /// alone miscompiles. On `demo-guest-yield` with every other flag held,
+    /// twenty-nine of twenty-nine works answer zero with this off, and with it
+    /// on `regex-stage-1` and `regex-stage-2` die of an illegal instruction
+    /// while the other twenty-seven still answer zero. Turning
+    /// [`Self::promote_frame_cell`] off as well does not save them; it changes
+    /// only how they die, from the illegal instruction to a segmentation
+    /// fault, which is a body reaching an address rather than a body reaching
+    /// the trap. Two features sharing the held bank would not behave that way.
+    ///
+    /// It loses on the emitted body too, which says the ceiling is the
+    /// guest's own shape and not the miscompilation. Emitted bytes go from
+    /// 7,265,865 to 7,327,887 and the instructions from 1,344,110 to
+    /// 1,345,928; the file stores fall from 250,358 to 232,382, which is
+    /// 17,976 saved at the landings, and the loads rise from 190,207 to
+    /// 210,004, which is 19,797 read back after a call. The round trips
+    /// therefore go *up*, 440,565 to 442,386. This guest holds 59,018
+    /// landings against 23,608 call sites, and at that density what a
+    /// residency saves at a landing is taken back at a call. That ratio is
+    /// the ceiling of this handle.
     #[arg(
         long = "machine-native-resident-bank",
         env = "POLYTIME_MACHINE_NATIVE_RESIDENT_BANK",

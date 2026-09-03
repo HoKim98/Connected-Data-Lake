@@ -7,7 +7,7 @@ use ::inkwell::{
     types::{AsTypeRef, BasicTypeEnum},
     values::{
         AnyValue, AsValueRef, BasicValueEnum, FunctionValue, InstructionOpcode,
-        InstructionValue, PhiValue, PointerValue,
+        InstructionValue, Operand, PhiValue, PointerValue, VectorValue,
     },
 };
 use ::polyasm_format::{access::access, bank::Bank, executable::Opcode};
@@ -19,6 +19,62 @@ use ::wasm_direct_core::{
 };
 
 use crate::options::LlvmFrontendOptions;
+
+/// Reading one operand where the value a register could hold is the answer.
+///
+/// `inkwell` answers every operand as a basic value and reaches an
+/// `unreachable` for one whose type is none: a metadata argument, a token, a
+/// label used as a value. LLVM writes those, and a real module reaches this
+/// frontend holding them — `llvm.experimental.noalias.scope.decl` carries a
+/// metadata argument and the inliner writes one per inlined `&mut`. Whether a
+/// type is a basic one is a fact the type itself answers, so it is asked here
+/// and an operand no register could ever hold is absent rather than fatal.
+pub(crate) trait BasicOperand<'ctx> {
+    /// Answers operand `index`, or nothing where no register holds it.
+    fn basic_operand(self, index: u32) -> Option<Operand<'ctx>>;
+}
+
+impl<'ctx> BasicOperand<'ctx> for InstructionValue<'ctx> {
+    fn basic_operand(self, index: u32) -> Option<Operand<'ctx>> {
+        use ::llvm_sys::LLVMTypeKind;
+        use ::llvm_sys::core::{
+            LLVMGetOperand, LLVMGetTypeKind, LLVMIsABasicBlock, LLVMTypeOf,
+        };
+
+        if index >= self.get_num_operands() {
+            return None;
+        }
+        // SAFETY: the index is inside the count the instruction just gave,
+        // and every pointer below is this module's own.
+        unsafe {
+            let held = LLVMGetOperand(self.as_value_ref(), index);
+            if held.is_null() {
+                return None;
+            }
+            if LLVMIsABasicBlock(held).is_null()
+                && !matches!(
+                    LLVMGetTypeKind(LLVMTypeOf(held)),
+                    LLVMTypeKind::LLVMHalfTypeKind
+                        | LLVMTypeKind::LLVMBFloatTypeKind
+                        | LLVMTypeKind::LLVMFloatTypeKind
+                        | LLVMTypeKind::LLVMDoubleTypeKind
+                        | LLVMTypeKind::LLVMX86_FP80TypeKind
+                        | LLVMTypeKind::LLVMFP128TypeKind
+                        | LLVMTypeKind::LLVMPPC_FP128TypeKind
+                        | LLVMTypeKind::LLVMIntegerTypeKind
+                        | LLVMTypeKind::LLVMStructTypeKind
+                        | LLVMTypeKind::LLVMPointerTypeKind
+                        | LLVMTypeKind::LLVMArrayTypeKind
+                        | LLVMTypeKind::LLVMVectorTypeKind
+                        | LLVMTypeKind::LLVMScalableVectorTypeKind
+                )
+            {
+                return None;
+            }
+            self.get_operand_unchecked(index)
+        }
+    }
+}
 
 #[derive(Copy, Clone, Debug)]
 /// What one callee resolves to.
@@ -341,10 +397,6 @@ struct Compared<'ctx> {
 
     /// The register width both sides occupy.
     width: Vector,
-
-    /// Where the comparison stood, so its operands expire at their own site
-    /// and never at the instruction that consumes the pair.
-    order: usize,
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -372,6 +424,10 @@ pub struct Lowering<'a, 'ctx> {
     labels: HashMap<usize, usize>,
     lanes: HashMap<usize, (BasicValueEnum<'ctx>, usize)>,
     compared: HashMap<usize, Compared<'ctx>>,
+    compared_uses: HashMap<usize, usize>,
+    compared_last: HashMap<usize, usize>,
+    deferred: HashSet<usize>,
+    masked: HashMap<usize, Vector>,
     counted: HashMap<usize, (BasicValueEnum<'ctx>, usize)>,
     count_only: HashSet<usize>,
     last_use: HashMap<usize, usize>,
@@ -416,6 +472,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             labels: HashMap::new(),
             lanes: HashMap::new(),
             compared: HashMap::new(),
+            compared_uses: HashMap::new(),
+            compared_last: HashMap::new(),
+            deferred: HashSet::new(),
+            masked: HashMap::new(),
             counted: HashMap::new(),
             count_only: HashSet::new(),
             last_use: HashMap::new(),
@@ -552,7 +612,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     }
                 }
                 for operand in 0..instruction.get_num_operands() {
-                    let Some(held) = instruction.get_operand(operand) else {
+                    let Some(held) = instruction.basic_operand(operand) else {
                         continue;
                     };
                     if let Some(value) = held.value() {
@@ -638,7 +698,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut count = 0_usize;
         for index in 0..arity {
             let Some(operand) =
-                instruction.get_operand(index).and_then(|held| held.value())
+                instruction.basic_operand(index).and_then(|held| held.value())
             else {
                 continue;
             };
@@ -674,7 +734,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let mut passed = 0_usize;
                 for index in 0..arity {
                     let Some(operand) = instruction
-                        .get_operand(index)
+                        .basic_operand(index)
                         .and_then(|held| held.value())
                     else {
                         continue;
@@ -717,7 +777,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }
                 for index in 0..instruction.get_num_operands() {
                     let Some(value) = instruction
-                        .get_operand(index)
+                        .basic_operand(index)
                         .and_then(|operand| operand.value())
                     else {
                         continue;
@@ -766,6 +826,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 {
                     self.shapes.insert(key, fields);
                 }
+                self.classes.insert(key, (width, bank));
                 let candidate = Candidate {
                     bank,
                     key,
@@ -1384,10 +1445,18 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 | InstructionOpcode::BitCast
                 | InstructionOpcode::Trunc
         ) && let Some(source) =
-            instruction.get_operand(0).and_then(|held| held.value())
-            && self.compared.contains_key(&key_basic(source))
+            instruction.basic_operand(0).and_then(|held| held.value())
+            && (self.compared.contains_key(&key_basic(source))
+                || self.masked.contains_key(&key_basic(source)))
         {
             return self.from_comparison(instruction, order);
+        }
+        if matches!(opcode, InstructionOpcode::And | InstructionOpcode::Or)
+            && let Some(width) = BasicTypeEnum::try_from(instruction.get_type())
+                .ok()
+                .and_then(lane_mask)
+        {
+            return self.lane_bitwise(instruction, order, width);
         }
         if self.touches_vector(instruction)
             && !matches!(
@@ -1456,7 +1525,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             | InstructionOpcode::UIToFP => self.retype(instruction, order),
             InstructionOpcode::ICmp => {
                 let compared = instruction
-                    .get_operand(0)
+                    .basic_operand(0)
                     .and_then(|held| held.value())
                     .map(|held| held.get_type());
                 if compared.is_some_and(|ty| self.is_wide(Some(ty))) {
@@ -1480,7 +1549,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             | InstructionOpcode::PtrToInt
             | InstructionOpcode::IntToPtr => {
                 let from = instruction
-                    .get_operand(0)
+                    .basic_operand(0)
                     .and_then(|held| held.value())
                     .map(|held| held.get_type());
                 let into = instruction.get_type().try_into().ok();
@@ -1522,7 +1591,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         (0..instruction.get_num_operands()).any(|index| {
             instruction
-                .get_operand(index)
+                .basic_operand(index)
                 .and_then(|operand| operand.value())
                 .and_then(|value| vectored(value.get_type()))
                 .is_some()
@@ -1553,9 +1622,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(Unsupported, "no vector register holds this insertion");
         }
         let (Some(base), Some(lane), Some(at)) = (
-            instruction.get_operand(0).and_then(|held| held.value()),
-            instruction.get_operand(1).and_then(|held| held.value()),
-            instruction.get_operand(2).and_then(|held| held.value()),
+            instruction.basic_operand(0).and_then(|held| held.value()),
+            instruction.basic_operand(1).and_then(|held| held.value()),
+            instruction.basic_operand(2).and_then(|held| held.value()),
         ) else {
             bail!(Unsupported, "an insertion names fewer than three operands");
         };
@@ -1627,7 +1696,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         width: Vector,
     ) -> Result<()> {
         let Some(source) =
-            instruction.get_operand(0).and_then(|held| held.value())
+            instruction.basic_operand(0).and_then(|held| held.value())
         else {
             bail!(Unsupported, "a shuffle names no first source");
         };
@@ -1684,8 +1753,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             );
         };
         let (Some(left), Some(right)) = (
-            instruction.get_operand(0).and_then(|held| held.value()),
-            instruction.get_operand(1).and_then(|held| held.value()),
+            instruction.basic_operand(0).and_then(|held| held.value()),
+            instruction.basic_operand(1).and_then(|held| held.value()),
         ) else {
             bail!(Unsupported, "a shuffle names fewer than two sources");
         };
@@ -1769,7 +1838,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             );
         };
         let Some(counted) =
-            instruction.get_operand(1).and_then(|held| held.value())
+            instruction.basic_operand(1).and_then(|held| held.value())
         else {
             bail!(Unsupported, "a shift names no count");
         };
@@ -1870,8 +1939,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         width: Vector,
     ) -> Result<()> {
         let (Some(left), Some(right)) = (
-            instruction.get_operand(0).and_then(|held| held.value()),
-            instruction.get_operand(1).and_then(|held| held.value()),
+            instruction.basic_operand(0).and_then(|held| held.value()),
+            instruction.basic_operand(1).and_then(|held| held.value()),
         ) else {
             bail!(Unsupported, "a comparison names fewer than two sides");
         };
@@ -1885,10 +1954,59 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 right,
                 predicate,
                 width,
-                order,
             },
         );
+        for side in [left, right] {
+            let key = key_basic(side);
+            *self.compared_uses.entry(key).or_insert(0) += 1;
+            self.compared_last
+                .entry(key)
+                .and_modify(|held| *held = (*held).max(order))
+                .or_insert(order);
+        }
         Ok(())
+    }
+
+    /// Releases what one comparison read, once every comparison has read it.
+    ///
+    /// A comparison is emitted where its answer is consumed and not where it
+    /// stands, so the order comparisons are emitted in is the order their
+    /// readers stand in and not their own. A needle compared against four
+    /// windows is read by four comparisons whose registers are written in
+    /// whatever order the combination names them, and releasing it at the
+    /// first one to be emitted takes it away from three that have not run
+    /// yet. So the count of comparisons still owing a read is what decides,
+    /// and the order the release is asked at is the last comparison's, which
+    /// is the only order the value's own last use can be if no other
+    /// instruction reads it at all.
+    fn spent(&mut self, value: BasicValueEnum<'ctx>) {
+        let key = key_basic(value);
+        let Some(owing) = self.compared_uses.get_mut(&key) else {
+            return;
+        };
+        *owing = owing.saturating_sub(1);
+        if *owing != 0 {
+            return;
+        }
+        if self.deferred.remove(&key) {
+            self.released(key);
+            return;
+        }
+        let Some(order) = self.compared_last.get(&key).copied() else {
+            return;
+        };
+        self.retire(value, order);
+    }
+
+    /// Hands one value's register back where nothing else will read it.
+    #[inline]
+    fn released(&mut self, key: usize) {
+        if self.pinned.contains_key(&key) || self.spilled.contains_key(&key) {
+            return;
+        }
+        if let Some(register) = self.registers.assigned.remove(&key) {
+            self.registers.release(register);
+        }
     }
 
     /// Selects the step one comparison over byte lanes is the first half of.
@@ -1921,10 +2039,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         order: usize,
     ) -> Result<()> {
         let Some(source) =
-            instruction.get_operand(0).and_then(|held| held.value())
+            instruction.basic_operand(0).and_then(|held| held.value())
         else {
             bail!(Unsupported, "a conversion names no operand");
         };
+        if let Some(width) = self.masked.get(&key_basic(source)).copied() {
+            return self.from_lane_mask(instruction, order, source, width);
+        }
         let Some(held) = self.compared.get(&key_basic(source)).copied() else {
             bail!(Unsupported, "a conversion reads no recorded comparison");
         };
@@ -1960,8 +2081,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 )?;
                 self.discard(temporary);
                 self.expire(instruction, order);
-                self.retire(held.left, held.order);
-                self.retire(held.right, held.order);
+                self.spent(held.left);
+                self.spent(held.right);
                 Ok(())
             }
             InstructionOpcode::BitCast => {
@@ -1994,7 +2115,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         )?;
                         self.discard(temporary);
                         self.expire(instruction, order);
-                        self.retire(held.left, held.order);
+                        self.spent(held.left);
                         Ok(())
                     }
                     IntPredicate::EQ => {
@@ -2017,8 +2138,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         )?;
                         self.discard(temporary);
                         self.expire(instruction, order);
-                        self.retire(held.left, held.order);
-                        self.retire(held.right, held.order);
+                        self.spent(held.left);
+                        self.spent(held.right);
                         Ok(())
                     }
                     other => bail!(
@@ -2037,6 +2158,137 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
     }
 
+    /// Selects the step two lane comparisons combined bit by bit become.
+    ///
+    /// LLVM writes a prefilter that wants two bytes at once as two byte-lane
+    /// equalities and one bitwise operation over the `<N x i1>` each answers.
+    /// PolyASM has no register of bits, so the mask each comparison answers is
+    /// materialized as the whole byte lanes the registry's equality writes,
+    /// and the registry's own conjunction or disjunction combines them. Both
+    /// spellings answer the same thing lane by lane, because a lane is all
+    /// ones or all zeroes in either reading, and the gather that follows reads
+    /// each lane's high bit either way.
+    ///
+    /// The result is recorded as a mask living in a register, so the gather
+    /// that reads it finds it where [`Lowering::from_lane_mask`] looks. A
+    /// combination of anything but two comparisons this frontend already
+    /// spells is refused by name in [`Lowering::lane_register`].
+    fn lane_bitwise(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+        width: Vector,
+    ) -> Result<()> {
+        let opcode = match instruction.get_opcode() {
+            InstructionOpcode::And => width.conjunction(),
+            InstructionOpcode::Or => width.disjunction(),
+            other => bail!(
+                Unsupported,
+                "the vector registry combines masks by conjunction and by \
+                 disjunction, and LLVM {other:?} is neither"
+            ),
+        };
+        let (Some(left), Some(right)) = (
+            instruction.basic_operand(0).and_then(|held| held.value()),
+            instruction.basic_operand(1).and_then(|held| held.value()),
+        ) else {
+            bail!(Unsupported, "a mask combines fewer than two sides");
+        };
+        let mut temporary = Vec::new();
+        let left = self.lane_register(left, width, &mut temporary)?;
+        let right = self.lane_register(right, width, &mut temporary)?;
+        let destination = self.define(instruction, order)?;
+        self.body.ternary(opcode, destination, left, right)?;
+        self.discard(temporary);
+        self.masked.insert(key_value(instruction), width);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Answers a vector register holding one mask as whole byte lanes.
+    ///
+    /// A recorded comparison has no register yet, so its equality is emitted
+    /// here into one; a mask another combination already left in a register
+    /// is read out of it. Anything else, a constant mask among them, has no
+    /// register and no step that would write one, and is refused by name.
+    fn lane_register(
+        &mut self,
+        value: BasicValueEnum<'ctx>,
+        width: Vector,
+        temporary: &mut Vec<u8>,
+    ) -> Result<u8> {
+        if let Some(held) = self.compared.get(&key_basic(value)).copied() {
+            if held.width != width {
+                bail!(
+                    Unsupported,
+                    "a mask combines a comparison whose own sides fill a \
+                     register of another width"
+                );
+            }
+            if held.predicate != IntPredicate::EQ {
+                bail!(
+                    Unsupported,
+                    "the vector registry carries one comparison and \
+                     LLVM {:?} is not it",
+                    held.predicate
+                );
+            }
+            let register = self.take()?;
+            temporary.push(register);
+            let left = self.value(held.left, temporary)?;
+            let right = self.value(held.right, temporary)?;
+            self.body
+                .ternary(held.width.equality(), register, left, right)?;
+            self.spent(held.left);
+            self.spent(held.right);
+            return Ok(register);
+        }
+        if self.masked.get(&key_basic(value)).copied() == Some(width) {
+            return self.value(value, temporary);
+        }
+        bail!(Unsupported, "no vector register holds this mask")
+    }
+
+    /// Selects the step one combined mask's reader becomes.
+    ///
+    /// The mask already stands in a register as whole byte lanes, so the
+    /// gather is one step and nothing has to write the bit it reads. That is
+    /// the one reading spelled: widening a combined mask back to byte lanes
+    /// is a value it already is and no step here copies a vector register,
+    /// and every other conversion asks for something no lane carries.
+    fn from_lane_mask(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+        source: BasicValueEnum<'ctx>,
+        width: Vector,
+    ) -> Result<()> {
+        if instruction.get_opcode() != InstructionOpcode::BitCast {
+            bail!(
+                Unsupported,
+                "LLVM {:?} reads a combined mask in a shape no PolyASM step \
+                 spells",
+                instruction.get_opcode()
+            );
+        }
+        if !matches!(
+            instruction.get_type().try_into(),
+            Ok(BasicTypeEnum::IntType(_))
+        ) {
+            bail!(
+                Unsupported,
+                "a combined mask is cast to something that is no integer"
+            );
+        }
+        let mut temporary = Vec::new();
+        let held = self.value(source, &mut temporary)?;
+        let destination = self.define(instruction, order)?;
+        self.body.binary(width.bitmask(), destination, held)?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
     /// Releases one value's register where nothing else will.
     ///
     /// A broadcast is two LLVM instructions and one PolyASM step, so the
@@ -2046,15 +2298,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// down one register at a time.
     fn retire(&mut self, value: BasicValueEnum<'ctx>, order: usize) {
         let key = key_basic(value);
-        if self.pinned.contains_key(&key) || self.spilled.contains_key(&key) {
-            return;
-        }
         if self.last_use.get(&key).copied() != Some(order) {
             return;
         }
-        if let Some(register) = self.registers.assigned.remove(&key) {
-            self.registers.release(register);
-        }
+        self.released(key);
     }
 
     /// Selects one stack allocation as an offset from the frame pointer.
@@ -2141,7 +2388,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ) -> Result<()> {
         let mut temporary = Vec::new();
         let Some(kept) = instruction
-            .get_operand(0)
+            .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
             bail!(Unsupported, "a store names no value");
@@ -2216,7 +2463,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut moving = None;
         for index in 1..instruction.get_num_operands() {
             let Some(operand) = instruction
-                .get_operand(index)
+                .basic_operand(index)
                 .and_then(|value| value.value())
             else {
                 continue;
@@ -2452,13 +2699,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ) -> Result<bool> {
         let opcode = instruction.get_opcode();
         let Some(left) = instruction
-            .get_operand(0)
+            .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
             return Ok(false);
         };
         let Some(right) = instruction
-            .get_operand(1)
+            .basic_operand(1)
             .and_then(|operand| operand.value())
         else {
             return Ok(false);
@@ -2572,7 +2819,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let left = self.operand(instruction, 0, &mut temporary)?;
         let right = self.operand(instruction, 1, &mut temporary)?;
         let compared = instruction
-            .get_operand(0)
+            .basic_operand(0)
             .and_then(|operand| operand.value())
             .map(|operand| operand.get_type());
         let wide = self.width(compared)? > 32;
@@ -2677,7 +2924,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut temporary = Vec::new();
         let source = self.operand(instruction, 0, &mut temporary)?;
         let from = instruction
-            .get_operand(0)
+            .basic_operand(0)
             .and_then(|operand| operand.value())
             .map(|operand| operand.get_type());
         let narrow = self.width(from)?;
@@ -2770,12 +3017,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ) -> Result<()> {
         let opcode = instruction.get_opcode();
         let Some(first) =
-            instruction.get_operand(0).and_then(|held| held.value())
+            instruction.basic_operand(0).and_then(|held| held.value())
         else {
             bail!(Unsupported, "a wide operation names no operand");
         };
         let Some(second) =
-            instruction.get_operand(1).and_then(|held| held.value())
+            instruction.basic_operand(1).and_then(|held| held.value())
         else {
             bail!(Unsupported, "a wide operation names one operand");
         };
@@ -3055,8 +3302,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             _ => false,
         };
         let (Some(first), Some(second)) = (
-            instruction.get_operand(0).and_then(|held| held.value()),
-            instruction.get_operand(1).and_then(|held| held.value()),
+            instruction.basic_operand(0).and_then(|held| held.value()),
+            instruction.basic_operand(1).and_then(|held| held.value()),
         ) else {
             bail!(Unsupported, "a comparison names too few operands");
         };
@@ -3139,7 +3386,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ) -> Result<()> {
         let opcode = instruction.get_opcode();
         let Some(source) =
-            instruction.get_operand(0).and_then(|held| held.value())
+            instruction.basic_operand(0).and_then(|held| held.value())
         else {
             bail!(Unsupported, "a conversion names no operand");
         };
@@ -3217,7 +3464,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let left = self.operand(instruction, 0, &mut temporary)?;
         let right = self.operand(instruction, 1, &mut temporary)?;
         let compared = instruction
-            .get_operand(0)
+            .basic_operand(0)
             .and_then(|operand| operand.value())
             .map(|operand| operand.get_type());
         let wide = self.width(compared)? > 32;
@@ -3294,12 +3541,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let condition = self.operand(instruction, 0, &mut temporary)?;
         if self.is_wide(instruction.get_type().try_into().ok()) {
             let Some(first) =
-                instruction.get_operand(1).and_then(|held| held.value())
+                instruction.basic_operand(1).and_then(|held| held.value())
             else {
                 bail!(Unsupported, "a selection names no taken value");
             };
             let Some(second) =
-                instruction.get_operand(2).and_then(|held| held.value())
+                instruction.basic_operand(2).and_then(|held| held.value())
             else {
                 bail!(Unsupported, "a selection names no untaken value");
             };
@@ -3340,12 +3587,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             BasicTypeEnum::try_from(instruction.get_type())
         {
             let Some(first) =
-                instruction.get_operand(1).and_then(|held| held.value())
+                instruction.basic_operand(1).and_then(|held| held.value())
             else {
                 bail!(Unsupported, "a selection names no taken value");
             };
             let Some(second) =
-                instruction.get_operand(2).and_then(|held| held.value())
+                instruction.basic_operand(2).and_then(|held| held.value())
             else {
                 bail!(Unsupported, "a selection names no untaken value");
             };
@@ -3685,13 +3932,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ) -> Result<()> {
         let indices = instruction.get_indices();
         let Some(source) = instruction
-            .get_operand(0)
+            .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
             bail!(Unsupported, "a field insertion names no aggregate");
         };
         let Some(inserted) = instruction
-            .get_operand(1)
+            .basic_operand(1)
             .and_then(|operand| operand.value())
         else {
             bail!(Unsupported, "a field insertion names no value");
@@ -3755,7 +4002,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ) -> Result<()> {
         let indices = instruction.get_indices();
         let Some(source) = instruction
-            .get_operand(0)
+            .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
             bail!(Unsupported, "a field selection names no aggregate");
@@ -4056,7 +4303,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         stem: &str,
     ) -> Result<bool> {
         let Some(held) = instruction
-            .get_operand(0)
+            .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
             bail!(Unsupported, "an intrinsic names no operand");
@@ -4166,9 +4413,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         stem: &str,
     ) -> Result<bool> {
         let (Some(leading), Some(trailing), Some(places)) = (
-            instruction.get_operand(0).and_then(|held| held.value()),
-            instruction.get_operand(1).and_then(|held| held.value()),
-            instruction.get_operand(2).and_then(|held| held.value()),
+            instruction.basic_operand(0).and_then(|held| held.value()),
+            instruction.basic_operand(1).and_then(|held| held.value()),
+            instruction.basic_operand(2).and_then(|held| held.value()),
         ) else {
             bail!(Unsupported, "a funnel shift names too few operands");
         };
@@ -4300,7 +4547,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         stem: &str,
     ) -> Result<bool> {
         let operand = instruction
-            .get_operand(0)
+            .basic_operand(0)
             .and_then(|held| held.value())
             .map(|held| held.get_type());
         let span = self.width(operand)?;
@@ -4400,7 +4647,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         stem: &str,
     ) -> Result<bool> {
         let operand = instruction
-            .get_operand(0)
+            .basic_operand(0)
             .and_then(|held| held.value())
             .map(|held| held.get_type());
         let span = self.width(operand)?;
@@ -4584,7 +4831,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut temporary = Vec::new();
         let source = self.operand(instruction, 0, &mut temporary)?;
         let from = instruction
-            .get_operand(0)
+            .basic_operand(0)
             .and_then(|operand| operand.value())
             .map(|operand| operand.get_type());
         let narrow = self.width(from)?;
@@ -4615,7 +4862,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ) -> Result<()> {
         let arity = instruction.get_num_operands().saturating_sub(1);
         let Some(callee) = instruction
-            .get_operand(arity)
+            .basic_operand(arity)
             .and_then(|operand| operand.value())
         else {
             bail!(Unsupported, "a call names no callee");
@@ -4657,7 +4904,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut placed = Vec::new();
         for index in 0..arity {
             let Some(operand) =
-                instruction.get_operand(index).and_then(|held| held.value())
+                instruction.basic_operand(index).and_then(|held| held.value())
             else {
                 bail!(Unsupported, "a call names no operand {index}");
             };
@@ -4666,7 +4913,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut classes = Vec::new();
         for index in 0..arity {
             let Some(operand) =
-                instruction.get_operand(index).and_then(|held| held.value())
+                instruction.basic_operand(index).and_then(|held| held.value())
             else {
                 continue;
             };
@@ -4893,7 +5140,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     return Ok(false);
                 }
                 let from = instruction
-                    .get_operand(0)
+                    .basic_operand(0)
                     .and_then(|operand| operand.value())
                     .map(|operand| operand.get_type());
                 let narrow = matches!(
@@ -4968,7 +5215,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let mut temporary = Vec::new();
                 if self.is_wide(ty) {
                     let Some(held) = instruction
-                        .get_operand(0)
+                        .basic_operand(0)
                         .and_then(|operand| operand.value())
                     else {
                         bail!(Unsupported, "an intrinsic names no operand");
@@ -5055,7 +5302,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
             "ucmp" | "scmp" => {
                 let compared = instruction
-                    .get_operand(0)
+                    .basic_operand(0)
                     .and_then(|operand| operand.value())
                     .map(|operand| operand.get_type());
                 let wide = self.width(compared)? > 32;
@@ -5200,7 +5447,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         order: usize,
     ) -> Result<()> {
         let Some(source) =
-            instruction.get_operand(0).and_then(|held| held.value())
+            instruction.basic_operand(0).and_then(|held| held.value())
         else {
             bail!(Unsupported, "a freeze names no operand");
         };
@@ -5287,7 +5534,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let expected = self.operand(instruction, 1, &mut temporary)?;
         let fresh = self.operand(instruction, 2, &mut temporary)?;
         let compared = instruction
-            .get_operand(1)
+            .basic_operand(1)
             .and_then(|held| held.value())
             .map(|held| held.get_type());
         let width = self.width(compared)?;
@@ -5323,7 +5570,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let operands = instruction.get_num_operands();
         if operands == 1 {
             let Some(target) = instruction
-                .get_operand(0)
+                .basic_operand(0)
                 .and_then(|operand| operand.block())
             else {
                 bail!(Unsupported, "a branch names no block");
@@ -5333,13 +5580,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut temporary = Vec::new();
         let condition = self.operand(instruction, 0, &mut temporary)?;
         let Some(taken) = instruction
-            .get_operand(2)
+            .basic_operand(2)
             .and_then(|operand| operand.block())
         else {
             bail!(Unsupported, "a branch names no taken block");
         };
         let Some(other) = instruction
-            .get_operand(1)
+            .basic_operand(1)
             .and_then(|operand| operand.block())
         else {
             bail!(Unsupported, "a branch names no untaken block");
@@ -5366,13 +5613,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut temporary = Vec::new();
         let condition = self.operand(instruction, 0, &mut temporary)?;
         let tested = instruction
-            .get_operand(0)
+            .basic_operand(0)
             .and_then(|operand| operand.value())
             .map(|operand| operand.get_type());
         let wide = self.width(tested)? > 32;
         let compare = if wide { Opcode::Xeq64 } else { Opcode::Xeq32 };
         let Some(default) = instruction
-            .get_operand(1)
+            .basic_operand(1)
             .and_then(|operand| operand.block())
         else {
             bail!(Unsupported, "a switch names no default block");
@@ -5381,13 +5628,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut index = 2;
         while index + 1 < instruction.get_num_operands() {
             let Some(value) = instruction
-                .get_operand(index)
+                .basic_operand(index)
                 .and_then(|operand| operand.value())
             else {
                 bail!(Unsupported, "a switch arm names no value");
             };
             let Some(target) = instruction
-                .get_operand(index + 1)
+                .basic_operand(index + 1)
                 .and_then(|operand| operand.block())
             else {
                 bail!(Unsupported, "a switch arm names no block");
@@ -5421,7 +5668,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         if instruction.get_num_operands() != 0 {
             let mut temporary = Vec::new();
             let Some(operand) =
-                instruction.get_operand(0).and_then(|held| held.value())
+                instruction.basic_operand(0).and_then(|held| held.value())
             else {
                 bail!(Unsupported, "a return names no operand");
             };
@@ -5707,6 +5954,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     }
 
     /// Releases whatever this instruction is the last reader of.
+    ///
+    /// Except what a recorded comparison has not read yet. A byte-lane
+    /// comparison is emitted where its answer is consumed rather than where
+    /// it stands, so a side of it whose own last use is an instruction
+    /// between the two is a register the step still to come is owed. Such a
+    /// release is held back and made by [`Lowering::spent`] instead, once
+    /// every comparison naming that side has been written down.
     fn expire(&mut self, instruction: InstructionValue<'ctx>, order: usize) {
         if instruction.get_opcode() == InstructionOpcode::Call
             && transparent(instruction)
@@ -5715,7 +5969,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         for index in 0..instruction.get_num_operands() {
             let Some(value) = instruction
-                .get_operand(index)
+                .basic_operand(index)
                 .and_then(|operand| operand.value())
             else {
                 continue;
@@ -5726,6 +5980,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 continue;
             }
             if self.last_use.get(&key).copied() != Some(order) {
+                continue;
+            }
+            if self.compared_uses.get(&key).copied().unwrap_or_default() != 0 {
+                self.deferred.insert(key);
                 continue;
             }
             if let Some(register) = self.registers.assigned.remove(&key) {
@@ -5749,7 +6007,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         temporary: &mut Vec<u8>,
     ) -> Result<u8> {
         let Some(value) = instruction
-            .get_operand(index)
+            .basic_operand(index)
             .and_then(|operand| operand.value())
         else {
             bail!(Unsupported, "an instruction names no operand {index}");
@@ -5997,7 +6255,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.constant32(register, 0)?;
                 Ok(register)
             }
-            BasicValueEnum::FloatValue(float) if float.is_const() => {
+            BasicValueEnum::FloatValue(float)
+                if (float.is_undef() || float.is_poison())
+                    && !crate::is_wide_float(&float.get_type()) =>
+            {
+                let register = self.take()?;
+                temporary.push(register);
+                self.body.constant32(register, 0)?;
+                Ok(register)
+            }
+            BasicValueEnum::FloatValue(float) if is_float_constant(float) => {
                 if crate::is_narrow_float(&float.get_type()) {
                     let Some(bits) = narrow_float_constant(float) else {
                         bail!(
@@ -6062,6 +6329,41 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.address_of(register, index, name.as_str(), 0)?;
                 Ok(register)
             }
+            BasicValueEnum::VectorValue(vector)
+                if vector.is_const() && vector.is_undef() =>
+            {
+                bail!(
+                    Unsupported,
+                    "a register LLVM leaves undefined is one this answers \
+                     no bytes for"
+                );
+            }
+            BasicValueEnum::VectorValue(vector) if vector.is_const() => {
+                let Some(width) =
+                    vectored(BasicTypeEnum::VectorType(vector.get_type()))
+                else {
+                    bail!(
+                        Unsupported,
+                        "no vector register holds the constant {}",
+                        printed(vector.as_value_ref())
+                    );
+                };
+                let Some(lane) = splatted_lane(vector) else {
+                    bail!(
+                        Unsupported,
+                        "the splat writes one byte into every lane, and {} \
+                         is no such register",
+                        printed(vector.as_value_ref())
+                    );
+                };
+                let byte = self.take()?;
+                temporary.push(byte);
+                self.body.constant32(byte, i32::from(lane))?;
+                let register = self.take()?;
+                temporary.push(register);
+                self.body.binary(width.splat(), register, byte)?;
+                Ok(register)
+            }
             other => {
                 bail!(Unsupported, "no PolyASM register holds {other:?}")
             }
@@ -6114,7 +6416,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// selection path that has no vector spelling goes on to refuse by name.
     #[inline]
     fn classed(&self, ty: BasicTypeEnum<'ctx>) -> Option<(u32, Bank)> {
-        if let Some(held) = vectored(ty) {
+        if let Some(held) = vectored(ty).or_else(|| lane_mask(ty)) {
             return held.bits().map(|bits| (bits, Bank::Vector));
         }
         self.measure(ty).map(|width| (width, banked(is_float(ty))))
@@ -6181,7 +6483,7 @@ fn phis(block: BasicBlock<'_>) -> usize {
 fn transparent(instruction: InstructionValue<'_>) -> bool {
     let arity = instruction.get_num_operands().saturating_sub(1);
     let Some(BasicValueEnum::PointerValue(pointer)) = instruction
-        .get_operand(arity)
+        .basic_operand(arity)
         .and_then(|operand| operand.value())
     else {
         return false;
@@ -6828,6 +7130,69 @@ fn vectored(ty: BasicTypeEnum<'_>) -> Option<Vector> {
     Vector::holding(vector.get_size().checked_mul(u8::BITS)?)
 }
 
+/// Answers the vector register one lane mask occupies, or nothing.
+///
+/// A lane mask is `<N x i1>`, which is what LLVM answers a byte-lane
+/// comparison with, and PolyASM holds one in the register the comparison
+/// read: a lane that agreed is filled with ones and a lane that did not is
+/// zero. So the register named here is the one `N` bytes occupy and never one
+/// of `N` bits, and a mask over `N` lanes and the bytes it compared reach the
+/// same width by the same arithmetic.
+///
+/// Only [`crate::consts::LANE_PREDICATE_BITS`] wide elements, because a
+/// vector of any other narrow integer is no answer to a comparison and has no
+/// spelling here at all.
+fn lane_mask(ty: BasicTypeEnum<'_>) -> Option<Vector> {
+    let BasicTypeEnum::VectorType(vector) = ty else {
+        return None;
+    };
+    let BasicTypeEnum::IntType(element) = vector.get_element_type() else {
+        return None;
+    };
+    if element.get_bit_width() != crate::consts::LANE_PREDICATE_BITS {
+        return None;
+    }
+    Vector::holding(vector.get_size().checked_mul(u8::BITS)?)
+}
+
+/// Answers the byte every lane of one constant register holds, or nothing.
+///
+/// A whole register of one byte is what [`Vector::splat`] writes, and it is
+/// the only constant register any step here writes at all. So a constant
+/// whose lanes are not all the same byte answers nothing and is refused by
+/// the caller by name, rather than being written as a run of insertions no
+/// PolyASM step spells.
+///
+/// A zeroed aggregate is that same shape said differently: LLVM writes it as
+/// its own constant rather than as a data vector, and every lane of it is
+/// zero, so it answers zero rather than being refused for the spelling.
+fn splatted_lane(vector: VectorValue<'_>) -> Option<u8> {
+    if vector.is_undef() {
+        return None;
+    }
+    if vector.is_null() {
+        return Some(0);
+    }
+    if !vector.is_constant_data_vector() {
+        return None;
+    }
+    let mut held: Option<u8> = None;
+    for lane in 0..vector.get_type().get_size() {
+        let BasicValueEnum::IntValue(element) =
+            vector.get_element_as_constant(lane)
+        else {
+            return None;
+        };
+        let byte = u8::try_from(element.get_zero_extended_constant()?).ok()?;
+        match held {
+            None => held = Some(byte),
+            Some(first) if first == byte => {}
+            Some(_) => return None,
+        }
+    }
+    held
+}
+
 /// Rounds one double-precision constant to the single-precision one that
 /// stands for it.
 ///
@@ -7044,6 +7409,22 @@ fn halves_of(text: &str) -> Option<(i64, i64)> {
     let low = u64::from_le_bytes(low.try_into().ok()?);
     let high = u64::from_le_bytes(high.try_into().ok()?);
     Some((low.cast_signed(), high.cast_signed()))
+}
+
+/// Whether one float value is a number LLVM wrote down.
+///
+/// `is_const` answers of every constant, and `undef`, `poison` and a folded
+/// expression are constants that carry no number at all. Asking one of those
+/// for its number asks LLVM to read a `ConstantFP` where there is none, which
+/// a release LLVM answers by walking off the value rather than by refusing.
+/// So whether the value is one is asked here, of the value itself.
+fn is_float_constant(float: ::inkwell::values::FloatValue<'_>) -> bool {
+    use ::inkwell::values::AsValueRef;
+
+    // SAFETY: the value is this module's own, and the cast answers null
+    // rather than misreading a value of another kind.
+    !unsafe { ::llvm_sys::core::LLVMIsAConstantFP(float.as_value_ref()) }
+        .is_null()
 }
 
 /// Answers the bits of a constant float narrower than any PolyASM register.

@@ -38,8 +38,21 @@
 //! run has emitted a word for a kernel to run; this machine *is* the runtime,
 //! so a word `run::shape` refuses is a word this crate writes and then cannot
 //! execute, and the only thing that would notice is a fixture for exactly
-//! that opcode. There was such a gap: the atomic family was written with a
-//! width the runtime never read, and it stood because no fixture ran one.
+//! that opcode. One such gap is the atomic family, written with a width the
+//! runtime reads nowhere, which stands wherever no fixture runs one.
+//!
+//! # And what none of the four says
+//!
+//! Every census here is bounded by what the shared encoder writes. The decoder
+//! is not: `run` is this crate's alone, nothing above holds it to the
+//! instruction set, and a program handed to this runtime does not have to have
+//! come from the encoder beside it. `vocabulary.rs` is where that is asked, by
+//! sweeping the whole opcode byte and putting each word to LLVM as well as to
+//! `run`. It answers in both directions, and both answers separate this
+//! runtime from eBPF: fifteen words it executes are words the set has not got,
+//! among them a one-byte and a two-byte atomic, a thirty-two-bit call and a
+//! thirty-two-bit answer; and seventeen the set holds are words it refuses,
+//! among them every store of a constant and every `jset`.
 
 use ::polyasm_format::{
     bank::Bank,
@@ -111,6 +124,7 @@ fn step_of(opcode: Opcode) -> Step {
         registers: named(SLOTS),
         immediate: IMMEDIATE,
         auxiliary: 1,
+        mask: 0,
         target: (!calls(opcode)).then_some(0),
         callee: calls(opcode).then_some(0),
         pc: 0,
@@ -157,7 +171,7 @@ fn words(
 /// instruction for it, rather than because this walk's operands did not suit
 /// the one it has.
 ///
-/// The two are different claims and the error already separates them:
+/// The two are different claims and the error separates them:
 /// `Unsupported` is the target, and everything else is the step.
 fn absent(machine: &impl Emitter<Emit = Selected>, opcode: Opcode) -> bool {
     matches!(
@@ -169,15 +183,15 @@ fn absent(machine: &impl Emitter<Emit = Selected>, opcode: Opcode) -> bool {
 /// The opcodes a userspace policy spells and the kernel's numbers do not.
 ///
 /// Four, and one absence: eBPF's baseline arithmetic has an unsigned divide
-/// and an unsigned remainder and no signed pair, and the signed pair was
-/// added later as the same opcode with its offset field set. Whether they can
-/// be written is therefore a question about which revision of the instruction
-/// set is underneath, and the runtime underneath this machine is the one in
-/// this crate, so the default answers yes.
+/// and an unsigned remainder and no signed pair, and a later revision spells
+/// the signed pair as the same opcode with its offset field set. Whether they
+/// can be written is therefore a question about which revision of the
+/// instruction set is underneath, and the runtime underneath this machine is
+/// the one in this crate, so the default answers yes.
 /// [`UbpfMachineOptions::as_the_kernel_would`] answers what a kernel of
 /// unknown revision answers, which is no.
 ///
-/// Nothing else may be in this difference. Every other field
+/// Nothing else belongs in this difference. Every other field
 /// `as_the_kernel_would` changes is a number a `Capabilities` reader weighs
 /// (the frame, the window, whether loops must be shown to end) and not a word
 /// the encoder writes, so an opcode joining this list means a policy started
@@ -192,7 +206,7 @@ fn spelled_only_by_a_userspace_policy() -> Vec<Opcode> {
 }
 
 /// Not one opcode in the registry makes this machine panic, hang or write
-/// past the room it was lent.
+/// past the room it is lent.
 ///
 /// The weakest claim here and the one nothing else can make: every fixture
 /// beside this file names an opcode somebody chose, and this one names the
@@ -216,7 +230,7 @@ fn every_opcode_in_the_registry_is_answered_and_none_of_them_is_a_panic() {
         if let Ok(count) = machine.select(step_of(*opcode), &mut emits) {
             assert!(
                 count <= emits.len(),
-                "{opcode:?} claims {count} emits and was lent {}",
+                "{opcode:?} claims {count} emits and is lent {}",
                 emits.len(),
             );
         }
@@ -302,6 +316,72 @@ fn the_only_opcodes_a_userspace_policy_adds_are_the_ones_named_here() {
     );
 }
 
+/// The census of this machine, held against the kernel machine's own.
+///
+/// The tests above read differences: which opcodes one policy adds, which
+/// words the runtime decodes. Neither says how many rows there are or how
+/// many of them either policy writes, so this says both, as one table.
+///
+/// It is deliberately the same shape as the eBPF machine's census beside it,
+/// because the claim this crate exists to make is that the two tables are one
+/// table with four rows moved: the registry is the same registry, the target
+/// is the same target, and the only opcodes that separate the two policies
+/// are the four [`spelled_only_by_a_userspace_policy`] names.
+#[test]
+fn the_census_of_this_machine_is_this() {
+    let mut linear = vec![0_u8; LINEAR];
+    let user = UbpfMachine::<REGISTERS, ARENA, DEPTH>::new(
+        &mut linear,
+        UbpfMachineOptions::default(),
+    );
+    let mut kernel_linear = vec![0_u8; LINEAR];
+    let kernel = UbpfMachine::<REGISTERS, ARENA, DEPTH>::new(
+        &mut kernel_linear,
+        UbpfMachineOptions::as_the_kernel_would(),
+    );
+    let rows = registry();
+    let integers: Vec<Opcode> = rows
+        .iter()
+        .filter(|opcode| !names_another_file(**opcode))
+        .copied()
+        .collect();
+    let spelled = |machine: &UbpfMachine<'_, REGISTERS, ARENA, DEPTH>| {
+        integers
+            .iter()
+            .filter(|opcode| words(machine, **opcode).is_ok())
+            .count()
+    };
+    let missing = integers
+        .iter()
+        .filter(|opcode| absent(&user, **opcode))
+        .count();
+
+    assert_eq!(
+        (
+            rows.len(),
+            rows.len() - integers.len(),
+            integers.len(),
+            spelled(&user),
+            spelled(&kernel),
+            missing,
+        ),
+        (685, 322, 363, 171, 167, 182),
+        "the userspace census",
+    );
+    assert_eq!(
+        spelled(&user) - spelled(&kernel),
+        spelled_only_by_a_userspace_policy().len(),
+        "the two policies differ by the opcodes written down beside this walk \
+         and by no others",
+    );
+    assert_eq!(
+        integers.len() - spelled(&user) - missing,
+        10,
+        "ten rows are refused for the shape of this walk's own step, which is \
+         the count the eBPF machine's census names them one by one at",
+    );
+}
+
 /// Every word this machine writes for any opcode is a word its own runtime
 /// reads.
 ///
@@ -345,7 +425,7 @@ fn every_word_this_machine_writes_is_one_its_own_runtime_decodes() {
     }
     assert!(
         spelled > 100,
-        "only {spelled} opcodes were spelled at all, so this walk is \
+        "only {spelled} opcodes are spelled at all, so this walk is \
          asserting about almost nothing",
     );
     assert!(
@@ -385,14 +465,14 @@ fn no_step_naming_a_file_this_target_has_not_got_is_written() {
     }
     assert!(
         written.is_empty(),
-        "{} opcodes naming a file this target has not got were written \
+        "{} opcodes naming a file this target has not got are written \
          anyway: {:?}",
         written.len(),
         written,
     );
     assert!(
         refused_for_the_step.is_empty(),
-        "{} opcodes naming another file were refused for the shape of this \
+        "{} opcodes naming another file are refused for the shape of this \
          walk's operands rather than for the file: {:?}",
         refused_for_the_step.len(),
         refused_for_the_step,

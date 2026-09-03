@@ -41,10 +41,10 @@
 //! step fills the displacement in; a selection is handed one record's steps
 //! and `finish` answers a byte count, so it has neither the fact nor anywhere
 //! to defer it, and it refuses. [`select::unresolved`] answers the ordinal
-//! the refusal was about, because an error here is a category and carries no
+//! the refusal names, because an error here is a category and carries no
 //! text a caller could read the record out of.
 //!
-//! One more is a demand rather than an absence, and it is stated in
+//! One more is a demand and not an absence, and it is stated in
 //! [`Capabilities`]: the loader takes a body only where every loop is shown
 //! to end. It cannot be decided at this boundary, because a machine is
 //! directed one step at a time and never sees the shape of the body it is

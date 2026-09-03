@@ -155,7 +155,12 @@ fn body() -> Vec<u8> {
     let mut machine = NativeMachine::<REGISTERS>::new(
         NativeMachineOptions {
             hold_across_branch: true,
+            hold_across_landing: false,
+            counted_extension: false,
+            indexed_add: false,
             live_write_back: true,
+            preserved_bank: false,
+            resident_bank: false,
             promote_frame_cell: false,
             indirect_dispatch_slot: DISPATCH_SLOT + 1,
             status_returned: 0,
@@ -251,7 +256,12 @@ fn atomics() -> Vec<u8> {
     let mut machine = NativeMachine::<REGISTERS>::new(
         NativeMachineOptions {
             hold_across_branch: true,
+            hold_across_landing: false,
+            counted_extension: false,
+            indexed_add: false,
             live_write_back: true,
+            preserved_bank: false,
+            resident_bank: false,
             promote_frame_cell: false,
             indirect_dispatch_slot: DISPATCH_SLOT + 1,
             status_returned: 0,
@@ -400,7 +410,12 @@ fn shuffled() -> Vec<u8> {
     let mut machine = NativeMachine::<REGISTERS>::new(
         NativeMachineOptions {
             hold_across_branch: true,
+            hold_across_landing: false,
+            counted_extension: false,
+            indexed_add: false,
             live_write_back: true,
+            preserved_bank: false,
+            resident_bank: false,
             promote_frame_cell: false,
             indirect_dispatch_slot: DISPATCH_SLOT + 1,
             status_returned: 0,

@@ -5,6 +5,15 @@ use std::{
 
 use regex::Regex;
 
+/// A candidate is usable only when it answers **both** headers this build
+/// needs: `ioengines.h` (the ABI version) and `config-host.h` (the configured
+/// build).  A source tree that has been checked out but never configured
+/// answers only the first, so accepting it here would only move the failure to
+/// the `config-host.h` assertion in [`main`].
+fn is_fio_src(path: &Path) -> bool {
+    path.join("ioengines.h").exists() && path.join("config-host.h").exists()
+}
+
 #[cfg(unix)]
 fn find_fio_src() -> PathBuf {
     // use an environment variable ahead
@@ -17,14 +26,30 @@ fn find_fio_src() -> PathBuf {
         return path;
     }
 
-    // use a default path
-    let path = PathBuf::from("/usr/src/fio");
-    if path.join("ioengines.h").exists() {
-        return path;
+    // ask the disk: the in-tree vendored checkout, then the system copy.
+    //
+    // The vendored tree lives under some ancestor of this crate, so walk the
+    // ancestors instead of nailing down a relative depth — the crate may be
+    // vendored at any nesting, and only the disk knows where `3rd/fio` sits.
+    let manifest = PathBuf::from(
+        env::var("CARGO_MANIFEST_DIR")
+            .expect("`CARGO_MANIFEST_DIR` is set by cargo for every build script"),
+    );
+    let candidates = manifest
+        .ancestors()
+        .map(|dir| dir.join("3rd").join("fio"))
+        .chain(::core::iter::once(PathBuf::from("/usr/src/fio")));
+    for path in candidates {
+        if is_fio_src(&path) {
+            return path;
+        }
     }
 
     // not found
-    panic!("`fio` source code not found")
+    panic!(
+        "`fio` source code not found; set `FIO_SRC`, or configure the vendored \
+         checkout so that it carries both `ioengines.h` and `config-host.h`"
+    )
 }
 
 fn extract_ioops_version(fio_src: &Path) -> u32 {

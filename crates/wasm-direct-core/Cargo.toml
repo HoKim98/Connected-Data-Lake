@@ -173,12 +173,14 @@ dylib-native = ["dep:libloading", "object?/read", "std"]
 # ]
 dylib-wasm-wamr = ["runtime", "wamr"]
 dylib-wasm-wasmer = [
+    "edma-blocking",
     "runtime",
     "wasmer?/experimental-async",
     "wasmer-compiler-cranelift",
 ]
 dylib-wasm-wasmtime = [
     "dep:byte-unit",
+    "edma-blocking",
     "runtime",
     "wasmtime",
     "wasmtime?/async",
@@ -275,12 +277,12 @@ serde-xml = ["dep:quick-xml", "serde", "std"]
 # Systems
 fs = []
 mmap = ["builtins-fs", "std"]
-sys = ["dep:libc"]
+sys = ["alloc", "dep:libc"]
 threads = ["sys"]
 
 # Systems / Platform-specific
 nvme = ["mmap", "sys"]
-pci = ["mmap", "sys"]
+pci = ["edma-blocking", "mmap", "sys"]
 
 # Tasks
 coroutine = [

@@ -382,7 +382,7 @@ where
                     feature = "tracing" => ::tracing::warn!(
                         "failed to start a wasm work: {error}"
                     ),
-                    _ => { let _ = error; }
+                    _ => crate::error::unsaid_error(error),
                 }
 
                 unsafe {
@@ -410,7 +410,7 @@ where
                     feature = "tracing" => ::tracing::warn!(
                         "failed to poll a wasm work: {error}"
                     ),
-                    _ => { let _ = error; }
+                    _ => crate::error::unsaid_error(error),
                 }
 
                 unsafe {

@@ -199,6 +199,31 @@ pub struct Step {
     /// count), and folding them would make those schemas unspellable.
     pub auxiliary: u32,
 
+    /// The hundred-and-twenty-eight-bit immediate this step's operand schema
+    /// named, zero where the schema names none.
+    ///
+    /// [`Step::immediate`] and [`Step::auxiliary`] hold ninety-six bits
+    /// between them, and three schemas carry more than that: `Vconst128`
+    /// places sixteen bytes into a vector register, and the two byte shuffles
+    /// name one source lane per output lane over the same sixteen. Before
+    /// this field the wire carried those bytes, the decoder read them, and
+    /// the step handed to a machine dropped them, so every machine below
+    /// refused the three rows for a reason that was true of the step and not
+    /// of the target.
+    ///
+    /// Named for the shuffle because that is how the machines' own directive
+    /// spells it, and the vector constant is the same shape: sixteen bytes
+    /// read one lane at a time, whether each names a byte of a value or the
+    /// place a byte comes from.
+    ///
+    /// Zero and not an `Option` because it is the value of a field the schema
+    /// either carries or does not, and which of those it is is
+    /// [`Opcode::operand_layout`]'s answer and never this field's. A row that
+    /// names no wide immediate has no absent one to represent.
+    ///
+    /// [`Opcode::operand_layout`]: crate::executable::Opcode::operand_layout
+    pub mask: u128,
+
     /// The index of the step this transfer names, absent where this step
     /// names no transfer.
     ///

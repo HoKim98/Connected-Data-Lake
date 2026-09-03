@@ -65,6 +65,7 @@ use wasm_direct_core::{
     mmap::Mmap,
     page::PAGE_SIZE,
     path::PathBuf,
+    primitive::{ShortPrimitive, U64Primitive},
     result::Result,
 };
 
@@ -91,11 +92,11 @@ static SHARE_SHARED_OFF: AtomicU64 = AtomicU64::new(0);
 extern "C" fn host_share(window_off: u64, window_len: u64) -> u64 {
     let arena_base = SHARE_ARENA_BASE.load(Ordering::Relaxed);
     let arena_len = SHARE_ARENA_LEN.load(Ordering::Relaxed);
-    let shared_len = SHARE_SHARED_LEN.load(Ordering::Relaxed) as usize;
+    let shared_len = SHARE_SHARED_LEN.load(Ordering::Relaxed).to_usize();
     let fd = SHARE_FD.load(Ordering::Relaxed);
 
-    let len = window_len as usize;
-    let off = window_off as usize;
+    let len = window_len.to_usize();
+    let off = window_off.to_usize();
     if fd < 0 || len == 0 || len > shared_len {
         return 0;
     }
@@ -104,8 +105,9 @@ extern "C" fn host_share(window_off: u64, window_len: u64) -> u64 {
         _ => return 0,
     }
 
-    let shared_off = SHARE_SHARED_OFF.load(Ordering::Relaxed) as i64;
-    let target = (arena_base + off) as *mut c_void;
+    let shared_off = SHARE_SHARED_OFF.load(Ordering::Relaxed).to_i64();
+    let target =
+        ::core::ptr::with_exposed_provenance_mut::<c_void>(arena_base + off);
     // Overlay this window of the (already CXL-backed) arena with the shared CXL
     // device. MAP_FIXED atomically replaces just this sub-range's backing.
     match Mmap::with_capacity(len)
@@ -117,7 +119,7 @@ extern "C" fn host_share(window_off: u64, window_len: u64) -> u64 {
     {
         Ok(mapping) => {
             ::core::mem::forget(mapping); // keep the overlay for the process life
-            target as u64
+            target.expose_provenance().to_u64()
         }
         Err(_) => 0,
     }
@@ -449,9 +451,11 @@ fn alloc_arena(arena_len: usize) -> Result<*mut u8> {
         .capacity(arena_len + ALIGN)
         .private()
         .build()?;
-    let raw = arena.as_mut_ptr() as usize;
+    let raw = arena.as_mut_ptr().expose_provenance();
     ::core::mem::forget(arena);
-    Ok(((raw + ALIGN - 1) & !(ALIGN - 1)) as *mut u8)
+    Ok(::core::ptr::with_exposed_provenance_mut::<u8>(
+        (raw + ALIGN - 1) & !(ALIGN - 1),
+    ))
 }
 
 /// Opens the shared CXL device (or backing file) and returns its fd.
@@ -466,8 +470,8 @@ fn open_shared(path: &str, shared_len: usize, format: bool) -> Result<i32> {
     // regular backing file (the local-check case).
     if format && !file.metadata()?.file_type().is_char_device() {
         let cur = file.metadata()?.len();
-        if cur < shared_len as u64 {
-            file.set_len(shared_len as u64)?;
+        if cur < shared_len.to_u64() {
+            file.set_len(shared_len.to_u64())?;
         }
     }
     Ok(file.into_raw_fd())
@@ -513,10 +517,11 @@ async fn run_guest(
         pool.instantiate()?
             .typed::<(u64, u64, u64, u64, u64, u64, u64), u32>()?;
     let instance = &mut instance;
+    let upcall: extern "C" fn(u64, u64) -> u64 = host_share;
     instance(
-        arena_base as u64,
+        arena_base.expose_provenance().to_u64(),
         arena_len,
-        host_share as *const () as usize as u64,
+        (upcall as *const ()).expose_provenance().to_u64(),
         shared_len,
         role,
         count,
@@ -651,7 +656,7 @@ fn grant_guest_region(
         capability,
         file.as_raw_fd(),
         offset,
-        extent as u64,
+        extent.to_u64(),
         max_wait_ms,
     )
 }
@@ -949,7 +954,7 @@ async fn run_abort_unmap() -> Result<()> {
             .build()?,
     );
     let work = map.work_id();
-    let base = map.as_mut_ptr() as usize;
+    let base = map.as_mut_ptr().addr();
     let present_before = maps_contains(base);
 
     // CONTROL: drive the runtime while the handle is held — the mapping must
@@ -1057,7 +1062,8 @@ async fn run(cli: Cli) -> Result<()> {
 
     // The shared window; the guest's CXL arena is 4x larger so the window is a
     // proper sub-region with private margins on both sides.
-    let shared_len = (parse_size(&common.size)? as usize)
+    let shared_len = parse_size(&common.size)?
+        .to_usize()
         .next_power_of_two()
         .max(PAGE_SIZE * 16);
     let arena_len = shared_len * 4;
@@ -1069,9 +1075,9 @@ async fn run(cli: Cli) -> Result<()> {
 
     // Publish the share-upcall context.
     SHARE_FD.store(fd, Ordering::Relaxed);
-    SHARE_ARENA_BASE.store(arena_base as usize, Ordering::Relaxed);
+    SHARE_ARENA_BASE.store(arena_base.expose_provenance(), Ordering::Relaxed);
     SHARE_ARENA_LEN.store(arena_len, Ordering::Relaxed);
-    SHARE_SHARED_LEN.store(shared_len as u64, Ordering::Relaxed);
+    SHARE_SHARED_LEN.store(shared_len.to_u64(), Ordering::Relaxed);
     SHARE_SHARED_OFF.store(shared_off, Ordering::Relaxed);
 
     let role_name = match role {
@@ -1087,8 +1093,8 @@ async fn run(cli: Cli) -> Result<()> {
     let out = run_guest(
         &common.guest,
         arena_base,
-        arena_len as u64,
-        shared_len as u64,
+        arena_len.to_u64(),
+        shared_len.to_u64(),
         role,
         count,
         payload,

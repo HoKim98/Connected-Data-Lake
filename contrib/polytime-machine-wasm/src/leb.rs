@@ -58,7 +58,7 @@ pub fn padded(into: &mut [u8], at: usize, value: u32) -> Result<usize> {
     Ok(at + PADDED_LEB_BYTES)
 }
 
-/// Writes one unsigned number over a field [`padded`] already wrote.
+/// Writes one unsigned number over a field [`padded`] wrote.
 pub fn patch(into: &mut [u8], at: usize, value: u32) -> Result<()> {
     let Some(cells) = into.get_mut(at..at + PADDED_LEB_BYTES) else {
         bail!(OutOfMemory, "a patch names bytes outside the module")

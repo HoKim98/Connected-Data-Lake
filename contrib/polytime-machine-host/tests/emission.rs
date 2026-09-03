@@ -49,7 +49,12 @@ impl Room {
         NativeMachine::new(
             NativeMachineOptions {
                 hold_across_branch: true,
+                hold_across_landing: false,
+                counted_extension: false,
+                indexed_add: false,
                 live_write_back: true,
+                preserved_bank: false,
+                resident_bank: false,
                 promote_frame_cell: false,
                 indirect_dispatch_slot: 65,
                 status_returned: 0,
@@ -1224,7 +1229,12 @@ fn a_buffer_shorter_than_the_body_is_refused() {
     let mut machine = NativeMachine::<REGISTERS>::new(
         NativeMachineOptions {
             hold_across_branch: true,
+            counted_extension: false,
+            hold_across_landing: false,
+            indexed_add: false,
             live_write_back: true,
+            preserved_bank: false,
+            resident_bank: false,
             promote_frame_cell: false,
             indirect_dispatch_slot: 65,
             status_returned: 0,

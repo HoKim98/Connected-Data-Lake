@@ -521,6 +521,48 @@ pub trait Emitter: Environment {
     #[inline]
     fn joined(&mut self, _elsewhere: bool) {}
 
+    /// Names the guest registers every edge into the landing directed next
+    /// agrees are already counted narrow.
+    ///
+    /// Directed before [`Self::emit_label`] and read by it, beside
+    /// [`Self::joined`], because a landing is the only point where a machine
+    /// stops knowing what it counted. A machine that keeps a set of registers
+    /// whose upper half it has already found zero has to empty that set
+    /// wherever control can arrive from elsewhere, since an edge it did not
+    /// walk carries its own values. This names the part of the set no edge
+    /// disagrees about, so the emptying takes what the edges disagree on and
+    /// leaves the rest.
+    ///
+    /// Being *agreed* is the whole of the soundness, and it is a property of
+    /// the value and not of where the value sits. A register whose upper half
+    /// is zero is written back to the file with a zero upper half and read out
+    /// of it the same way, so a set the edges agree on survives the write-back
+    /// the landing makes and the placement each edge happened to leave.
+    ///
+    /// The default accepts it and does nothing, for the reason [`Self::live`]
+    /// has one: a machine that counts nothing across a landing is correct
+    /// whatever this says, and a walk that answers nothing leaves every
+    /// machine exactly where it was.
+    #[inline]
+    fn counted(&mut self, _registers: u32) {}
+
+    /// Names whether the step directed next sits on a chain some loop carries
+    /// around its own back edge.
+    ///
+    /// Directed before every step of the record, the way [`Self::at_cell`] is,
+    /// because what it separates is one step from the one beside it and not
+    /// one record from another. A machine reads it where it holds two
+    /// spellings of the same step whose costs differ in latency rather than in
+    /// count: the shorter-latency one belongs wherever a turn of a loop waits
+    /// on the answer, and the fewer-instruction one wherever nothing waits.
+    ///
+    /// The default accepts it and does nothing, for the reason [`Self::live`]
+    /// has one: a machine with one spelling per step is correct whatever this
+    /// says. A walk that answers nothing leaves every step named as carried,
+    /// which is the answer that keeps whatever a machine spelled before.
+    #[inline]
+    fn chained(&mut self, _carried: bool) {}
+
     /// Directs the frame pointer into a register.
     ///
     /// The guest reads it wherever it takes the address of one of its own
@@ -676,6 +718,43 @@ pub trait Emitter: Environment {
         refuse!(
             Unsupported,
             "this machine spells no byte shuffle for {operation}"
+        )
+    }
+
+    /// Directs one lane of a vector out into a scalar register, or one scalar
+    /// register into one lane.
+    ///
+    /// `lane` is the index the step's immediate carries, and how many lanes
+    /// there are to index and how wide each is are
+    /// [`::polyasm_format::packed::Lane`]'s answer, declared on the opcode.
+    /// A machine reads that declaration rather than the tag's spelling,
+    /// because `VInsertX8` and `VInsertX64` differ by nothing else.
+    ///
+    /// `value` is the scalar side and is read only by a step that writes a
+    /// lane; a step that reads one names two registers and leaves it alone.
+    /// Both are passed rather than two directives, because which of the two
+    /// this is is the opcode's answer and a caller that had to decide would
+    /// be reading the name again.
+    ///
+    /// Apart from [`Self::emit_vector`] for the reason [`Self::emit_shuffle`]
+    /// is: a lane access is not two whole vectors answering a third, it is a
+    /// vector, a scalar and a constant, and the constant is half of what the
+    /// instruction does. A machine given the registers without it would work
+    /// on whichever lane it happened to pick.
+    ///
+    /// The default refuses, exactly as [`Self::select`] does.
+    #[inline]
+    fn emit_lane(
+        &mut self,
+        operation: u32,
+        _into: u8,
+        _vector: u8,
+        _value: u8,
+        _lane: u32,
+    ) -> Result<()> {
+        refuse!(
+            Unsupported,
+            "this machine spells no lane access for {operation}"
         )
     }
 
@@ -1214,6 +1293,22 @@ impl Emitter for () {
     /// [`Self::enter`], which is where "no machine is assembled" is the
     /// honest answer, and not at a step that reads like a lowering gap.
     #[inline]
+    fn emit_lane(
+        &mut self,
+        _operation: u32,
+        _into: u8,
+        _vector: u8,
+        _value: u8,
+        _lane: u32,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// Accepts the directive and writes nothing, for the reason every other
+    /// directive here does: an unassembled runtime refuses at
+    /// [`Self::enter`], which is where "no machine is assembled" is the
+    /// honest answer, and not at a step that reads like a lowering gap.
+    #[inline]
     fn emit_add_wide(
         &mut self,
         _operation: u32,
@@ -1503,6 +1598,18 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     #[inline]
     fn joined(&mut self, elsewhere: bool) {
         (**self).joined(elsewhere)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn counted(&mut self, registers: u32) {
+        (**self).counted(registers)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn chained(&mut self, carried: bool) {
+        (**self).chained(carried)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
@@ -1940,6 +2047,18 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     #[inline]
     fn joined(&mut self, elsewhere: bool) {
         (**self).joined(elsewhere)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn counted(&mut self, registers: u32) {
+        (**self).counted(registers)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn chained(&mut self, carried: bool) {
+        (**self).chained(carried)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the

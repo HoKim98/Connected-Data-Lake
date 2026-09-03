@@ -53,6 +53,7 @@ impl Built {
                                     ::polyasm_format::ir::STEP_REGISTERS],
                             immediate: 0,
                             auxiliary: 0,
+                            mask: 0,
                             target: *target,
                             callee: None,
                             pc: u32::try_from_usize(index)

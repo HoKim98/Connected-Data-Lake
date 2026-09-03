@@ -84,12 +84,27 @@ pub const MODE: u8 = 0xe0;
 /// The high nibble.
 pub const OPERATION: u8 = 0xf0;
 
+/// Whether a narrow load is spelled as the one word that widens it.
+///
+/// True, for the reason [`SIGNED_DIVISION`] is true: it asks which revision
+/// of the instruction set the runtime implements, and the runtime is
+/// [`crate::run`], which reads `BPF_MEMSX` and widens by the value's own top
+/// bit. The kernel machine leaves it false because it writes for whichever
+/// kernel a caller has, and nothing in this crate has to guess.
+///
+/// It changes no answer. A signed narrow load spelled the long way is the
+/// plain load and a shift pair, and the two leave the same sixty-four bits in
+/// the same register, which is what
+/// `a_signed_narrow_load_answers_the_same_number_at_one_word_and_at_three`
+/// reads back out of a run under each policy.
+pub const SIGN_EXTENDING_LOADS: bool = true;
+
 /// Whether a signed divide or remainder can be spelled at all.
 ///
-/// True, and this is the one place the two machines sharing this instruction
-/// set answer differently about the same instruction: whether a signed divide
-/// exists is a question about which revision of the set the runtime
-/// implements, and the runtime is the one in this crate.
+/// True, and this is one of the two places the machines sharing this
+/// instruction set answer differently about the same instruction: whether a
+/// signed divide exists is a question about which revision of the set the
+/// runtime implements, and the runtime is the one in this crate.
 pub const SIGNED_DIVISION: bool = true;
 
 /// The mask that reads an access's size.

@@ -23,6 +23,21 @@ use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 #[inline(always)]
 fn unsaid(_msg: fmt::Arguments<'_>) {}
 
+/// Answers that a build owning no writer leaves the cause unsaid.
+///
+/// Every `From` impl here writes the source error through `tracing` and holds
+/// no second printer, so a build without that feature owns a value with
+/// nowhere to go. Taking it by name says which value ends where: the
+/// configuration refuses it a writer, and the branch above is the one that
+/// prints. The value drops at the end of this call, the same place the
+/// conversion drops it.
+///
+/// The guest runtimes under `dylib` answer their trap paths the same way, so
+/// they name their unwritten error here too.
+#[cfg(not(feature = "tracing"))]
+#[inline(always)]
+pub(crate) fn unsaid_error<E>(_error: E) {}
+
 macro_rules! define_error_kind {
     (
         builtins: { $(
@@ -552,7 +567,8 @@ impl From<::core::ffi::FromBytesWithNulError> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidInput)
     }
@@ -567,7 +583,8 @@ impl From<::core::net::AddrParseError> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidInput)
     }
@@ -582,7 +599,8 @@ impl From<::core::str::Utf8Error> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidInput)
     }
@@ -597,7 +615,8 @@ impl From<::jiff::Error> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidInput)
     }
@@ -613,7 +632,8 @@ impl From<__alloc::ffi::NulError> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidInput)
     }
@@ -629,7 +649,8 @@ impl From<__alloc::string::FromUtf8Error> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidData)
     }
@@ -645,7 +666,8 @@ impl From<::anyhow::Error> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -661,7 +683,8 @@ impl From<::object::Error> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -677,7 +700,8 @@ impl From<::regex::Error> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -713,7 +737,8 @@ impl From<::serde_urlencoded::de::Error> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidInput)
     }
@@ -729,7 +754,8 @@ impl From<::serde_urlencoded::ser::Error> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidData)
     }
@@ -812,7 +838,8 @@ impl From<::wamr::RuntimeError> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -828,7 +855,8 @@ impl From<::wasmer::ExportError> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -844,7 +872,8 @@ impl From<::wasmer::InstantiationError> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -860,7 +889,8 @@ impl From<::wasmer::IoCompileError> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -876,7 +906,8 @@ impl From<::wasmer::MemoryError> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -892,7 +923,8 @@ impl From<::wasmer::RuntimeError> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -908,7 +940,8 @@ impl From<::wasmtime::Error> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -924,7 +957,8 @@ impl From<::tokio::task::JoinError> for Error {
             "{error}, refused at {}",
             ::core::panic::Location::caller(),
         );
-        let _ = error;
+        #[cfg(not(feature = "tracing"))]
+        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }

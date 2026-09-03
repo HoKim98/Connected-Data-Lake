@@ -24,6 +24,7 @@ use wasm_direct_http::{
 
 use crate::{
     guest::dispatch,
+    say::failed,
     watcher::{ModuleType, WatchEvent},
 };
 
@@ -123,9 +124,7 @@ impl EngineSet {
         // register
         let key = filename.clone();
         if let Err(error) = server.register(key, route, handler).await {
-            #[cfg(feature = "tracing")]
-            ::tracing::error!("Failed to register an HTTP handler: {error}");
-            let _ = error;
+            failed!("Failed to register an HTTP handler: {error}");
         }
 
         // complete
@@ -194,9 +193,7 @@ impl EngineSet {
         // register
         let key = filename.clone();
         if let Err(error) = server.register(key, route, handler).await {
-            #[cfg(feature = "tracing")]
-            ::tracing::error!("Failed to register an HTTP handler: {error}");
-            let _ = error;
+            failed!("Failed to register an HTTP handler: {error}");
         }
 
         // complete
@@ -256,9 +253,7 @@ impl EngineSet {
         // register
         let key = filename.clone();
         if let Err(error) = server.register(key, route, handler).await {
-            #[cfg(feature = "tracing")]
-            ::tracing::error!("Failed to register an HTTP handler: {error}");
-            let _ = error;
+            failed!("Failed to register an HTTP handler: {error}");
         }
 
         // complete
@@ -299,9 +294,7 @@ async fn handle_event(
             };
             if let Err(error) = engine.build_http_handle(server, path, ty).await
             {
-                #[cfg(feature = "tracing")]
-                ::tracing::error!("Failed to create an HTTP handler: {error}");
-                let _ = error;
+                failed!("Failed to create an HTTP handler: {error}");
             }
         }
         WatchEvent::Delete(path) => {
@@ -310,9 +303,7 @@ async fn handle_event(
                 Err(_) => return,
             };
             if let Err(error) = server.unregister(path).await {
-                #[cfg(feature = "tracing")]
-                ::tracing::error!("Failed to delete an HTTP handler: {error}");
-                let _ = error;
+                failed!("Failed to delete an HTTP handler: {error}");
             }
         }
     }
@@ -390,11 +381,19 @@ impl Builder {
             drop(watcher_next);
 
             // terminate
-            let _ = watcher_rx.close().await;
+            if let Err(error) = watcher_rx.close().await {
+                failed!("Failed to close the watcher channel: {error}");
+            }
             watcher_handle.thread().unpark();
-            let _ = watcher_handle.join();
-            let _ = server.close().await;
-            let _ = signalfd.close().await;
+            if watcher_handle.join().is_err() {
+                failed!("The filesystem watcher panicked");
+            }
+            if let Err(error) = server.close().await {
+                failed!("Failed to close the HTTP server: {error}");
+            }
+            if let Err(error) = signalfd.close().await {
+                failed!("Failed to close the signal descriptor: {error}");
+            }
 
             // complete
             Ok(())

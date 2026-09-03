@@ -79,25 +79,25 @@ const MAGIC: [u8; 4] = [0x00, 0x61, 0x73, 0x6d];
 ///
 /// The vector proposal is **on** by default. So a module written for an
 /// engine without it, which this machine spells by declaring no vector file
-/// at all, was validated by a validator perfectly happy to see a `v128`.
+/// at all, reaches a validator perfectly happy to see a `v128`.
 /// A vector global or a vector instruction leaking into such a module is
 /// exactly the fault `WasmMachineOptions::simd` exists to prevent, and the
 /// judge could not see it.
 ///
 /// Sixty-four-bit memory is **off** by default. So a wasm64 module cannot
 /// reach this function at all: the validator refuses it for naming a memory
-/// the proposal it was not told about. That is why the one fixture in this
+/// the proposal nothing told it about. That is why the one fixture in this
 /// file that writes a wide module never called this and settled for asserting
 /// that more than sixteen bytes came out, which is not a judgement of
 /// anything.
 ///
-/// So the flags are derived from the options the module was written for.
+/// So the flags are derived from the options the module is written for.
 /// A module claiming no vector file is validated by a validator that has
 /// none, and a wide module by one that knows what a wide memory is. The
 /// judge is told the same thing the module says about itself, which is what
 /// makes a disagreement between them mean something.
 /// The validator spells only the direction that differs from its own
-/// default, so a proposal it already carries has no `--enable` to give and
+/// default, so a proposal it carries has no `--enable` to give and
 /// one it does not has no `--disable`. Which direction each takes is the
 /// validator's business and is asked of it, not assumed: naming a flag it
 /// does not have makes it refuse the command line rather than the module,
@@ -510,6 +510,7 @@ fn step(opcode: Opcode, registers: [u8; STEP_REGISTERS], pc: u32) -> Step {
         registers: ::polyasm_format::register::named(registers),
         immediate: 0,
         auxiliary: 0,
+        mask: 0,
         target: None,
         callee: None,
         pc,
@@ -528,6 +529,7 @@ fn shared_steps() -> [Step; 5] {
             registers: ::polyasm_format::register::named([1, 0, 0, 0, 0, 0]),
             immediate: 42,
             auxiliary: 0,
+            mask: 0,
             target: None,
             callee: None,
             pc: 0,
@@ -538,6 +540,7 @@ fn shared_steps() -> [Step; 5] {
             registers: ::polyasm_format::register::named([2, 3, 0, 0, 0, 0]),
             immediate: 8,
             auxiliary: 0,
+            mask: 0,
             target: None,
             callee: None,
             pc: 2,
@@ -547,6 +550,7 @@ fn shared_steps() -> [Step; 5] {
             registers: ::polyasm_format::register::named([3, 2, 0, 0, 0, 0]),
             immediate: 0,
             auxiliary: 0,
+            mask: 0,
             target: Some(0),
             callee: None,
             pc: 3,
@@ -1077,12 +1081,12 @@ fn a_fused_multiply_add_accumulates_into_the_register_it_writes() {
 /// the registers it read.
 ///
 /// WebAssembly has no carry flag, so the carry is derived from the sum having
-/// come out below the operand it was added to. The fixture adds one to the
+/// come out below the operand added to it. The fixture adds one to the
 /// largest low half there is, which is the only case where the carry is not
 /// zero, and it directs the answer at the same pair of registers it reads the
 /// left operand out of, which is what a running accumulator looks like. A
 /// lowering that wrote the low half before it read the high one answers the
-/// high half out of a register it had already overwritten.
+/// high half out of a register it overwrote.
 #[test]
 fn a_doubled_width_sum_carries_out_of_its_low_half_while_it_accumulates() {
     /// A low half with every bit set, so adding anything to it carries.
@@ -1670,7 +1674,7 @@ const CROSSED: f64 = 3.5;
 /// The same number as a single-precision float.
 ///
 /// Written twice rather than narrowed, because a narrowing is a conversion
-/// this fixture would then be asserting about instead of about the accesses.
+/// this fixture would then be asserting about, and not about the accesses.
 const CROSSED_NARROW: f32 = 3.5;
 
 /// What the float fixture's two halves come to once added and truncated.
@@ -1914,10 +1918,9 @@ fn doubled_bytes(lanes: [u8; 16]) -> [u8; 16] {
 /// Answers what an eight-lane halfword add of one vector with itself comes to.
 fn doubled_halves(lanes: [u8; 16]) -> [u8; 16] {
     let mut answer = [0_u8; 16];
-    for (index, chunk) in lanes.chunks_exact(2).enumerate() {
-        let mut held = [0_u8; 2];
-        held.copy_from_slice(chunk);
-        let lane = u16::from_le_bytes(held);
+    let (chunks, _) = lanes.as_chunks::<2>();
+    for (index, chunk) in chunks.iter().enumerate() {
+        let lane = u16::from_le_bytes(*chunk);
         let doubled = lane.wrapping_add(lane).to_le_bytes();
         answer[index * 2] = doubled[0];
         answer[index * 2 + 1] = doubled[1];
@@ -1928,10 +1931,9 @@ fn doubled_halves(lanes: [u8; 16]) -> [u8; 16] {
 /// Answers what a four-lane word add of one vector with itself comes to.
 fn doubled_words(lanes: [u8; 16]) -> [u8; 16] {
     let mut answer = [0_u8; 16];
-    for (index, chunk) in lanes.chunks_exact(4).enumerate() {
-        let mut held = [0_u8; 4];
-        held.copy_from_slice(chunk);
-        let lane = u32::from_le_bytes(held);
+    let (chunks, _) = lanes.as_chunks::<4>();
+    for (index, chunk) in chunks.iter().enumerate() {
+        let lane = u32::from_le_bytes(*chunk);
         let doubled = lane.wrapping_add(lane).to_le_bytes();
         answer[index * 4..index * 4 + 4].copy_from_slice(&doubled);
     }
@@ -1941,10 +1943,9 @@ fn doubled_words(lanes: [u8; 16]) -> [u8; 16] {
 /// Answers what a two-lane doubleword add of one vector with itself comes to.
 fn doubled_doubles(lanes: [u8; 16]) -> [u8; 16] {
     let mut answer = [0_u8; 16];
-    for (index, chunk) in lanes.chunks_exact(8).enumerate() {
-        let mut held = [0_u8; 8];
-        held.copy_from_slice(chunk);
-        let lane = u64::from_le_bytes(held);
+    let (chunks, _) = lanes.as_chunks::<8>();
+    for (index, chunk) in chunks.iter().enumerate() {
+        let lane = u64::from_le_bytes(*chunk);
         let doubled = lane.wrapping_add(lane).to_le_bytes();
         answer[index * 8..index * 8 + 8].copy_from_slice(&doubled);
     }
@@ -2163,6 +2164,7 @@ fn a_selection_reads_a_float_constant_out_of_the_field_its_schema_names() {
             registers: ::polyasm_format::register::named([1, 0, 0, 0, 0, 0]),
             immediate: 0,
             auxiliary: NARROW,
+            mask: 0,
             target: None,
             callee: None,
             pc: 0,
@@ -2172,6 +2174,7 @@ fn a_selection_reads_a_float_constant_out_of_the_field_its_schema_names() {
             registers: ::polyasm_format::register::named([2, 0, 0, 0, 0, 0]),
             immediate: WIDE,
             auxiliary: 0,
+            mask: 0,
             target: None,
             callee: None,
             pc: 1,
@@ -2193,5 +2196,472 @@ fn a_selection_reads_a_float_constant_out_of_the_field_its_schema_names() {
         &body[..],
         "the selection writes some other body than the directive road, so a \
          float constant is read out of a field its schema does not name",
+    );
+}
+
+/// Sixteen bytes counting up, as one vector constant.
+///
+/// Every byte differs from every other, so a lowering that read the wrong
+/// lane, the wrong half or the wrong field answers a number that is not this
+/// one. The top thirty-two bits are nonzero on purpose: a step's two ordinary
+/// immediates hold ninety-six bits between them, so a machine assembling the
+/// constant out of those alone cannot produce this value at all.
+const COUNTED: u128 = 0x0f0e_0d0c_0b0a_0908_0706_0504_0302_0100;
+
+/// The low half of [`COUNTED`] as it lands in memory.
+const COUNTED_LOW: u64 = 0x0706_0504_0302_0100;
+
+/// The high half of [`COUNTED`] as it lands in memory.
+const COUNTED_HIGH: u64 = 0x0f0e_0d0c_0b0a_0908;
+
+/// Sixteen bytes whose every one has its top bit set.
+///
+/// What separates a signed narrow read from an unsigned one. Each byte is
+/// `0x80` plus its index, so a lane read with its sign is a negative number
+/// and the same lane read without one is between a hundred and twenty-eight
+/// and a hundred and forty-three, and no two lanes answer alike either way.
+const SIGNED_LANES: u128 = 0x8f8e_8d8c_8b8a_8988_8786_8584_8382_8180;
+
+/// Places one vector constant in one vector register.
+fn place_vector(machine: &mut Fixture, register: u8, value: u128) {
+    Emitter::emit_const(machine, tag(Opcode::Vconst128), register, value)
+        .expect("a vector constant is placed");
+}
+
+/// Stores one vector register at one word offset from address zero.
+fn store_vector(machine: &mut Fixture, register: u8, word: i64) {
+    Emitter::emit_store(
+        machine,
+        tag(Opcode::Vstore128LeO32),
+        register,
+        BASE,
+        word * 8,
+    )
+    .expect("a vector store is written");
+}
+
+/// Opens a record, places a zero base address, and answers the machine.
+fn opened() -> Fixture {
+    let mut machine = machine(WasmMachineOptions::wasm32());
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    place(&mut machine, BASE, 0);
+    machine
+}
+
+/// Closes a record, validates the module and runs it.
+fn finished(mut machine: Fixture, name: &str, words: usize) -> Vec<u64> {
+    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
+    let module = validated(&machine, name);
+    ran_words(&module, name, words)
+}
+
+/// A whole vector crosses to memory and back at the address the step named.
+///
+/// The registry says what these four rows move, and until it did this machine
+/// wrote nothing for them: `::polyasm_format::access::access` answered `None`,
+/// so there was no width, no direction and no address family to write a
+/// `v128.load` from. The body places a constant, stores it, reads it back
+/// through the offset family and through the zero family, and stores each
+/// somewhere else. A module that moved eight bytes instead of sixteen, or
+/// addressed the wrong end, leaves a word that is not the one placed.
+#[test]
+fn a_whole_vector_crosses_to_memory_and_back() {
+    let mut machine = opened();
+    place_vector(&mut machine, 0, COUNTED);
+    store_vector(&mut machine, 0, 0);
+    Emitter::emit_load(&mut machine, tag(Opcode::VLoad128O32), 1, BASE, 0)
+        .expect("a whole vector is read at an offset");
+    store_vector(&mut machine, 1, 2);
+    Emitter::emit_load(&mut machine, tag(Opcode::VLoad128Z), 2, BASE, 0)
+        .expect("a whole vector is read through the zero family");
+    Emitter::emit_store(
+        &mut machine,
+        tag(Opcode::Vstore128LeZ),
+        2,
+        BASE,
+        4 * 8,
+    )
+    .expect("a whole vector is written through the zero family");
+    let held = finished(machine, "a-whole-vector-crosses", 6);
+
+    assert_eq!(
+        held,
+        [
+            COUNTED_LOW,
+            COUNTED_HIGH,
+            COUNTED_LOW,
+            COUNTED_HIGH,
+            COUNTED_LOW,
+            COUNTED_HIGH,
+        ],
+        "the sixteen bytes a vector access names are not the sixteen that \
+         crossed",
+    );
+}
+
+/// A widening load reads eight bytes and defines sixteen, with the sign its
+/// row declares.
+///
+/// The mutation the declaration exists for. `VLoad8x8SZ` and `VLoad8x8UZ`
+/// share an operand schema, a bank list, a width and an address family, and
+/// differ in one `bool` on their registry rows. The body reads the same eight
+/// bytes twice, once through each, and stores both. A machine that ignored
+/// the declaration writes one instruction for both and the two halves of this
+/// assertion become equal.
+#[test]
+fn a_widening_load_carries_the_sign_its_row_declares() {
+    let mut machine = opened();
+    place_vector(&mut machine, 0, SIGNED_LANES);
+    store_vector(&mut machine, 0, 0);
+    Emitter::emit_load(&mut machine, tag(Opcode::VLoad8x8UZ), 1, BASE, 0)
+        .expect("an unsigned widening load is written");
+    store_vector(&mut machine, 1, 2);
+    Emitter::emit_load(&mut machine, tag(Opcode::VLoad8x8SZ), 2, BASE, 0)
+        .expect("a signed widening load is written");
+    store_vector(&mut machine, 2, 4);
+    let held = finished(machine, "a-widening-load-carries-its-sign", 6);
+
+    assert_eq!(
+        &held[2..4],
+        &[0x0083_0082_0081_0080, 0x0087_0086_0085_0084],
+        "the unsigned widening load did not zero the half of each lane it \
+         defines",
+    );
+    assert_eq!(
+        &held[4..6],
+        &[0xff83_ff82_ff81_ff80, 0xff87_ff86_ff85_ff84],
+        "the signed widening load did not carry the sign of the byte it read",
+    );
+    assert_ne!(
+        &held[2..4],
+        &held[4..6],
+        "the two widening loads wrote the same instruction, so the sign the \
+         registry declares is not being read",
+    );
+}
+
+/// A vector constant reaches the register whole, and every bit of it is the
+/// step's.
+///
+/// The mutation this one turns on is the field. Two constants that agree in
+/// their low ninety-six bits and differ above them are placed one after the
+/// other; a machine assembling the value out of a step's signed immediate and
+/// its unsigned auxiliary has ninety-six bits to work with and answers the
+/// same thing for both.
+#[test]
+fn a_vector_constant_reaches_the_register_whole() {
+    /// The same low ninety-six bits as [`COUNTED`], above a different top.
+    const RETOPPED: u128 = 0xf0f1_f2f3_0b0a_0908_0706_0504_0302_0100;
+
+    let mut machine = opened();
+    place_vector(&mut machine, 0, COUNTED);
+    store_vector(&mut machine, 0, 0);
+    place_vector(&mut machine, 1, RETOPPED);
+    store_vector(&mut machine, 1, 2);
+    let held = finished(machine, "a-vector-constant-reaches-whole", 4);
+
+    assert_eq!(held[0], COUNTED_LOW);
+    assert_eq!(held[1], COUNTED_HIGH);
+    assert_eq!(
+        held[2], COUNTED_LOW,
+        "the two constants agree below ninety-six bits and this half does not"
+    );
+    assert_ne!(
+        held[1], held[3],
+        "the top thirty-two bits of a vector constant are not reaching the \
+         register, so the value is being assembled out of a step's narrow \
+         fields",
+    );
+    assert_eq!(held[3], 0xf0f1_f2f3_0b0a_0908);
+}
+
+/// A byte shuffle permutes by the sixteen bytes the step carries.
+///
+/// `VShuffle` and `VectorShuffle8X128` name one source lane per output lane,
+/// which is a hundred and twenty-eight bits, and a step carried ninety-six
+/// until it carried these. The mask below reverses the first source, so a
+/// machine that shuffled by whatever was left in a register, or by zero,
+/// answers something that is not the reversal.
+#[test]
+fn a_byte_shuffle_permutes_by_the_constant_the_step_carries() {
+    /// Output lane `i` reads byte `15 - i` of the first source.
+    const REVERSED: u128 =
+        u128::from_le_bytes([15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+
+    let mut machine = opened();
+    place_vector(&mut machine, 0, COUNTED);
+    place_vector(&mut machine, 1, 0);
+    Emitter::emit_shuffle(
+        &mut machine,
+        tag(Opcode::VShuffle),
+        2,
+        0,
+        1,
+        REVERSED,
+    )
+    .expect("a byte shuffle is written");
+    store_vector(&mut machine, 2, 0);
+    let held = finished(machine, "a-byte-shuffle-permutes", 2);
+
+    assert_eq!(
+        held,
+        [0x0809_0a0b_0c0d_0e0f, 0x0001_0203_0405_0607],
+        "the shuffle did not permute by the sixteen bytes the step carries",
+    );
+}
+
+/// A lane index names the lane, and a narrow lane crosses with the sign its
+/// row declares.
+///
+/// Two declarations at once. The index is an immediate, so reading lane three
+/// and reading lane four are the same instruction with one byte changed and
+/// have to answer differently; and `XExtractV8x16` is one row where `simd128`
+/// has a signed instruction and an unsigned one, so a byte whose top bit is
+/// set is either a hundred and thirty-one or a number four thousand million
+/// wide. The registry declares unsigned, and this is what that declaration
+/// costs if it is not read.
+#[test]
+fn a_lane_index_and_a_lane_sign_are_both_the_registrys_answer() {
+    let mut machine = opened();
+    place_vector(&mut machine, 0, SIGNED_LANES);
+    Emitter::emit_lane(&mut machine, tag(Opcode::XExtractV8x16), 1, 0, 0, 3)
+        .expect("a byte lane is read");
+    store(&mut machine, 1, 0);
+    Emitter::emit_lane(&mut machine, tag(Opcode::XExtractV8x16), 1, 0, 0, 4)
+        .expect("a byte lane is read");
+    store(&mut machine, 1, 1);
+    Emitter::emit_lane(&mut machine, tag(Opcode::XExtractV16x8), 1, 0, 0, 1)
+        .expect("a halfword lane is read");
+    store(&mut machine, 1, 2);
+    Emitter::emit_lane(&mut machine, tag(Opcode::XExtractV64x2), 1, 0, 0, 1)
+        .expect("a doubleword lane is read");
+    store(&mut machine, 1, 3);
+    let held = finished(machine, "a-lane-index-and-its-sign", 4);
+
+    assert_eq!(
+        held[0], 0x83,
+        "lane three of a byte vector did not arrive, or arrived carrying a \
+         sign the registry does not declare",
+    );
+    assert_eq!(held[1], 0x84);
+    assert_ne!(
+        held[0], held[1],
+        "two lane indices wrote the same instruction, so the immediate the \
+         registry names is not being read",
+    );
+    assert_eq!(
+        held[2], 0x8382,
+        "lane one of a halfword vector is not the two bytes above lane zero",
+    );
+    assert_eq!(
+        held[3], 0x8f8e_8d8c_8b8a_8988,
+        "lane one of a doubleword vector is not the top half of the register",
+    );
+}
+
+/// A lane insert writes the lane the immediate names and leaves the rest.
+///
+/// The other direction of the same declaration, and the one where a wrong
+/// lane width is silent: `VInsertX8` and `VInsertX64` share a schema and a
+/// bank list, and writing a doubleword where a byte was meant overwrites
+/// seven lanes nobody named.
+#[test]
+fn a_lane_insert_writes_one_lane_and_leaves_the_others() {
+    /// The value one insert puts into a lane.
+    const PUT: u64 = 0xbeef;
+
+    let mut machine = opened();
+    place_vector(&mut machine, 0, COUNTED);
+    place(&mut machine, 1, PUT);
+    Emitter::emit_lane(&mut machine, tag(Opcode::VInsertX16), 2, 0, 1, 0)
+        .expect("a halfword lane is written");
+    store_vector(&mut machine, 2, 0);
+    Emitter::emit_lane(&mut machine, tag(Opcode::VInsertX16), 3, 0, 1, 7)
+        .expect("a halfword lane is written");
+    store_vector(&mut machine, 3, 2);
+    let held = finished(machine, "a-lane-insert-writes-one-lane", 4);
+
+    assert_eq!(
+        held,
+        [
+            0x0706_0504_0302_beef,
+            COUNTED_HIGH,
+            COUNTED_LOW,
+            0xbeef_0d0c_0b0a_0908,
+        ],
+        "an insert reached a lane the immediate did not name, or a width the \
+         row did not declare",
+    );
+}
+
+/// A bitwise select reads its mask out of the slot the registry names.
+///
+/// `VBitselect128` names the vector file in all four of its slots, so
+/// `::polyasm_format::bank::Banks` cannot say which of its three sources is
+/// the mask the way it says which of `Vselect`'s is the condition. The row
+/// says it instead. The mutation is the permutation: the same three registers
+/// are handed over twice with two of them exchanged, and every ordering of
+/// three distinct vectors answers a different sixteen bytes, so a machine
+/// reading any slot but the declared one fails one half of this.
+#[test]
+fn a_bitwise_select_reads_the_mask_slot_the_registry_names() {
+    /// The vector every set bit of the mask reads.
+    const WHEN_SET: u128 = 0x1111_1111_1111_1111_1111_1111_1111_1111;
+    /// The vector every clear bit of the mask reads.
+    const WHEN_CLEAR: u128 = 0x2222_2222_2222_2222_2222_2222_2222_2222;
+    /// A mask whose top half is set and whose bottom half is not.
+    const HIGH_HALF: u128 = 0xffff_ffff_ffff_ffff_0000_0000_0000_0000;
+
+    let mut machine = opened();
+    place_vector(&mut machine, 0, HIGH_HALF);
+    place_vector(&mut machine, 1, WHEN_SET);
+    place_vector(&mut machine, 2, WHEN_CLEAR);
+    Emitter::emit_select(
+        &mut machine,
+        tag(Opcode::VBitselect128),
+        3,
+        0,
+        1,
+        2,
+    )
+    .expect("a bitwise select is written");
+    store_vector(&mut machine, 3, 0);
+    Emitter::emit_select(
+        &mut machine,
+        tag(Opcode::VBitselect128),
+        4,
+        0,
+        2,
+        1,
+    )
+    .expect("a bitwise select is written");
+    store_vector(&mut machine, 4, 2);
+    let held = finished(machine, "a-bitwise-select-reads-its-mask", 4);
+
+    assert_eq!(
+        held,
+        [
+            0x2222_2222_2222_2222,
+            0x1111_1111_1111_1111,
+            0x1111_1111_1111_1111,
+            0x2222_2222_2222_2222,
+        ],
+        "the mask is not the slot the registry declares, or the two values \
+         are read in the other order",
+    );
+}
+
+/// The selection road writes the very bytes the directive road wrote, for
+/// every one of the four shapes the registry learned to declare.
+///
+/// The two roads meet in one `Assembler`, and this is what says so for the
+/// steps that reach it through the new declarations. A selection reads the
+/// lane index out of `Step::auxiliary` and the shuffle constant out of
+/// `Step::mask`, and a machine that read either from the wrong field writes a
+/// body the directive road did not.
+#[test]
+fn the_two_roads_write_one_body_for_every_packed_shape() {
+    /// Output lane `i` reads byte `i` of the first source.
+    const IDENTITY: u128 =
+        u128::from_le_bytes([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    /// The lane every fixture below names.
+    const LANE: u32 = 3;
+
+    let mut directed = machine(WasmMachineOptions::default());
+    Emitter::open(&mut directed, 0).expect("the record opens");
+    Emitter::emit_const(&mut directed, tag(Opcode::Vconst128), 0, COUNTED)
+        .expect("a vector constant");
+    Emitter::emit_load(&mut directed, tag(Opcode::VLoad8x8SZ), 1, 2, 8)
+        .expect("a widening load");
+    Emitter::emit_lane(&mut directed, tag(Opcode::XExtractV8x16), 3, 0, 0, LANE)
+        .expect("a lane read");
+    Emitter::emit_lane(&mut directed, tag(Opcode::VInsertX32), 4, 0, 3, LANE)
+        .expect("a lane written");
+    Emitter::emit_select(&mut directed, tag(Opcode::VBitselect128), 5, 0, 1, 4)
+        .expect("a bitwise select");
+    Emitter::emit_shuffle(
+        &mut directed,
+        tag(Opcode::VShuffle),
+        6,
+        0,
+        1,
+        IDENTITY,
+    )
+    .expect("a byte shuffle");
+    Emitter::emit_return(&mut directed).expect("a return");
+    Emitter::close(&mut directed).expect("the record closes");
+    let body = directed.record(0).expect("the record is written").to_vec();
+
+    let steps = [
+        Step {
+            opcode: Opcode::Vconst128,
+            registers: ::polyasm_format::register::named([0, 0, 0, 0, 0, 0]),
+            immediate: 0,
+            auxiliary: 0,
+            mask: COUNTED,
+            target: None,
+            callee: None,
+            pc: 0,
+        },
+        Step {
+            opcode: Opcode::VLoad8x8SZ,
+            registers: ::polyasm_format::register::named([1, 2, 0, 0, 0, 0]),
+            immediate: 8,
+            auxiliary: 0,
+            mask: 0,
+            target: None,
+            callee: None,
+            pc: 1,
+        },
+        Step {
+            opcode: Opcode::XExtractV8x16,
+            registers: ::polyasm_format::register::named([3, 0, 0, 0, 0, 0]),
+            immediate: 0,
+            auxiliary: LANE,
+            mask: 0,
+            target: None,
+            callee: None,
+            pc: 2,
+        },
+        Step {
+            opcode: Opcode::VInsertX32,
+            registers: ::polyasm_format::register::named([4, 0, 3, 0, 0, 0]),
+            immediate: 0,
+            auxiliary: LANE,
+            mask: 0,
+            target: None,
+            callee: None,
+            pc: 3,
+        },
+        step(Opcode::VBitselect128, [5, 0, 1, 4, 0, 0], 4),
+        Step {
+            opcode: Opcode::VShuffle,
+            registers: ::polyasm_format::register::named([6, 0, 1, 0, 0, 0]),
+            immediate: 0,
+            auxiliary: 0,
+            mask: IDENTITY,
+            target: None,
+            callee: None,
+            pc: 5,
+        },
+        step(Opcode::Ret, [0; STEP_REGISTERS], 6),
+    ];
+    let selecting = machine(WasmMachineOptions::default());
+    let mut emits = [Selected::default(); 8];
+    let mut written = 0;
+    for held in &steps {
+        written += Emitter::select(&selecting, *held, &mut emits[written..])
+            .expect("the step is selected");
+    }
+    let mut bytes = [0_u8; CODE];
+    let length = Emitter::finish(&selecting, &emits[..written], &mut bytes)
+        .expect("the selection is written");
+
+    assert_eq!(
+        &bytes[..length],
+        &body[..],
+        "the selection writes some other body than the directive road for \
+         the packed shapes the registry declares",
     );
 }

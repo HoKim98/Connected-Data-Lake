@@ -18,9 +18,9 @@
 //! this one off the list, so the whole family fell through to a refusal
 //! reading "carries a `PackedU6` operand, which this machine does not spell
 //! yet". eBPF has all six instructions. `BPF_LSH | BPF_K` is one word, and the
-//! table that maps opcodes to eBPF operations had already named all six
-//! beside their register-operand twins; only the dispatch that reaches that
-//! table had not.
+//! table that maps opcodes to eBPF operations names all six beside their
+//! register-operand twins; only the dispatch that reaches that table leaves
+//! them out.
 //!
 //! So the refusal said the target lacked something the target has, and the
 //! six spellings the LLVM frontend emits for every constant shift could not
@@ -120,6 +120,7 @@ fn packed(opcode: Opcode, amount: u8) -> Step {
         registers: named([INTO, FROM, amount, 0, 0, 0]),
         immediate: 0,
         auxiliary: 0,
+        mask: 0,
         target: None,
         callee: None,
         pc: 0,
@@ -170,7 +171,7 @@ const PACKED: [(Opcode, &str); 6] = [
 /// held.
 ///
 /// The narrowest claim and the one the refusal denied outright: eBPF has this
-/// instruction. One word, its right operand an immediate rather than a
+/// instruction. One word, its right operand an immediate and never a
 /// register, and that immediate the number the slot carried.
 #[test]
 fn a_packed_shift_is_the_one_word_ebpf_has_and_carries_the_slots_amount() {
@@ -179,7 +180,7 @@ fn a_packed_shift_is_the_one_word_ebpf_has_and_carries_the_slots_amount() {
         assert_eq!(
             written.len(),
             1,
-            "{opcode:?} became {} words and eBPF spells it in one",
+            "{opcode:?} is {} words and eBPF spells it in one",
             written.len(),
         );
         let word = written.first().expect("one word");
@@ -258,7 +259,7 @@ fn an_outside_decoder_reads_the_direction_and_the_amount_the_slot_named() {
 /// A packed shift is not a variable shift, and the two are different words.
 ///
 /// The fault a machine reading the slot as a register would produce: the same
-/// operation and width, an operand that is a register rather than a number,
+/// operation and width, an operand that is a register and never a number,
 /// and an amount taken from whatever that register holds. Both words decode
 /// and both run; only one of them is the step.
 #[test]
@@ -275,6 +276,7 @@ fn a_packed_shift_is_a_different_word_from_the_variable_shift_beside_it() {
             registers: named([INTO, FROM, AMOUNT, 0, 0, 0]),
             immediate: 0,
             auxiliary: 0,
+            mask: 0,
             target: None,
             callee: None,
             pc: 0,
@@ -290,7 +292,7 @@ fn a_packed_shift_is_a_different_word_from_the_variable_shift_beside_it() {
         packed_word.bytes().to_vec(),
         variable,
         "a shift by the constant seven and a shift by whatever register \
-         seven holds became the same word",
+         seven holds are the same word",
     );
     assert_eq!(
         packed_word.source(),

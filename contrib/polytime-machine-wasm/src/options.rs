@@ -73,8 +73,8 @@ pub struct WasmMachineOptions {
 
     /// Whether the module declares a vector file and spells vector steps.
     ///
-    /// On by default. `simd128` has been part of the language rather than a
-    /// proposal since 2021 and every engine in general use carries it, and
+    /// On by default. `simd128` is part of the language and not a
+    /// proposal and every engine in general use carries it, and
     /// PolyASM's own vector instruction set is one this target spells
     /// one-for-one: a splat, a byte compare, an and, an or, a bitmask, a
     /// swizzle, three shifts and a shuffle are twelve steps and twelve

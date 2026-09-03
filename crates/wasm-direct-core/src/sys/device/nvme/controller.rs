@@ -31,44 +31,32 @@ where
     reason = "the name is the acronym the specification spells"
 )]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(usize)]
 pub enum NvmeRegister {
     /// Controller Capabilities
-    CAP,
+    CAP = 0x0000,
 
     /// Controller Configuration
-    CC,
+    CC = 0x0014,
 
     /// Controller Status
-    CSTS,
+    CSTS = 0x001C,
 
     /// Admin Queue Attributes
-    AQA,
+    AQA = 0x0024,
 
     /// Admin Submission Queue Base Address
-    ASQ,
+    ASQ = 0x0028,
 
     /// Admin Completion Queue Base Address
-    ACQ,
+    ACQ = 0x0030,
 }
 
 /// Answers the byte offset the specification gives each register.
-///
-/// The offsets live here and nowhere else. Carried as discriminants they
-/// would have to be read back out through the layout, which says what the
-/// compiler chose rather than what the specification wrote, and every reader
-/// of the enum would then be trusting a `#[repr]` to keep answering the
-/// register map.
 const impl From<NvmeRegister> for usize {
     #[inline]
     fn from(value: NvmeRegister) -> Self {
-        match value {
-            NvmeRegister::CAP => 0x0000,
-            NvmeRegister::CC => 0x0014,
-            NvmeRegister::CSTS => 0x001C,
-            NvmeRegister::AQA => 0x0024,
-            NvmeRegister::ASQ => 0x0028,
-            NvmeRegister::ACQ => 0x0030,
-        }
+        value as Self
     }
 }
 
@@ -425,5 +413,48 @@ impl fmt::Debug for NvmeNamespaceIdentity {
             .field("FLBAS", &self.formatted_lba_size())
             .field("LBAFx", &self.lba_format_support_x())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one hand-written cast outside `primitive` reads a discriminant,
+    /// so the value it answers is the offset the specification spells and
+    /// nothing else. Each register is named with its offset here, which is
+    /// what turns a changed discriminant into a red test instead of a read
+    /// of the wrong doorbell on a live device.
+    #[test]
+    fn register_offsets_are_the_ones_the_specification_spells() {
+        assert_eq!(usize::from(NvmeRegister::CAP), 0x0000);
+        assert_eq!(usize::from(NvmeRegister::CC), 0x0014);
+        assert_eq!(usize::from(NvmeRegister::CSTS), 0x001C);
+        assert_eq!(usize::from(NvmeRegister::AQA), 0x0024);
+        assert_eq!(usize::from(NvmeRegister::ASQ), 0x0028);
+        assert_eq!(usize::from(NvmeRegister::ACQ), 0x0030);
+    }
+
+    /// The specification lays the six registers out in the order they are
+    /// declared, so each offset is strictly greater than the one before it.
+    /// That ordering is a fact about the layout rather than about the six
+    /// literals, so it stays a judge of a reordered or duplicated
+    /// discriminant after any future register joins the enum.
+    #[test]
+    fn register_offsets_ascend_and_never_collide() {
+        let offsets = [
+            usize::from(NvmeRegister::CAP),
+            usize::from(NvmeRegister::CC),
+            usize::from(NvmeRegister::CSTS),
+            usize::from(NvmeRegister::AQA),
+            usize::from(NvmeRegister::ASQ),
+            usize::from(NvmeRegister::ACQ),
+        ];
+        for pair in offsets.windows(2) {
+            let [lower, upper] = pair else {
+                unreachable!("`windows(2)` yields pairs")
+            };
+            assert!(lower < upper, "{lower:#06X} must precede {upper:#06X}");
+        }
     }
 }

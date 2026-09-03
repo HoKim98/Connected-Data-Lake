@@ -77,6 +77,7 @@ impl Ordered {
                 registers: named,
                 immediate: 0,
                 auxiliary: 0,
+                mask: 0,
                 target: None,
                 callee: None,
                 pc: 0,

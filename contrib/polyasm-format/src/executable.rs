@@ -1170,8 +1170,9 @@ fn operand_len(opcode: Opcode, operands: &[u8]) -> Result<usize> {
         | OperandLayout::ThreeRegisters => 3,
         OperandLayout::RegisterI32 | OperandLayout::AddressGuarded => 5,
         OperandLayout::TwoRegistersU32 => 6,
+        OperandLayout::RegisterU128 => 17,
         OperandLayout::ThreeRegistersU128 => 19,
-        OperandLayout::FourRegisters => 4,
+        OperandLayout::ThreeRegistersU8 | OperandLayout::FourRegisters => 4,
         OperandLayout::Atomic if opcode == Opcode::AtomicFence => 0,
         OperandLayout::Atomic => {
             let operation = AtomicOperation::from_opcode(opcode)

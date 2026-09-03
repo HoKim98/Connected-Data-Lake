@@ -10,6 +10,7 @@ mod gateway;
 mod guest;
 mod pipe;
 mod run;
+mod say;
 mod watcher;
 
 use clap::{Parser, Subcommand};
