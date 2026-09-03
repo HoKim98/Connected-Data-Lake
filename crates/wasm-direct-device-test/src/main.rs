@@ -63,6 +63,12 @@ async fn main() -> Result<()> {
     println!("[OK] NvmeDevice::write");
 
     // Read
+    //
+    // `write` names the `Mmap`-backed buffer and `read` names the erased one,
+    // so the same mapping is handed on by `into_dyn`, which only forgets what
+    // the backing was. Nothing is copied and the physical address the
+    // controller was given does not move.
+    let mut buf = buf.into_dyn();
     let block = queue.read(0, 1, 0, 1, &mut buf).await.unwrap();
     assert_eq!(&block[..src.len()], src);
     println!("[OK] NvmeDevice::read");

@@ -1,8 +1,8 @@
 //! The guest every stepping fixture runs, assembled and read back as a real
 //! one.
 //!
-//! A hand-written table of guest bodies stood in the crate the passes live in
-//! and was removed, because a mirror of the guest is a second truth: two
+//! A hand-written table of guest bodies belongs nowhere near the crate the
+//! passes live in, because a mirror of the guest is a second truth: two
 //! statements of one program are free to drift and the one nothing measures is
 //! the one that stops being true. What is here is not a mirror and not a
 //! table. It is a builder: a fixture names the instructions it wants, and they
@@ -112,7 +112,7 @@ enum Built {
     Plain(Opcode, Vec<u8>),
     /// A transfer inside one body, naming its landing by position.
     Lands(Opcode, Vec<u8>, usize),
-    /// An entry into another record, naming it by the ordinal it was given.
+    /// An entry into another record, naming it by the ordinal it carries.
     Enters(Opcode, Vec<u8>, usize),
 }
 
@@ -299,6 +299,49 @@ impl Body {
         self.built.push(Built::Plain(opcode, operands));
     }
 
+    /// Names one guarded access, whose one register byte is followed by the
+    /// word that packs the other three and the displacement.
+    pub fn guarded(&mut self, opcode: Opcode, register: u8, word: u32) {
+        let mut operands = vec![register];
+        operands.extend_from_slice(&word.to_le_bytes());
+        self.built.push(Built::Plain(opcode, operands));
+    }
+
+    /// Names one step that writes a register out of a sixteen-byte immediate.
+    ///
+    /// The value rides behind the one register byte, little end first, which
+    /// is what the `RegisterU128` schema reads.
+    pub fn register_wide(&mut self, opcode: Opcode, into: u8, value: u128) {
+        let mut operands = vec![into];
+        operands.extend_from_slice(&value.to_le_bytes());
+        self.built.push(Built::Plain(opcode, operands));
+    }
+
+    /// Names one step that reads one register and a lane index.
+    pub fn two_registers_lane(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        from: u8,
+        lane: u8,
+    ) {
+        self.built
+            .push(Built::Plain(opcode, vec![into, from, lane]));
+    }
+
+    /// Names one step that reads two registers and a lane index.
+    pub fn three_registers_lane(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        from: u8,
+        value: u8,
+        lane: u8,
+    ) {
+        self.built
+            .push(Built::Plain(opcode, vec![into, from, value, lane]));
+    }
+
     /// Reads a whole vector out of linear memory.
     pub fn vector_load(
         &mut self,
@@ -465,7 +508,7 @@ impl Guest {
     }
 
     /// Reads the names back off the decoded image and holds them against the
-    /// order they were named in.
+    /// order this fixture names them in.
     fn came_back(&self, bytes: &[u8]) -> Result<(), String> {
         let view = decode_container(bytes)
             .map_err(|error| format!("the envelope: {error}"))?;

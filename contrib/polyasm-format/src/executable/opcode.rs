@@ -709,7 +709,7 @@ macro_rules! opcode_registry {
                     => Some(Unsigned)
                     => vector(Write, Guarded, 4, 1, 1, 16, false);
                 Fmov = 4358 => TwoRegisters => floats(2) => None;
-                Vmov = 4359 => Unsupported => vectors(2) => None;
+                Vmov = 4359 => TwoRegisters => vectors(2) => None;
                 BitcastIntFromFloat32 = 4360 => TwoRegisters
                     => two(Integer, Float)
                     => None;

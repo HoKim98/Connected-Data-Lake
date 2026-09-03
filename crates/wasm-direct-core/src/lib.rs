@@ -183,8 +183,7 @@ where
     F: FnOnce() -> i32 + ::core::panic::UnwindSafe,
 {
     #[cfg(feature = "compiler")]
-    let main =
-        || unsafe { self::compiler::GlobalGuard::with_unchecked(block_on) };
+    let main = || unsafe { self::compiler::GlobalGuard::with_unchecked(main) };
 
     cfg_select! {
         feature = "panic" => {

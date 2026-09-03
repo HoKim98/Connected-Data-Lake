@@ -775,7 +775,11 @@ mod tests {
     fn the_whole_vector_moves_are_declared_at_all_three_families() {
         for (opcode, direction, family) in [
             (Opcode::VLoad128O32, Direction::Read, AddressFamily::Offset),
-            (Opcode::Vstore128LeO32, Direction::Write, AddressFamily::Offset),
+            (
+                Opcode::Vstore128LeO32,
+                Direction::Write,
+                AddressFamily::Offset,
+            ),
             (Opcode::VLoad128Z, Direction::Read, AddressFamily::Zero),
             (Opcode::Vstore128LeZ, Direction::Write, AddressFamily::Zero),
             (Opcode::VLoad128G32, Direction::Read, AddressFamily::Guarded),

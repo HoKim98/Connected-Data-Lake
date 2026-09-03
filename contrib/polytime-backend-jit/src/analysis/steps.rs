@@ -21,8 +21,10 @@ use ::wasm_direct_core::{
 /// Answers whether one opcode carries a wide immediate.
 ///
 /// Read off the operand schema the registry publishes and never off a list of
-/// the three shuffles written here, so a fourth row that carries one is
-/// carried by this without a word.
+/// the shuffles written here, so a row that gains one is carried by this
+/// without a word. Two schemas name a hundred and twenty-eight bits: the
+/// three byte shuffles carry theirs beside three registers, and the vector
+/// constant carries the same width beside one.
 #[inline]
 fn carries_mask(opcode: Opcode) -> bool {
     matches!(
@@ -57,7 +59,7 @@ pub struct Step {
     /// Where this step's wide immediate sits in the mask arena.
     ///
     /// An index and not the value, because the value is one hundred and
-    /// twenty-eight bits and three opcodes out of six hundred and eighty-five
+    /// twenty-eight bits and four opcodes out of six hundred and eighty-five
     /// carry one; holding it here would cost every other step the space. Which
     /// steps carry one is the registry's answer and not a flag kept beside
     /// this index, so a step whose opcode names no wide immediate is never
@@ -229,6 +231,27 @@ impl Bodies {
     /// `InvalidData` while the emitter, which reads the envelope both ways,
     /// opened the same bytes without complaint. Two readers of one format
     /// disagreed, and the one nothing measured is the one that was wrong.
+    ///
+    /// It happened a second time, one argument further along. The heap's end
+    /// was `None` here, and `None` is a refusal and not a permissive default:
+    /// an image carrying either heap boundary record is turned away with
+    /// `InvalidModule`, and every guest whose allocator is reached carries
+    /// both. So this door refused exactly the images it exists to open, while
+    /// the emitter opened the same bytes, for the same shape of reason as the
+    /// envelope above.
+    ///
+    /// The end is not this reader's to invent and not the image's to state.
+    /// It belongs to whoever lends the memory, which is the host this run
+    /// stands on, and [`::polytime_core::geometry::stack_base`] is that host
+    /// answering: the lowest guest address the private stack occupies, which
+    /// is where the linear extent ends. Nothing here reads the header's own
+    /// claim about how much memory it wants, and nothing here names a size.
+    /// The emitter that opens the same bytes the other way is handed the same
+    /// call, so the two doors link one image against one boundary.
+    ///
+    /// A host that lends nothing answers nothing, and an image that carries no
+    /// boundary record is placed the same either way, so a program with no
+    /// allocator opens exactly as it did.
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "open_bodies",
         level = tracing::Level::INFO,
@@ -241,7 +264,11 @@ impl Bodies {
         else {
             bail!(InvalidData, "not a polyasm container")
         };
-        let linked = link::link(&sections, header, None)?;
+        let linked = link::link(
+            &sections,
+            header,
+            ::polytime_core::geometry::stack_base(),
+        )?;
         let decoded = decode::decode(&linked.functions)?;
         let mut opened = Self {
             data: linked.data.clone(),

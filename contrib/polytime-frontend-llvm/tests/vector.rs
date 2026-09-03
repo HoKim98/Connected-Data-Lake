@@ -162,17 +162,24 @@ const CONSTANT_LANES_DIFFER: &str =
 /// written as.
 const LANE_WINDOW: &str = include_str!("fixtures/vector-lane-window.ll");
 
+/// The same four windows, walked by a loop whose needle is broadcast once
+/// outside it, which is the shape a rare-byte prefilter is really written as:
+/// the needle escapes the block that reads it and the four windows do not.
+const LANE_LOOP_WINDOW: &str =
+    include_str!("fixtures/vector-lane-loop-window.ll");
+
 /// A comparison whose side is read once more after it, so the side's own last
 /// use stands before the step the comparison becomes.
 const LANE_KEPT: &str = include_str!("fixtures/vector-lane-kept.ll");
 
 /// A comparison standing in one block and read in another, so the step it
-/// becomes is emitted where neither of its sides was defined.
+/// becomes stands in a block that defines neither of its sides.
 const LANE_ACROSS: &str = include_str!("fixtures/vector-lane-across.ll");
 
 /// The same, with the comparison's block laid out after the block that reads
-/// it, which is a layout LLVM is free to write and this selection walks in
-/// the order it finds.
+/// it, which is a layout LLVM is free to write. Three layouts: a branch whose
+/// arms are written out of order, a loop whose body is written above its own
+/// header, and a block no edge reaches standing between the two that matter.
 const LANE_LATE_BLOCK: &str =
     include_str!("fixtures/vector-lane-late-block.ll");
 
@@ -705,6 +712,14 @@ fn partly_agreeing(held: &[u8]) -> Vec<u8> {
     held.iter()
         .enumerate()
         .map(|(lane, byte)| if lane % 3 == 0 { *byte } else { byte ^ 0x5a })
+        .collect()
+}
+
+/// The whole lanes a byte-wise equality of two runs answers.
+fn agreeing(left: &[u8], right: &[u8]) -> Vec<u8> {
+    left.iter()
+        .zip(right)
+        .map(|(first, second)| if first == second { 0xff } else { 0x00 })
         .collect()
 }
 
@@ -1516,13 +1531,168 @@ fn a_comparison_gathered_in_another_block_still_has_both_its_sides() {
 }
 
 #[test]
-fn a_comparison_standing_in_a_block_laid_out_later_is_refused() {
-    assert!(
-        !lowers(LANE_LATE_BLOCK),
-        "a mask read before the block its comparison stands in has been \
-         selected reaches no register, and this says so rather than \
-         answering the bytes of whatever stood there"
+fn four_windows_of_a_needle_broadcast_outside_the_loop_that_reads_them() {
+    let needle = 0x5au64;
+    let mut haystack = ::std::vec![0u8; 64];
+    for (lane, byte) in haystack.iter_mut().enumerate() {
+        *byte = if lane % 7 == 0 {
+            0x5a
+        } else {
+            u8::try_from(lane).unwrap_or(0) | 1
+        };
+    }
+    let mut expected = 0_u64;
+    for window in 0..4_u32 {
+        let start = window.try_to_usize().unwrap_or(0).saturating_mul(16);
+        let held = haystack.get(start..start + 16).unwrap_or(&[]);
+        let lanes: Vec<u8> = held
+            .iter()
+            .map(|byte| if *byte == 0x5a { 0xff } else { 0x00 })
+            .collect();
+        expected |= gathered(&lanes);
+    }
+    assert_ne!(expected, 0, "the fixture holds lanes that agree");
+
+    let memory = ran(
+        LANE_LOOP_WINDOW,
+        "four_windows_in_a_loop",
+        16,
+        &[needle, 1],
+        &[&haystack, &[0u8; 8]],
     );
+
+    assert_eq!(word(&memory, 1), expected);
+}
+
+#[test]
+fn a_comparison_standing_in_a_block_laid_out_later_still_has_both_sides() {
+    let left = spanning(16, 17, 3);
+    let right = partly_agreeing(&left);
+    let expected = gathered(&agreeing(&left, &right));
+    assert_ne!(expected, 0, "the fixture holds lanes that agree");
+
+    let memory = ran(
+        LANE_LATE_BLOCK,
+        "a_comparison_standing_in_a_block_laid_out_later",
+        16,
+        &[0],
+        &[&left, &right, &[0u8; 8]],
+    );
+
+    assert_eq!(word(&memory, 2), expected);
+}
+
+#[test]
+fn a_block_laid_out_later_is_still_only_entered_by_its_own_edge() {
+    let left = spanning(16, 17, 3);
+    let right = partly_agreeing(&left);
+    assert_ne!(
+        gathered(&agreeing(&left, &right)),
+        0,
+        "the fixture holds lanes that agree"
+    );
+
+    let memory = ran(
+        LANE_LATE_BLOCK,
+        "a_comparison_standing_in_a_block_laid_out_later",
+        16,
+        &[1],
+        &[&left, &right, &[0xffu8; 8]],
+    );
+
+    assert_eq!(
+        word(&memory, 2),
+        0,
+        "the arm the branch did not take is the arm that wrote"
+    );
+}
+
+#[test]
+fn a_comparison_in_a_loop_laid_out_before_its_reader_runs_every_pass() {
+    let left = spanning(16, 17, 3);
+    let right = partly_agreeing(&left);
+    let once = gathered(&agreeing(&left, &right));
+    assert_ne!(once, 0, "the fixture holds lanes that agree");
+
+    for passes in [1u64, 2, 3, 5] {
+        let memory = ran(
+            LANE_LATE_BLOCK,
+            "a_comparison_in_a_loop_laid_out_before_its_reader",
+            16,
+            &[passes],
+            &[&left, &right, &[0u8; 8]],
+        );
+
+        assert_eq!(
+            word(&memory, 2),
+            once.saturating_mul(passes),
+            "a loop of {passes} passes gathers the same mask each pass"
+        );
+    }
+}
+
+#[test]
+fn a_switch_arm_no_early_operand_names_is_still_walked_before_its_reader() {
+    let left = spanning(16, 17, 3);
+    let right = partly_agreeing(&left);
+    let expected = gathered(&agreeing(&left, &right));
+    assert_ne!(expected, 0, "the fixture holds lanes that agree");
+
+    let memory = ran(
+        LANE_LATE_BLOCK,
+        "a_switch_arm_holding_a_late_comparison",
+        16,
+        &[2],
+        &[&left, &right, &[0u8; 8]],
+    );
+
+    assert_eq!(word(&memory, 2), expected);
+}
+
+#[test]
+fn a_switch_arm_no_case_picks_writes_what_its_own_default_writes() {
+    let left = spanning(16, 17, 3);
+    let right = partly_agreeing(&left);
+    assert_ne!(
+        gathered(&agreeing(&left, &right)),
+        0,
+        "the fixture holds lanes that agree"
+    );
+
+    for pick in [0u64, 1, 3] {
+        let memory = ran(
+            LANE_LATE_BLOCK,
+            "a_switch_arm_holding_a_late_comparison",
+            16,
+            &[pick],
+            &[&left, &right, &[0xffu8; 8]],
+        );
+
+        assert_eq!(
+            word(&memory, 2),
+            0,
+            "case {pick} names no arm that gathers"
+        );
+    }
+}
+
+#[test]
+fn a_block_no_edge_reaches_writes_nothing_and_costs_no_other_block() {
+    let left = spanning(16, 17, 3);
+    let right = partly_agreeing(&left);
+    let expected = gathered(&agreeing(&left, &right));
+    assert_ne!(expected, 7, "the orphan's own byte is told from the answer");
+    assert_ne!(expected, 0, "the fixture holds lanes that agree");
+
+    let memory = ran(
+        LANE_LATE_BLOCK,
+        "a_block_no_edge_reaches_stands_beside_a_late_comparison",
+        16,
+        &[],
+        &[&left, &right, &[0u8; 8]],
+    );
+
+    assert_eq!(word(&memory, 2), expected);
 }
 
 #[test]

@@ -227,38 +227,62 @@ pub struct NativeMachineOptions {
     /// every access of an index it has already narrowed, and every one of
     /// those after the first is a truncation of a half that is zero.
     ///
-    /// The set this reads is the machine's own and not a walk's: a bit is set
-    /// where a zero extension wrote the register, cleared where anything else
-    /// writes it, cleared at every landing, because an edge arriving from
-    /// elsewhere carries its own values, and cleared at every handover of the
-    /// file to somebody who may write it. A register the set cannot speak
-    /// about is never in it, so a file wider than the set pays the truncation
-    /// rather than losing the half.
+    /// The set is filled from three places and emptied from one. It is filled
+    /// wherever a zero extension writes a register; wherever any step this
+    /// machine spells in its *narrow* operand size writes one, because that
+    /// size writes the low half of the destination and clears the high half;
+    /// and wherever an unsigned load of four bytes or fewer writes one,
+    /// because such a load widens with zeroes. Each fact is read off the same
+    /// answer the encoder chose the instruction by, `wide` for the first and
+    /// `Width` for the second, so a row that changes size changes both at once
+    /// and there is no list beside them to drift. It is emptied wherever
+    /// anything else writes the register, and wherever the file stops being
+    /// this run's to know. A register the set cannot speak about is never in
+    /// it, so a file wider than the set pays the truncation rather than losing
+    /// the half.
     ///
     /// The elision is only where the cache places the answer and the operand
     /// in one host register, which is where the emitted instruction would be
     /// a truncation and nothing else. Where they land in two, the move is
     /// still the whole of what the step means and is still emitted.
     ///
-    /// Measured on `demo-guest-yield`, it is worth **exactly zero bytes**:
-    /// the image this on emits is byte-identical to the one this off emits,
-    /// fingerprint `6e768fe79a0f86f6` and all, across 5,582 records, and all
-    /// twenty-nine works answer three either way. The guest carries 35,784
-    /// truncations whose operand and answer are one host register, which is
-    /// 2.8% of its 1,284,179 instructions and 30% of its 119,794 narrow
-    /// moves, and *not one of them* names a register this run had already
-    /// counted. So the set is empty at every one of them, and what empties it
-    /// is the run boundary: a landing, a call, a host operation and every
-    /// other point that hands the file over. The guest does re-state the
-    /// extension at every access, but never twice inside one run, so what
-    /// this handle asks is not the question that would answer it. That
-    /// question is the same one the write-back at a landing asks, which is
-    /// agreement between the edges that arrive there, and a set the machine
-    /// remembers by itself cannot reach it.
+    /// Measured on `demo-guest-yield`, it is worth **63,806 emitted bytes**:
+    /// 7,123,400 off against 7,059,594 on, across the same 5,582 records, and
+    /// the images differ in the body and nowhere else (`6e768fe79a0f86f6`
+    /// against `e3712177d8df0fa6`, 8,400,528 linked bytes against 8,339,088),
+    /// with all twenty-nine works answering three either way. The arithmetic
+    /// carries 58,069 of those bytes and the loads the remaining 5,737. The
+    /// guest carries 35,784 truncations whose operand and answer are one host
+    /// register, 2.8% of its 1,284,179 instructions and 30% of its 119,794
+    /// narrow moves.
     ///
-    /// It stays off, and it is kept rather than deleted because the zero is
-    /// the measurement: a later walk that answers what a landing's edges
-    /// agree on has a place to be read.
+    /// It was worth exactly zero before, and what was wrong was the filling
+    /// and not the emptying. With only the zero extensions in it, *not one* of
+    /// the 35,784 named a register the run had already counted: the guest
+    /// re-states the extension at every access and never twice inside one run,
+    /// so a set that only zero extensions fill is empty at every one of them.
+    /// The register the guest truncates was last written by the arithmetic
+    /// above it, and this machine had already spelled that arithmetic in the
+    /// size that leaves the upper half zero without ever saying so.
+    ///
+    /// Which is not the question the run boundary asks, and that one is
+    /// answered separately and answers zero. A walk now names the registers
+    /// every edge into a landing agrees are counted, so the set survives a
+    /// landing by exactly as much as the edges agree on. On this guest that
+    /// agreement is worth **exactly zero bytes** on its own: the images with
+    /// and without the walk's answer are byte-identical. The guest's
+    /// truncations sit after the landing and the write that makes them
+    /// redundant sits after it too, so nothing about them crosses one.
+    ///
+    /// The default is still off, and what holds it there is a measurement that
+    /// has not stood rather than one that answered against it. Fewer bytes is
+    /// not less time on this host: the same guest's over-promotion is 33%
+    /// smaller and slower, because what it costs is instruction delivery and
+    /// not work. `benchmarks/progressing/agent-count-ab.sh` is the A/B that
+    /// answers it, and the run it has had is void on all three gates -- the
+    /// machine carried a load average of 18.9 rising to 43.8, the arm this
+    /// turns on carried a confidence width of 25% of its own median, and the
+    /// two rounds of the arm it turns off differed by 159%.
     ///
     /// The two answers differ in the emitted body and in nothing else, so one
     /// build measures both.

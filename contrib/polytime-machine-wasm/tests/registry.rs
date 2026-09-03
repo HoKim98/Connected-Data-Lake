@@ -101,9 +101,8 @@ const IMMEDIATE: i64 = 1;
 /// shuffle refused here is refused for the target and never for a lane this
 /// walk chose badly, and the same sixteen bytes are an ordinary vector
 /// constant.
-const MASK: u128 = u128::from_le_bytes([
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-]);
+const MASK: u128 =
+    u128::from_le_bytes([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
 
 /// Answers every opcode `polyasm-format` holds, in wire order.
 ///
@@ -335,12 +334,12 @@ fn refused_though_float() -> Vec<Opcode> {
 /// and thirty-five rows are one instruction each, and the thirty-eight here
 /// are the list a reader finishes.
 ///
-/// Twenty-six rows left this list when the registry learned to declare what
-/// they name. Every one of them was refused for something that was true of
-/// the *step* and not of WebAssembly: an access the registry described
-/// nowhere, a constant no step carried, a lane index no schema named, a mask
-/// no slot was named as. `simd128` had `v128.load`, `v128.const`,
-/// `i8x16.extract_lane_u` and `v128.bitselect` the whole time.
+/// Twenty-six rows leave this list the moment the registry declares what they
+/// name. Each of the four things they lack is a fact about the *step* and
+/// none is a fact about WebAssembly: an access the registry describes
+/// nowhere, a constant a step has no field for, a lane index no schema names,
+/// a mask no slot is named as. `simd128` spells `v128.load`, `v128.const`,
+/// `i8x16.extract_lane_u` and `v128.bitselect` throughout.
 fn refused_though_vector() -> Vec<Opcode> {
     registry()
         .into_iter()
@@ -376,14 +375,23 @@ fn carries_a_bound_this_module_does_not_take(opcode: Opcode) -> bool {
 /// same sixteen-byte constant, and one of them permutes sixteen bytes.
 /// `VectorShuffle8X256` and `VectorShuffle8X512` permute thirty-two and
 /// sixty-four, so their constant names lanes of a register `simd128` has not
-/// got, and `i8x16.shuffle` written for one of them would permute the first
-/// sixteen bytes and leave the rest.
+/// got.
 ///
-/// They are apart from [`is_wider_than_one_vector_register`] because they are
-/// the rows that used to say a step could not carry their constant. A step
-/// carries it now, [`Selected::mask`] holds it, `VShuffle` and
-/// `VectorShuffle8X128` are written out of it, and what is left of that group
-/// is the width.
+/// `i8x16.shuffle` written for one of them is wrong twice over, and the
+/// second way is the one a reader misses. Sixteen bytes of constant carry one
+/// index per output lane, so a thirty-two-lane permutation states half its
+/// lanes and the machine invents the other half. And every index it does
+/// state changes meaning: index twenty names byte twenty of the first source
+/// where the sources are thirty-two bytes each, and byte four of the *second*
+/// source where they are sixteen. A module built that way validates and runs,
+/// and the sixteen bytes it stores are the second source's, which is a value
+/// the guest never named.
+///
+/// They stand apart from [`is_wider_than_one_vector_register`] because the
+/// group they name is the one a step's narrow fields could not carry.
+/// [`Selected::mask`] holds that constant, `VShuffle` and
+/// `VectorShuffle8X128` are written out of it, and the width is the whole of
+/// what keeps these two here.
 fn permutes_more_than_one_vector(opcode: Opcode) -> bool {
     matches!(
         opcode,

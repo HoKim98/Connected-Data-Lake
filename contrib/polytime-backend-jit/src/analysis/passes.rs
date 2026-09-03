@@ -238,8 +238,8 @@ fn follow(bodies: &Bodies, target: Option<u32>, limit: usize) -> Option<u32> {
 /// a caller's registers into the argument bank as part of the entry itself,
 /// so a thunk whose entry names any is a thunk that *rearranges* before it
 /// enters, and a caller reaching past it enters with its own registers still
-/// where they were. That is answered here as "not a thunk", because there is
-/// nothing to reach past to.
+/// where it left them. That is answered here as "not a thunk", because there
+/// is nothing to reach past to.
 fn thunked(bodies: &Bodies, body: &Body) -> Option<u32> {
     let mut live = bodies.window(body).iter().filter(|step| step.live);
     let entered = live.next()?;
@@ -295,9 +295,9 @@ fn body_at(bodies: &Bodies, index: u32) -> Option<&Body> {
 /// into the argument bank inside the entry, and the argument bank is where
 /// the caller reads its answer back from, so an entry into a body that only
 /// returns is how the format spells "put these registers where an answer is
-/// read from". Dropping one of those dropped the move and left the caller
-/// reading whatever it had passed in: a `&str` came back as the two stack
-/// slots its pair had been built in, and the length among them was above
+/// read from". Dropping one of those drops the move and leaves the caller
+/// reading whatever it passes in: a `&str` comes back as the two stack
+/// slots its pair stands in, and the length among them sits above
 /// `isize::MAX`, which is a capacity overflow and a guest that ends itself.
 /// Only an entry naming no registers is dropped, and only a thunk whose entry
 /// names none is reached past.

@@ -33,6 +33,21 @@ const NESTED_AGGREGATE: &str = include_str!("fixtures/nested-aggregate.ll");
 /// A constant this guest reads out of its own image.
 const DATA_STRUCT: &str = include_str!("fixtures/data-struct.ll");
 
+/// An address LLVM folded to one symbol stepped by the distance between two,
+/// which is the shape the guest's own allocator reaches its heap by.
+const FOLDED_SYMBOL_DIFFERENCE: &str =
+    include_str!("fixtures/folded-symbol-difference.ll");
+
+/// The same folding where the two symbols do not cancel, so the address names
+/// two relocations and no single one holds it.
+const FOLDED_SYMBOLS_THAT_DO_NOT_CANCEL: &str =
+    include_str!("fixtures/folded-symbols-that-do-not-cancel.ll");
+
+/// The same folding over the two names the linker places the heap between,
+/// which are records holding no bytes at all.
+const FOLDED_HEAP_BOUNDARY: &str =
+    include_str!("fixtures/folded-heap-boundary.ll");
+
 /// Bytes of linear memory a run is lent.
 const LINEAR_WIDTH: u64 = 4096;
 
@@ -273,5 +288,145 @@ fn a_constant_the_image_carries_is_the_one_the_guest_reads() {
         answered(DATA_STRUCT, "second", &[]) & NARROW_MASK,
         66051,
         "the second field of `@pair` is the number the fixture wrote down"
+    );
+}
+
+/// The first four bytes `@high` holds, as the word a load answers.
+const HIGH_FIRST_WORD: u64 = 0x1413_1211;
+
+/// The next four, which is `@high` stepped by a word.
+const HIGH_SECOND_WORD: u64 = 0x1817_1615;
+
+/// The second word of `@low`, which a difference walked the other way reaches.
+const LOW_SECOND_WORD: u64 = 0x0807_0605;
+
+/// An address folded to one symbol plus the distance between two is that
+/// symbol.
+///
+/// The guest's own allocator reaches its heap this way: LLVM writes
+/// `heap-base + (heap-end - heap-base)` and never folds the two names away,
+/// because only the linker knows either. A selection reading the index as a
+/// number rather than as a sum of names refuses every body that allocates,
+/// which is the whole allocator and everything that calls it.
+#[test]
+fn an_address_folded_to_one_symbol_and_a_difference_is_that_symbol() {
+    assert_eq!(
+        answered(FOLDED_SYMBOL_DIFFERENCE, "through_a_symbol_difference", &[])
+            & NARROW_MASK,
+        HIGH_FIRST_WORD,
+        "`@low` stepped by `@high - @low` is `@high`"
+    );
+}
+
+#[test]
+fn an_address_folded_to_a_difference_and_a_step_is_stepped_from_there() {
+    assert_eq!(
+        answered(
+            FOLDED_SYMBOL_DIFFERENCE,
+            "through_a_symbol_difference_and_a_step",
+            &[]
+        ) & NARROW_MASK,
+        HIGH_SECOND_WORD,
+        "`@high` stepped by four is `@high`'s second word"
+    );
+
+    assert_eq!(
+        answered(
+            FOLDED_SYMBOL_DIFFERENCE,
+            "through_a_reversed_difference_and_a_step",
+            &[]
+        ) & NARROW_MASK,
+        LOW_SECOND_WORD,
+        "`@high` stepped by `@low - @high` and four is `@low`'s second word"
+    );
+}
+
+/// A displacement behind a symbol is still that symbol's.
+///
+/// The guest's own allocator writes its heap's footer this way: the address
+/// is `heap-end` less a fixed number of bytes, and a relocation carries an
+/// unsigned displacement, so a lowering that only ever adds refuses the whole
+/// allocator over a negative number.
+#[test]
+fn a_symbol_stepped_back_reaches_the_bytes_before_it() {
+    assert_eq!(
+        answered(
+            FOLDED_SYMBOL_DIFFERENCE,
+            "stepping_back_leaves_the_symbol_alone",
+            &[]
+        ) & NARROW_MASK,
+        HIGH_FIRST_WORD,
+        "a write four bytes behind `@high` is no write to `@high`"
+    );
+
+    assert_eq!(
+        answered(
+            FOLDED_SYMBOL_DIFFERENCE,
+            "stepping_back_reads_what_it_wrote",
+            &[]
+        ) & NARROW_MASK,
+        NARROW_MASK,
+        "the same address behind `@high` reads back what it was written"
+    );
+}
+
+#[test]
+fn a_symbol_subtracted_from_itself_leaves_the_symbol_it_was_added_to() {
+    assert_eq!(
+        answered(
+            FOLDED_SYMBOL_DIFFERENCE,
+            "through_a_symbol_that_cancels_itself",
+            &[]
+        ) & NARROW_MASK,
+        HIGH_FIRST_WORD,
+        "`@high` stepped by `@low - @low` is `@high`"
+    );
+}
+
+/// Whether one record of a module lowers and the image it makes verifies.
+fn lowers(source: &str, entry: &str) -> bool {
+    let mut options = LlvmFrontendOptions::default();
+    options.entry = entry.into();
+    options.opt_level = 0;
+    options.stub_unlowerable = false;
+    LlvmFrontend::new(options)
+        .translate(source.as_bytes())
+        .is_ok()
+}
+
+/// A displacement from a heap boundary is an instruction and not a relocation.
+///
+/// The two names the linker places the heap between are records holding no
+/// bytes, and a relocation's displacement has to sit inside the record it
+/// names. So an address a few bytes either side of one is stepped by an
+/// instruction: carrying it in the relocation makes an image that does not
+/// verify, which refuses the whole guest and not one record of it.
+#[test]
+fn a_displacement_from_a_heap_boundary_still_makes_an_image_that_verifies() {
+    for entry in [
+        "at_the_heap_extent",
+        "past_the_heap_extent",
+        "behind_the_heap_extent",
+        "past_the_heap_base",
+    ] {
+        assert!(
+            lowers(FOLDED_HEAP_BOUNDARY, entry),
+            "{entry} names a boundary the image can carry"
+        );
+    }
+}
+
+#[test]
+fn an_address_naming_two_symbols_that_do_not_cancel_is_refused() {
+    let mut options = LlvmFrontendOptions::default();
+    options.entry = "two_symbols_added".into();
+    options.opt_level = 0;
+    options.stub_unlowerable = false;
+
+    assert!(
+        LlvmFrontend::new(options)
+            .translate(FOLDED_SYMBOLS_THAT_DO_NOT_CANCEL.as_bytes())
+            .is_err(),
+        "one relocation carries one symbol, and this address names two"
     );
 }

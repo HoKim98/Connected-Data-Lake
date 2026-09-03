@@ -1996,18 +1996,112 @@ mod tests {
         }
     }
 
-    /// The float set is scalar throughout; a 128-bit opcode names a bank the
-    /// machine does not have and is refused before it can execute.
+    /// An opcode the registry declares no wire schema for is refused before
+    /// it can execute.
+    ///
+    /// The refusal belongs to the schema and never to the vector *bank*:
+    /// `VectorLoadX128` names that bank and decodes, because its row carries
+    /// an operand schema. What is refused is a row whose schema is
+    /// [`OperandLayout::Unsupported`], and a list of escaped tags standing
+    /// here for that is a table beside the registry that goes short the
+    /// moment a row gains one. So the registry answers instead, over exactly
+    /// the escaped window the decoder above reads, named by the two opcodes
+    /// that bound it and never by the number between them.
     #[test]
-    fn rejects_the_vector_opcodes_the_machine_has_no_bank_for() {
-        for opcode in [36_u16, 43, 90, 129, 158, 232, 291, 305] {
+    fn rejects_the_opcodes_the_registry_declares_no_schema_for() {
+        let first = Opcode::Trap.tag();
+        let mut refused = 0;
+        for tag in first..Opcode::AtomicLoadI8.tag() {
+            let Some(opcode) = Opcode::from_tag(tag) else {
+                continue;
+            };
+            if !matches!(opcode.operand_layout(), OperandLayout::Unsupported) {
+                continue;
+            }
+            refused += 1;
             let mut code = vec![220];
-            code.extend_from_slice(&opcode.to_le_bytes());
+            code.extend_from_slice(&(tag - first).to_le_bytes());
             code.extend_from_slice(&[0, 0, 0, 0, 0]);
             assert_eq!(
                 decode(&[function(&code)]).unwrap_err().kind(),
                 ErrorKind::InvalidModule,
+                "{opcode:?} decoded, and its row declares no schema to \
+                 decode it by",
             );
+        }
+
+        assert!(
+            refused > 100,
+            "only {refused} rows in the escaped window declare no schema, so \
+             this walk is asserting about almost nothing",
+        );
+    }
+
+    /// A vector row that gained a wire schema is decoded by it.
+    ///
+    /// The other side of the walk above, and what keeps it from passing by
+    /// refusing everything. Each of these five carries a different schema: a
+    /// move, an addressed load, a widening load, a lane index and a lane
+    /// insert. A decode refusing one of them leaves every machine below
+    /// unable to see a step an image plainly holds. The move is the plainest:
+    /// its two operand bytes are the whole difference between a vector
+    /// register a body may copy and one it may only add to and store.
+    #[test]
+    fn a_vector_row_that_declares_a_schema_is_decoded_by_it() {
+        for (opcode, operands) in [
+            (Opcode::Vmov, [1, 2].as_slice()),
+            (Opcode::VLoad128O32, [1, 2, 8, 0, 0, 0].as_slice()),
+            (Opcode::VLoad8x8SZ, [3, 4, 16, 0, 0, 0].as_slice()),
+            (Opcode::XExtractV8x16, [5, 6, 3].as_slice()),
+            (Opcode::VInsertX32, [7, 8, 9, 2].as_slice()),
+        ] {
+            let mut code = vec![220];
+            code.extend_from_slice(
+                &(opcode.tag() - Opcode::Trap.tag()).to_le_bytes(),
+            );
+            code.extend_from_slice(operands);
+            let program = decode(&[function(&code)])
+                .unwrap_or_else(|_| panic!("{opcode:?} carries a schema"));
+            let decoded = program
+                .instructions
+                .first()
+                .expect("a decoded body holds its instruction");
+
+            assert_eq!(decoded.opcode, opcode);
+        }
+    }
+
+    /// A sixteen-byte immediate survives the decode that reads it.
+    ///
+    /// `Vconst128` and `VShuffle` name a hundred and twenty-eight bits, which
+    /// is wider than either of the two immediates an instruction otherwise
+    /// carries, and every bit of it has to reach [`Instruction::mask`]: a
+    /// decode that kept ninety-six of them would hand a machine a constant
+    /// that is not the one the image spelled and nothing below would notice.
+    #[test]
+    fn a_sixteen_byte_immediate_reaches_the_step_whole() {
+        /// Sixteen bytes counting up, so no byte can stand in for another.
+        const COUNTED: u128 = 0x0f0e_0d0c_0b0a_0908_0706_0504_0302_0100;
+
+        for (opcode, registers) in [
+            (Opcode::Vconst128, [1].as_slice()),
+            (Opcode::VShuffle, [1, 2, 3].as_slice()),
+        ] {
+            let mut code = vec![220];
+            code.extend_from_slice(
+                &(opcode.tag() - Opcode::Trap.tag()).to_le_bytes(),
+            );
+            code.extend_from_slice(registers);
+            code.extend_from_slice(&COUNTED.to_le_bytes());
+            let program = decode(&[function(&code)])
+                .unwrap_or_else(|_| panic!("{opcode:?} carries a schema"));
+            let decoded = program
+                .instructions
+                .first()
+                .expect("a decoded body holds its instruction");
+
+            assert_eq!(decoded.opcode, opcode);
+            assert_eq!(decoded.mask, COUNTED, "{opcode:?}");
         }
     }
 }

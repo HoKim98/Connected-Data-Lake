@@ -62,11 +62,25 @@ tracing = { workspace = true, optional = true, features = [
 wasm-direct-core = { workspace = true, features = ["std"] }
 
 clap = { workspace = true, features = ["derive", "env", "std"] }
+# `llvm-sys` refuses to build when more than one of its four linking
+# preferences is on, and cargo unifies features across the whole workspace: the
+# other consumer of this exact `llvm-sys` is `wasmer-compiler-llvm`, reached
+# from the benchmarker's default `wasmer-full`, and it hardcodes
+# `inkwell/llvm21-1-prefer-static` in a manifest published on crates.io that
+# nothing here can edit. So the workspace has exactly one link mode available,
+# and it is static; naming `prefer-dynamic` here only made
+# `cargo check --workspace` panic in `llvm-sys`'s build script.
+#
+# Nothing in this crate depends on which mode wins. `prefer-*` is a preference,
+# not a requirement — `llvm-sys` falls back to whichever kind of library
+# `llvm-config` actually offers — and the reason `polyasm-llvm-emit` is a
+# separate process is that `rustc` carries its *own* LLVM, which holds however
+# this crate links the system's.
 llvm-sys = { version = "=211.0", default-features = false, features = [
-    "prefer-dynamic",
+    "prefer-static",
 ] }
 inkwell = { version = "=0.8", default-features = false, features = [
-    "llvm21-1-prefer-dynamic",
+    "llvm21-1-prefer-static",
     "target-webassembly",
     "target-x86",
 ] }

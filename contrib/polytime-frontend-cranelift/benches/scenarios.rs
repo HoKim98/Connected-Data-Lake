@@ -24,7 +24,7 @@ const SHAPE_CAPACITY: usize = 8;
 
 fn reading(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("read");
-    for scenario in &SCENARIOS {
+    for scenario in SCENARIOS {
         group.bench_function(scenario.name, |bencher| {
             bencher.iter(|| {
                 source::read(::std::hint::black_box(scenario.source.as_bytes()))
@@ -38,7 +38,7 @@ fn reading(criterion: &mut Criterion) {
 fn compiling(criterion: &mut Criterion) {
     let frontend = CraneliftFrontend::<32>::new(Options::default());
     let mut group = criterion.benchmark_group("compile");
-    for scenario in &SCENARIOS {
+    for scenario in SCENARIOS {
         group.bench_function(scenario.name, |bencher| {
             bencher.iter(|| {
                 frontend
@@ -53,7 +53,7 @@ fn compiling(criterion: &mut Criterion) {
 fn translating(criterion: &mut Criterion) {
     let frontend = CraneliftFrontend::<32>::new(Options::default());
     let mut group = criterion.benchmark_group("translate");
-    for scenario in &SCENARIOS {
+    for scenario in SCENARIOS {
         group.bench_function(scenario.name, |bencher| {
             bencher.iter(|| {
                 frontend
@@ -70,7 +70,7 @@ fn translating(criterion: &mut Criterion) {
 fn reading_shapes(criterion: &mut Criterion) {
     let frontend = CraneliftFrontend::<32>::new(Options::default());
     let mut group = criterion.benchmark_group("shape");
-    for scenario in &SCENARIOS {
+    for scenario in SCENARIOS {
         let image = frontend
             .compile(scenario.source.as_bytes())
             .expect("the frontend refused a scenario");

@@ -400,15 +400,19 @@ pub trait IoEngineExt: IoEngine + Sized {
             unsafe {
                 if !LOCAL_ENGINE.is_null() {
                     // cleanup the local engine
-                    let _ = Box::from_raw(LOCAL_ENGINE.cast::<T::Instance>()); // calls `Drop`
+                    // Reclaiming the box *is* the cleanup: `drop` says so,
+                    // where `let _ =` said only that something was thrown
+                    // away.
+                    drop(Box::from_raw(LOCAL_ENGINE.cast::<T::Instance>()));
                     LOCAL_ENGINE = ptr::null_mut();
 
                     // also cleanup the global engine
                     if NUM_LOCAL_RUNTIMES.fetch_sub(1, atomic::Ordering::SeqCst)
                         == 1
                     {
-                        let _ =
-                            Box::from_raw((*GLOBAL_ENGINE.get()).0.cast::<T>()); // calls `Drop`
+                        drop(Box::from_raw(
+                            (*GLOBAL_ENGINE.get()).0.cast::<T>(),
+                        ));
                         *GLOBAL_ENGINE.get() = ThreadSafePtr(ptr::null_mut());
                     }
                 }

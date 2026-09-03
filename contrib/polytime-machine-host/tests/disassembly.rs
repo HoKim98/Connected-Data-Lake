@@ -28,7 +28,10 @@ use ::polyasm_format::executable::Opcode;
 use ::polytime_core::{capability::Capabilities, machine::Emitter};
 use ::polytime_machine_host::{
     NativeMachine,
-    encode::{Entry, FILE, HOST_CALL_ORDINAL, SCRATCH, WORD_BYTES},
+    encode::{
+        Entry, FILE, FLOATING_BANK_OFFSET, HOST_CALL_ORDINAL, SCRATCH,
+        WORD_BYTES,
+    },
     native::{Pending, Placed, SAVES_NOTHING},
     options::NativeMachineOptions,
 };
@@ -644,5 +647,110 @@ fn a_write_back_stores_into_the_slot_the_guest_register_numbers() {
         "the frame pointer this body read into guest register {FRAME_INTO} \
          is not written back to that register's own slot: looked for \
          `{frame_slot}` in:\n{read}"
+    );
+}
+
+/// The floating guest register the move below reads.
+const FLOAT_FROM: u8 = 5;
+
+/// The floating guest register the move below writes.
+///
+/// A different number from [`FLOAT_FROM`], because a move between one slot
+/// and itself would read the same displacement twice and could not tell a
+/// move that reached the destination from one that did not.
+const FLOAT_INTO: u8 = 9;
+
+/// Answers the displacement one slot of the floating bank sits at.
+///
+/// Derived from the same two constants the emitter forms the address out of,
+/// so a bank that moves or a stride that changes moves this with it.
+fn floating_slot_of(slot: u8) -> i64 {
+    i64::from(FLOATING_BANK_OFFSET) + i64::from(slot) * i64::from(WORD_BYTES)
+}
+
+/// Answers the bytes of one record holding a single floating move.
+fn floating_move() -> Vec<u8> {
+    let mut code = vec![0_u8; 1 << 16];
+    let mut map = vec![Entry::EMPTY; 1 << 12];
+    let mut placed = vec![Placed::EMPTY; 64];
+    let mut pending = vec![Pending::EMPTY; 64];
+    let mut linear = Vec::new();
+    let mut machine = NativeMachine::<REGISTERS>::new(
+        NativeMachineOptions {
+            hold_across_branch: true,
+            hold_across_landing: false,
+            counted_extension: false,
+            indexed_add: false,
+            live_write_back: true,
+            preserved_bank: false,
+            resident_bank: false,
+            promote_frame_cell: false,
+            indirect_dispatch_slot: DISPATCH_SLOT + 1,
+            status_returned: 0,
+            status_trapped: 1,
+        },
+        Capabilities::NATIVE,
+        &mut code,
+        &mut map,
+        &mut placed,
+        &mut pending,
+        &mut linear,
+    );
+    machine.open(0).expect("a record that will not open");
+    machine
+        .emit_unary(u32::from(Opcode::Fmov.tag()), FLOAT_INTO, FLOAT_FROM)
+        .expect("a floating move this machine writes");
+    machine.emit_return().expect("a return");
+    machine.close().expect("a record that will not close");
+    machine.body(0).expect("no such record").to_vec()
+}
+
+/// A floating move carries the whole slot from the source's place in the
+/// floating bank to the destination's.
+///
+/// `Fmov` is one spelling for both precisions and carries neither, so what
+/// this machine writes for it has to be right at both. The slot is one word
+/// wide whichever precision was written into it, and a move that carried only
+/// the low half would leave the half above the destination's value holding
+/// whatever that slot held before, which is not what the source held.
+///
+/// The width is read off the mnemonic and not off the opcode bytes, because
+/// those are the same three for both widths: what separates a whole-slot move
+/// from a four-byte one here is the prefix, and the decoder is the reader that
+/// says which of the two it read.
+///
+/// Two displacements and not one, because a move that read the right slot and
+/// wrote the wrong one decodes as a perfectly good instruction.
+#[test]
+fn a_floating_move_carries_the_whole_slot_between_the_two_it_names() {
+    let (read, refused) = disassembled(&floating_move());
+    assert_eq!(refused, 0, "the decoder refused a word:\n{read}");
+
+    let moves: Vec<&str> = read
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("movsd"))
+        .collect();
+    assert_eq!(
+        moves.len(),
+        2,
+        "a floating move is a whole-slot read and a whole-slot write, and \
+         the decoder read {} of them, so either a precision narrower than \
+         the slot was written or the value never reached the bank:\n{read}",
+        moves.len(),
+    );
+
+    let source = format!("{}({})", floating_slot_of(FLOAT_FROM), named(FILE));
+    let destination =
+        format!("{}({})", floating_slot_of(FLOAT_INTO), named(FILE));
+    assert!(
+        moves.first().is_some_and(|line| line.contains(&source)),
+        "the move does not read floating guest register {FLOAT_FROM} out of \
+         its own slot: looked for `{source}` in:\n{read}"
+    );
+    assert!(
+        moves.get(1).is_some_and(|line| line.contains(&destination)),
+        "the move does not write floating guest register {FLOAT_INTO} into \
+         its own slot: looked for `{destination}` in:\n{read}"
     );
 }

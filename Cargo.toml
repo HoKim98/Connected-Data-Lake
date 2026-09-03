@@ -62,7 +62,6 @@ members = [
     "contrib/staging-mem2reg",
     "contrib/transcriber-rt",
     "crates/*",
-    "ebpf/*",
     "scenarios/*",
     "services/*/*",
 ]
@@ -284,6 +283,15 @@ gst-plugin-version-helper = { version = "=0.8", default-features = false }
 hound = { version = "=3.5", default-features = false }
 whisper-rs = { version = "=0.16", default-features = false }
 
+# Every vendored crate is named here, not merely depended on by `path`.
+#
+# A `path` dependency adds a copy; it does not take the registry copy away.
+# When both sit in the graph the build compiles the registry one and the
+# vendored source is never read, so a test that passes says nothing about it
+# and a mutation planted in it stays green. `Compiling <crate>` printing twice
+# is what that looks like from outside, and a `[patch.crates-io]` entry is what
+# collapses it to one. Fifty-five vendored crates were in that state: the
+# measured build compiled every one of them, all from `~/.cargo/registry`.
 [patch.crates-io]
 aho-corasick = { path = "./3rd/contrib/aho-corasick" }
 arrow-array = { path = "./3rd/contrib/arrow-array" }
@@ -291,46 +299,103 @@ arrow-buffer = { path = "./3rd/contrib/arrow-buffer" }
 arrow-data = { path = "./3rd/contrib/arrow-data" }
 arrow-schema = { path = "./3rd/contrib/arrow-schema" }
 arrayvec = { path = "./3rd/contrib/arrayvec" }
+ascii-canvas = { path = "./3rd/contrib/ascii-canvas" }
+autocfg = { path = "./3rd/contrib/autocfg" }
 # aya = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 # aya-build = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 # aya-ebpf = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 # aya-log = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 # aya-log-ebpf = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
+bit-set = { path = "./3rd/contrib/bit-set" }
+bit-vec = { path = "./3rd/contrib/bit-vec" }
+bitflags = { path = "./3rd/contrib/bitflags" }
+block-buffer = { path = "./3rd/contrib/block-buffer" }
+byte-unit = { path = "./3rd/contrib/byte-unit" }
+cfg-if = { path = "./3rd/contrib/cfg-if" }
+convert_case = { path = "./3rd/contrib/convert_case" }
 cranelift-codegen = { path = "./3rd/contrib/wasmtime/cranelift/codegen" }
 cranelift-frontend = { path = "./3rd/contrib/wasmtime/cranelift/frontend" }
 cranelift-interpreter = { path = "./3rd/contrib/wasmtime/cranelift/interpreter" }
 cranelift-reader = { path = "./3rd/contrib/wasmtime/cranelift/reader" }
+crypto-common = { path = "./3rd/contrib/crypto-common" }
 # darling = { git = "https://github.com/TedDriggs/darling.git", branch = "master" }
+darling = { path = "./3rd/contrib/darling" }
+darling_core = { path = "./3rd/contrib/darling_core" }
+darling_macro = { path = "./3rd/contrib/darling_macro" }
+digest = { path = "./3rd/contrib/digest" }
 dlmalloc = { path = "./3rd/contrib/dlmalloc" }
+ena = { path = "./3rd/contrib/ena" }
 equivalent = { path = "./3rd/contrib/equivalent" }
+fixedbitset = { path = "./3rd/contrib/fixedbitset" }
 foldhash = { path = "./3rd/contrib/foldhash" }
 futures = { path = "./3rd/contrib/futures" }
 futures-channel = { path = "./3rd/contrib/futures-channel" }
 futures-core = { path = "./3rd/contrib/futures-core" }
 futures-io = { path = "./3rd/contrib/futures-io" }
+futures-macro = { path = "./3rd/contrib/futures-macro" }
 futures-sink = { path = "./3rd/contrib/futures-sink" }
 futures-task = { path = "./3rd/contrib/futures-task" }
 futures-util = { path = "./3rd/contrib/futures-util" }
+generic-array = { path = "./3rd/contrib/generic-array" }
 getrandom = { path = "./3rd/contrib/getrandom" }
+hashbrown = { path = "./3rd/contrib/hashbrown" }
+httparse = { path = "./3rd/contrib/httparse" }
+ident_case = { path = "./3rd/contrib/ident_case" }
 indexmap = { path = "./3rd/contrib/indexmap" }
 # io-uring = { path = "./3rd/io-uring" }
+itertools = { path = "./3rd/contrib/itertools" }
+itoa = { path = "./3rd/contrib/itoa" }
 jiff = { path = "./3rd/contrib/jiff" }
+keccak = { path = "./3rd/contrib/keccak" }
+lalrpop = { path = "./3rd/contrib/lalrpop" }
 lalrpop-util = { path = "./3rd/contrib/lalrpop-util" }
+libc = { path = "./3rd/contrib/libc" }
+lock_api = { path = "./3rd/contrib/lock_api" }
 memchr = { path = "./3rd/contrib/memchr" }
+new_debug_unreachable = { path = "./3rd/contrib/new_debug_unreachable" }
 num-bigint = { path = "./3rd/contrib/num-bigint" }
 num-traits = { path = "./3rd/contrib/num-traits" }
+parking_lot = { path = "./3rd/contrib/parking_lot" }
+parking_lot_core = { path = "./3rd/contrib/parking_lot_core" }
 parquet = { path = "./3rd/contrib/parquet" }
+petgraph = { path = "./3rd/contrib/petgraph" }
+phf_shared = { path = "./3rd/contrib/phf_shared" }
+pico-args = { path = "./3rd/contrib/pico-args" }
 pin-project = { path = "./3rd/contrib/pin-project" }
+pin-project-internal = { path = "./3rd/contrib/pin-project-internal" }
 pin-project-lite = { path = "./3rd/contrib/pin-project-lite" }
 portable-atomic = { path = "./3rd/contrib/portable-atomic" }
 pprof = { path = "./3rd/contrib/pprof" }
+precomputed-hash = { path = "./3rd/contrib/precomputed-hash" }
+proc-macro2 = { path = "./3rd/contrib/proc-macro2" }
+quote = { path = "./3rd/contrib/quote" }
 regex = { path = "./3rd/contrib/regex" }
 regex-automata = { path = "./3rd/contrib/regex-automata" }
 regex-syntax = { path = "./3rd/contrib/regex-syntax" }
 ring = { path = "./3rd/contrib/ring" }
+rust_decimal = { path = "./3rd/contrib/rust_decimal" }
+same-file = { path = "./3rd/contrib/same-file" }
+scopeguard = { path = "./3rd/contrib/scopeguard" }
+serde = { path = "./3rd/contrib/serde" }
+serde_core = { path = "./3rd/contrib/serde_core" }
+serde_derive = { path = "./3rd/contrib/serde_derive" }
+serde_json = { path = "./3rd/contrib/serde_json" }
+sha3 = { path = "./3rd/contrib/sha3" }
+siphasher = { path = "./3rd/contrib/siphasher" }
 slab = { path = "./3rd/contrib/slab" }
 smallvec = { path = "./3rd/contrib/smallvec" }
 snap = { path = "./3rd/contrib/snap" }
+string_cache = { path = "./3rd/contrib/string_cache" }
+strsim = { path = "./3rd/contrib/strsim" }
+syn = { path = "./3rd/contrib/syn" }
+term = { path = "./3rd/contrib/term" }
+typenum = { path = "./3rd/contrib/typenum" }
+unicode-ident = { path = "./3rd/contrib/unicode-ident" }
+unicode-segmentation = { path = "./3rd/contrib/unicode-segmentation" }
+unicode-xid = { path = "./3rd/contrib/unicode-xid" }
+utf8-width = { path = "./3rd/contrib/utf8-width" }
+version_check = { path = "./3rd/contrib/version_check" }
+walkdir = { path = "./3rd/contrib/walkdir" }
 wamr-rust-sdk = { path = "./3rd/contrib/wamr-rust-sdk" }
 wasmtime = { path = "./3rd/contrib/wasmtime/crates/wasmtime" }
 zerocopy = { path = "./3rd/contrib/zerocopy" }

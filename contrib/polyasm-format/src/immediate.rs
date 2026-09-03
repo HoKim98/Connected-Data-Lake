@@ -146,8 +146,8 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 359);
-        assert_eq!(685 - covered, 326);
+        assert_eq!(covered, 360);
+        assert_eq!(685 - covered, 325);
     }
 
     /// The six schemas one answer is unable to cover, named one by one.

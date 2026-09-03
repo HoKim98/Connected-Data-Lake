@@ -202,7 +202,7 @@ const SECOND: u32 = 9;
 /// sequential move gets wrong: the first argument is written into register
 /// zero, so reading the second afterwards reads the first again. Both sources
 /// have to be read before either destination is written, and the sum is what
-/// says whether they were.
+/// says whether they are.
 #[test]
 fn a_call_that_carries_its_arguments_places_them_before_it_enters() {
     let mut callee = Body::default();
@@ -237,13 +237,13 @@ fn a_call_that_carries_its_arguments_places_them_before_it_enters() {
         lent.registers[0],
         u64::from(FIRST),
         "the first argument never reached the register the callee reads it \
-         from, so the callee was handed whatever the caller left there",
+         from, so the callee takes whatever the caller leaves there",
     );
     assert_eq!(
         lent.registers[1],
         u64::from(SECOND),
         "the second argument never reached its register, or it read the \
-         first argument's destination after that destination was written",
+         first argument's destination after a write landed there",
     );
     assert_eq!(
         (lent.registers[2], lent.registers[3]),

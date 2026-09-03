@@ -138,11 +138,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::{
-        bank::Bank,
-        executable::OperandLayout,
-        immediate::Immediate,
-    };
+    use crate::{bank::Bank, executable::OperandLayout, immediate::Immediate};
 
     /// Every opcode the registry names, in tag order.
     fn every_opcode() -> Vec<Opcode> {

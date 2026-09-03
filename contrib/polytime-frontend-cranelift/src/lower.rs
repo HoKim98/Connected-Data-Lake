@@ -419,7 +419,14 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         )
                     }
                     let scratch = self.scratch(0);
-                    let Some((destination, source)) = pending.first().copied()
+                    // Only the source is read here: breaking the cycle means
+                    // parking that source in the scratch register and pointing
+                    // every move that read it at the scratch instead. The
+                    // destination of this first move is written by the pass
+                    // below, which walks `pending` again, so naming it here
+                    // and discarding it said nothing.
+                    let Some((_destination, source)) =
+                        pending.first().copied()
                     else {
                         bail!(InvalidData, "a cycle of edge moves is empty")
                     };
@@ -429,7 +436,6 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                             entry.1 = scratch;
                         }
                     }
-                    let _ = destination;
                 }
             }
         }

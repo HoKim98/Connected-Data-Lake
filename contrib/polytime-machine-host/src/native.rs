@@ -1053,6 +1053,26 @@ impl Cache {
         self.narrow = !EVERY_REGISTER;
     }
 
+    /// Takes the guest registers every edge into a landing agrees this run has
+    /// already counted the upper half of.
+    ///
+    /// A union and not a replacement, because both sides are true and neither
+    /// contains the other. What this cache tracked is exact for the run it
+    /// walked; what the walk answers is exact for every run that arrives. The
+    /// emptying above throws the first away wherever it happens rather than
+    /// wherever the value stops holding, so the two together are what is
+    /// actually known at the landing.
+    ///
+    /// The set is over the value and never over the placement. A register
+    /// whose upper half is zero is stored into the file with a zero upper half
+    /// and loaded back the same way, so a set the edges agree on outlives the
+    /// write-back a landing makes and whatever each edge left the slots
+    /// holding.
+    #[inline]
+    fn agreed_narrow(&mut self, registers: u32) {
+        self.narrow |= registers;
+    }
+
     /// Writes every dirty slot back to the register file and keeps holding it.
     ///
     /// Called where control leaves on one edge and falls through on the other.
@@ -1266,6 +1286,18 @@ pub struct Selected {
 pub struct NativeMachine<'a, const REGISTERS: usize> {
     assembler: Assembler<'a>,
     at_cell: bool,
+    /// The guest program counter of the step directed last.
+    ///
+    /// Written by the walk one step at a time and read by nothing this machine
+    /// emits. What reads it is whoever holds the machine after a refusal: this
+    /// machine refuses out of the middle of an `emit` with a value that names a
+    /// category and no site, and the step directed last is the step refused, so
+    /// the site is here for a caller to name without any refusal having to
+    /// carry one.
+    ///
+    /// An absence and not a number, because a machine no walk has directed yet
+    /// has refused at no step, and a zero would name the first one.
+    at_pc: Option<u32>,
     cache: Cache,
     /// Whether the step directed next sits on a chain a loop carries.
     ///
@@ -1356,6 +1388,7 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
         Self {
             assembler: Assembler::new(code, map),
             at_cell: false,
+            at_pc: None,
             cache: Cache::new(held),
             chained: true,
             capabilities,
@@ -1379,6 +1412,17 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
             standing: false,
             steps: 0,
         }
+    }
+
+    /// Answers the guest program counter of the step directed last.
+    ///
+    /// Read after a walk refuses, where it is the step the refusal belongs to.
+    /// Nothing here decides that it is a refusal: a walk that finished names
+    /// its last step just the same, and a caller that only asks after an
+    /// error is the one that knows which it holds.
+    #[inline]
+    pub const fn at_pc(&self) -> Option<u32> {
+        self.at_pc
     }
 
     /// Answers every instruction written to this point.
@@ -1501,6 +1545,64 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
         self.steps += 1;
     }
 
+    /// Records that the step just written left one guest register's upper half
+    /// zero, where the operand size it was written in says so.
+    ///
+    /// [`wide`] is this machine's own answer to which of the two operand sizes
+    /// a step is spelled in, and the narrow one of this host writes the low
+    /// half of its destination and clears the high half. So the fact is read
+    /// off the very answer that chose the encoding, and never off a second
+    /// list of opcodes beside it: a row that changes size changes both at
+    /// once, and there is no place for the two to drift apart.
+    ///
+    /// What the caller has to hold is that the value the destination is left
+    /// holding is the one this answer sized. That is the last written
+    /// instruction at most sites, and at the two where it is not it is a
+    /// whole-width copy or store of a register this answer had just sized,
+    /// which moves all sixty-four bits and so carries the cleared half with
+    /// it. A step whose destination is written again afterwards at another
+    /// size may not call this.
+    ///
+    /// Four shapes were held out of this while what they leave above their
+    /// answer was a claim about this host that nothing here had measured: an
+    /// extremum and a select, which end in a conditional move; a shift whose
+    /// count rides in one named register; and a division. They are measured
+    /// now, in `tests/upper_half.rs`, which writes each of those instructions
+    /// on the processor this machine emits for, into a register whose upper
+    /// half is all ones, and reads back what is left. All four clear it, the
+    /// conditional move included and whether or not it takes its condition, so
+    /// all four call this. A host that answers otherwise fails that test
+    /// rather than losing a value in an emitted library.
+    ///
+    /// The widening multiply is the one of the four this machine has nothing
+    /// to fill for: the only one it spells is sixty-four bits wide, so the
+    /// answer this would be asked about is a whole register and there is no
+    /// upper half above it.
+    #[inline]
+    fn counted_by_width(&mut self, wide: bool, into: u8) {
+        if !wide {
+            self.cache.made_narrow(into);
+        }
+    }
+
+    /// Records that the load just written left one guest register's upper half
+    /// zero, where the width it was written in says so.
+    ///
+    /// The sibling of [`Self::counted_by_width`] at the one other place this
+    /// machine writes a register in a size the step names rather than the file
+    /// does. A load narrower than the file either widens with zeroes or with
+    /// the sign, and [`Width`] carries which: an unsigned load of four bytes
+    /// or fewer leaves the upper half zero, and every other load leaves
+    /// something this cannot speak for. Both facts come off the same `Width`
+    /// the encoder chose the instruction by, so there is no second list to
+    /// drift.
+    #[inline]
+    fn counted_by_load(&mut self, width: Width, into: u8) {
+        if width.bytes <= WORD_BYTES / 2 && !width.signed {
+            self.cache.made_narrow(into);
+        }
+    }
+
     /// Takes the right operand out of the register the answer is about to be
     /// written into.
     ///
@@ -1586,6 +1688,7 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
         self.assembler.divide(PAIRED_OPERAND, signed, wide, into)?;
         let answer = if remainder { PAIRED_HIGH_HALF } else { SCRATCH };
         self.assembler.file_store(answer, into)?;
+        self.counted_by_width(wide, into);
         Ok(())
     }
 
@@ -1734,6 +1837,41 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
             into,
         )?;
         self.assembler.float_file_store(FLOAT_MASK, into, wide)?;
+        Ok(())
+    }
+
+    /// Emits a move from one floating guest register to another.
+    ///
+    /// Every other floating step is spelled at a precision, because what the
+    /// instruction *computes* differs between the two: a single-precision sum
+    /// of two doubles is a different number. A move computes nothing. The
+    /// bank keeps one slot of [`WORD_BYTES`] per floating register whatever
+    /// precision the value in it was written at, so moving the whole slot
+    /// carries a single-precision value and a double-precision one alike, and
+    /// the step needs no answer to which of the two it holds.
+    ///
+    /// This is why the opcode carries no precision to read: `Fmov` is one
+    /// spelling for both, and a machine that demanded to know which would be
+    /// asking a question the format does not answer because the answer does
+    /// not change what it emits. The refusal that stood here asked it, and it
+    /// was three hundred and ninety-three of the four hundred and thirty-three
+    /// records this machine refused of the guest the LLVM lane emits.
+    ///
+    /// What lands above a single-precision value in the destination slot is
+    /// what sat above the source's, and never what the destination held
+    /// before. That is the same rule a narrow floating store follows, which
+    /// leaves the half above the value as it is found: the bank's upper half
+    /// belongs to no reader at a precision the guest wrote, so neither
+    /// spelling can be read apart from the other.
+    ///
+    /// The integer cache is not spilled and not consulted, for the reason
+    /// [`Self::floating_binary`] gives: no slot of the floating bank is a slot
+    /// of the integer file, so a held integer register and this move never
+    /// name the same eight bytes.
+    fn floating_move(&mut self, into: u8, from: u8) -> Result<()> {
+        self.step();
+        self.assembler.float_file_load(FLOAT_SCRATCH, from, true)?;
+        self.assembler.float_file_store(FLOAT_SCRATCH, into, true)?;
         Ok(())
     }
 
@@ -1892,6 +2030,7 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
         self.assembler.file_load(SCRATCH, left)?;
         self.assembler.shift(extension, SCRATCH, wide, into)?;
         self.assembler.file_store(SCRATCH, into)?;
+        self.counted_by_width(wide, into);
         Ok(())
     }
 
@@ -2813,6 +2952,16 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         self.chained = carried;
     }
 
+    /// Takes the walk's answer about which step is directed next.
+    ///
+    /// Nothing this machine emits reads it. It is kept so that a refusal out
+    /// of any `emit` below leaves the site behind it, because the value a
+    /// refusal hands back names a category and no place.
+    #[inline]
+    fn at_pc(&mut self, pc: u32) {
+        self.at_pc = Some(pc);
+    }
+
     /// Closes the record and writes every distance still unwritten inside it.
     ///
     /// A transfer names a directed step, and the map says which instruction
@@ -3064,6 +3213,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
                 wide,
                 into,
             )?;
+            self.counted_by_width(wide, into);
             return Ok(());
         }
         if destination != fallen {
@@ -3076,6 +3226,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
             wide,
             into,
         )?;
+        self.counted_by_width(wide, into);
         Ok(())
     }
 
@@ -3156,6 +3307,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
             let destination =
                 self.cache.write(into, pinned | held, &mut self.assembler)?;
             self.assembler.set(destination, condition, into)?;
+            self.cache.made_narrow(into);
             return Ok(());
         }
         let destination =
@@ -3167,6 +3319,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
         {
             self.assembler
                 .add_indexed(destination, first, second, wide, into)?;
+            self.counted_by_width(wide, into);
             return Ok(());
         }
         let second = self.protect(destination, first, second, right)?;
@@ -3182,6 +3335,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
                 wide,
                 into,
             )?;
+            self.counted_by_width(wide, into);
             return Ok(());
         }
         match opcode {
@@ -3223,6 +3377,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
             }
             _ => bail!(Unsupported, "this machine spells no such step"),
         }
+        self.counted_by_width(wide, into);
         Ok(())
     }
 
@@ -3274,6 +3429,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
                 wide,
                 into,
             )?;
+            self.counted_by_width(wide, into);
             return Ok(());
         }
         if matches!(
@@ -3298,6 +3454,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
                 wide,
                 into,
             )?;
+            self.counted_by_width(wide, into);
             return Ok(());
         }
         let extension = match opcode {
@@ -3358,6 +3515,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
                 )?;
             }
         }
+        self.counted_by_width(wide, into);
         Ok(())
     }
 
@@ -3431,6 +3589,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
             width,
             into,
         )?;
+        self.counted_by_load(width, into);
         Ok(())
     }
 
@@ -3609,10 +3768,13 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     fn emit_label(&mut self, _step: u32) -> Result<()> {
         let joined = self.joined;
         self.joined = true;
-        if !joined && self.options.hold_across_landing {
-            return Ok(());
+        let counted = self.counted;
+        self.counted = !EVERY_REGISTER;
+        if joined || !self.options.hold_across_landing {
+            self.cache.spill(self.live, &mut self.assembler)?;
         }
-        self.cache.spill(self.live, &mut self.assembler)
+        self.cache.agreed_narrow(counted);
+        Ok(())
     }
 
     /// Takes whether the landing directed next is arrived at from more than
@@ -3628,6 +3790,23 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
     #[inline]
     fn joined(&mut self, elsewhere: bool) {
         self.joined = elsewhere;
+    }
+
+    /// Takes the guest registers every edge into the landing directed next
+    /// agrees are already counted narrow.
+    ///
+    /// The one question the cache's own set cannot reach. A bit of that set is
+    /// cleared at every point the file stops being this run's to know, and a
+    /// landing is one of them, so a run that walked no landing yet has counted
+    /// nothing and every truncation the guest states is emitted. Measured on
+    /// `demo-guest-yield`, that is 35,784 truncations whose operand and answer
+    /// are one host register and not one of which names a register the run had
+    /// counted. What the walk answers here is the part of the set no arriving
+    /// edge disagrees about, which survives the landing because it is a
+    /// statement about the values and not about where they sit.
+    #[inline]
+    fn counted(&mut self, registers: u32) {
+        self.counted = registers;
     }
 
     /// Takes how many guest registers are live at once at the busiest point
@@ -3974,11 +4153,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
             return self.floating_single(single, into, from, precision);
         }
         if matches!(tag, Some(Opcode::Fmov)) {
-            bail!(
-                Unsupported,
-                "a floating move arrives on a directive that carries no \
-                 opcode, so nothing here can tell which bank it names"
-            )
+            return self.floating_move(into, from);
         }
         if matches!(tag, Some(Opcode::VectorBitmask8X128)) {
             self.step();
@@ -4040,16 +4215,15 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
                 };
                 let wide = matches!(held, Opcode::XBnot64 | Opcode::Xneg64);
                 self.assembler.rewrite(extension, destination, wide, into)?;
+                self.counted_by_width(wide, into);
             }
             Some(held @ (Opcode::Bswap32 | Opcode::Bswap64)) => {
+                let wide = matches!(held, Opcode::Bswap64);
                 if destination != source {
                     self.assembler.copy(destination, source, into)?;
                 }
-                self.assembler.reverse_bytes(
-                    destination,
-                    matches!(held, Opcode::Bswap64),
-                    into,
-                )?;
+                self.assembler.reverse_bytes(destination, wide, into)?;
+                self.counted_by_width(wide, into);
             }
             Some(held @ (Opcode::XAbs32 | Opcode::XAbs64)) => {
                 let wide = self::wide(held);
@@ -4069,14 +4243,13 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
                     wide,
                     into,
                 )?;
+                self.counted_by_width(wide, into);
             }
             Some(held @ (Opcode::Xpopcnt32 | Opcode::Xpopcnt64)) => {
-                self.assembler.count_ones(
-                    destination,
-                    source,
-                    self::wide(held),
-                    into,
-                )?;
+                let wide = self::wide(held);
+                self.assembler
+                    .count_ones(destination, source, wide, into)?;
+                self.counted_by_width(wide, into);
             }
             Some(held @ (Opcode::Xctz32 | Opcode::Xctz64)) => {
                 let Some(bits) = counted_bits(held) else {
@@ -4092,6 +4265,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
                     wide,
                     into,
                 )?;
+                self.counted_by_width(wide, into);
             }
             Some(held @ (Opcode::Xclz32 | Opcode::Xclz64)) => {
                 let Some(bits) = counted_bits(held) else {
@@ -4112,6 +4286,7 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
                 self.assembler.constant(SCRATCH, bits - 1, into)?;
                 self.assembler.subtract(SCRATCH, destination, wide, into)?;
                 self.assembler.copy(destination, SCRATCH, into)?;
+                self.counted_by_width(wide, into);
             }
             _ => bail!(Unsupported, "this machine spells no such step"),
         }

@@ -2258,10 +2258,11 @@ fn finished(mut machine: Fixture, name: &str, words: usize) -> Vec<u64> {
 
 /// A whole vector crosses to memory and back at the address the step named.
 ///
-/// The registry says what these four rows move, and until it did this machine
-/// wrote nothing for them: `::polyasm_format::access::access` answered `None`,
-/// so there was no width, no direction and no address family to write a
-/// `v128.load` from. The body places a constant, stores it, reads it back
+/// The registry says what these four rows move, and this machine writes
+/// nothing for a row it says nothing about:
+/// `::polyasm_format::access::access` answering `None` leaves no width, no
+/// direction and no address family to write a `v128.load` from. The body
+/// places a constant, stores it, reads it back
 /// through the offset family and through the zero family, and stores each
 /// somewhere else. A module that moved eight bytes instead of sixteen, or
 /// addressed the wrong end, leaves a word that is not the one placed.
@@ -2297,6 +2298,44 @@ fn a_whole_vector_crosses_to_memory_and_back() {
         ],
         "the sixteen bytes a vector access names are not the sixteen that \
          crossed",
+    );
+}
+
+/// A vector move copies the whole register, and copies it out of the vector
+/// file.
+///
+/// A move whose row states no operand schema is a move no image holds: a
+/// decoder stops at the tag, and a vector register is then something a body
+/// may add to, compare and store, and never copy. This machine spells the
+/// move throughout, which is what keeps such a gap silent: the lowering
+/// stands and nothing reaches it.
+///
+/// Two claims, and the second is the one a wrong bank makes silently. The
+/// integer register numbered the same as the vector source is loaded with a
+/// value that is not the vector's, so a move that read the integer global
+/// stores that value instead, out of a module a validator accepts.
+#[test]
+fn a_vector_move_copies_the_whole_register_out_of_the_vector_file() {
+    /// What the integer register at the source's own number holds.
+    const DECOY: u64 = 0xdead_beef_dead_beef;
+
+    let mut machine = opened();
+    place_vector(&mut machine, 1, COUNTED);
+    place(&mut machine, 1, DECOY);
+    Emitter::emit_move(&mut machine, tag(Opcode::Vmov), 2, 1)
+        .expect("a vector move is written");
+    store_vector(&mut machine, 2, 0);
+    let held = finished(machine, "a-vector-move-copies-the-register", 2);
+
+    assert_eq!(
+        held,
+        [COUNTED_LOW, COUNTED_HIGH],
+        "the move did not carry all sixteen bytes, or read them out of the \
+         integer file at the same register number",
+    );
+    assert_ne!(
+        held[0], DECOY,
+        "the move read the integer global numbered as its vector source",
     );
 }
 
@@ -2379,15 +2418,16 @@ fn a_vector_constant_reaches_the_register_whole() {
 /// A byte shuffle permutes by the sixteen bytes the step carries.
 ///
 /// `VShuffle` and `VectorShuffle8X128` name one source lane per output lane,
-/// which is a hundred and twenty-eight bits, and a step carried ninety-six
-/// until it carried these. The mask below reverses the first source, so a
-/// machine that shuffled by whatever was left in a register, or by zero,
-/// answers something that is not the reversal.
+/// which is a hundred and twenty-eight bits, and a step's two narrow fields
+/// hold ninety-six between them. The mask below reverses the first source, so
+/// a machine shuffling by whatever a register holds, or by zero, answers
+/// something that is not the reversal.
 #[test]
 fn a_byte_shuffle_permutes_by_the_constant_the_step_carries() {
     /// Output lane `i` reads byte `15 - i` of the first source.
-    const REVERSED: u128 =
-        u128::from_le_bytes([15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+    const REVERSED: u128 = u128::from_le_bytes([
+        15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+    ]);
 
     let mut machine = opened();
     place_vector(&mut machine, 0, COUNTED);
@@ -2464,7 +2504,7 @@ fn a_lane_index_and_a_lane_sign_are_both_the_registrys_answer() {
 ///
 /// The other direction of the same declaration, and the one where a wrong
 /// lane width is silent: `VInsertX8` and `VInsertX64` share a schema and a
-/// bank list, and writing a doubleword where a byte was meant overwrites
+/// bank list, and writing a doubleword where the row names a byte overwrites
 /// seven lanes nobody named.
 #[test]
 fn a_lane_insert_writes_one_lane_and_leaves_the_others() {
@@ -2517,25 +2557,11 @@ fn a_bitwise_select_reads_the_mask_slot_the_registry_names() {
     place_vector(&mut machine, 0, HIGH_HALF);
     place_vector(&mut machine, 1, WHEN_SET);
     place_vector(&mut machine, 2, WHEN_CLEAR);
-    Emitter::emit_select(
-        &mut machine,
-        tag(Opcode::VBitselect128),
-        3,
-        0,
-        1,
-        2,
-    )
-    .expect("a bitwise select is written");
+    Emitter::emit_select(&mut machine, tag(Opcode::VBitselect128), 3, 0, 1, 2)
+        .expect("a bitwise select is written");
     store_vector(&mut machine, 3, 0);
-    Emitter::emit_select(
-        &mut machine,
-        tag(Opcode::VBitselect128),
-        4,
-        0,
-        2,
-        1,
-    )
-    .expect("a bitwise select is written");
+    Emitter::emit_select(&mut machine, tag(Opcode::VBitselect128), 4, 0, 2, 1)
+        .expect("a bitwise select is written");
     store_vector(&mut machine, 4, 2);
     let held = finished(machine, "a-bitwise-select-reads-its-mask", 4);
 
@@ -2563,8 +2589,9 @@ fn a_bitwise_select_reads_the_mask_slot_the_registry_names() {
 #[test]
 fn the_two_roads_write_one_body_for_every_packed_shape() {
     /// Output lane `i` reads byte `i` of the first source.
-    const IDENTITY: u128 =
-        u128::from_le_bytes([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    const IDENTITY: u128 = u128::from_le_bytes([
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    ]);
     /// The lane every fixture below names.
     const LANE: u32 = 3;
 
@@ -2574,8 +2601,15 @@ fn the_two_roads_write_one_body_for_every_packed_shape() {
         .expect("a vector constant");
     Emitter::emit_load(&mut directed, tag(Opcode::VLoad8x8SZ), 1, 2, 8)
         .expect("a widening load");
-    Emitter::emit_lane(&mut directed, tag(Opcode::XExtractV8x16), 3, 0, 0, LANE)
-        .expect("a lane read");
+    Emitter::emit_lane(
+        &mut directed,
+        tag(Opcode::XExtractV8x16),
+        3,
+        0,
+        0,
+        LANE,
+    )
+    .expect("a lane read");
     Emitter::emit_lane(&mut directed, tag(Opcode::VInsertX32), 4, 0, 3, LANE)
         .expect("a lane written");
     Emitter::emit_select(&mut directed, tag(Opcode::VBitselect128), 5, 0, 1, 4)

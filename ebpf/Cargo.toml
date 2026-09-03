@@ -1,0 +1,68 @@
+# The eBPF programs are their own build unit.
+#
+# They cannot be members of the outer workspace: `aya-ebpf` has no host build,
+# and a `no_std` binary cannot be compiled under a profile that unwinds, so a
+# host `cargo check --workspace --all-targets` reached them for a target they
+# were never written for and stopped there. A separate workspace is what lets
+# them name the only target they have — `bpfel-unknown-none`, whose flags
+# (`panic=abort` among them) `../.cargo/config.toml` already carries — and it
+# is also what lets the `[patch.crates-io]` below apply to them alone.
+#
+#     cargo build --target bpfel-unknown-none   # from this directory
+[workspace]
+members = ["wasm-direct-ebpf-reuseport"]
+resolver = "3"
+
+[workspace.package]
+authors = ["Ho Kim <ho.kim@ulagbulag.io>"]
+description = "Connected Data Lake"
+documentation = "https://github.com/SmartX-Team/Connected-Data-Lake"
+edition = "2024"
+include = ["Cargo.toml", "src/**/*.rs"]
+keywords = ["connected-data-lake", "kubernetes", "object-store"]
+license = "GPL-3.0-or-later WITH Classpath-exception-2.0"
+readme = "../README.md"
+rust-version = "1.98"
+homepage = "https://github.com/SmartX-Team/Connected-Data-Lake"
+repository = "https://github.com/SmartX-Team/Connected-Data-Lake"
+
+version = "0.0.0" # A placeholder
+
+[workspace.lints.clippy]
+# A cast that truncates or reinterprets says nothing about which it does, so
+# every one of them is a conversion whose failure has no name. The rule has
+# stood without a judge, and a rule the tree never asks about is one the tree
+# does not have: this is what asks.
+as_conversions = "warn"
+blocks_in_conditions = "allow" # opentelemetry tracing macro would be noisy
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(target_abi, values("polyasm"))',
+    'cfg(target_pointer_width, values("128"))',
+] }
+
+[workspace.dependencies]
+aya-ebpf = { version = "=0.1", default-features = false }
+aya-log-ebpf = { version = "=0.1", default-features = false }
+which = { version = "=8.0", default-features = false, features = [
+    "real-sys",
+    "tracing",
+] }
+
+# `SK_REUSEPORT` is not a program type upstream `aya` has. Every item
+# `wasm-direct-ebpf-reuseport` names — `macros::sk_reuseport`,
+# `programs::SkReuseportContext`, `programs::SK_PASS`, `programs::SK_DROP` and
+# `helpers::generated::bpf_sk_select_reuseport` — exists only on this branch,
+# and while the pin resolved to crates.io instead the program named a set of
+# items nothing in the graph defined.
+#
+# This lives here rather than in the outer workspace because the fork is only
+# right for the eBPF side: it would otherwise re-pin the host-side `aya` for a
+# tree that has no other user of it.
+#
+# Only `aya-ebpf` is patched. `aya-log-ebpf` is published and builds against
+# the forked `aya-ebpf` as it stands, and naming it here only made cargo report
+# the patch as unused.
+[patch.crates-io]
+aya-ebpf = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }

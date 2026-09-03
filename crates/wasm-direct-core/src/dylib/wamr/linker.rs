@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use core::{
     fmt,
     marker::{PhantomData, Tuple},
+    mem,
 };
 
 use wamr::runtime::RuntimeBuilder;
@@ -57,7 +58,8 @@ where
     fn add_func(&mut self, name: &str, func: Func) -> Result<()> {
         // register
         let ptr = func.as_ptr().cast_mut();
-        self.builder.register_host_function(name, ptr);
+        let builder = mem::take(&mut self.builder);
+        self.builder = builder.register_host_function(name, ptr);
 
         // hold lifetime
         self.functions.push(func);

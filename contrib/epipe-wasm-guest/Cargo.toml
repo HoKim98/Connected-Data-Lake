@@ -7,6 +7,15 @@ description = "Dependency-free scalar WebAssembly origin for ePipe"
 
 [lib]
 crate-type = ["cdylib"]
+# There is no host test binary to build, and there cannot be one.
+#
+# `consume` calls `epipe_host.submit`, which the ePipe host supplies when it
+# instantiates the module; a linked test harness on the host has nothing to
+# resolve that name against and fails with `undefined symbol: submit`. The lib
+# itself still type-checks everywhere — see the note at the top of `src/lib.rs`
+# — and what this guest actually does is checked by the ePipe benchmarks that
+# instantiate it.
+test = false
 
 [features]
 default = []

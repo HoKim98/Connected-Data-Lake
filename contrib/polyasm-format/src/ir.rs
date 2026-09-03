@@ -205,11 +205,11 @@ pub struct Step {
     /// [`Step::immediate`] and [`Step::auxiliary`] hold ninety-six bits
     /// between them, and three schemas carry more than that: `Vconst128`
     /// places sixteen bytes into a vector register, and the two byte shuffles
-    /// name one source lane per output lane over the same sixteen. Before
-    /// this field the wire carried those bytes, the decoder read them, and
-    /// the step handed to a machine dropped them, so every machine below
-    /// refused the three rows for a reason that was true of the step and not
-    /// of the target.
+    /// name one source lane per output lane over the same sixteen. The wire
+    /// carries those bytes and the decoder reads them, so a step without a
+    /// field to hold them drops them between the two, and every machine below
+    /// then refuses the three rows for a fact about the step rather than
+    /// about the target.
     ///
     /// Named for the shuffle because that is how the machines' own directive
     /// spells it, and the vector constant is the same shape: sixteen bytes

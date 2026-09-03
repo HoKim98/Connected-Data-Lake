@@ -212,6 +212,33 @@ fn ran(body: Body, lent: &mut Lent) -> Result<()> {
         .map(|_ran| ())
 }
 
+/// Answers whether one body is turned away, at whichever stage turns it away.
+///
+/// A row this backend has no operation for meets two refusals: the decoder
+/// refuses an operand word it cannot read, and the walk refuses a slot it
+/// cannot serve. Either is a refusal and neither is a run, which is the whole
+/// of what a caller asking "is this ever executed" reads. [`ran`] answers
+/// only the second, because it expects the open to succeed and panics at the
+/// first.
+fn refused(body: Body) -> bool {
+    let mut guest = Guest::default();
+    let record = guest.record("vector/one", body);
+    guest.enter(record);
+    let Ok(program) = guest.build() else {
+        return true;
+    };
+    let Ok(bodies) = Bodies::open(&program) else {
+        return true;
+    };
+    let Some(entry) = bodies.entry() else {
+        return true;
+    };
+    let mut lent = Lent::wide(width_of(Opcode::VectorLoadX512));
+    InterpretBackend::default()
+        .perform::<Lent>(&bodies, Reach::Entered(entry), &mut lent)
+        .is_err()
+}
+
 /// Runs one body that is expected to finish, and refuses to guess if it does
 /// not.
 fn finished(body: Body, lent: &mut Lent) {
@@ -231,14 +258,27 @@ fn width_of(opcode: Opcode) -> usize {
         .expect("a vector load declares the bytes it moves")
 }
 
-/// The list this file asks about is the set the registry carries a schema for.
+/// The list this file asks about is inside the set the registry carries a
+/// schema for, and everything outside it is refused by name.
 ///
-/// Two independent statements of one set, held against each other. The list
-/// is what the fixtures below iterate, and the registry is what knows the
-/// whole vector bank; a list that went short would quietly stop asking about
-/// an operation and every fixture here would still pass.
+/// Equality between the two is the wrong claim: which rows carry a schema is
+/// the registry's business and which rows this backend performs is its own,
+/// and the registry declaring operands for the packed accesses, the lane
+/// indices and the vector constant leaves the list short by twenty-six with
+/// every fixture below still passing. So this makes the two claims equality
+/// stood in for.
+///
+/// **Nothing here names a row the registry leaves unsettled.** A schema is
+/// what a decoder advances by, so a step this backend ran without one would
+/// be a step no image can hold.
+///
+/// **A row this backend has no operation for is refused and never run.** That
+/// is the half a subset check cannot make on its own: twenty-six rows a
+/// decoder now admits reach this walk, [`::polytime_backend_interpret`] has no
+/// shape for any of them, and a walk that answered zero for one would give a
+/// guest a vector it never computed.
 #[test]
-fn the_settled_vector_steps_are_the_ones_the_registry_carries_a_schema_for() {
+fn the_settled_vector_steps_are_inside_the_schemas_and_the_rest_are_refused() {
     let carried: Vec<Opcode> = (0..=u16::MAX)
         .filter_map(Opcode::from_tag)
         .filter(|opcode| {
@@ -250,8 +290,30 @@ fn the_settled_vector_steps_are_the_ones_the_registry_carries_a_schema_for() {
                     .any(|slot| matches!(slot, Some(Bank::Vector)))
         })
         .collect();
+    let unsettled: Vec<Opcode> = SETTLED
+        .into_iter()
+        .filter(|opcode| !carried.contains(opcode))
+        .collect();
 
-    assert_eq!(carried, SETTLED.to_vec());
+    assert!(
+        unsettled.is_empty(),
+        "{unsettled:?} are asked about here and the registry declares no \
+         operands for them, so no image can hold one",
+    );
+    for opcode in carried {
+        if SETTLED.contains(&opcode) {
+            continue;
+        }
+        let mut body = Body::default();
+        placed(&mut body, opcode);
+        body.ret();
+
+        assert!(
+            refused(body),
+            "{opcode:?} carries a schema this backend has no operation for \
+             and ran anyway",
+        );
+    }
 }
 
 /// An environment carrying no vector file refuses every vector step by name.
@@ -323,6 +385,14 @@ fn placed(body: &mut Body, opcode: Opcode) {
         OperandLayout::ThreeRegisters => body.three_registers(opcode, 1, 2, 3),
         OperandLayout::ThreeRegistersU128 => {
             body.three_registers_ordered(opcode, 1, 2, 3, 0);
+        }
+        OperandLayout::AddressGuarded => body.guarded(opcode, 1, 0),
+        OperandLayout::RegisterU128 => body.register_wide(opcode, 1, 0),
+        OperandLayout::TwoRegistersU8 => {
+            body.two_registers_lane(opcode, 1, 2, 0);
+        }
+        OperandLayout::ThreeRegistersU8 => {
+            body.three_registers_lane(opcode, 1, 2, 3, 0);
         }
         OperandLayout::AddressOffset => {
             match access(opcode).map(|shape| shape.direction) {

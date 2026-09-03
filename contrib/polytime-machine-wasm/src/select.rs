@@ -77,10 +77,10 @@ pub struct Selected {
     /// [`Selected::immediate`] and [`Selected::auxiliary`] hold ninety-six
     /// bits between them, and three rows carry more: a vector constant is
     /// sixteen bytes and a byte shuffle names one source lane per output
-    /// lane over the same sixteen. This machine refused all three while a
-    /// selection could not hold them, and the refusal said so: it was a fact
-    /// about the step and not about WebAssembly, which spells `v128.const`
-    /// and `i8x16.shuffle` and has since the proposal existed.
+    /// lane over the same sixteen. A selection with nowhere to hold them
+    /// refuses all three, and that refusal states a fact about the step and
+    /// never about WebAssembly, which spells `v128.const` and
+    /// `i8x16.shuffle` for as long as the proposal stands.
     ///
     /// Spelled the way the directive road spells it, so the two roads into
     /// this machine hand [`crate::emit::Assembler::emit_shuffle`] the same
@@ -397,9 +397,8 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
         );
     }
     if mask_slot_of(opcode).is_some() {
-        return assembler.emit_select(
-            operation, *first, *second, *third, *fourth,
-        );
+        return assembler
+            .emit_select(operation, *first, *second, *third, *fourth);
     }
     if shuffling(opcode) {
         return assembler.emit_shuffle(

@@ -131,11 +131,26 @@ fn step_of(opcode: Opcode) -> Step {
     }
 }
 
-/// Answers whether this opcode names a register file BPF has not got.
+/// Answers whether one opcode names a given register file in any slot.
 ///
 /// Read off `Opcode::banks`, which is the registry's own declaration, so an
-/// opcode added naming the float file is counted here without this file being
-/// touched.
+/// opcode added naming the vector file is counted here without this file
+/// being touched.
+fn names(opcode: Opcode, file: Bank) -> bool {
+    opcode
+        .banks()
+        .slots()
+        .iter()
+        .flatten()
+        .any(|bank| *bank == file)
+}
+
+/// Answers whether this opcode names a register file BPF has not got.
+///
+/// Every file but the integer one. The two it has not got are counted apart
+/// in the census below, because one number covering both is met by a machine
+/// that stopped spelling half of one file and started spelling half of the
+/// other.
 fn names_another_file(opcode: Opcode) -> bool {
     opcode
         .banks()
@@ -327,6 +342,16 @@ fn the_only_opcodes_a_userspace_policy_adds_are_the_ones_named_here() {
 /// table with four rows moved: the registry is the same registry, the target
 /// is the same target, and the only opcodes that separate the two policies
 /// are the four [`spelled_only_by_a_userspace_policy`] names.
+///
+/// # The two files neither policy reaches
+///
+/// The float rows and the vector rows are counted apart and asserted at
+/// nothing spelled under *both* policies. A policy is the one thing that
+/// separates these two machines, so a file a policy could open is a file this
+/// crate's whole claim runs through: `as_the_kernel_would` differing from the
+/// default over a vector row would mean the userspace runtime executes
+/// packed words the kernel verifier has never seen, and nothing else here
+/// reads that.
 #[test]
 fn the_census_of_this_machine_is_this() {
     let mut linear = vec![0_u8; LINEAR];
@@ -345,8 +370,26 @@ fn the_census_of_this_machine_is_this() {
         .filter(|opcode| !names_another_file(**opcode))
         .copied()
         .collect();
+    let vectors: Vec<Opcode> = rows
+        .iter()
+        .filter(|opcode| names(**opcode, Bank::Vector))
+        .copied()
+        .collect();
+    let floats: Vec<Opcode> = rows
+        .iter()
+        .filter(|opcode| names(**opcode, Bank::Float))
+        .filter(|opcode| !names(**opcode, Bank::Vector))
+        .copied()
+        .collect();
     let spelled = |machine: &UbpfMachine<'_, REGISTERS, ARENA, DEPTH>| {
         integers
+            .iter()
+            .filter(|opcode| words(machine, **opcode).is_ok())
+            .count()
+    };
+    let written = |machine: &UbpfMachine<'_, REGISTERS, ARENA, DEPTH>,
+                   these: &[Opcode]| {
+        these
             .iter()
             .filter(|opcode| words(machine, **opcode).is_ok())
             .count()
@@ -359,7 +402,32 @@ fn the_census_of_this_machine_is_this() {
     assert_eq!(
         (
             rows.len(),
-            rows.len() - integers.len(),
+            floats.len(),
+            written(&user, &floats),
+            written(&kernel, &floats),
+            floats.iter().filter(|opcode| absent(&user, **opcode)).count(),
+            vectors.len(),
+            written(&user, &vectors),
+            written(&kernel, &vectors),
+            vectors
+                .iter()
+                .filter(|opcode| absent(&user, **opcode))
+                .count(),
+        ),
+        (685, 87, 0, 0, 87, 235, 0, 0, 235),
+        "the census of the two files neither policy reaches",
+    );
+    assert_eq!(
+        rows.len(),
+        integers.len() + floats.len() + vectors.len(),
+        "every row this machine is put names the integer file, the float \
+         file or the vector file",
+    );
+
+    assert_eq!(
+        (
+            rows.len(),
+            floats.len() + vectors.len(),
             integers.len(),
             spelled(&user),
             spelled(&kernel),

@@ -816,12 +816,15 @@ where
             match opcode.operand_layout() {
                 OperandLayout::Target => Shape::Call(0),
                 OperandLayout::RegistersTarget(named) => Shape::Call(named),
-                _ => bail!(
-                    Unsupported,
-                    "a direct call is spelled {} and carries no schema a walk \
-                     reads its arguments from",
-                    opcode.tag()
-                ),
+                _ => {
+                    plugin.refuse(record, step.pc, Refusal::Shape)?;
+                    bail!(
+                        Unsupported,
+                        "a direct call is spelled {} and carries no schema a \
+                         walk reads its arguments from",
+                        opcode.tag()
+                    )
+                }
             }
         }
         Opcode::CallIndirect => Shape::CallIndirect,
@@ -853,6 +856,7 @@ where
                 {
                     Shape::BinaryConstant
                 } else if step.regs[0] == step.regs[1] {
+                    plugin.refuse(record, step.pc, Refusal::Shape)?;
                     bail!(
                         Unsupported,
                         "this machine folds no immediate, and a step that \
@@ -861,6 +865,7 @@ where
                     )
                 } else {
                     let Some(widened) = widened(opcode) else {
+                        plugin.refuse(record, step.pc, Refusal::Shape)?;
                         bail!(
                             Unsupported,
                             "no register-operand form answers {}",
@@ -960,6 +965,7 @@ where
             bail!(InvalidData, "a planned step names nothing in the arena")
         };
         held::<G>(step, M::REGISTERS, body.record, plugin)?;
+        machine.at_pc(step.pc);
         if step.landed {
             let Some((_, ordinal)) = ordinals.get(position).copied() else {
                 bail!(InvalidData, "a landing is planned with no ordinal")
@@ -2272,15 +2278,20 @@ fn widening(shape: &Shape, step: &Step) -> bool {
 ///
 /// A machine that holds "this register's upper half is zero" holds it for as
 /// long as it walked every instruction that could have written the register.
-/// At a landing it did not, so the whole set is dropped there, and that is why
-/// the set is empty at every truncation the guest states: measured on
-/// `demo-guest-yield`, 35,784 truncations have their operand and their answer
-/// in one host register and *not one* of them names a register the same run had
-/// already counted. The guest re-states the extension at every access and never
-/// twice inside one run, so the only question that can answer it is what the
-/// edges into the landing agree on.
+/// At a landing it did not, so the whole set is dropped there, and a machine
+/// that walked no landing yet has counted nothing.
 ///
-/// This is that question. Each position carries the set every path into it
+/// This answers what the edges agree on, so the drop takes only what they
+/// disagree about. On `demo-guest-yield` that is worth **exactly zero bytes**:
+/// the image emitted with this answer read is byte-identical to the one
+/// emitted without it, across 5,582 records. The guest's 35,784 truncations
+/// whose operand and answer are one host register are redundant because of the
+/// arithmetic *above* them, not because of anything on the other side of a
+/// landing, and the machine reads that off its own operand size. The zero is
+/// kept and not deleted because it is the measurement: it says the run
+/// boundary is not what this guest's truncations are waiting on.
+///
+/// Each position carries the set every path into it
 /// agrees on: an unreached position takes the first answer that arrives, and a
 /// reached one keeps the intersection. Intersection is the only direction a set
 /// moves after the first arrival, so a position changes at most thirty-two

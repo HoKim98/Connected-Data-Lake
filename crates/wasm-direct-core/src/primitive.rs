@@ -483,7 +483,7 @@ macro_rules! impl_primitives {
 
                 #[inline]
                 unsafe fn from_isize_unchecked(value: isize) -> Self {
-                    value as $ty
+                    value as Self
                 }
 
                 #[inline]
@@ -493,7 +493,7 @@ macro_rules! impl_primitives {
 
                 #[inline]
                 unsafe fn from_usize_unchecked(value: usize) -> Self {
-                    value as $ty
+                    value as Self
                 }
 
                 #[inline]
@@ -658,17 +658,17 @@ macro_rules! impl_split_primitives {
 
                 #[inline]
                 fn from_halves(high: Self::Half, low: Self::Half) -> Self {
-                    ((high as $ty) << <$half>::BITS) | (low as $ty)
+                    ((high as Self) << <$half>::BITS) | (low as Self)
                 }
 
                 #[inline]
                 fn high_half(self) -> Self::Half {
-                    (self >> <$half>::BITS) as $half
+                    (self >> <$half>::BITS) as Self::Half
                 }
 
                 #[inline]
                 fn low_half(self) -> Self::Half {
-                    self as $half
+                    self as Self::Half
                 }
             }
         )*
@@ -699,12 +699,12 @@ macro_rules! impl_big_primitives {
             const impl BigPrimitive for $ty {
                 #[inline]
                 fn from_isize(value: isize) -> Self {
-                    value as$ty
+                    value as Self
                 }
 
                 #[inline]
                 fn from_usize(value: usize) -> Self {
-                    value as $ty
+                    value as Self
                 }
             }
         )*

@@ -12,8 +12,14 @@ struct Args {
     #[arg(value_name = "PATH")]
     audio: PathBuf,
 
+    /// How many samples the recognizer is handed at a time.
+    ///
+    /// `u64` because that is what
+    /// [`AutomaticSpeechRecognitionBuilder::chunk_size`] takes; the one place
+    /// that needs it as a `usize` is the iterator adapter below, and it asks
+    /// for the conversion by name there.
     #[arg(long, default_value_t = 4096)]
-    chunk_size: usize,
+    chunk_size: u64,
 
     #[arg(short = 'd', long)]
     device: AutomaticSpeechRecognitionDevice,
@@ -47,15 +53,26 @@ fn main() {
         WavReader::open(&audio).expect("Failed to open a wav file");
 
     // Execute ASR
+    let samples_per_chunk = usize::try_from(chunk_size)
+        .expect("`--chunk-size` does not fit this machine's pointer width");
     for samples in reader
         .samples::<f32>()
         .map(|result| result.unwrap())
-        .chunks(chunk_size)
+        .chunks(samples_per_chunk)
         .into_iter()
         .map(Itertools::collect_vec)
     {
-        let output = state.forward(&samples).unwrap();
-        let t1 = (output.t1 as f32) / 1000.0;
+        // The recognizer answers nothing until it has heard enough to close a
+        // segment, and `forward` says so with `None` rather than an empty
+        // output. A chunk that closed nothing has nothing to print.
+        let Some(output) = state.forward(&samples).unwrap() else {
+            continue;
+        };
+
+        // `t1` is milliseconds. Its seconds and its remainder say the same
+        // thing an `as f32` division would, and say it exactly.
+        let seconds = output.t1.div_euclid(1_000);
+        let millis = output.t1.rem_euclid(1_000);
 
         // Print the outputs
         let sentence = output
@@ -71,6 +88,6 @@ fn main() {
                 text
             })
             .join("");
-        println!("[{t1:06.03}] {sentence}");
+        println!("[{seconds:02}.{millis:03}] {sentence}");
     }
 }

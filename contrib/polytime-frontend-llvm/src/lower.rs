@@ -418,6 +418,7 @@ pub struct Lowering<'a, 'ctx> {
     constants: HashMap<i64, u8>,
     escaping: HashSet<usize>,
     guarded: Vec<u8>,
+    layout: Vec<BasicBlock<'ctx>>,
     ordinal: HashMap<usize, usize>,
     narrowing: usize,
     held: Vec<(usize, usize)>,
@@ -467,6 +468,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             function,
             guarded: Vec::new(),
             held: Vec::new(),
+            layout: Vec::new(),
             narrowing: 0,
             ordinal: HashMap::new(),
             labels: HashMap::new(),
@@ -526,6 +528,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// frame's size is written in the prologue and cannot be revised once the
     /// body has begun.
     pub fn build(mut self) -> Result<(Body, Shape)> {
+        self.arrange();
         self.survey()?;
         self.window = self.window()?;
         self.registers
@@ -536,6 +539,69 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.preload()?;
         self.blocks()?;
         Ok((self.body, self.shape))
+    }
+
+    /// Settles the order every pass of this selection walks the blocks in.
+    ///
+    /// Reverse post-order over the edges the terminators name. It is the one
+    /// walk where a block reaching another is walked first, and SSA says
+    /// every definition outside a phi is reached before every reading of it,
+    /// so this is what makes an operand's register exist by the time the
+    /// block that reads it is selected. LLVM's own layout promises no such
+    /// thing: it is free to write the arms of a branch in either order and to
+    /// leave a loop's body above its own header, and a selection walking that
+    /// layout meets readings whose operands nothing has computed yet.
+    ///
+    /// A block no edge reaches keeps its place at the end, in the order it
+    /// arrived in, because a block dropped here is a block whose instructions
+    /// are never selected and whose label nothing ever binds.
+    ///
+    /// Nothing about control flow changes: every edge this frontend emits
+    /// names a label and no block falls through into the next one, so the
+    /// order blocks are written in is a layout and not a meaning.
+    fn arrange(&mut self) {
+        let blocks = self.function.get_basic_blocks();
+        let mut seen = HashSet::new();
+        let mut posted = Vec::new();
+        let mut walking = Vec::new();
+        if let Some(entry) = self.function.get_first_basic_block() {
+            seen.insert(key_block(entry));
+            walking.push((entry, 0_u32));
+        }
+        while let Some((block, from)) = walking.pop() {
+            let Some(terminator) = block.get_terminator() else {
+                posted.push(block);
+                continue;
+            };
+            let mut next = from;
+            let mut stepped = None;
+            while next < terminator.get_num_operands() {
+                let successor = terminator
+                    .basic_operand(next)
+                    .and_then(|operand| operand.block());
+                next = next.saturating_add(1);
+                if let Some(held) = successor
+                    && seen.insert(key_block(held))
+                {
+                    stepped = Some(held);
+                    break;
+                }
+            }
+            match stepped {
+                Some(held) => {
+                    walking.push((block, next));
+                    walking.push((held, 0));
+                }
+                None => posted.push(block),
+            }
+        }
+        posted.reverse();
+        for block in blocks {
+            if seen.insert(key_block(block)) {
+                posted.push(block);
+            }
+        }
+        self.layout = posted;
     }
 
     /// Gives every value this body defines a position of its own.
@@ -553,7 +619,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             self.ordinal.insert(key_basic(parameter), next);
             next += 1;
         }
-        for block in self.function.get_basic_blocks() {
+        for block in self.layout.clone() {
             for instruction in block.get_instructions() {
                 self.ordinal.insert(key_value(instruction), next);
                 next += 1;
@@ -571,25 +637,20 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let align = self.environment.options.frame_align.max(1);
         let mut frame = 0_u32;
         let mut order = 0_usize;
+        let layout = self.layout.clone();
         let mut blocks = HashMap::new();
-        for (index, block) in
-            self.function.get_basic_blocks().iter().enumerate()
-        {
+        for (index, block) in layout.iter().enumerate() {
             blocks.insert(key_block(*block), index);
         }
         let mut defined_in = HashMap::new();
-        for (index, block) in
-            self.function.get_basic_blocks().iter().enumerate()
-        {
+        for (index, block) in layout.iter().enumerate() {
             for instruction in block.get_instructions() {
                 defined_in.insert(key_value(instruction), index);
             }
         }
         let mut reads: HashMap<usize, (u32, u32)> = HashMap::new();
         let mut terminators = Vec::new();
-        for (index, block) in
-            self.function.get_basic_blocks().iter().enumerate()
-        {
+        for (index, block) in layout.iter().enumerate() {
             for instruction in block.get_instructions() {
                 let opcode = instruction.get_opcode();
                 if opcode == InstructionOpcode::Call {
@@ -640,7 +701,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.count_only.insert(*key);
             }
         }
-        for block in self.function.get_basic_blocks() {
+        for block in self.layout.clone() {
             for instruction in block.get_instructions() {
                 if instruction.get_opcode() != InstructionOpcode::Phi {
                     continue;
@@ -667,7 +728,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
         }
         let mut overflow = 0_u32;
-        for block in self.function.get_basic_blocks() {
+        for block in self.layout.clone() {
             for instruction in block.get_instructions() {
                 if instruction.get_opcode() != InstructionOpcode::Call
                     || transparent(instruction)
@@ -723,7 +784,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 .spread_widths(parameter.get_type())
                 .map_or(1, |held| held.len());
         }
-        for block in self.function.get_basic_blocks() {
+        for block in self.layout.clone() {
             for instruction in block.get_instructions() {
                 if instruction.get_opcode() != InstructionOpcode::Call
                     || transparent(instruction)
@@ -768,7 +829,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let options = self.environment.options;
         let mut uses = HashMap::new();
         let mut constant_uses: HashMap<i64, u32> = HashMap::new();
-        for block in self.function.get_basic_blocks() {
+        for block in self.layout.clone() {
             for instruction in block.get_instructions() {
                 if instruction.get_opcode() == InstructionOpcode::Call
                     && transparent(instruction)
@@ -800,7 +861,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut widest = 0_u32;
         let mut phis = Vec::new();
         let mut others = Vec::new();
-        for block in self.function.get_basic_blocks() {
+        for block in self.layout.clone() {
             for instruction in block.get_instructions() {
                 if instruction.get_type().is_void_type() {
                     continue;
@@ -1207,7 +1268,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Gives every block a label before any transfer needs to name one.
     #[inline]
     fn open_labels(&mut self) {
-        for block in self.function.get_basic_blocks() {
+        for block in self.layout.clone() {
             let label = self.body.label();
             self.labels.insert(key_block(block), label);
         }
@@ -1323,7 +1384,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             self.aggregates_held.insert(key);
         }
         let mut order = 0_usize;
-        for block in self.function.get_basic_blocks() {
+        for block in self.layout.clone() {
             let Some(label) = self.labels.get(&key_block(block)).copied()
             else {
                 bail!(Unsupported, "a block is never given a label");
@@ -2171,8 +2232,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// The result is recorded as a mask living in a register, so the gather
     /// that reads it finds it where [`Lowering::from_lane_mask`] looks. A
-    /// combination of anything but two comparisons this frontend already
-    /// spells is refused by name in [`Lowering::lane_register`].
+    /// combination of anything but two comparisons this frontend spells is
+    /// refused by name in [`Lowering::lane_register`].
     fn lane_bitwise(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -2207,10 +2268,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Answers a vector register holding one mask as whole byte lanes.
     ///
-    /// A recorded comparison has no register yet, so its equality is emitted
-    /// here into one; a mask another combination already left in a register
-    /// is read out of it. Anything else, a constant mask among them, has no
-    /// register and no step that would write one, and is refused by name.
+    /// A recorded comparison holds no register, so its equality is emitted
+    /// here into one; a mask another combination leaves in a register is read
+    /// out of it. Anything else, a constant mask among them, holds no
+    /// register and names no step that writes one, and is refused by name.
     fn lane_register(
         &mut self,
         value: BasicValueEnum<'ctx>,
@@ -2251,11 +2312,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects the step one combined mask's reader becomes.
     ///
-    /// The mask already stands in a register as whole byte lanes, so the
-    /// gather is one step and nothing has to write the bit it reads. That is
-    /// the one reading spelled: widening a combined mask back to byte lanes
-    /// is a value it already is and no step here copies a vector register,
-    /// and every other conversion asks for something no lane carries.
+    /// The mask stands in a register as whole byte lanes, so the gather is
+    /// one step and nothing writes the bit it reads. That is the one reading
+    /// spelled: widening a combined mask back to byte lanes names the bytes
+    /// the register holds, which no step here copies, and every other
+    /// conversion asks for something no lane carries.
     fn from_lane_mask(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -4999,6 +5060,92 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
+    /// Selects `llvm.copysign` where the float is narrower than any float
+    /// register the machine carries.
+    ///
+    /// A half is carried in the integer bank as its own bits, so the sign is
+    /// moved with the two masks the width names rather than with the float
+    /// instruction: the magnitude operand keeps every bit but its sign and
+    /// the sign operand contributes that one bit and nothing else. Both masks
+    /// name the same width, so the register this writes carries no bit above
+    /// the float's own, which is what the softfloat bodies reading it expect.
+    fn narrow_copysign(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<bool> {
+        let mut temporary = Vec::new();
+        let magnitude = self.operand(instruction, 0, &mut temporary)?;
+        let sign = self.operand(instruction, 1, &mut temporary)?;
+        let mask = self.take()?;
+        let kept = self.take()?;
+        let taken = self.take()?;
+        self.body
+            .constant32(mask, crate::consts::NARROW_FLOAT_MAGNITUDE)?;
+        self.body.packed(Opcode::XBand32, kept, magnitude, mask)?;
+        self.body.constant32(mask, crate::consts::NARROW_FLOAT_SIGN)?;
+        self.body.packed(Opcode::XBand32, taken, sign, mask)?;
+        let destination = self.define(instruction, order)?;
+        self.body.packed(Opcode::XBor32, destination, kept, taken)?;
+        self.registers.release(taken);
+        self.registers.release(kept);
+        self.registers.release(mask);
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(true)
+    }
+
+    /// Selects `llvm.copysign` where the float is a pair of registers.
+    ///
+    /// A quadruple float keeps its sign in the high half, so the low half is
+    /// the magnitude operand's own and the high half is that operand's bits
+    /// without their sign beside the sign operand's sign bit. The sign bit is
+    /// taken as the complement of the magnitude mask rather than named again,
+    /// because a wide half fills its register and the two masks cannot then
+    /// disagree about which bit the sign is.
+    fn wide_copysign(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<bool> {
+        let (Some(magnitude), Some(sign)) = (
+            instruction.basic_operand(0).and_then(|held| held.value()),
+            instruction.basic_operand(1).and_then(|held| held.value()),
+        ) else {
+            bail!(Unsupported, "an intrinsic names fewer than two operands");
+        };
+        let mut temporary = Vec::new();
+        let magnitude = self.spread_value(magnitude, &mut temporary)?;
+        let sign = self.spread_value(sign, &mut temporary)?;
+        let (Some(&[low, high]), Some(signed)) =
+            (magnitude.first_chunk::<2>(), sign.get(1).copied())
+        else {
+            bail!(Unsupported, "a wide value is not two halves");
+        };
+        let mask = self.take()?;
+        let kept = self.take()?;
+        let taken = self.take()?;
+        self.body
+            .constant64(mask, crate::consts::WIDE_FLOAT_MAGNITUDE)?;
+        self.body.packed(Opcode::XBand64, kept, high, mask)?;
+        self.body.binary(Opcode::XBnot64, mask, mask)?;
+        self.body.packed(Opcode::XBand64, taken, signed, mask)?;
+        let answer = self.define_spread(instruction, 2)?;
+        let (Some(answer_low), Some(answer_high)) =
+            (answer.first().copied(), answer.get(1).copied())
+        else {
+            bail!(Unsupported, "a wide value is not two halves");
+        };
+        self.body.binary(Opcode::Xmov, answer_low, low)?;
+        self.body.packed(Opcode::XBor64, answer_high, kept, taken)?;
+        self.registers.release(taken);
+        self.registers.release(kept);
+        self.registers.release(mask);
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(true)
+    }
+
     /// Selects one LLVM intrinsic that PolyASM spells without a call.
     ///
     /// Only the overflow-checked form is spelled here. A signed saturating
@@ -5183,8 +5330,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     Some(BasicTypeEnum::FloatType(float))
                         if crate::is_narrow_float(&float)
                 );
-                if narrow || self.is_wide(ty) {
-                    return Ok(false);
+                if self.is_wide(ty) {
+                    return self.wide_copysign(instruction, order);
+                }
+                if narrow {
+                    return self.narrow_copysign(instruction, order);
                 }
                 let wide = self.width(ty)? > 32;
                 let mut temporary = Vec::new();
@@ -5959,8 +6109,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// comparison is emitted where its answer is consumed rather than where
     /// it stands, so a side of it whose own last use is an instruction
     /// between the two is a register the step still to come is owed. Such a
-    /// release is held back and made by [`Lowering::spent`] instead, once
-    /// every comparison naming that side has been written down.
+    /// release is held back and made by [`Lowering::spent`] instead, at the
+    /// last comparison that names that side.
     fn expire(&mut self, instruction: InstructionValue<'ctx>, order: usize) {
         if instruction.get_opcode() == InstructionOpcode::Call
             && transparent(instruction)
@@ -6045,11 +6195,27 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(Unsupported, "{symbol} names no data object");
         };
         let index = placed.index;
-        let Ok(offset) = u32::try_from(offset) else {
-            bail!(Unsupported, "a displacement is out of reach");
+        let carried = !crate::is_heap_boundary(symbol.as_str());
+        if carried && let Ok(displacement) = u32::try_from(offset) {
+            self.body
+                .address_of(register, index, symbol.as_str(), displacement)?;
+            return Ok(register);
+        }
+        self.body.address_of(register, index, symbol.as_str(), 0)?;
+        if offset == 0 {
+            return Ok(register);
+        }
+        let ahead = u32::try_from(offset).ok();
+        let behind = offset
+            .checked_neg()
+            .and_then(|held| u32::try_from(held).ok());
+        let (opcode, step) = match (ahead, behind) {
+            (Some(step), _) => (Opcode::Xadd64U32, step),
+            (None, Some(step)) => (Opcode::Xsub64U32, step),
+            _ => bail!(Unsupported, "a displacement is out of reach"),
         };
         self.body
-            .address_of(register, index, symbol.as_str(), offset)?;
+            .binary_immediate(opcode, register, register, step)?;
         Ok(register)
     }
 
@@ -6764,15 +6930,108 @@ fn store_opcode(width: u32) -> Result<Opcode> {
     }
 }
 
+/// One folded address as the names it is built from and the bytes it steps.
+///
+/// A folded address is a sum, and a sum is what has to be carried through the
+/// walk: `heap-base + (heap-end - heap-base)` is one address naming three
+/// terms, and only after they are added up is it clear that it is `heap-end`.
+/// Reading it a term at a time and stopping at the first name answers the
+/// wrong one.
+#[derive(Default)]
+struct Folded {
+    /// Each name this address is built from, and how many times it is added.
+    ///
+    /// A name subtracted from itself keeps its entry with a count of zero
+    /// rather than losing it, because the two are the same address and the
+    /// difference between them has to be spelled either way.
+    symbols: Vec<(String, i64)>,
+    /// The bytes this address steps past whatever its names answer.
+    offset: i64,
+}
+
+impl Folded {
+    /// Answers the address one name alone is.
+    fn named(symbol: String) -> Self {
+        Self {
+            symbols: vec![(symbol, 1)],
+            offset: 0,
+        }
+    }
+
+    /// Answers the address one number alone is.
+    const fn stepped(offset: i64) -> Self {
+        Self {
+            symbols: Vec::new(),
+            offset,
+        }
+    }
+
+    /// Adds another folded address to this one, `sign` times.
+    ///
+    /// The two are added term by term, which is what makes a name and its own
+    /// negation cancel. An overflow is refused rather than wrapped, because
+    /// an address that wrapped is an address at some other place entirely.
+    fn adding(mut self, other: Self, sign: i64) -> Result<Self> {
+        let Some(offset) = other
+            .offset
+            .checked_mul(sign)
+            .and_then(|held| self.offset.checked_add(held))
+        else {
+            bail!(Unsupported, "a folded address overflows");
+        };
+        self.offset = offset;
+        for (symbol, count) in other.symbols {
+            let Some(scaled) = count.checked_mul(sign) else {
+                bail!(Unsupported, "a folded address overflows");
+            };
+            match self.symbols.iter_mut().find(|(held, _)| *held == symbol) {
+                Some((_, held)) => {
+                    let Some(next) = held.checked_add(scaled) else {
+                        bail!(Unsupported, "a folded address overflows");
+                    };
+                    *held = next;
+                }
+                None => self.symbols.push((symbol, scaled)),
+            }
+        }
+        Ok(self)
+    }
+}
+
 /// Answers the symbol and byte displacement one constant expression names.
 ///
 /// LLVM leaves address arithmetic that folds to a constant as an expression
 /// and never as an instruction, so it never reaches the selection as work to
-/// do. Every one is a chain of casts over one symbol, which is a relocation
-/// and a displacement.
+/// do. One relocation carries one name, so the sum the expression is has to
+/// come out naming one name once, or none at all, and anything else is
+/// refused here rather than emitted as whichever name was met first.
 pub(crate) fn folded_constant(
     value: ::llvm_sys::prelude::LLVMValueRef,
 ) -> Result<(Option<String>, i64)> {
+    let held = folded_terms(value, crate::consts::LINK_DEPTH)?;
+    let mut named = held.symbols.into_iter().filter(|(_, count)| *count != 0);
+    let Some((symbol, count)) = named.next() else {
+        return Ok((None, held.offset));
+    };
+    if count != 1 || named.next().is_some() {
+        bail!(
+            Unsupported,
+            "one relocation carries one symbol, and {} names more",
+            printed(value)
+        );
+    }
+    Ok((Some(symbol), held.offset))
+}
+
+/// Walks one constant expression into the sum of names and bytes it is.
+///
+/// `depth` is what bounds the walk: a constant expression is a tree and this
+/// reads it as one, so an expression deeper than a link can carry is refused
+/// rather than followed until the stack runs out.
+fn folded_terms(
+    value: ::llvm_sys::prelude::LLVMValueRef,
+    depth: usize,
+) -> Result<Folded> {
     use ::llvm_sys::{
         LLVMOpcode,
         core::{
@@ -6782,77 +7041,76 @@ pub(crate) fn folded_constant(
         },
     };
 
-    let mut held = value;
-    let mut offset = 0_i64;
-    for _ in 0..crate::consts::LINK_DEPTH {
-        let mut len = 0;
-        // SAFETY: `held` belongs to the module this borrows, and the name
-        // it answers is read before either is dropped.
-        let name = unsafe { LLVMGetValueName2(held, &mut len) };
-        if !name.is_null() && len != 0 {
-            // SAFETY: LLVM answered a pointer to `len` bytes it owns.
-            let bytes =
-                unsafe { ::core::slice::from_raw_parts(name.cast(), len) };
-            let Ok(symbol) = ::core::str::from_utf8(bytes) else {
-                bail!(Unsupported, "a symbol is not text");
-            };
-            return Ok((Some(symbol.to_owned()), offset));
-        }
-        // SAFETY: the cast answers null rather than misreading a value of
-        // the wrong kind.
-        if !unsafe { LLVMIsAConstantInt(held) }.is_null() {
-            // SAFETY: the cast above proved this is a constant integer.
-            let literal = unsafe { LLVMConstIntGetSExtValue(held) };
-            let Some(offset) = offset.checked_add(literal) else {
-                bail!(Unsupported, "a folded address overflows");
-            };
-            return Ok((None, offset));
-        }
-        // SAFETY: the cast answers null rather than misreading a value of
-        // the wrong kind.
-        if unsafe { LLVMIsAConstantExpr(held) }.is_null() {
-            bail!(Unsupported, "no PolyASM address folds {}", printed(value));
-        }
-        // SAFETY: the cast above proved this is a constant expression.
-        let opcode = unsafe { LLVMGetConstOpcode(held) };
-        match opcode {
-            LLVMOpcode::LLVMGetElementPtr => {
-                // SAFETY: the value is a constant expression.
-                let arity = unsafe { LLVMGetNumOperands(held) };
-                if arity != 2 {
-                    bail!(Unsupported, "a folded address indexes {arity} deep");
-                }
-                // SAFETY: the index is inside the count just read.
-                let index = unsafe { LLVMGetOperand(held, 1) };
-                // SAFETY: the cast answers null for a value of another kind.
-                if unsafe { LLVMIsAConstantInt(index) }.is_null() {
-                    bail!(Unsupported, "a folded address indexes by a value");
-                }
-                // SAFETY: the cast above proved this is a constant integer.
-                let step = unsafe { LLVMConstIntGetSExtValue(index) };
-                let Some(next) = offset.checked_add(step) else {
-                    bail!(Unsupported, "a folded address overflows");
-                };
-                offset = next;
-                // SAFETY: the index is inside the count just read.
-                held = unsafe { LLVMGetOperand(held, 0) };
-            }
-            LLVMOpcode::LLVMBitCast
-            | LLVMOpcode::LLVMIntToPtr
-            | LLVMOpcode::LLVMPtrToInt
-            | LLVMOpcode::LLVMAddrSpaceCast => {
-                // SAFETY: every one of these names exactly one operand.
-                held = unsafe { LLVMGetOperand(held, 0) };
-            }
-            other => {
-                bail!(Unsupported, "no PolyASM folds a constant {other:?}")
-            }
-        }
+    let Some(depth) = depth.checked_sub(1) else {
+        bail!(
+            Unsupported,
+            "a folded address is longer than the walk allows"
+        );
+    };
+    let mut len = 0;
+    // SAFETY: `value` belongs to the module this borrows, and the name it
+    // answers is read before either is dropped.
+    let name = unsafe { LLVMGetValueName2(value, &mut len) };
+    if !name.is_null() && len != 0 {
+        // SAFETY: LLVM answered a pointer to `len` bytes it owns.
+        let bytes = unsafe { ::core::slice::from_raw_parts(name.cast(), len) };
+        let Ok(symbol) = ::core::str::from_utf8(bytes) else {
+            bail!(Unsupported, "a symbol is not text");
+        };
+        return Ok(Folded::named(symbol.to_owned()));
     }
-    bail!(
-        Unsupported,
-        "a folded address is longer than the walk allows"
-    )
+    // SAFETY: the cast answers null rather than misreading a value of the
+    // wrong kind.
+    if !unsafe { LLVMIsAConstantInt(value) }.is_null() {
+        // SAFETY: the cast above proved this is a constant integer.
+        return Ok(Folded::stepped(unsafe { LLVMConstIntGetSExtValue(value) }));
+    }
+    // SAFETY: the cast answers null rather than misreading a value of the
+    // wrong kind.
+    if unsafe { LLVMIsAConstantExpr(value) }.is_null() {
+        bail!(Unsupported, "no PolyASM address folds {}", printed(value));
+    }
+    // SAFETY: the cast above proved this is a constant expression.
+    let opcode = unsafe { LLVMGetConstOpcode(value) };
+    match opcode {
+        LLVMOpcode::LLVMGetElementPtr => {
+            // SAFETY: the value is a constant expression.
+            let arity = unsafe { LLVMGetNumOperands(value) };
+            if arity != 2 {
+                bail!(Unsupported, "a folded address indexes {arity} deep");
+            }
+            // SAFETY: the index is inside the count just read.
+            let base = folded_terms(unsafe { LLVMGetOperand(value, 0) }, depth)?;
+            // SAFETY: the index is inside the count just read.
+            let step = folded_terms(unsafe { LLVMGetOperand(value, 1) }, depth)?;
+            base.adding(step, 1)
+        }
+        LLVMOpcode::LLVMAdd | LLVMOpcode::LLVMSub => {
+            // SAFETY: the value is a constant expression.
+            let arity = unsafe { LLVMGetNumOperands(value) };
+            if arity != 2 {
+                bail!(
+                    Unsupported,
+                    "a folded address adds {arity} terms, not two"
+                );
+            }
+            let sign = if opcode == LLVMOpcode::LLVMSub { -1 } else { 1 };
+            // SAFETY: the index is inside the count just read.
+            let left = folded_terms(unsafe { LLVMGetOperand(value, 0) }, depth)?;
+            // SAFETY: the index is inside the count just read.
+            let right =
+                folded_terms(unsafe { LLVMGetOperand(value, 1) }, depth)?;
+            left.adding(right, sign)
+        }
+        LLVMOpcode::LLVMBitCast
+        | LLVMOpcode::LLVMIntToPtr
+        | LLVMOpcode::LLVMPtrToInt
+        | LLVMOpcode::LLVMAddrSpaceCast => {
+            // SAFETY: every one of these names exactly one operand.
+            folded_terms(unsafe { LLVMGetOperand(value, 0) }, depth)
+        }
+        other => bail!(Unsupported, "no PolyASM folds a constant {other:?}"),
+    }
 }
 
 /// Answers how wide one value's integer type is, or nothing when it has none.
@@ -7164,8 +7422,8 @@ fn lane_mask(ty: BasicTypeEnum<'_>) -> Option<Vector> {
 /// PolyASM step spells.
 ///
 /// A zeroed aggregate is that same shape said differently: LLVM writes it as
-/// its own constant rather than as a data vector, and every lane of it is
-/// zero, so it answers zero rather than being refused for the spelling.
+/// its own constant, which is a spelling of its own, and every lane of it
+/// holds zero, so it answers zero.
 fn splatted_lane(vector: VectorValue<'_>) -> Option<u8> {
     if vector.is_undef() {
         return None;

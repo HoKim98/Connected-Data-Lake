@@ -295,8 +295,25 @@ fn what_this_machine_offers_is_what_a_placement_reads() {
     assert!(capabilities.checked().is_ok());
 }
 
+/// Each refusal a placement makes here is made for its own reason.
+///
+/// This machine names [`::polyasm_format::plugin::Role::Loops`] among the
+/// plugins it requires, so `met_by` declines every record whose loops no walk
+/// has bounded, whatever else that record asks for. A fixture handing
+/// [`Demands::NONE`] a single need therefore reads `Placed::Interpreted` off
+/// the loops requirement while claiming to read it off the need, and a
+/// machine that stopped answering [`Instructions::VECTOR128`] correctly, or
+/// stopped standing on bare ground, would keep passing.
+///
+/// So every set of demands below carries [`Attributes::BOUNDED_LOOPS`] as its
+/// verdict, which is what a bounds walk establishes, and the loops
+/// requirement is then satisfied for all of them alike. What separates the
+/// float from the vector and from the host call is the need each names, and
+/// the last case takes the verdict away again so the requirement itself is
+/// stated once by value.
 #[test]
 fn what_a_placement_reads_keeps_this_machine_from_being_offered_too_much() {
+    use polyasm_format::ir::Attributes;
     use polytime_core::placement::{
         Demands, FirstFit, Needs, Placed, Placement,
     };
@@ -305,19 +322,29 @@ fn what_a_placement_reads_keeps_this_machine_from_being_offered_too_much() {
     let machine = GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
         .expect("the machine takes the buffer");
     let offers = [machine.capabilities()];
+    let bounded = Demands {
+        proven: Attributes::BOUNDED_LOOPS,
+        ..Demands::NONE
+    };
 
     let floating = Demands {
         needs: Needs::FLOATING,
-        ..Demands::NONE
+        ..bounded
     };
     assert!(
         floating.met_by(&offers[0]),
         "a float is spelled here, so nothing keeps such a record out"
     );
+    assert_eq!(
+        FirstFit.machine_for(&(), NO_RECORD, &floating, &offers, FROM_HOST),
+        Placed::Machine(0),
+        "a float record with its loops bounded is placed on this machine, \
+         which is what makes the refusals below refusals about the need"
+    );
 
     let vector = Demands {
         needs: Needs::VECTOR,
-        ..Demands::NONE
+        ..bounded
     };
     assert_eq!(
         FirstFit.machine_for(&(), NO_RECORD, &vector, &offers, FROM_HOST),
@@ -327,13 +354,24 @@ fn what_a_placement_reads_keeps_this_machine_from_being_offered_too_much() {
 
     let reaching = Demands {
         needs: Needs::HOST_CALL,
-        ..Demands::NONE
+        ..bounded
     };
     assert_eq!(
         FirstFit.machine_for(&(), NO_RECORD, &reaching, &offers, FROM_HOST),
         Placed::Interpreted,
         "a record that reaches the host is kept out before it is walked, \
          because a body on bare ground has no launcher to ask"
+    );
+
+    let unbounded = Demands {
+        needs: Needs::FLOATING,
+        ..Demands::NONE
+    };
+    assert_eq!(
+        FirstFit.machine_for(&(), NO_RECORD, &unbounded, &offers, FROM_HOST),
+        Placed::Interpreted,
+        "the plugin roles this machine requires are read as well, so a record \
+         nothing has bounded stays off it even where every need is met"
     );
 }
 

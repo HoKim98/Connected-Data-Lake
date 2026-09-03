@@ -176,10 +176,9 @@ use crate::{
         VECTOR_I16X8_EXTRACT_LANE_S, VECTOR_I16X8_EXTRACT_LANE_U,
         VECTOR_I16X8_REPLACE_LANE, VECTOR_I32X4_EXTRACT_LANE,
         VECTOR_I32X4_REPLACE_LANE, VECTOR_I64X2_EXTRACT_LANE,
-        VECTOR_I64X2_REPLACE_LANE, VECTOR_V128_BITSELECT,
-        VECTOR_V128_CONST, VECTOR_V128_LOAD8X8_S, VECTOR_V128_LOAD8X8_U,
-        VECTOR_V128_LOAD16X4_S, VECTOR_V128_LOAD16X4_U,
-        VECTOR_V128_LOAD32X2_S, VECTOR_V128_LOAD32X2_U,
+        VECTOR_I64X2_REPLACE_LANE, VECTOR_V128_BITSELECT, VECTOR_V128_CONST,
+        VECTOR_V128_LOAD8X8_S, VECTOR_V128_LOAD8X8_U, VECTOR_V128_LOAD16X4_S,
+        VECTOR_V128_LOAD16X4_U, VECTOR_V128_LOAD32X2_S, VECTOR_V128_LOAD32X2_U,
     },
     leb,
     options::WasmMachineOptions,
@@ -2146,8 +2145,7 @@ fn vector_access(opcode: Opcode) -> Option<Access> {
         shape.atomic.is_none()
             && shape.address_bytes == ADDRESSED_BYTES
             && !matches!(shape.family, AddressFamily::Guarded)
-            && u32::from(lane_register_bytes) * u32::from(lanes)
-                == VECTOR_BYTES
+            && u32::from(lane_register_bytes) * u32::from(lanes) == VECTOR_BYTES
     })
 }
 
@@ -2239,6 +2237,13 @@ pub(crate) fn mask_slot_of(opcode: Opcode) -> Option<usize> {
 /// `ThreeRegistersU128` operands and permute a register twice and four times
 /// as wide as the one `simd128` has, so a machine that read the schema alone
 /// would write `i8x16.shuffle` for a step naming thirty-two lanes.
+///
+/// What such a module answers is a wrong value and never a trap. An index in
+/// the constant is a byte of the two sources laid end to end, so its meaning
+/// moves with their width: index twenty is the first source's byte twenty
+/// across two thirty-two-byte registers and the second source's byte four
+/// across two sixteen-byte ones. The module validates, an engine runs it, and
+/// the lanes it stores come from the register the guest did not name.
 pub(crate) const fn shuffling(opcode: Opcode) -> bool {
     matches!(opcode, Opcode::VectorShuffle8X128 | Opcode::VShuffle)
 }
@@ -3981,8 +3986,9 @@ impl<'a> Assembler<'a> {
     /// and never the register that is filled**: a widening load reads eight
     /// bytes and defines sixteen, and an alignment claiming sixteen would
     /// promise the engine an address the guest never had to align. That is the
-    /// number [`Access::width`] answers, which is why the whole shape is
-    /// carried here rather than a direction and a width the caller assembled.
+    /// number [`Access::width`] answers, and taking the whole shape is what
+    /// lets this read it: a caller handing a direction and a width would be
+    /// assembling the second of them itself.
     ///
     /// Which of the seven instructions is written is read off the same shape.
     /// A store is only ever the whole register (`simd128` has no narrowing

@@ -1880,10 +1880,15 @@ async fn consumer_call(
             let claimed = match raw.try_clone() {
                 Some(buf) => buf,
                 None => {
-                    let _ = raw.leak();
+                    // Put the canonical reference back before refusing.
+                    // `leak` answers with the index it stopped holding, and
+                    // naming it is what tells a reader of the refusal which
+                    // slot was restored rather than lost.
+                    let restored = raw.leak();
                     bail!(
                         InvalidData,
-                        "{element}: could not claim handoff index {index}"
+                        "{element}: could not claim handoff index {index} \
+                         (canonical reference restored on slab index {restored})"
                     )
                 }
             };
@@ -1891,20 +1896,27 @@ async fn consumer_call(
             let live_epoch_after = et[index_usize].load(Ordering::Acquire);
             let prepare_after = h.prepare_seq.v.load(Ordering::Acquire);
             if live_epoch_after != desc_epoch {
-                let _ = raw.leak();
+                let restored = raw.leak();
                 drop(claimed);
                 bail!(
                     InvalidData,
                     "{element}: stale handoff changed during claim: slab index {index} \
-                     (descriptor epoch {desc_epoch}, live epoch {live_epoch_after})"
+                     (descriptor epoch {desc_epoch}, live epoch {live_epoch_after}, \
+                     canonical reference restored on slab index {restored})"
                 )
             }
             if prepare_after != prepare_before || prepare_after & 1 != 0 {
                 // An allocation overlapped the claim. Restore the canonical
                 // reference exactly and retry after the short prepare window;
                 // the next epoch read decides whether this descriptor itself
-                // became stale.
-                let _ = raw.leak();
+                // became stale. `leak` answers with the index it restored, and
+                // the retry only makes sense on the descriptor it names, so
+                // read it rather than throw it away.
+                let restored = raw.leak();
+                debug_assert_eq!(
+                    restored, index,
+                    "the restored canonical reference names another slot",
+                );
                 drop(claimed);
                 yield_now().await;
                 continue;
@@ -2275,7 +2287,10 @@ mod early_contain_tests {
             let mut b = prod.try_alloc().unwrap();
             if b.index() == index {
                 b.extend_from_slice(&pat_b).unwrap();
-                let _ = b.freeze().leak();
+                // `leak` gives back the index it stopped holding, and the loop
+                // only gets here when that is `index`. Reading it is what says
+                // the reuse landed on the slot the stale descriptor names.
+                assert_eq!(b.freeze().leak(), index);
                 publish(base, &mut ep, 1, index, cap.to_u64());
                 relanded = true;
                 break;
@@ -2330,7 +2345,12 @@ mod early_contain_tests {
             if epoch_gate_fires(base, k) {
                 fp = true;
             }
-            let _ = unsafe { cons.get_raw(index, cap.to_u64()) }.unwrap();
+            // The consumer adopts the canonical reference and lets it go
+            // again; dropping it is the point, so the guard is named and
+            // dropped rather than discarded into a wildcard.
+            let adopted = unsafe { cons.get_raw(index, cap.to_u64()) }
+                .expect("the guarded lookup refused a live index");
+            drop(adopted);
         }
         fp
     }
@@ -2975,45 +2995,30 @@ mod early_contain_tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../target/experiments/raw"
         );
-        let _ = ::std::fs::create_dir_all(out_dir);
-        if let Ok(mut f) =
-            ::std::fs::File::create(format!("{out_dir}/early_contain.csv"))
-        {
-            let _ = ::std::io::Write::write_fmt(
-                &mut f,
-                format_args!("metric,events,trials\n"),
-            );
-            let _ = ::std::io::Write::write_fmt(
-                &mut f,
-                format_args!(
-                    "poison_emitted_before_detection_bare,{emit_bare},{TRIALS}\n"
-                ),
-            );
-            let _ = ::std::io::Write::write_fmt(
-                &mut f,
-                format_args!(
-                    "poison_emitted_before_detection_epoch,{emit_epoch},{TRIALS}\n"
-                ),
-            );
-            let _ = ::std::io::Write::write_fmt(
-                &mut f,
-                format_args!(
-                    "eof_fnv_eventually_detects_bare,{eof},{TRIALS}\n"
-                ),
-            );
-            let _ = ::std::io::Write::write_fmt(
-                &mut f,
-                format_args!("bytes_actually_differ,{differ},{TRIALS}\n"),
-            );
-            let _ = ::std::io::Write::write_fmt(
-                &mut f,
-                format_args!("epoch_false_positive_clean,{fp},{TRIALS}\n"),
-            );
-            let _ = ::std::io::Write::write_fmt(
-                &mut f,
-                format_args!("oob_index_rejected,{oob_ok},{TRIALS}\n"),
-            );
-        }
+        // One string, one write, one answer.
+        //
+        // Eight discarded `io::Result`s used to stand here, so a run that
+        // could not create the directory, could not open the file, or filled
+        // the disk halfway through wrote a truncated CSV and said nothing —
+        // and the numbers underneath are what this experiment exists to
+        // publish. Building the whole record first means the file is written
+        // exactly once, and every failure on the way answers.
+        let csv = format!(
+            "metric,events,trials\n\
+             poison_emitted_before_detection_bare,{emit_bare},{TRIALS}\n\
+             poison_emitted_before_detection_epoch,{emit_epoch},{TRIALS}\n\
+             eof_fnv_eventually_detects_bare,{eof},{TRIALS}\n\
+             bytes_actually_differ,{differ},{TRIALS}\n\
+             epoch_false_positive_clean,{fp},{TRIALS}\n\
+             oob_index_rejected,{oob_ok},{TRIALS}\n"
+        );
+        ::std::fs::create_dir_all(out_dir).unwrap_or_else(|error| {
+            panic!("could not create the experiment-data directory {out_dir}: {error}")
+        });
+        let csv_path = format!("{out_dir}/early_contain.csv");
+        ::std::fs::write(&csv_path, csv).unwrap_or_else(|error| {
+            panic!("could not write {csv_path}: {error}")
+        });
         eprintln!(
             "EARLY-CONTAIN: poison_emitted bare={emit_bare}/{TRIALS} epoch={emit_epoch}/{TRIALS}; \
              eof_fnv_detects={eof}/{TRIALS}; bytes_differ={differ}/{TRIALS}; epoch_FP={fp}/{TRIALS}"

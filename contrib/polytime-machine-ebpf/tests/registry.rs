@@ -107,11 +107,27 @@ fn step_of(opcode: Opcode) -> Step {
     }
 }
 
-/// Answers whether this opcode names a register file eBPF has not got.
+/// Answers whether one opcode names a given register file in any slot.
 ///
 /// Read off `Opcode::banks`, which is the registry's own declaration, so an
-/// opcode added naming the float file is counted here without this file
+/// opcode added naming the vector file is counted here without this file
 /// being touched.
+fn names(opcode: Opcode, file: Bank) -> bool {
+    opcode
+        .banks()
+        .slots()
+        .iter()
+        .flatten()
+        .any(|bank| *bank == file)
+}
+
+/// Answers whether this opcode names a register file eBPF has not got.
+///
+/// Every file but the integer one, which is the whole of what this target
+/// holds. The two it has not got are counted apart in the census below,
+/// because a machine that stopped writing the float file and a machine that
+/// stopped writing the vector file are two different failures and one number
+/// covering both says neither.
 fn names_another_file(opcode: Opcode) -> bool {
     opcode
         .banks()
@@ -441,6 +457,22 @@ fn the_integer_opcodes_this_target_refuses_are_the_ones_named_here() {
 /// test uses, and the sum is asserted beside them: seven groups that add to
 /// something other than the refusals are seven groups where one has begun
 /// swallowing another's rows.
+///
+/// # Three files and not one file and a remainder
+///
+/// The registry names three register files and this target holds one, so the
+/// rows divide three ways. The float file and the vector file are counted
+/// apart from each other, because a single number covering both is met by a
+/// machine that stopped spelling half of one and started spelling half of the
+/// other, and the two halves are different failures: a float row written into
+/// the integer file reads a bit pattern as a number, and a vector row written
+/// there reads sixteen bytes out of a register holding eight.
+///
+/// Both answer the same two numbers here: nothing spelled, and every refusal
+/// the target's. That is the claim and never an accident of the walk. A
+/// refusal whose kind is anything but `Unsupported` among them would be a row
+/// this walk built badly wearing a refusal that reads like the instruction
+/// set's.
 #[test]
 fn the_census_of_this_machine_is_this() {
     let machine = Walked::new(BpfMachineOptions::default());
@@ -450,7 +482,17 @@ fn the_census_of_this_machine_is_this() {
         .filter(|opcode| !names_another_file(**opcode))
         .copied()
         .collect();
-    let others = rows.len() - integers.len();
+    let vectors: Vec<Opcode> = rows
+        .iter()
+        .filter(|opcode| names(**opcode, Bank::Vector))
+        .copied()
+        .collect();
+    let floats: Vec<Opcode> = rows
+        .iter()
+        .filter(|opcode| names(**opcode, Bank::Float))
+        .filter(|opcode| !names(**opcode, Bank::Vector))
+        .copied()
+        .collect();
     let counted = |group: fn(Opcode) -> bool| -> usize {
         integers.iter().filter(|opcode| group(**opcode)).count()
     };
@@ -458,11 +500,43 @@ fn the_census_of_this_machine_is_this() {
         .iter()
         .filter(|opcode| spells(&machine, **opcode))
         .count();
+    let written = |these: &[Opcode]| -> usize {
+        these
+            .iter()
+            .filter(|opcode| spells(&machine, **opcode))
+            .count()
+    };
+    let missing = |these: &[Opcode]| -> usize {
+        these
+            .iter()
+            .filter(|opcode| absent(&machine, **opcode))
+            .count()
+    };
 
     assert_eq!(
         (
             rows.len(),
-            others,
+            floats.len(),
+            written(&floats),
+            missing(&floats),
+            vectors.len(),
+            written(&vectors),
+            missing(&vectors),
+        ),
+        (685, 87, 0, 87, 235, 0, 235),
+        "the census of the two files this target has not got",
+    );
+    assert_eq!(
+        rows.len(),
+        integers.len() + floats.len() + vectors.len(),
+        "every row this machine is put names the integer file, the float \
+         file or the vector file",
+    );
+
+    assert_eq!(
+        (
+            rows.len(),
+            floats.len() + vectors.len(),
             integers.len(),
             spelled,
             counted(reaches_what_a_value_chose),

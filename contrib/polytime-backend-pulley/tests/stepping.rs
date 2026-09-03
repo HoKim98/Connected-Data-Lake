@@ -9,8 +9,8 @@
 //! Every body stepped here comes off disk. [`fixture`] assembles the records
 //! as PolyASM frames, encodes them into a `.poly` container, writes it out,
 //! reads it back and decodes it, and only what comes back is handed to a
-//! backend. A hand-written table of guest bodies stood here once and was a
-//! second statement of a program nothing measured; what is stepped now is an
+//! backend. A hand-written table of guest bodies belongs nowhere here: it is a
+//! second statement of a program nothing measures, and what this steps is an
 //! image the format carries.
 
 mod fixture;
@@ -175,9 +175,8 @@ fn never_touches_the_machine_it_is_handed() {
 /// Every refusal fixture asks this twice, once under a check that refuses
 /// nothing and once under the check it is about, and asserts on both answers.
 /// Asserting only that the second refuses is an assertion an image that will
-/// not open at all satisfies, and this file has already been green that way
-/// once: every refusal below passed while the fixture wrote a container the
-/// opener would not read.
+/// not open at all satisfies, so a fixture writing a container the opener
+/// declines turns every refusal below green while checking none of them.
 fn admitted(bytes: &[u8], check: &Refuses) -> bool {
     let backend = PulleyBackend::default();
     let mut machine: RecordingMachine<FILE> = RecordingMachine::default();

@@ -150,7 +150,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         })
     }
 
-    /// Answers the Verilog emitted so far.
+    /// Answers the Verilog this machine holds.
     #[inline]
     pub fn emitted(&self) -> &[u8] {
         self.object.get(..self.emitted).unwrap_or_default()
@@ -561,7 +561,7 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
     /// The preset for a synthesized design is the starting point and every
     /// correction below is one this emitter earns: it spells a divide as one
     /// arm, it has no fused compare-and-branch because a transfer here reads
-    /// a register a comparison already answered into, and its file is as
+    /// a register a comparison answers into ahead of it, and its file is as
     /// wide as the parameter it is built with, and no other design's width
     /// stands in for it.
     ///
@@ -704,8 +704,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     /// A selection carries what a step carries: an operation tag, the guest
     /// registers, the two immediates, the step a transfer names and the
     /// guest's own program counter. Nothing positional is in it, because an
-    /// arm number here is a step index and the selection already holds that
-    /// as the emit's own place in it.
+    /// arm number here is a step index and the selection holds that as the
+    /// emit's own place in it.
     type Emit = Selected;
 
     /// The width of the register file this machine holds.
@@ -792,10 +792,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     ///
     /// A record becomes a module of its own, and the position of a directive
     /// within it becomes a state of that module's `case (pc)`. A transfer
-    /// therefore names a position, which is what the backend already counts.
+    /// therefore names a position, which is what the backend counts for it.
     fn open(&mut self, record: u32) -> Result<()> {
         if self.opened.is_some() {
-            bail!(InvalidInput, "a record is already open for emission")
+            bail!(InvalidInput, "a record stands open for emission")
         }
         self.body(record)?;
         let stack_top = linear_length(self.linear)?;
@@ -1010,10 +1010,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     ///
     /// A transfer here names the `case` arm it lands on, and an arm is
     /// written for every directed step and for nothing else, so the position
-    /// a landing occupies is already the ordinal the backend counted. What
+    /// a landing occupies is the ordinal the backend counts for it. What
     /// is left is to say so: a label that names anything but the step about
-    /// to be written would mean the two counts had drifted, and that is
-    /// refused here rather than emitted as a design that transfers to the
+    /// to be written means the two counts drift apart, and that is
+    /// refused here and never emitted as a design that transfers to the
     /// wrong arm.
     fn emit_label(&mut self, step: u32) -> Result<()> {
         if self.opened.is_none() {
@@ -1099,7 +1099,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     /// Refuses the bulk step.
     ///
     /// This design carries one memory port and no engine behind it, so a
-    /// copy is the loads and stores a backend already knows how to direct.
+    /// copy is the loads and stores a backend knows how to direct on its own.
     #[inline]
     fn emit_memory(
         &mut self,

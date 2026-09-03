@@ -1,9 +1,57 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use regex::Regex;
+
+/// Point `bindgen` at a `libclang` that can find its own headers.
+///
+/// `clang-sys` loads the highest-versioned `libclang` it can see, and on a
+/// distro carrying several that is `/usr/lib/x86_64-linux-gnu/libclang-N.so.N`.
+/// A `libclang` loaded from there derives its resource directory from where the
+/// library sits — `<dir>/../lib/clang/<version>`, i.e. `/usr/lib/lib/clang/N`,
+/// which is not where the packaging put it. Everything under `/usr/include`
+/// still resolves, so the failure is narrow and confusing: only the headers the
+/// *compiler itself* owns go missing. `<stdatomic.h>` is one of them and
+/// nothing else on the system provides it, so `arch/arch.h` — whose first line
+/// includes it — parses with every `atomic_*` name undeclared.
+///
+/// `llvm-config` names a prefix laid out the way `libclang` expects, so ask it
+/// where its libraries are and take the answer only if `libclang` is really
+/// there. An `LIBCLANG_PATH` already in the environment is left alone: whoever
+/// set it has said which one they mean.
+fn prefer_self_consistent_libclang() {
+    println!("cargo:rerun-if-env-changed=LIBCLANG_PATH");
+    println!("cargo:rerun-if-env-changed=LLVM_CONFIG_PATH");
+    if env::var_os("LIBCLANG_PATH").is_some() {
+        return;
+    }
+
+    let llvm_config =
+        env::var("LLVM_CONFIG_PATH").unwrap_or_else(|_| "llvm-config".into());
+    let Ok(output) = Command::new(&llvm_config).arg("--libdir").output() else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let Ok(libdir) = String::from_utf8(output.stdout) else {
+        return;
+    };
+    let libdir = PathBuf::from(libdir.trim());
+    if !libdir.join("libclang.so").exists() {
+        return;
+    }
+
+    // SAFETY: a build script is single-threaded here — nothing in this file has
+    // spawned a thread, and `bindgen` has not been called yet, so no other
+    // thread can be reading the environment while this writes it. `clang-sys`
+    // reads `LIBCLANG_PATH` when it first loads the library, which happens
+    // inside the `generate()` call further down.
+    unsafe { env::set_var("LIBCLANG_PATH", &libdir) };
+}
 
 /// A candidate is usable only when it answers **both** headers this build
 /// needs: `ioengines.h` (the ABI version) and `config-host.h` (the configured
@@ -79,6 +127,9 @@ fn extract_ioops_version(fio_src: &Path) -> u32 {
 }
 
 fn main() {
+    // choose a `libclang` before anything asks one to parse
+    prefer_self_consistent_libclang();
+
     // find a source code
     let fio_src = find_fio_src();
 

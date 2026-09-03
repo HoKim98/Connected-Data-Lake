@@ -399,7 +399,11 @@ fn the_short_spelling_of_a_signed_narrow_load_reads_a_signed_byte() {
     Emitter::emit_load(&mut user, tag(Opcode::XLoad8S32O64), 3, 1, CELL)
         .expect("a signed narrow load");
     let short = disassembled(user.instructions());
-    assert_eq!(user.instructions().len(), 1, "one word says the whole of it");
+    assert_eq!(
+        user.instructions().len(),
+        1,
+        "one word says the whole of it"
+    );
     assert!(
         short.contains(SIGNED_BYTE) && !short.contains(UNSIGNED_BYTE),
         "a userspace policy reads a signed byte in one word and the \

@@ -45,13 +45,12 @@ use crate::{
         CALL_PSEUDO, CARRY, FIRST_SCRATCH, FOURTH_SCRATCH, FRAME_POINTER,
         HALF_WORD_BITS, INSTRUCTION_BYTES, JMP, JMP32, LD, LDX, LOW_WORD_MASK,
         MODE_ATOMIC, MODE_IMM, MODE_MEM, MODE_MEMSX, NO_FRAME_BYTES, OP_ADD,
-        OP_AND,
-        OP_ARSH, OP_CALL, OP_DIV, OP_END, OP_EXIT, OP_JA, OP_JEQ, OP_JGE,
-        OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSGE, OP_JSGT, OP_JSLE, OP_JSLT,
-        OP_LSH, OP_MOD, OP_MOV, OP_MUL, OP_NEG, OP_OR, OP_RSH, OP_SUB, OP_XOR,
-        REFUSED_STATUS, SECOND_SCRATCH, SIGN_SHIFT, SIGNED, SIZE_B, SIZE_DW,
-        SIZE_H, SIZE_W, SKIPS_ONE, SOURCE_IMMEDIATE, SOURCE_REGISTER, STX,
-        THIRD_SCRATCH, WORD_BITS,
+        OP_AND, OP_ARSH, OP_CALL, OP_DIV, OP_END, OP_EXIT, OP_JA, OP_JEQ,
+        OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSGE, OP_JSGT, OP_JSLE,
+        OP_JSLT, OP_LSH, OP_MOD, OP_MOV, OP_MUL, OP_NEG, OP_OR, OP_RSH, OP_SUB,
+        OP_XOR, REFUSED_STATUS, SECOND_SCRATCH, SIGN_SHIFT, SIGNED, SIZE_B,
+        SIZE_DW, SIZE_H, SIZE_W, SKIPS_ONE, SOURCE_IMMEDIATE, SOURCE_REGISTER,
+        STX, THIRD_SCRATCH, WORD_BITS,
     },
     emit::Insn,
     options::BpfMachineOptions,
@@ -302,6 +301,20 @@ const fn widening_product(opcode: Opcode) -> Option<bool> {
 /// Every named slot is checked and not only the destination.
 /// `X64FromF64SSat` writes the integer file and reads the float one, and a
 /// check that looked at what a step writes would have admitted it.
+///
+/// # Every entry point asks, and none of them delegates the question
+///
+/// A lowering that skips this is covered only by the table it consults next
+/// having no row for the opcode, and that cover is a coincidence rather than
+/// a check: [`Assembler::arithmetic`] refusing `VectorCompareEq8X128` means
+/// eBPF has no such arithmetic, which reads as true whether the step names
+/// the vector file or the integer one. Adding the row to that table is then
+/// enough to make this machine write an eBPF `add` for a packed compare, with
+/// the registry's own bank declaration standing right there unread.
+///
+/// So the question is asked at each entry point of this assembler, before any
+/// table is consulted. The check narrows and never widens: an opcode naming
+/// one file alone reaches exactly the lowering it reached before.
 pub fn integral(opcode: Opcode) -> Result<()> {
     for (slot, bank) in opcode.banks().slots().iter().enumerate() {
         match bank {
@@ -1006,6 +1019,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         right: u8,
     ) -> Result<()> {
         let opcode = named(operation)?;
+        integral(opcode)?;
         let into = self.holds(into)?;
         let left = self.holds(left)?;
         let right = self.holds(right)?;
@@ -1469,6 +1483,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         immediate: i64,
     ) -> Result<()> {
         let opcode = named(operation)?;
+        integral(opcode)?;
         let into = self.holds(into)?;
         let left = self.holds(left)?;
         let (class, operation, modifier) = self.arithmetic(opcode)?;
@@ -1508,6 +1523,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         offset: i64,
     ) -> Result<()> {
         let opcode = named(operation)?;
+        integral(opcode)?;
         let into = self.holds(into)?;
         let base = self.holds(base)?;
         let (size, signed) = sized(opcode)?;
@@ -1549,6 +1565,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         offset: i64,
     ) -> Result<()> {
         let opcode = named(operation)?;
+        integral(opcode)?;
         let from = self.holds(from)?;
         let base = self.holds(base)?;
         let (size, _) = sized(opcode)?;
@@ -1588,6 +1605,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         distance: i16,
     ) -> Result<u32> {
         let opcode = named(operation)?;
+        integral(opcode)?;
         let left = self.holds(left)?;
         let (class, transfer, folded) = transfer(opcode)?;
         let at = if folded {
@@ -1675,6 +1693,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// Writes a widening, a negation or a byte swap as eBPF spells it.
     pub fn unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         let opcode = named(operation)?;
+        integral(opcode)?;
         let into = self.holds(into)?;
         let from = self.holds(from)?;
         match opcode {
@@ -1798,6 +1817,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         operand: u8,
     ) -> Result<()> {
         let opcode = named(operation)?;
+        integral(opcode)?;
         if !matches!(opcode.operand_layout(), OperandLayout::Atomic) {
             bail!(
                 Unsupported,

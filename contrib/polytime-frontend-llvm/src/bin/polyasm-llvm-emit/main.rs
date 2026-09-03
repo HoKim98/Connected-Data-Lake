@@ -2,8 +2,11 @@
 //!
 //! # Why this is a process and not a call
 //!
-//! `rustc` links its own LLVM statically, and this crate links the system's
-//! `libLLVM.so`. Two copies of LLVM in one address space share neither their
+//! `rustc` links its own LLVM, and this crate links the system's — whichever
+//! way `llvm-sys` ends up resolving it, and the workspace's other consumer of
+//! that crate settles that question for both of them (see `Cargo.toml`).
+//! Which kind of library each side links is not what matters here; that there
+//! are two of them is. Two copies of LLVM in one address space share neither their
 //! command-line registry nor their type tables, and the second one to
 //! register an option aborts the process. So the lowering cannot be a
 //! function the backend calls; it is a program the backend runs, and the

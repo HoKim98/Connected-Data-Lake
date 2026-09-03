@@ -329,8 +329,43 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 413);
+        assert_eq!(covered, 414);
         assert_eq!(guarded, 36);
+    }
+
+    /// The three moves are one schema and three files.
+    ///
+    /// A move is the one operation every bank has, and the registry spells it
+    /// once per bank rather than once per width: `Xmov`, `Fmov` and `Vmov`
+    /// name two registers each and differ in nothing but which file those
+    /// registers index. A move whose row states no schema is a move no image
+    /// holds: a decoder advances by the schema, so with none it stops at the
+    /// tag, and a vector register is then something a body may name, add to,
+    /// compare and store, and never *copy*. `Vmov` stands in this list to
+    /// keep it stating one.
+    ///
+    /// Three rows and not a `VectorMoveX128`, `X256` and `X512` beside them,
+    /// because the width of a move is the width of the register it names, and
+    /// [`Bank::Vector`] is what says which register that is. A per-width
+    /// spelling would be three more rows for one operation, two of them
+    /// reachable by no machine in this tree, and the bank would still be the
+    /// thing that decided what moved.
+    #[test]
+    fn the_three_moves_are_one_schema_and_three_files() {
+        for (opcode, bank) in [
+            (Opcode::Xmov, Bank::Integer),
+            (Opcode::Fmov, Bank::Float),
+            (Opcode::Vmov, Bank::Vector),
+        ] {
+            assert_eq!(
+                opcode.operand_layout(),
+                OperandLayout::TwoRegisters,
+                "{opcode:?} carries some other schema than the move beside it"
+            );
+            assert_eq!(opcode.banks(), two(bank, bank), "{opcode:?}");
+            assert_eq!(opcode.immediate(), None, "{opcode:?}");
+            assert_eq!(access(opcode), None, "{opcode:?} touches no memory");
+        }
     }
 
     /// No row names a slot past the width a step carries.

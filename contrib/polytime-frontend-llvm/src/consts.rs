@@ -311,11 +311,10 @@ pub(crate) const NARROW_FLOAT_BITS: u32 = 16;
 
 /// Bits LLVM states one lane's answer to a comparison in.
 ///
-/// One, which is LLVM's reading and not a width this frontend chose: an
-/// `icmp` over a vector answers `<N x i1>` whatever the lanes it compared
-/// were. It is named here so that the one place that recognizes a lane mask
-/// reads as recognizing LLVM's own spelling of a predicate rather than as
-/// testing a number somebody picked.
+/// One, which is LLVM's reading and not a width this frontend picks: an
+/// `icmp` over a vector answers `<N x i1>` whatever the lanes it compares
+/// hold. It is named here so that the one place recognizing a lane mask reads
+/// as recognizing LLVM's own spelling of a predicate, which is what it does.
 pub(crate) const LANE_PREDICATE_BITS: u32 = 1;
 
 /// The largest thirty-two bit number a signed reading answers.
@@ -336,6 +335,16 @@ pub(crate) const WIDE_SIGNED_LIMIT: i64 = 0x7fff_ffff_ffff_ffff;
 /// Magnitude is what remains when the sign bit goes, so an absolute value of
 /// a float carried as bits is this mask and nothing else.
 pub(crate) const NARROW_FLOAT_MAGNITUDE: i32 = 0x7fff;
+
+/// The one bit of a narrow float [`NARROW_FLOAT_MAGNITUDE`] leaves out.
+///
+/// A sign is moved by keeping every other bit of one operand and this bit of
+/// the other, so the two masks are a pair and neither is any use alone. It is
+/// named rather than taken as the complement of the magnitude because a
+/// narrow float is carried in a register wider than it is, and complementing
+/// a thirty-two bit mask would reach the bits above the float that nothing
+/// promises anything about.
+pub(crate) const NARROW_FLOAT_SIGN: i32 = 0x8000;
 
 /// Every bit of a wide float's high half but its sign.
 ///

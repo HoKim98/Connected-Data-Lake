@@ -93,8 +93,7 @@ impl UbpfMachineOptions {
             frame_bytes: ::polytime_machine_ebpf::MAX_STACK_BYTES,
             sign_extending_loads:
                 ::polytime_machine_ebpf::consts::SIGN_EXTENDING_LOADS,
-            signed_division:
-                ::polytime_machine_ebpf::consts::SIGNED_DIVISION,
+            signed_division: ::polytime_machine_ebpf::consts::SIGNED_DIVISION,
         }
     }
 

@@ -51,7 +51,7 @@ pub const SCANNED: u32 = 4096;
 /// How far apart the set bytes the counting record is given stand.
 ///
 /// The count it answers is [`SCANNED`] divided by this, which is what the
-/// fixture asserting on it names rather than a second number written out.
+/// fixture asserting on it names, and never a second number written out.
 pub const SET_BYTE_STRIDE: usize = 4;
 
 /// How much slack a record that opens a frame reserves inside it.

@@ -169,18 +169,22 @@ impl Guard for Causes {
 }
 
 /// Answers the opcode one record's step at one program counter is spelled as.
+///
+/// The opcode and not its tag, because a tally read by a person is read for
+/// which spelling to answer next and a number sends the reader back to the
+/// registry to find out which one it names.
 fn spelled_at(
     bodies: &::polytime_backend_jit::analysis::Bodies,
     record: u32,
     pc: u32,
-) -> Option<u16> {
+) -> Option<::polyasm_format::executable::Opcode> {
     let body = bodies.bodies().iter().find(|body| body.record == record)?;
     bodies
         .steps()
         .get(::polytime_backend_jit::analysis::Bodies::range(body))?
         .iter()
         .find(|step| step.pc == pc)
-        .map(|step| step.opcode.tag())
+        .map(|step| step.opcode)
 }
 
 /// One `.poly` file read the whole way down to what an object needs.
@@ -375,17 +379,17 @@ pub(crate) fn compile_shared_object(
             &[],
             here,
         );
-        let spelled = shaped.is_ok() && {
-            let mut attempt = NativeMachine::<MACHINE_HOST_REGISTERS>::new(
-                native,
-                Capabilities::NATIVE,
-                &mut trial_code,
-                &mut trial_map,
-                &mut trial_placed,
-                &mut trial_pending,
-                &mut trial_linear,
-            );
-            direct(
+        let mut attempt = NativeMachine::<MACHINE_HOST_REGISTERS>::new(
+            native,
+            Capabilities::NATIVE,
+            &mut trial_code,
+            &mut trial_map,
+            &mut trial_placed,
+            &mut trial_pending,
+            &mut trial_linear,
+        );
+        let spelling = match shaped {
+            Ok(_) => direct(
                 &bodies,
                 body,
                 options,
@@ -394,15 +398,18 @@ pub(crate) fn compile_shared_object(
                 &mut scratch,
                 &[],
                 here,
-            )
-            .is_ok()
+            ),
+            Err(refusal) => Err(refusal),
         };
-        if !spelled {
+        let directed = attempt.at_pc();
+        drop(attempt);
+        if let Err(refusal) = spelling {
+            let kind = refusal.kind();
             let cause = match causes.of(body.record) {
                 Some((pc, Refusal::Shape)) => {
                     match self::spelled_at(&bodies, body.record, pc) {
                         Some(tag) => ::alloc::format!(
-                            "the walk directs no step spelled {tag}"
+                            "the walk directs no step spelled {tag:?}"
                         ),
                         None => ::alloc::string::String::from(
                             "the walk directs no step of this body",
@@ -415,9 +422,18 @@ pub(crate) fn compile_shared_object(
                 Some((_, refusal)) => {
                     ::alloc::format!("a check refused the body: {refusal:?}")
                 }
-                None => ::alloc::string::String::from(
-                    "the machine spells no instruction for a step of it",
-                ),
+                None => match directed
+                    .and_then(|pc| self::spelled_at(&bodies, body.record, pc))
+                {
+                    Some(tag) => ::alloc::format!(
+                        "the machine refuses {kind}, directed last at the \
+                         step spelled {tag:?}"
+                    ),
+                    None => ::alloc::format!(
+                        "the walk refuses {kind} before directing any step \
+                         of this body"
+                    ),
+                },
             };
             match refused.iter_mut().find(|(held, _)| *held == cause) {
                 Some((_, records)) => *records += 1,

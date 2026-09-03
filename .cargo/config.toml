@@ -2,6 +2,7 @@
 rustdocflags = []
 rustflags = [
     "--cfg=tokio_unstable",
+    "--check-cfg=cfg(relaxed_coherence)",
     "--check-cfg=cfg(target_abi, values(\"polyasm\"))",
     "--check-cfg=cfg(target_pointer_width, values(\"128\"))",
     "-Zexport-executable-symbols",

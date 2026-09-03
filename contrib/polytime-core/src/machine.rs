@@ -86,7 +86,7 @@ use ::polyasm_format::ir::{Program, Step};
 /// host register standing for it is read and written where memory would have
 /// been.
 ///
-/// The addresses are carried as the registers that form them rather than as a
+/// The addresses are carried as the registers that form them and never as a
 /// number, because the machine has no way to compute a guest address while it
 /// emits: it sees a base register and a displacement, and what it needs is to
 /// recognise the pair. `bases` is a bit set over the integer file with bit `n`
@@ -94,9 +94,10 @@ use ::polyasm_format::ir::{Program, Step};
 /// and this displacement.
 ///
 /// The pair is a cross-check and not the whole answer. A register that
-/// addresses the cell at one point of a record addresses something else at
+/// addresses the cell at one step of a record addresses something else at
 /// another, because a guest re-forms the address of its own local wherever it
-/// reads one and the register it lands in is whichever was free. Which points
+/// reads one and the register it lands in is whichever one is free. Which
+/// points
 /// reach the cell is what [`Emitter::at_cell`] carries, one point at a time,
 /// and this pair is what a machine asks beside it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -477,9 +478,9 @@ pub trait Emitter: Environment {
     /// Directed before every step of the record, the way [`Self::live`] is,
     /// because a base register is not the question. A guest re-forms the
     /// address of its own local wherever it reads one, and the register it
-    /// lands in is whichever one was free, so the same register addresses the
-    /// cell at one point of a record and something else at another. The walk
-    /// answered which *points* reach the cell, and this carries that answer
+    /// lands in is whichever one is free, so the same register addresses the
+    /// cell at one step of a record and something else at another. The walk
+    /// answers which *points* reach the cell, and this carries that answer
     /// one point at a time.
     ///
     /// The default accepts it and does nothing, for the reason [`Self::live`]
@@ -517,17 +518,17 @@ pub trait Emitter: Environment {
     /// The default accepts it and does nothing, for the reason [`Self::live`]
     /// has one: a machine that writes the file at every landing is correct
     /// whatever this says, and a walk that answers nothing leaves every
-    /// machine exactly where it was.
+    /// machine exactly where it stands.
     #[inline]
     fn joined(&mut self, _elsewhere: bool) {}
 
     /// Names the guest registers every edge into the landing directed next
-    /// agrees are already counted narrow.
+    /// agrees are counted narrow.
     ///
     /// Directed before [`Self::emit_label`] and read by it, beside
     /// [`Self::joined`], because a landing is the only point where a machine
     /// stops knowing what it counted. A machine that keeps a set of registers
-    /// whose upper half it has already found zero has to empty that set
+    /// whose upper half it finds zero has to empty that set
     /// wherever control can arrive from elsewhere, since an edge it did not
     /// walk carries its own values. This names the part of the set no edge
     /// disagrees about, so the emptying takes what the edges disagree on and
@@ -542,7 +543,7 @@ pub trait Emitter: Environment {
     /// The default accepts it and does nothing, for the reason [`Self::live`]
     /// has one: a machine that counts nothing across a landing is correct
     /// whatever this says, and a walk that answers nothing leaves every
-    /// machine exactly where it was.
+    /// machine exactly where it stands.
     #[inline]
     fn counted(&mut self, _registers: u32) {}
 
@@ -563,6 +564,28 @@ pub trait Emitter: Environment {
     #[inline]
     fn chained(&mut self, _carried: bool) {}
 
+    /// Names the guest program counter of the step directed next.
+    ///
+    /// Directed before every step of the record, the way [`Self::at_cell`] is,
+    /// and before the landing that step carries, because the landing is part
+    /// of the same step and a machine that refuses one of the two refuses at
+    /// the same place.
+    ///
+    /// What it is for is the refusal. A machine refuses out of the middle of
+    /// an `emit`, and the value it hands back names a category and nothing
+    /// else: the words are stated on a stream and the site is lost by the time
+    /// a caller reads the failure. A caller told which step this directs last
+    /// holds the site the refusal belongs to without the machine
+    /// having to carry one, because the step directed last is the step
+    /// refused.
+    ///
+    /// The default accepts it and does nothing, for the reason [`Self::live`]
+    /// has one: a machine that keeps no site is correct whatever this says,
+    /// and its caller reports a refusal that names no step, which is what
+    /// every caller had before.
+    #[inline]
+    fn at_pc(&mut self, _pc: u32) {}
+
     /// Directs the frame pointer into a register.
     ///
     /// The guest reads it wherever it takes the address of one of its own
@@ -575,12 +598,12 @@ pub trait Emitter: Environment {
     /// `arguments` names the registers the call carries, in the order the
     /// convention passes them: the value in `arguments[i]` becomes the value
     /// register `i` holds when the callee is entered. It is empty for a call
-    /// whose caller already placed them, which is what PolyASM's plain `Call`
+    /// whose caller places them itself, which is what PolyASM's plain `Call`
     /// spells; `Call1` through `Call4` name one to four.
     ///
     /// **Every source is read before any destination is written.** The
-    /// destinations are the first registers of the file, so a source may be
-    /// the destination of an earlier argument: `call2 x24, x0` passes the
+    /// destinations are the first registers of the file, so one argument's
+    /// source stands where an earlier one lands: `call2 x24, x0` passes the
     /// value `x0` holds on the way in, and a machine that moved them one at
     /// a time would pass the first argument twice. That is a parallel move,
     /// which needs somewhere to stand, and only the machine has one, which is
@@ -703,7 +726,7 @@ pub trait Emitter: Environment {
     /// Apart from [`Self::emit_vector`] because a shuffle is not two whole
     /// vectors answering a third: it is two vectors and a constant, and the
     /// constant is what the whole instruction does. A machine given the pair
-    /// without it shuffled by whatever was left in the register it read.
+    /// without it shuffles by whatever the register it reads happens to hold.
     ///
     /// The default refuses, exactly as [`Self::select`] does.
     #[inline]
@@ -768,8 +791,8 @@ pub trait Emitter: Environment {
     /// the pair would have to name a place for it that no format field holds.
     ///
     /// The default refuses, exactly as [`Self::select`] does, so a machine
-    /// whose lowering has not been written against a doubled-width sum says
-    /// so at the step that asked rather than answering half of one.
+    /// whose lowering stands against no doubled-width sum says
+    /// so at the step that asked and never answers half of one.
     #[inline]
     fn emit_add_wide(
         &mut self,
@@ -1612,6 +1635,12 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         (**self).chained(carried)
     }
 
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn at_pc(&mut self, pc: u32) {
+        (**self).at_pc(pc)
+    }
+
     /// Forwards to the value borrowed. The trait requires this method, so the
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
@@ -2059,6 +2088,12 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     #[inline]
     fn chained(&mut self, carried: bool) {
         (**self).chained(carried)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn at_pc(&mut self, pc: u32) {
+        (**self).at_pc(pc)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
