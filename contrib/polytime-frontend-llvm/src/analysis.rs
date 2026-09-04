@@ -54,18 +54,19 @@ impl RecordShape {
     /// Answers whether this record reserved no stack of its own.
     ///
     /// It read `frame_pushes == 0 && stack_allocations == 0` and was called
-    /// "left the stack pointer alone", which no record answers any more:
-    /// every body of the image now hands the bank registers back to its
-    /// caller, so every body writes the one frame row that carries the
-    /// promise, an empty body included. That row is a debt to a caller and
-    /// never a working frame, and reading the two together made a body that
-    /// asked the frame for nothing indistinguishable from one that laid a
-    /// frame out to work in.
+    /// "left the stack pointer alone", which read two unlike things as one. A
+    /// frame word is a debt to a caller — the set of bank registers this body
+    /// destroys and owes a reading of — and a stack reservation is a working
+    /// frame the body computes in. A body can owe the first without wanting
+    /// the second, and reading them together made the two
+    /// indistinguishable.
     ///
-    /// So this asks the half that still separates them. A record answering
-    /// true here computes in registers from entry to return: it borrowed no
-    /// slot, spilled nothing and evicted nothing, whatever it owes the caller
-    /// above it.
+    /// So this asks the half about the working frame alone. A record
+    /// answering true here computes in registers from entry to return: it
+    /// borrowed no slot, spilled nothing and evicted nothing, whatever it
+    /// owes the caller above it. Whether it owes anything is `frame_pushes`,
+    /// which `Lowering::settle_promises` takes back down to nothing for a
+    /// body that destroys no bank register at all.
     #[inline]
     pub const fn reserves_no_stack(&self) -> bool {
         self.stack_allocations == 0 && self.stack_bytes == 0

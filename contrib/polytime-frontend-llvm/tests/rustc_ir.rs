@@ -17,7 +17,10 @@ use std::{
 };
 
 use ::polyasm_format::ir::Program;
-use ::polytime_core::portable::{decode::decode, link::link};
+use ::polytime_core::portable::{
+    decode::decode,
+    link::{Linkable, link},
+};
 use ::polytime_frontend_llvm::{
     Frontend, LlvmFrontend, analysis::shape, options::LlvmFrontendOptions,
 };
@@ -251,7 +254,11 @@ fn write_report(report: String) {
             }
             Ok(sections) => sections,
         };
-        match link(&sections, view.header(), None) {
+        match link(Linkable {
+            sections: &sections,
+            header: view.header(),
+            heap_end: None,
+        }) {
             Err(error) => {
                 let _recorded = writeln!(answer, "{entry}\tunlinkable\t{error:?}");
             }

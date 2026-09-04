@@ -370,7 +370,10 @@ fn lane_of(step: &Step) -> Result<usize> {
         | OperandLayout::Site
         | OperandLayout::Target
         | OperandLayout::Record
-        | OperandLayout::RegistersTarget(_)
+        | OperandLayout::OneRegisterRecord
+        | OperandLayout::TwoRegistersRecord
+        | OperandLayout::ThreeRegistersRecord
+        | OperandLayout::FourRegistersRecord
         | OperandLayout::Register
         | OperandLayout::RegisterIndirect
         | OperandLayout::RegisterTarget
@@ -584,14 +587,21 @@ where
             let Some(register) = step.regs.first() else {
                 bail!(InvalidData, "a bitmask names no destination")
             };
-            let register = *register;
+            let Some(named) = *register else {
+                bail!(
+                    InvalidData,
+                    "a bitmask writes a slot its own row leaves unnamed, and \
+                     an unnamed slot is not register zero"
+                )
+            };
             let Some(cell) =
-                environment.registers().get_mut(usize::from(register))
+                environment.registers().get_mut(usize::from(named.number()))
             else {
                 bail!(
                     InvalidInput,
-                    "a bitmask writes register {register}, which is past the \
-                     end of the file this environment carries"
+                    "a bitmask writes register {}, which is past the end of \
+                     the file this environment carries",
+                    named.number()
                 )
             };
             *cell = gathered;
@@ -608,7 +618,14 @@ where
             settled(shape, step.opcode)?;
             let left = taken(environment, shape, step, first_source())?;
             let right = taken(environment, shape, step, second_source())?;
-            let answer = shuffled(&left, &right, bodies.mask_of(step));
+            let Some(order) = bodies.mask_of(step) else {
+                bail!(
+                    InvalidData,
+                    "a shuffle names no lane order, and this step cannot \
+                     invent one"
+                )
+            };
+            let answer = shuffled(&left, &right, order);
             place(environment, shape, step, VALUE_SLOT, &answer)
         }
         Operation::ShiftLeft
@@ -745,12 +762,20 @@ where
             step.opcode
         )
     }
-    let register = *register;
-    let Some(value) = environment.registers().get(usize::from(register)) else {
+    let Some(named) = *register else {
+        bail!(
+            InvalidData,
+            "a vector step reads a slot its own row leaves unnamed, and an \
+             unnamed slot is not register zero"
+        )
+    };
+    let Some(value) = environment.registers().get(usize::from(named.number()))
+    else {
         bail!(
             InvalidInput,
-            "a vector step reads register {register}, which is past the end \
-             of the file this environment carries"
+            "a vector step reads register {}, which is past the end of the \
+             file this environment carries",
+            named.number()
         )
     };
     Ok(*value)
@@ -860,7 +885,14 @@ fn vectorial(step: &Step, slot: usize) -> Result<u8> {
             step.opcode
         )
     }
-    Ok(*register)
+    let Some(named) = *register else {
+        bail!(
+            InvalidData,
+            "a vector step names operand {slot} at a slot its own row leaves \
+             unnamed, and an unnamed slot is not register zero"
+        )
+    };
+    Ok(named.number())
 }
 
 /// Answers the vector file, refusing where it is absent or a different width.

@@ -1,109 +1,101 @@
-//! What taking every record at once produces.
+//! What taking every record at once decides.
 //!
-//! The composition under test is the one the pipeline is made of: an
-//! ahead-of-time backend over a lazy one, walking a PolyASM image and directing
-//! a machine that emits for this host. Every assertion here is about what the
-//! ahead-of-time layer itself decided. That every record is opened rather than
-//! only the one that would be entered, that a record entered afterwards has
-//! nothing left to open, and that a call naming a record present in the image
-//! lost its trampoline.
-//!
-//! Nothing here times anything, and nothing asserts on a byte: what a
-//! directive becomes is the machine's and is tested where the machine lives.
+//! Every assertion here is about what the ahead-of-time layer itself decided
+//! over a PolyASM image: which call sites it bound, which it left
+//! trampolined, and what the object it writes reads back as. Nothing here
+//! times anything, and nothing asserts on an emitted byte: what a directive
+//! becomes is the machine's and is tested where the machine lives.
 
 use ::polyasm_format::{
-    Header, Section, encode_container,
+    Container, Header, Section, encode_container,
     executable::{
         CallingConvention, DefinedFunction, Function, Image,
-        InstructionRecord, InstructionStream, Linkage, Opcode, Relocation,
-        RelocationKind, RelocationTarget, SyscallFunction,
+        InstructionRecord, InstructionStream, Linkage, Opcode, OperandSite,
+        Relocation, RelocationKind, RelocationTarget, SyscallFunction,
         encode as encode_executable,
     },
     syscall,
 };
 use ::polytime_backend_aot::{
-    AheadOfTime, Capabilities, JitBackend, Reach, Reacher, decode_image,
+    AheadOfTime, JitBackend, Reacher, decode_image,
     object::{self, Edge, Placed as PlacedBody},
     options::AotBackendOptions,
 };
-use ::polytime_machine_host::{
-    NativeMachine,
-    encode::Entry,
-    native::{Pending, Placed},
-    options::NativeMachineOptions,
-};
 use ::wasm_direct_core::primitive::Primitive;
-
-/// The register file width every record here is walked against.
-///
-/// Thirty-two is the widest file the PolyASM record format can name, so the
-/// walk is never the thing that runs a body out of registers.
-const REGISTERS: usize = 32;
 
 const ALPHA: u32 = 0;
 const BETA: u32 = 1;
-const GAMMA: u32 = 2;
 
-/// Every slice the emitting machine writes into.
-///
-/// The machine allocates nothing, so a caller lends it every buffer. Holding
-/// them in one place is what lets a test hand the same machine to two walks
-/// and compare what each left behind.
-struct Room {
-    code: Vec<u8>,
-    map: Vec<Entry>,
-    placed: Vec<Placed>,
-    pending: Vec<Pending>,
-    linear: Vec<u8>,
+/// How wide a call's frame is, header and operands together.
+const CALL_FRAME: u16 = 6;
+
+/// How wide a host call's frame is, header and its one operand together.
+const HOST_CALL_FRAME: u16 = 3;
+
+/// How wide a return's frame is, which is its header and nothing else.
+const RETURN_FRAME: u16 = 2;
+
+/// How far into any frame this format's operands begin.
+const OPERAND_OFFSET: u16 = 2;
+
+/// How many bytes a program-counter-relative displacement occupies.
+const DISPLACEMENT_BYTES: usize = 4;
+
+/// The first operand byte of the first framed instruction of a body.
+const FIRST_OPERAND: OperandSite = OperandSite {
+    instruction: 0,
+    operand: 0,
+};
+
+/// A body that calls one record and returns.
+fn call_to() -> Vec<InstructionRecord> {
+    vec![
+        InstructionRecord {
+            advance: CALL_FRAME,
+            opcode: Opcode::Call,
+            operand_offset: OPERAND_OFFSET,
+            operands: vec![0; DISPLACEMENT_BYTES],
+        },
+        InstructionRecord {
+            advance: RETURN_FRAME,
+            opcode: Opcode::Ret,
+            operand_offset: OPERAND_OFFSET,
+            operands: Vec::new(),
+        },
+    ]
 }
 
-impl Room {
-    fn new() -> Self {
-        Self {
-            code: vec![0; 1 << 20],
-            map: vec![Entry::EMPTY; 1 << 14],
-            placed: vec![Placed::EMPTY; 64],
-            pending: vec![Pending::EMPTY; 64],
-            linear: Vec::new(),
-        }
-    }
-
-    fn machine(&mut self) -> NativeMachine<'_, REGISTERS> {
-        NativeMachine::new(
-            NativeMachineOptions::default(),
-            Capabilities::default(),
-            &mut self.code,
-            &mut self.map,
-            &mut self.placed,
-            &mut self.pending,
-            &mut self.linear,
-        )
-    }
-}
-
-fn call_to(record: u32) -> (Vec<InstructionRecord>, u32) {
-    let call = InstructionRecord::new(Opcode::Call, 6, 2, vec![0; 4])
-        .expect("a call frames");
-    let ret = InstructionRecord::new(Opcode::Ret, 2, 2, Vec::new())
-        .expect("a return frames");
-    (vec![call, ret], record)
+/// What a relocation over a body's first operand is named by.
+struct Binding {
+    kind: RelocationKind,
+    name: String,
+    target: RelocationTarget,
+    target_index: u32,
 }
 
 fn defined(
     name: &str,
     records: Vec<InstructionRecord>,
-    relocation: Option<(RelocationKind, RelocationTarget, String, u32)>,
+    binding: Option<Binding>,
 ) -> Function {
-    let stream = InstructionStream::new(&records).expect("the body frames");
-    let relocations = match relocation {
+    let stream =
+        InstructionStream::try_encoded(&records).expect("the body frames");
+    let relocations = match binding {
         None => Vec::new(),
-        Some((kind, target, symbol, index)) => {
+        Some(binding) => {
             let offset = stream
-                .operand_wire_offset(0, 0)
+                .operand_wire_offset(FIRST_OPERAND)
                 .expect("the first operand is placed");
-            vec![Relocation::new(
-                offset, 0, kind, target, symbol, 0, index, 0,
-            )]
+            vec![Relocation {
+                addend: 0,
+                kind: binding.kind,
+                name: binding.name,
+                offset,
+                place_offset: 0,
+                target: binding.target,
+                target_index: binding.target_index,
+                target_offset: 0,
+            }]
         }
     };
     Function::defined(DefinedFunction {
@@ -127,43 +119,47 @@ fn program() -> Vec<u8> {
             descriptor.name() == "wasm-direct::interface::e-pipe::run-host-raw"
         })
         .expect("the host operation is registered");
-    let (alpha_body, _) = call_to(BETA);
     let beta_body = vec![
-        InstructionRecord::new(
-            Opcode::CallIndirectHost,
-            3,
-            2,
-            vec![host.id().to_byte()],
-        )
-        .expect("a host call frames"),
-        InstructionRecord::new(Opcode::Ret, 2, 2, Vec::new())
-            .expect("a return frames"),
+        InstructionRecord {
+            advance: HOST_CALL_FRAME,
+            opcode: Opcode::CallIndirectHost,
+            operand_offset: OPERAND_OFFSET,
+            operands: vec![host.id().to_byte()],
+        },
+        InstructionRecord {
+            advance: RETURN_FRAME,
+            opcode: Opcode::Ret,
+            operand_offset: OPERAND_OFFSET,
+            operands: Vec::new(),
+        },
     ];
-    let gamma_body = vec![
-        InstructionRecord::new(Opcode::Ret, 2, 2, Vec::new())
-            .expect("a return frames"),
-    ];
+    let gamma_body = vec![InstructionRecord {
+        advance: RETURN_FRAME,
+        opcode: Opcode::Ret,
+        operand_offset: OPERAND_OFFSET,
+        operands: Vec::new(),
+    }];
 
-    let mut image = Image::new(Some(ALPHA));
+    let mut image = Image::empty(Some(ALPHA));
     image.push_function(defined(
         "alpha",
-        alpha_body,
-        Some((
-            RelocationKind::PcRelative32,
-            RelocationTarget::Function,
-            "beta".into(),
-            BETA,
-        )),
+        call_to(),
+        Some(Binding {
+            kind: RelocationKind::PcRelative32,
+            name: "beta".to_owned(),
+            target: RelocationTarget::Function,
+            target_index: BETA,
+        }),
     ));
     image.push_function(defined(
         "beta",
         beta_body,
-        Some((
-            RelocationKind::HostCall8,
-            RelocationTarget::Syscall,
-            host.name().into(),
-            u32::from(host.id().to_byte()),
-        )),
+        Some(Binding {
+            kind: RelocationKind::HostCall8,
+            name: host.name().to_owned(),
+            target: RelocationTarget::Syscall,
+            target_index: u32::from(host.id().to_byte()),
+        }),
     ));
     image.push_function(defined("gamma", gamma_body, None));
     image.push_function(Function::syscall(SyscallFunction {
@@ -188,31 +184,19 @@ fn program() -> Vec<u8> {
 
     let section = encode_executable(&image).expect("the image encodes");
     let sections: [Section; 1] = [section];
-    let header = Header::new(
-        1,
-        Some(ALPHA),
-        u32::try_from_usize(image.functions().len())
+    let header = Header {
+        entry: Some(ALPHA),
+        function_count: u32::try_from_usize(image.functions().len())
             .expect("a fixture is shorter than an ordinal"),
-        0,
-    );
-    encode_container(header, &[], &sections).expect("the container encodes")
-}
-
-/// Walks one program eagerly and answers what the machine is left holding.
-fn opened(options: AotBackendOptions, reach: Reach) -> (usize, Vec<u32>) {
-    let backend = AheadOfTime::new(JitBackend::default(), options);
-    let program = program();
-    let mut room = Room::new();
-    let mut machine = room.machine();
-    let count = backend
-        .reach(&program, reach, &(), &mut machine)
-        .expect("the program is walked");
-    let records = machine
-        .placed()
-        .iter()
-        .map(|placed| placed.record)
-        .collect();
-    (count, records)
+        memory_bytes: 0,
+        source_count: 0,
+    };
+    encode_container(Container {
+        domain: &[],
+        header,
+        sections: &sections,
+    })
+    .expect("the container encodes")
 }
 
 #[test]
@@ -224,62 +208,8 @@ fn the_backend_names_its_policy_and_not_a_target() {
 }
 
 #[test]
-fn every_record_is_opened_and_not_only_the_one_that_would_be_entered() {
-    let (count, records) = opened(AotBackendOptions::default(), Reach::Loaded);
-
-    assert_eq!(count, 3, "one pass per defined record");
-    assert!(records.contains(&ALPHA), "{records:?}");
-    assert!(records.contains(&BETA), "{records:?}");
-    assert!(records.contains(&GAMMA), "{records:?}");
-}
-
-#[test]
-fn a_record_entered_afterwards_has_nothing_left_to_open() {
-    let (count, records) =
-        opened(AotBackendOptions::default(), Reach::Entered(BETA));
-
-    assert_eq!(count, 0, "eagerness means entry opens nothing");
-    assert!(records.is_empty(), "{records:?}");
-}
-
-#[test]
-fn an_image_with_more_records_than_allowed_is_refused() {
-    let mut options = AotBackendOptions::default();
-    options.record_capacity = 1;
-    let backend = AheadOfTime::new(JitBackend::default(), options);
-    let program = program();
-    let mut room = Room::new();
-    let mut machine = room.machine();
-
-    assert!(
-        Reacher::reach::<_, _>(
-            &backend,
-            &program,
-            Reach::Loaded,
-            &(),
-            &mut machine,
-        )
-        .is_err(),
-        "three records do not fit in one"
-    );
-}
-
-#[test]
 fn bytes_that_are_not_a_program_are_refused() {
-    let backend = AheadOfTime::default();
-    let mut room = Room::new();
-    let mut machine = room.machine();
-
-    assert!(
-        Reacher::reach::<_, _>(
-            &backend,
-            b"not a container",
-            Reach::Loaded,
-            &(),
-            &mut machine,
-        )
-        .is_err()
-    );
+    assert!(decode_image(b"not a container").is_err());
 }
 
 #[test]

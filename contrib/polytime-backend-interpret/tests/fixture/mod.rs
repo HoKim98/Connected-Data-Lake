@@ -28,10 +28,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ::wasm_direct_core::primitive::Primitive;
 
 use ::polyasm_format::{
-    Header, decode_container, decode_sections, encode_container,
+    Container, Header, decode_container, decode_sections, encode_container,
     executable::{
-        AbiParam, CallingConvention, Function, Image, InstructionRecord,
-        InstructionStream, Linkage, Opcode, OperandLayout,
+        AbiParam, CallingConvention, DefinedFunction, Function, Image,
+        InstructionRecord, InstructionStream, Linkage, Opcode, OperandLayout,
         PACKED_REGISTER_BITS, ScalarType, decode, encode,
     },
     syscall::Id,
@@ -630,7 +630,7 @@ impl Guest {
                 .ok_or_else(|| format!("record {name} outgrew the image"))?;
         }
 
-        let mut image = Image::new(self.entry);
+        let mut image = Image::empty(self.entry);
         for ((name, body), start) in self.named.iter().zip(&starts) {
             image.push_function(Function::defined(DefinedFunction {
                 alignment: RECORD_ALIGNMENT,
@@ -656,8 +656,12 @@ impl Guest {
             memory_bytes,
             source_count: NO_SOURCES,
         };
-        let bytes = encode_container(header, &[], &[section])
-            .map_err(|error| format!("the container: {error}"))?;
+        let bytes = encode_container(Container {
+            domain: &[],
+            header,
+            sections: &[section],
+        })
+        .map_err(|error| format!("the container: {error}"))?;
 
         let read = saved(&bytes)?;
         self.came_back(&read)?;
@@ -785,7 +789,7 @@ fn framed(
             operands,
         });
     }
-    InstructionStream::new(&records)
+    InstructionStream::try_encoded(&records)
         .map_err(|error| format!("the record: {error}"))
 }
 

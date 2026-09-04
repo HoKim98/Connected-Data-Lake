@@ -20,7 +20,11 @@ use ::polytime_backend_interpret::{
 };
 use ::polytime_core::{
     capability::{Capabilities, Windows},
-    portable::{abi::REGISTER_SET_WIDTH, link::link},
+    environment::Calling,
+    portable::{
+        abi::REGISTER_SET_WIDTH,
+        link::{Linkable, link},
+    },
 };
 use ::polytime_frontend_llvm::{
     Frontend, LlvmFrontend, options::LlvmFrontendOptions,
@@ -134,12 +138,7 @@ impl Environment for Lent {
     }
 
     /// Answers nothing, because no fixture here reaches the host.
-    fn call(
-        &mut self,
-        _ordinal: u32,
-        _arguments: &[u64],
-        _answers: &mut [u64],
-    ) -> Result<usize> {
+    fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
         Ok(NO_ANSWERS)
     }
 }
@@ -159,9 +158,13 @@ fn linked_data<P: Program>(program: &P) -> Vec<u8> {
     let view = decode_container(&bytes).expect("the container decodes");
     let sections =
         decode_sections(view.payload()).expect("the section table decodes");
-    link(&sections, view.header(), None)
-        .expect("the image links")
-        .data
+    link(Linkable {
+        sections: &sections,
+        header: view.header(),
+        heap_end: None,
+    })
+    .expect("the image links")
+    .data
 }
 
 /// Lowers one scenario, enters the named record, and answers register zero.

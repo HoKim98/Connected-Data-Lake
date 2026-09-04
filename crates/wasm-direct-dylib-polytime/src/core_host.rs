@@ -394,7 +394,9 @@ fn failure(
     kind: ::polytime_core::portable::error::ErrorKind,
     site: Option<::polytime_core::portable::site::Site>,
 ) -> ::polytime_core::portable::error::Error {
-    ::polytime_core::portable::error::Error::in_site(kind, site)
+    ::polytime_core::portable::error::Error::in_site(
+        ::polytime_core::portable::error::InSite { kind, site },
+    )
 }
 
 #[cfg(test)]

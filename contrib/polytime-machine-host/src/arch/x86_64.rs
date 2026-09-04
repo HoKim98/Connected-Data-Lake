@@ -63,7 +63,10 @@ use ::wasm_direct_core::{
     result::Result,
 };
 
-use crate::record::{Resolved, Transfer};
+use crate::{
+    file::Region,
+    record::{Resolved, Transfer},
+};
 
 /// How many bits of a register's name one operand byte field carries.
 ///
@@ -854,6 +857,61 @@ impl SetExtension {
     }
 }
 
+/// The field one ordering puts where a register would sit.
+///
+/// The group [`Escaped::Fence`] names holds the orderings and several
+/// unrelated instructions besides, and what tells them apart is this field
+/// together with the operand byte naming a register rather than memory. Only
+/// the ordering a whole barrier is named here, because it is the only one of
+/// the group any row of the registry reaches; a second one added beside it is
+/// named where it is reached and not before.
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
+)]
+#[repr(u8)]
+pub enum FenceExtension {
+    /// The ordering that lets no access cross it in either direction.
+    Memory = 6,
+}
+
+impl FenceExtension {
+    /// The operand byte field this ordering is named by.
+    #[inline]
+    #[must_use]
+    pub fn field(self) -> Field {
+        Field {
+            bits: u8::from(self) & field_mask(),
+        }
+    }
+}
+
+/// The field an ordering puts where the operand it has none of would sit.
+///
+/// An ordering names no operand at all, and the operand byte still carries a
+/// memory field. It is stated rather than borrowed from whichever register
+/// happens to be numbered zero, because a site writing a register's field
+/// there would be saying that the barrier reaches that register.
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
+)]
+#[repr(u8)]
+pub enum FenceOperand {
+    /// The only field this group carries, which the encoding reads for
+    /// nothing.
+    Unread = 0,
+}
+
+impl FenceOperand {
+    /// The operand byte field this stands in.
+    #[inline]
+    #[must_use]
+    pub fn field(self) -> Field {
+        Field {
+            bits: u8::from(self) & field_mask(),
+        }
+    }
+}
+
 /// One opcode of this processor's one-byte space.
 ///
 /// Named for what the instruction does and for which way its operands run,
@@ -874,10 +932,37 @@ pub enum Primary {
     OrIntoMemory = 0x09,
     /// Disjoins the memory field into the register field.
     OrIntoRegister = 0x0b,
+    /// Disjoins one byte of the memory field into the register field's low
+    /// byte.
+    ///
+    /// Stated apart from [`Self::OrIntoRegister`] for the reason
+    /// [`Self::StoreByte`] stands apart from [`Self::Store`]: no prefix
+    /// narrows this group to a single byte, so a row folding one byte writes
+    /// this and a row that reached for the wide spelling would fold four.
+    OrIntoRegisterByte = 0x0a,
+    /// Adds the memory field and the carry flag into the register field.
+    ///
+    /// Stated apart from [`Self::AddIntoRegister`] because the two are
+    /// different opcodes and not one opcode under a flag: a row adding a
+    /// value wider than a register adds its low half with the first and its
+    /// high half with this one, and the carry between the two halves is the
+    /// whole difference.
+    AddWithCarryIntoRegister = 0x13,
+    /// Subtracts the memory field and the carry flag from the register field.
+    ///
+    /// The borrow's half of what [`Self::AddWithCarryIntoRegister`] is the
+    /// carry's half of.
+    SubtractWithBorrowFromRegister = 0x1b,
     /// Conjoins the register field into the memory field.
     AndIntoMemory = 0x21,
     /// Conjoins the memory field into the register field.
     AndIntoRegister = 0x23,
+    /// Conjoins one byte of the memory field into the register field's low
+    /// byte.
+    ///
+    /// The byte-wide spelling of [`Self::AndIntoRegister`], stated apart for
+    /// the reason [`Self::OrIntoRegisterByte`] is.
+    AndIntoRegisterByte = 0x22,
     /// Subtracts the register field from the memory field.
     SubtractFromMemory = 0x29,
     /// Subtracts the memory field from the register field.
@@ -886,10 +971,24 @@ pub enum Primary {
     ExclusiveOrIntoMemory = 0x31,
     /// Exclusively disjoins the memory field into the register field.
     ExclusiveOrIntoRegister = 0x33,
+    /// Exclusively disjoins one byte of the memory field into the register
+    /// field's low byte.
+    ///
+    /// The byte-wide spelling of [`Self::ExclusiveOrIntoRegister`], stated
+    /// apart for the reason [`Self::OrIntoRegisterByte`] is.
+    ExclusiveOrIntoRegisterByte = 0x32,
     /// Subtracts the register field from the memory field keeping the flags.
     CompareWithMemory = 0x39,
     /// Subtracts the memory field from the register field keeping the flags.
     CompareWithRegister = 0x3b,
+    /// Subtracts one byte of the memory field from the register field's low
+    /// byte keeping the flags.
+    ///
+    /// The byte-wide spelling of [`Self::CompareWithRegister`], stated apart
+    /// for the reason [`Self::OrIntoRegisterByte`] is. A row ordering one byte
+    /// against another writes this, and a row that reached for the wide
+    /// spelling would order four bytes of which three were never asked about.
+    CompareWithRegisterByte = 0x3a,
     /// Widens the doubleword the memory field names into the register field,
     /// filling with its sign.
     ///
@@ -909,7 +1008,19 @@ pub enum Primary {
     ArithmeticByImmediateDoubleword = 0x81,
     /// Conjoins the two fields keeping only the flags.
     TestRegisterAgainstMemory = 0x85,
+    /// Exchanges the low byte of the register field with the memory field.
+    ///
+    /// Stated apart from [`Self::Exchange`] for the reason
+    /// [`Self::StoreByte`] stands apart from [`Self::Store`]: no prefix
+    /// narrows an exchange to a single byte, so a row exchanging one byte
+    /// writes this and a row that reached for the wide spelling would
+    /// exchange four.
+    ExchangeByte = 0x86,
     /// Exchanges the register field with the memory field.
+    ///
+    /// An exchange whose operand byte names memory is indivisible without
+    /// [`lock`] ahead of it, which is why a row spelling one writes no lock
+    /// prefix and is atomic all the same.
     Exchange = 0x87,
     /// Writes the low byte of the register field into the memory field.
     ///
@@ -951,6 +1062,14 @@ pub enum Primary {
     /// The group of single-operand arithmetic operations, told apart by
     /// [`UnaryExtension`].
     Unary = 0xf7,
+    /// The group of single-operand arithmetic operations over one byte, told
+    /// apart by [`UnaryExtension`].
+    ///
+    /// The byte-wide spelling of [`Self::Unary`], stated apart for the reason
+    /// [`Self::OrIntoRegisterByte`] is: a row complementing one byte writes
+    /// this, and a row that reached for the wide spelling would complement
+    /// four.
+    UnaryByte = 0xf6,
     /// The group of indirect transfers and pushes, told apart by
     /// [`TransferExtension`].
     Transfer = 0xff,
@@ -1022,6 +1141,52 @@ pub enum Escaped {
     VectorLoadAligned = 0x28,
     /// Moves a vector register aligned, writing the memory field.
     VectorStoreAligned = 0x29,
+    /// Reads a whole number out of the memory field and writes the nearest
+    /// float of it into the register field.
+    ///
+    /// How wide the whole number is read is the prefix's, and which of the
+    /// two precisions is written is the selector's, so one opcode spells all
+    /// four of the conversions that go this way.
+    ConvertIntegerToFloat = 0x2a,
+    /// Reads a float out of the memory field and writes the whole number
+    /// toward zero of it into the register field.
+    ///
+    /// Toward zero and never toward the nearest: the rounding is part of the
+    /// opcode here and the neighbouring byte is the one that rounds, so a
+    /// row asking for truncation writes this and never that.
+    ///
+    /// A value the destination does not hold answers the number whose only
+    /// bit is the highest one, at whichever width the prefix asked for, and
+    /// that answer is what a row checking its own range reads.
+    ConvertFloatToIntegerTruncating = 0x2c,
+    /// Compares two floats under the predicate a byte after the operands
+    /// names, and writes a field of ones where it holds and nothing where it
+    /// does not.
+    ///
+    /// The predicate travels as [`FloatPredicate`] and never as a number, and
+    /// what makes this the spelling a comparison row wants is that it needs
+    /// no flags and no branch: the answer is bits in a vector register, and
+    /// the orderedness a comparison against a value that is not a number
+    /// turns on is the predicate's own and not a second test.
+    FloatCompareByPredicate = 0xc2,
+    /// Says the opcode is read out of the three-byte space, one byte further
+    /// on.
+    ///
+    /// Written after [`escape`] and followed by one [`Ternary`]. It is named
+    /// here, among the two-byte opcodes, because that is where the byte sits
+    /// in an instruction and not because it is one.
+    ThreeByteSpace = 0x3a,
+    /// Says the opcode is read out of the three-byte space whose instructions
+    /// carry no byte after their operands, one byte further on.
+    ///
+    /// Written after [`escape`] and followed by one [`Binary`]. It stands
+    /// apart from [`Self::ThreeByteSpace`] for the reason [`Binary`] stands
+    /// apart from [`Ternary`]: the two spaces number their opcodes
+    /// separately, so the byte that reaches one is not the byte that reaches
+    /// the other and neither is spelled by naming the other. It is named
+    /// here, among the two-byte opcodes, because that is where the byte sits
+    /// in an instruction and not because it is one.
+    BinaryThreeByteSpace = 0x38,
     /// Converts between the two floating precisions.
     ConvertFloatPrecision = 0x5a,
     /// Adds floating values.
@@ -1077,11 +1242,29 @@ pub enum Escaped {
     MoveOnCondition = 0x40,
     /// Jumps where a condition holds, by a doubleword displacement.
     JumpOnCondition = 0x80,
+    /// Exchanges and adds one byte under a lock.
+    ///
+    /// Stated apart from [`Self::ExchangeAndAdd`] for the reason
+    /// [`Primary::StoreByte`] stands apart from [`Primary::Store`]: no prefix
+    /// narrows this to a single byte, so a row that adds one byte writes this
+    /// and a row that reached for the wide spelling would add four.
+    ExchangeAndAddByte = 0xc0,
     /// Exchanges and adds under a lock.
     ExchangeAndAdd = 0xc1,
+    /// The group of orderings, told apart by [`FenceExtension`].
+    Fence = 0xae,
     /// Compares the accumulator with the memory field and exchanges where
     /// they agree.
     CompareAndExchange = 0xb1,
+    /// Compares the accumulator's low byte with one byte of the memory field
+    /// and exchanges where they agree.
+    ///
+    /// Stated apart from [`Self::CompareAndExchange`] for the reason
+    /// [`Self::ExchangeAndAddByte`] stands apart from
+    /// [`Self::ExchangeAndAdd`]: no prefix narrows this to a single byte, so a
+    /// row exchanging one byte writes this and a row that reached for the wide
+    /// spelling would compare and write four.
+    CompareAndExchangeByte = 0xb0,
     /// Reads the word a lane index names out of a vector register.
     ///
     /// The one lane access this processor spells in two bytes; the byte and
@@ -1091,6 +1274,41 @@ pub enum Escaped {
     ExtractLaneWord = 0xc5,
     /// Writes a word into the lane a lane index names of a vector register.
     InsertLaneWord = 0xc4,
+    /// Answers, byte by byte, where the two vectors hold the same byte.
+    PackedCompareEqualByte = 0x74,
+    /// Answers, byte by byte, where the register field's byte is the greater
+    /// read as signed.
+    PackedCompareGreaterByte = 0x64,
+    /// Answers, word by word, where the register field's word is the greater
+    /// read as signed.
+    ///
+    /// Stated apart from [`Self::PackedCompareGreaterByte`] and not reached
+    /// by adding to it, because the lane width is the opcode here: a row that
+    /// widened its lanes by arithmetic on a byte would name whichever
+    /// instruction the sum landed on.
+    PackedCompareGreaterWord = 0x65,
+    /// Answers, doubleword by doubleword, where the register field's
+    /// doubleword is the greater read as signed.
+    PackedCompareGreaterDoubleword = 0x66,
+    /// Answers, byte by byte, the smaller of the two read as unsigned.
+    PackedMinimumUnsignedByte = 0xda,
+    /// Conjunction over the whole vector.
+    PackedAnd = 0xdb,
+    /// Inclusive disjunction over the whole vector.
+    PackedOr = 0xeb,
+    /// Exclusive disjunction over the whole vector.
+    PackedExclusiveOr = 0xef,
+    /// Gathers the highest bit of each byte of a vector into a general
+    /// register.
+    PackedMoveByteMask = 0xd7,
+    /// Interleaves the low bytes of two vectors.
+    PackedInterleaveLowByte = 0x60,
+    /// Interleaves the low words of two vectors.
+    PackedInterleaveLowWord = 0x61,
+    /// Interleaves the low doublewords of two vectors.
+    PackedInterleaveLowDoubleword = 0x62,
+    /// Interleaves the low quadwords of two vectors.
+    PackedInterleaveLowQuadword = 0x6c,
 }
 
 impl Escaped {
@@ -1171,6 +1389,161 @@ pub enum Condition {
     NotGreater = 0xe,
     /// Greater, reading both as signed.
     Greater = 0xf,
+}
+
+/// One opcode of this processor's three-byte space.
+///
+/// Every one of these is written with [`escape`] and then
+/// [`Escaped::ThreeByteSpace`] ahead of it. A separate type from [`Escaped`]
+/// because the two spaces number their opcodes separately: the same byte
+/// names one instruction after two bytes of prefix and another after three,
+/// and a single type standing for both would let a site reach one by naming
+/// the other.
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
+)]
+#[repr(u8)]
+pub enum Ternary {
+    /// Rounds a single-precision float the way a byte after the operands
+    /// names.
+    RoundSingle = 0x0a,
+    /// Rounds a double-precision float the way a byte after the operands
+    /// names.
+    RoundDouble = 0x0b,
+}
+
+impl Ternary {
+    /// The byte this opcode is, which follows [`Escaped::ThreeByteSpace`].
+    #[inline]
+    #[must_use]
+    pub fn byte(self) -> u8 {
+        u8::from(self)
+    }
+}
+
+/// One opcode of the three-byte space whose instructions carry no byte after
+/// their operands.
+///
+/// Every one of these is written with [`escape`] and then
+/// [`Escaped::BinaryThreeByteSpace`] ahead of it. A separate type from
+/// [`Ternary`] for the reason [`Ternary`] is a separate type from
+/// [`Escaped`]: the two three-byte spaces number their opcodes separately, so
+/// the same byte names one instruction in each, and a single type standing
+/// for both would let a site reach one by naming the other.
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
+)]
+#[repr(u8)]
+pub enum Binary {
+    /// Rearranges the bytes of the register field's vector, taking for each
+    /// byte of it the byte of itself that the memory field's byte in the same
+    /// place names, and writing zero wherever that naming byte's highest bit
+    /// stands.
+    ///
+    /// The naming byte's highest bit is what makes this spell a row whose
+    /// bytes come from two vectors: a byte it must not take from this vector
+    /// is named with that bit set, so the instruction writes nothing there
+    /// and the other vector's answer is free to stand in its place.
+    PackedShuffleByte = 0x00,
+}
+
+impl Binary {
+    /// The byte this opcode is, which follows
+    /// [`Escaped::BinaryThreeByteSpace`].
+    #[inline]
+    #[must_use]
+    pub fn byte(self) -> u8 {
+        u8::from(self)
+    }
+}
+
+/// One reading a float comparison may be taken under.
+///
+/// The discriminant is the number the byte after the operands carries, and it
+/// appears nowhere else. Each name says what the comparison answers *and*
+/// what it answers where one side is not a number, because those are one
+/// question here rather than two: the ordered readings answer nothing at such
+/// a value and the unordered ones answer everything.
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
+)]
+#[repr(u8)]
+pub enum FloatPredicate {
+    /// The two are equal, which nothing that is not a number is to anything.
+    Equal = 0x0,
+    /// The left is below the right, and neither is other than a number.
+    Less = 0x1,
+    /// The left is at or below the right, and neither is other than a number.
+    LessOrEqual = 0x2,
+    /// One of the two is not a number.
+    Unordered = 0x3,
+    /// The two differ, which everything does from a value that is not a
+    /// number.
+    NotEqual = 0x4,
+    /// The left is not below the right, or one of them is not a number.
+    NotLess = 0x5,
+    /// The left is neither at nor below the right, or one of them is not a
+    /// number.
+    NotLessOrEqual = 0x6,
+    /// Neither of the two is other than a number.
+    Ordered = 0x7,
+}
+
+impl FloatPredicate {
+    /// The byte this predicate is.
+    #[inline]
+    #[must_use]
+    pub fn byte(self) -> u8 {
+        u8::from(self)
+    }
+}
+
+/// Which way a rounding instruction sends a value that lies between two whole
+/// ones.
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
+)]
+#[repr(u8)]
+pub enum RoundingMode {
+    /// To the nearer whole one, and to the even one where two are equally
+    /// near.
+    Nearest = 0x0,
+    /// Down, toward the values below every number.
+    Down = 0x1,
+    /// Up, toward the values above every number.
+    Up = 0x2,
+    /// Toward nothing, which drops what lies past the point.
+    Zero = 0x3,
+}
+
+/// Which bit of a rounding instruction's trailing byte keeps it from raising
+/// the flag a rounded value would otherwise raise.
+///
+/// A rounding row is asked for a whole number and not for a report that the
+/// value it was handed was not one, so the flag is silenced. Stated as the
+/// bit it is rather than folded into each [`RoundingMode`], because the mode
+/// and the silence are two facts and a mode added beside the four would have
+/// to remember to carry it.
+#[inline]
+#[must_use]
+const fn rounding_silent_bit() -> u32 {
+    3
+}
+
+/// The byte a rounding instruction carries after its operands.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct RoundingImmediate {
+    /// Which way a value between two whole ones is sent.
+    pub mode: RoundingMode,
+}
+
+impl RoundingImmediate {
+    /// The byte this rounding is.
+    #[inline]
+    #[must_use]
+    pub fn byte(self) -> u8 {
+        u8::from(self.mode) | (1 << rounding_silent_bit())
+    }
 }
 
 /// One prefix an instruction of the two-byte space is told apart by.
@@ -1432,6 +1805,157 @@ pub fn slot(slot: Slot) -> Result<Memory> {
     })
 }
 
+/// One slot of the guest's floating bank, named by the register that indexes
+/// it.
+///
+/// A type of its own beside [`Slot`] and not a second use of it, because the
+/// two banks are two runs of the same file: a floating register read against
+/// the integer run reaches the cell an integer register of that number
+/// occupies, which is the overlap [`crate::file::Region`] was written to make
+/// unspellable, and one struct standing for both banks would put it back.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FloatingSlot {
+    /// The guest floating register whose cell of the file is wanted.
+    pub guest: GuestRegister,
+}
+
+/// The address one slot of the guest's floating bank sits at.
+///
+/// [`slot`] one bank further in. Where the bank begins is read off
+/// [`crate::file::Region`], which is the one place this machine's file layout
+/// is written, and how far into it a register sits is that register's own
+/// number times the width of a machine word — the same stride the integer
+/// bank is laid out in, because the bank holds one word per register and says
+/// so there. A file whose banks move moves here with them, and there is no
+/// figure standing beside the map for the two to disagree about.
+///
+/// # A piece, and never a frame
+///
+/// It writes no byte and names no instruction, for the reason [`slot`] does
+/// not: a row calls it to say which address it wants and spells its own
+/// instruction around the answer.
+#[inline]
+pub fn floating_slot(floating: FloatingSlot) -> Result<Memory> {
+    let FloatingSlot { guest } = floating;
+    let stride = i32::try_from(word_bytes()).map_err(|_| {
+        error!(
+            Unsupported,
+            "one machine word is {} bytes, which is further than an address \
+             reaches from its base",
+            word_bytes()
+        )
+    })?;
+    let bank = i32::try_from(Region::Floating.offset()).map_err(|_| {
+        error!(
+            Unsupported,
+            "the guest's floating bank begins {} bytes into the file, which \
+             is further than an address reaches from its base",
+            Region::Floating.offset()
+        )
+    })?;
+    let Some(into_bank) = i32::from(guest.number()).checked_mul(stride) else {
+        bail!(
+            Unsupported,
+            "the guest floating register numbered {} sits further into its \
+             bank than an address reaches from its base",
+            guest.number()
+        )
+    };
+    let Some(displacement) = bank.checked_add(into_bank) else {
+        bail!(
+            Unsupported,
+            "the guest floating register numbered {} sits further into the \
+             file than an address reaches from its base",
+            guest.number()
+        )
+    };
+    Ok(Memory {
+        base: register_file(),
+        displacement,
+    })
+}
+
+/// One slot of the guest's vector bank, named by the register that indexes
+/// it.
+///
+/// A type of its own beside [`Slot`] and [`FloatingSlot`] for the reason
+/// those two stand apart from each other: the three banks are three runs of
+/// one file, a vector register read against either of the narrower runs
+/// reaches a cell some other register occupies, and one struct standing for
+/// all three would put that overlap back.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct VectorSlot {
+    /// The guest vector register whose cell of the file is wanted.
+    pub guest: GuestRegister,
+}
+
+/// The address one slot of the guest's vector bank sits at.
+///
+/// [`floating_slot`] one bank further in, and one stride wider: this bank
+/// holds a whole vector per register rather than a word, so the stride is
+/// [`vector_bytes`] and where the bank begins is read off
+/// [`crate::file::Region`], which is the one place this machine's file
+/// layout is written.
+///
+/// # Why the bank is reached and not held
+///
+/// This processor names sixteen vector registers and the format names
+/// thirty-two per bank, so the bank does not fit in the silicon whatever is
+/// done with it: a machine holding guest vector registers in the chip's own
+/// would have to say, of each row, whether that row's registers were among
+/// the ones it held — and a row that asks such a question is a row with a
+/// branch in it. The chip's registers are therefore this machine's own
+/// working registers, named by [`vector_scratch`] and its neighbours, and
+/// the bank the guest addresses stays where the rest of the file is. No slot
+/// is dug for it: the run already exists and every other bank is reached the
+/// same way.
+///
+/// # A piece, and never a frame
+///
+/// It writes no byte and names no instruction, for the reason [`slot`] does
+/// not: a row calls it to say which address it wants and spells its own
+/// instruction around the answer.
+#[inline]
+pub fn vector_slot(vector: VectorSlot) -> Result<Memory> {
+    let VectorSlot { guest } = vector;
+    let stride = i32::try_from(vector_bytes()).map_err(|_| {
+        error!(
+            Unsupported,
+            "one vector is {} bytes, which is further than an address reaches \
+             from its base",
+            vector_bytes()
+        )
+    })?;
+    let bank = i32::try_from(Region::Vector.offset()).map_err(|_| {
+        error!(
+            Unsupported,
+            "the guest's vector bank begins {} bytes into the file, which is \
+             further than an address reaches from its base",
+            Region::Vector.offset()
+        )
+    })?;
+    let Some(into_bank) = i32::from(guest.number()).checked_mul(stride) else {
+        bail!(
+            Unsupported,
+            "the guest vector register numbered {} sits further into its bank \
+             than an address reaches from its base",
+            guest.number()
+        )
+    };
+    let Some(displacement) = bank.checked_add(into_bank) else {
+        bail!(
+            Unsupported,
+            "the guest vector register numbered {} sits further into the file \
+             than an address reaches from its base",
+            guest.number()
+        )
+    };
+    Ok(Memory {
+        base: register_file(),
+        displacement,
+    })
+}
+
 /// The host register the base of the guest's linear memory sits in.
 #[inline]
 #[must_use]
@@ -1541,6 +2065,46 @@ pub const fn string_source() -> Register {
 #[must_use]
 pub const fn string_destination() -> Register {
     Register::Rdi
+}
+
+/// The host register this machine forms a second value in.
+///
+/// [`scratch`] is one register and several rows hold two values at once: a
+/// compare-and-exchange reads what it expects out of the accumulator and what
+/// it would write out of somewhere else, and a fold spelled as a loop holds
+/// the value it observed while it forms the value it would put back. This is
+/// that somewhere else, and it is a role of its own rather than a second use
+/// of [`scratch`] because a row that folded the two would have formed its
+/// replacement over the value it was comparing against.
+///
+/// Unlike [`address_scratch`] it stands *inside* [`HELD`], so a guest register
+/// may be what a row finds here. That is why a row writing it puts it on the
+/// stack first and takes it back after — the same borrowing
+/// [`address_scratch`] is written with, for a different reason: there the
+/// platform obliges it, here the record does. No slot of the file is added
+/// beside it, because a value that lived in memory for the length of a fold
+/// would be the memory access this machine spends its rows avoiding.
+#[inline]
+#[must_use]
+pub const fn second_scratch() -> Register {
+    Register::Rdx
+}
+
+/// The host register a one-operand multiplication forms the high half of its
+/// product in.
+///
+/// A multiplication whose operand byte names one value reads the other out of
+/// the accumulator and answers twice a register wide, low half in the
+/// accumulator and high half here. Stated apart from [`remainder`] though both
+/// are the data register today, because they are two different obligations of
+/// two different instructions — one is where a division leaves what it could
+/// not divide, the other is where a multiplication leaves what did not fit —
+/// and a row that named the remainder to reach a product's high half would be
+/// writing down a fact that is not true of it.
+#[inline]
+#[must_use]
+pub const fn product_high() -> Register {
+    Register::Rdx
 }
 
 /// The host register a division writes its quotient into.

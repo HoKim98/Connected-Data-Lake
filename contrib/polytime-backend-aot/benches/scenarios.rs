@@ -1,59 +1,80 @@
 //! What taking a whole image at once costs, as the record count rises.
 //!
-//! The backend underneath is the one that reaches nothing, so what is measured
-//! is the ahead-of-time layer itself: decoding the image once and handing every
-//! record over on its own. Nothing is emitted, which is the point, what a
-//! directive becomes is the machine's and is measured where the machine lives.
+//! What is measured is the ahead-of-time layer's own work: decoding the
+//! container once and reading the call graph the whole image spells, which is
+//! everything this backend decides before a machine is handed anything.
+//! Nothing is emitted, which is the point — what a directive becomes is the
+//! machine's and is measured where the machine lives.
 
 use ::criterion::{Criterion, criterion_group, criterion_main};
 use ::polyasm_format::{
-    Header, Section, encode_container,
+    Container, Header, Section, encode_container,
     executable::{
-        CallingConvention, Function, Image, InstructionRecord,
-        InstructionStream, Linkage, Opcode, Relocation, RelocationKind,
-        RelocationTarget, encode as encode_executable,
+        CallingConvention, DefinedFunction, Function, Image,
+        InstructionRecord, InstructionStream, Linkage, Opcode, OperandSite,
+        Relocation, RelocationKind, RelocationTarget,
+        encode as encode_executable,
     },
 };
-use ::polytime_backend_aot::{
-    AotBackend, Backend, Reach, Reacher, options::AotBackendOptions,
-};
-
-/// The register file width every record here is walked against.
-const REGISTERS: usize = 32;
+use ::polytime_backend_aot::{AheadOfTime, decode_image};
+use ::std::hint::black_box;
 
 const WIDTHS: &[u32] = &[1, 8, 64, 512];
 
+/// How wide a call's frame is, header and operands together.
+const CALL_FRAME: u16 = 6;
+
+/// How wide a return's frame is, which is its header and nothing else.
+const RETURN_FRAME: u16 = 2;
+
+/// How far into any frame this format's operands begin.
+const OPERAND_OFFSET: u16 = 2;
+
+/// How many bytes a program-counter-relative displacement occupies.
+const DISPLACEMENT_BYTES: usize = 4;
+
+/// The first operand byte of the first framed instruction of a body.
+const FIRST_OPERAND: OperandSite = OperandSite {
+    instruction: 0,
+    operand: 0,
+};
+
 fn chain(records: u32) -> Vec<u8> {
-    let mut image = Image::new(None);
+    let mut image = Image::empty(None);
     for record in 0..records {
         let name = format!("record{record:06}");
         let calls = record + 1 < records;
         let mut body = Vec::new();
         if calls {
-            body.push(
-                InstructionRecord::new(Opcode::Call, 6, 2, vec![0; 4])
-                    .expect("a call frames"),
-            );
+            body.push(InstructionRecord {
+                advance: CALL_FRAME,
+                opcode: Opcode::Call,
+                operand_offset: OPERAND_OFFSET,
+                operands: vec![0; DISPLACEMENT_BYTES],
+            });
         }
-        body.push(
-            InstructionRecord::new(Opcode::Ret, 2, 2, Vec::new())
-                .expect("a return frames"),
-        );
-        let stream = InstructionStream::new(&body).expect("the body frames");
+        body.push(InstructionRecord {
+            advance: RETURN_FRAME,
+            opcode: Opcode::Ret,
+            operand_offset: OPERAND_OFFSET,
+            operands: Vec::new(),
+        });
+        let stream =
+            InstructionStream::try_encoded(&body).expect("the body frames");
         let relocations = if calls {
             let offset = stream
-                .operand_wire_offset(0, 0)
+                .operand_wire_offset(FIRST_OPERAND)
                 .expect("the first operand is placed");
-            vec![Relocation::new(
+            vec![Relocation {
+                addend: 0,
+                kind: RelocationKind::PcRelative32,
+                name: format!("record{:06}", record + 1),
                 offset,
-                0,
-                RelocationKind::PcRelative32,
-                RelocationTarget::Function,
-                format!("record{:06}", record + 1),
-                0,
-                record + 1,
-                0,
-            )]
+                place_offset: 0,
+                target: RelocationTarget::Function,
+                target_index: record + 1,
+                target_offset: 0,
+            }]
         } else {
             Vec::new()
         };
@@ -61,7 +82,7 @@ fn chain(records: u32) -> Vec<u8> {
             alignment: 1,
             call_conv: CallingConvention::Fast,
             linkage: Linkage::Export,
-            name: name.to_owned(),
+            name,
             params: Vec::new(),
             relocations,
             returns: Vec::new(),
@@ -70,25 +91,30 @@ fn chain(records: u32) -> Vec<u8> {
     }
     let section = encode_executable(&image).expect("the image encodes");
     let sections: [Section; 1] = [section];
-    let header = Header::new(1, None, records, 0);
-    encode_container(header, &[], &sections).expect("the container encodes")
+    let header = Header {
+        entry: None,
+        function_count: records,
+        memory_bytes: 0,
+        source_count: 0,
+    };
+    encode_container(Container {
+        domain: &[],
+        header,
+        sections: &sections,
+    })
+    .expect("the container encodes")
 }
 
 fn scenarios(criterion: &mut Criterion) {
-    let backend = AotBackend::new((), AotBackendOptions::default());
-    let mut machine = ();
-    let mut group = criterion.benchmark_group("reach");
+    let backend = AheadOfTime::default();
+    let mut group = criterion.benchmark_group("edges");
     for records in WIDTHS {
         let program = chain(*records);
         group.bench_function(format!("records-{records}"), |bencher| {
             bencher.iter(|| {
-                let _measured = Reacher::reach::<(), _>(
-                    &backend,
-                    &program,
-                    Reach::Loaded,
-                    &(),
-                    &mut machine,
-                );
+                let image = decode_image(black_box(program.as_slice()));
+                let measured = image.map(|image| backend.edges(&image));
+                black_box(measured)
             })
         });
     }

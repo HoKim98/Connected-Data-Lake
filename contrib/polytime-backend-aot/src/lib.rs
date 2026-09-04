@@ -201,7 +201,8 @@ where
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "aot_extent",
         level = tracing::Level::INFO,
-        skip(self, program, plugin, capabilities),
+        skip(self, extending),
+        fields(reach = ?extending.reach),
         err(Display),
     ))]
     fn extent<G>(&self, extending: Extending<'_, [u8], G>) -> Result<Extent>
@@ -244,7 +245,8 @@ where
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "aot_reach",
         level = tracing::Level::INFO,
-        skip(self, program, plugin, machine),
+        skip(self, directing),
+        fields(reach = ?directing.reach),
         err(Display),
     ))]
     fn reach<G, D>(&self, directing: Directing<'_, [u8], G, D>) -> Result<usize>
@@ -311,7 +313,7 @@ where
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "aot_compile",
         level = tracing::Level::INFO,
-        skip(self, program, machines, placement),
+        skip(self, compiling),
         err(Display),
     ))]
     fn compile(
@@ -390,7 +392,8 @@ where
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "aot_extent_ir",
         level = tracing::Level::INFO,
-        skip(self, program, plugin, capabilities),
+        skip(self, extending),
+        fields(reach = ?extending.reach),
         err(Display),
     ))]
     fn extent_ir<G>(&self, extending: Extending<'_, P, G>) -> Result<Extent>
@@ -430,7 +433,8 @@ where
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "aot_reach_ir",
         level = tracing::Level::INFO,
-        skip(self, program, plugin, machine),
+        skip(self, directing),
+        fields(reach = ?directing.reach),
         err(Display),
     ))]
     fn reach_ir<G, D>(

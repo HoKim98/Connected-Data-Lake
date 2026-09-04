@@ -13,7 +13,10 @@ use ::polyasm_format::{
     executable::{Opcode, decode as decode_executable, instructions},
     ir::Program,
 };
-use ::polytime_core::portable::{decode::decode, link::link};
+use ::polytime_core::portable::{
+    decode::decode,
+    link::{Linkable, link},
+};
 use ::polytime_frontend_llvm::{
     Frontend, LlvmFrontend,
     analysis::{ImageShape, RecordShape, shape},
@@ -184,24 +187,27 @@ fn the_frontend_names_the_language_it_accepts() {
     assert_eq!(LlvmFrontend::default().language(), Some("llvm-ir"));
 }
 
-/// A body that does nothing reserves nothing and still pays its promise.
+/// A body that does nothing reserves nothing and promises nothing.
 ///
-/// This held that such a body never touches the stack pointer, which was a
-/// claim about two things at once and only one of them survives. Every body
-/// of the image now gives the bank registers back to its caller, so every
-/// body writes the one frame row that carries the promise and an empty body
-/// writes it too. What that bought is in `Registers::reserve`: a body that
-/// calls nothing used to be handed only the volatile half of the file, which
-/// starved it and aimed it at exactly the seats its caller had put values in,
-/// and `tests/against_lli.rs` stood red at forty arguments over four bodies
-/// for the first and eleven over one for the second.
+/// A promise is the set of bank registers a body destroys, and the prologue
+/// that states it is written before the body has destroyed anything, so it
+/// promised every register the file could hand out. A body that does nothing
+/// destroys none, and it wrote the row anyway: fifteen stores at entry,
+/// fifteen loads at exit and a hundred and twenty-eight bytes of frame, for a
+/// body whose whole work is to return.
 ///
-/// The frame row is a debt to a caller and never a working frame, so what is
-/// held here is the half that still separates the two: the body asks the
-/// frame for no bytes, reads nothing and writes nothing, and its whole text
-/// is the promise and the return.
+/// `Lowering::settle_promises` writes the row again once the body is selected,
+/// against the set the selection actually took, and takes the row back where
+/// that set is empty and the frame had no other reason to exist. So the
+/// emptiest body in the tree is the one that shows the whole of what that is
+/// worth: no frame row at all, and its entire text is the return.
+///
+/// The two numbers are held apart on purpose. `frame_pushes` says whether a
+/// debt to a caller was written and `stack_bytes` says whether a working
+/// frame was asked for; a body can want the second without owing the first,
+/// and reading either one alone would let the other move unnoticed.
 #[test]
-fn a_body_that_does_nothing_reserves_nothing_and_gives_the_bank_back() {
+fn a_body_that_does_nothing_reserves_nothing_and_promises_nothing() {
     let image = lowered(EMPTY_BODY);
     let empty_body = record(&image, "empty_body");
 
@@ -210,12 +216,12 @@ fn a_body_that_does_nothing_reserves_nothing_and_gives_the_bank_back() {
         "{empty_body:?} borrowed no slot"
     );
     assert_eq!(
-        empty_body.frame_pushes, 1,
-        "{empty_body:?} carries one promise and no second frame"
+        empty_body.frame_pushes, 0,
+        "{empty_body:?} destroys no bank register, so it owes no promise"
     );
     assert_eq!(
-        empty_body.instructions, 3,
-        "{empty_body:?} is the promise and the return"
+        empty_body.instructions, 1,
+        "{empty_body:?} is the return and nothing else"
     );
     assert_eq!(empty_body.loads, 0);
     assert_eq!(empty_body.stores, 0);
@@ -389,7 +395,12 @@ fn an_emitted_image_links_and_decodes_the_way_a_loader_reads_it() {
     let image = emitted(COPY_ONE_WORD, "copy_one_word");
     let view = decode_container(&image).expect("the container decodes");
     let sections = decode_sections(view.payload()).expect("the table decodes");
-    let linked = link(&sections, view.header(), None).expect("the image links");
+    let linked = link(Linkable {
+        sections: &sections,
+        header: view.header(),
+        heap_end: None,
+    })
+    .expect("the image links");
     let program = decode(&linked.functions).expect("the image decodes");
 
     assert_eq!(
@@ -409,7 +420,12 @@ fn an_emitted_call_resolves_to_the_record_it_names() {
     let image = emitted(ALLOCATE_ONE_WORD, "allocate_one_word");
     let view = decode_container(&image).expect("the container decodes");
     let sections = decode_sections(view.payload()).expect("the table decodes");
-    let linked = link(&sections, view.header(), None).expect("the image links");
+    let linked = link(Linkable {
+        sections: &sections,
+        header: view.header(),
+        heap_end: None,
+    })
+    .expect("the image links");
     let program = decode(&linked.functions).expect("the image decodes");
     let caller = program
         .function_by_record(0)
@@ -722,7 +738,12 @@ fn an_exported_work_becomes_a_lifecycle_the_runtime_can_drive() {
     assert_eq!(named(table.heap_alloc), "wasm-direct::alloc::alloc");
     assert_eq!(named(table.heap_dealloc), "wasm-direct::alloc::dealloc");
 
-    let linked = link(&sections, view.header(), None).expect("the image links");
+    let linked = link(Linkable {
+        sections: &sections,
+        header: view.header(),
+        heap_end: None,
+    })
+    .expect("the image links");
     assert!(
         linked.lifecycle.is_some(),
         "a linked image keeps the lifecycle the loader drives it through"

@@ -34,8 +34,12 @@ use ::polytime_backend_interpret::{
 };
 use ::polytime_core::{
     capability::{Capabilities, Windows},
+    environment::{Calling, VectorFile},
     plugin::Guard,
-    portable::{abi::REGISTER_SET_WIDTH, link::link},
+    portable::{
+        abi::REGISTER_SET_WIDTH,
+        link::{Linkable, link},
+    },
 };
 use ::polytime_frontend_llvm::{
     Frontend, LlvmFrontend, options::LlvmFrontendOptions,
@@ -1599,22 +1603,17 @@ impl Environment for Lent {
     /// steps are all refused answers nothing, and nothing compared against
     /// `lli` is not a disagreement, it is a judgement that never happened.
     fn vectors(&mut self) -> Option<Vectors<'_>> {
-        Vectors::try_whole_registers(
-            &mut self.vectors,
-            NonZeroUsize::new(VECTOR_WIDTH)?,
-        )
+        Vectors::try_whole_registers(VectorFile {
+            file: &mut self.vectors,
+            width: NonZeroUsize::new(VECTOR_WIDTH)?,
+        })
     }
 
     fn enter(&mut self, _record: u32) -> Result<u32> {
         Ok(ENTERED_UNCHANGED)
     }
 
-    fn call(
-        &mut self,
-        _ordinal: u32,
-        _arguments: &[u64],
-        _answers: &mut [u64],
-    ) -> Result<usize> {
+    fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
         Ok(NO_ANSWERS)
     }
 }
@@ -1639,9 +1638,13 @@ fn linked_data<P: Program>(program: &P) -> Vec<u8> {
     let view = decode_container(&bytes).expect("the container decodes");
     let sections =
         decode_sections(view.payload()).expect("the section table decodes");
-    link(&sections, view.header(), None)
-        .expect("the image links")
-        .data
+    link(Linkable {
+        sections: &sections,
+        header: view.header(),
+        heap_end: None,
+    })
+    .expect("the image links")
+    .data
 }
 
 /// Lowers one module, enters the named function, and answers register zero.

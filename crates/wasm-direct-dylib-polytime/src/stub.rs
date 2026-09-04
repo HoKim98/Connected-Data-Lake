@@ -26,11 +26,8 @@ extern crate alloc;
 use ::alloc::vec::Vec;
 use ::polyasm_format::work::Role;
 use ::polytime_machine_host::{
-    arch::x86_64::Condition,
-    consts::{
-        FILE, GUEST_STACK_POINTER, INDIRECT_ARGUMENT, MEMORY, SCRATCH,
-        WORD_BYTES,
-    },
+    arch::x86_64::{self, Condition, Conditioned, Escaped},
+    consts::WORD_BYTES,
     options::NativeMachineOptions,
 };
 use ::wasm_direct_core::{
@@ -48,6 +45,59 @@ use crate::consts::{
     MODRM_RELATIVE, MODRM_SHORT, MODRM_WIDE, REFUSED_ANSWER, REX, REX_BASE,
     REX_INDEX, REX_REGISTER, REX_WIDE, SHIFT_RIGHT_EXTENSION,
 };
+
+/// The host register a body is entered with the guest register file in.
+///
+/// Asked of the architecture rather than written here, so the role moves in
+/// one place and a stub that meant the file cannot reach some other register
+/// by holding a figure that happens to match. The number is the encoding's
+/// own, read back out of the one statement of it the architecture keeps.
+#[inline]
+fn file() -> u8 {
+    u8::from(x86_64::register_file())
+}
+
+/// The host register a body is entered with the base of the guest's linear
+/// memory in.
+#[inline]
+fn memory() -> u8 {
+    u8::from(x86_64::linear_memory())
+}
+
+/// The host register a stub forms its own intermediate answers in.
+#[inline]
+fn scratch() -> u8 {
+    u8::from(x86_64::scratch())
+}
+
+/// The host register the shim a computed call is translated through reads the
+/// record it is asked for out of.
+///
+/// The architecture's address scratch, which is the register this machine
+/// forms an address in and the one role of the sixteen that carries a value
+/// in flight without standing for a guest register. A shim entered with the
+/// record number anywhere a guest register lives would be handed a body's own
+/// state instead.
+#[inline]
+fn indirect_argument() -> u8 {
+    u8::from(x86_64::address_scratch())
+}
+
+/// The slot of the guest register file a body's stack pointer sits in.
+///
+/// `polyasm-format`'s own number, because it is the specification's and this
+/// crate writes the slot the specification names rather than one of its own.
+#[inline]
+fn guest_stack_pointer() -> Result<u8> {
+    u8::try_from(::polyasm_format::executable::STACK_POINTER).map_err(|_| {
+        refused!(
+            InvalidData,
+            "the specification places the stack pointer at slot {}, which is \
+             further than a stub addresses",
+            ::polyasm_format::executable::STACK_POINTER
+        )
+    })
+}
 
 /// What one four-byte hole in a stub reaches.
 ///
@@ -197,9 +247,9 @@ impl Stub {
     /// Reads one guest register out of the file.
     #[inline]
     fn load_register(&mut self, into: u8, slot: u8) {
-        self.prefix(true, into, 0, FILE);
+        self.prefix(true, into, 0, self::file());
         self.code.push(0x8b);
-        self.operands(MODRM_WIDE, into, FILE);
+        self.operands(MODRM_WIDE, into, self::file());
         self.code
             .extend_from_slice(&Self::slot_offset(slot).to_le_bytes());
     }
@@ -207,9 +257,9 @@ impl Stub {
     /// Writes one guest register back into the file.
     #[inline]
     fn store_register(&mut self, slot: u8, from: u8) {
-        self.prefix(true, from, 0, FILE);
+        self.prefix(true, from, 0, self::file());
         self.code.push(0x89);
-        self.operands(MODRM_WIDE, from, FILE);
+        self.operands(MODRM_WIDE, from, self::file());
         self.code
             .extend_from_slice(&Self::slot_offset(slot).to_le_bytes());
     }
@@ -317,7 +367,7 @@ impl Stub {
     /// a descriptor and a call, which is the one sequence such a module may
     /// use: the address a thread-local stands at is the calling thread's, and
     /// no distance the linker writes can name it. The answer arrives in
-    /// [`SCRATCH`].
+    /// [`scratch`].
     ///
     /// Sixteen bytes in the shape the loader expects, with the two prefixes
     /// that make it that shape rather than two ordinary instructions.
@@ -345,8 +395,8 @@ impl Stub {
     /// object, so the distance to it is one the linker knows and no word of
     /// data, no load-time relocation and no memory read are left behind.
     fn load_dispatch(&mut self, options: NativeMachineOptions) -> Result<()> {
-        self.address_symbol(SCRATCH, Reach::Dispatch);
-        self.store_slot(options.indirect_dispatch_slot, SCRATCH)
+        self.address_symbol(self::scratch(), Reach::Dispatch);
+        self.store_slot(options.indirect_dispatch_slot, self::scratch())
     }
 
     /// Writes one host register into a slot of the file by its number.
@@ -357,9 +407,9 @@ impl Stub {
         else {
             refuse!(InvalidInput, "a file slot no displacement reaches")
         };
-        self.prefix(true, from, 0, FILE);
+        self.prefix(true, from, 0, self::file());
         self.code.push(0x89);
-        self.operands(MODRM_WIDE, from, FILE);
+        self.operands(MODRM_WIDE, from, self::file());
         self.code.extend_from_slice(&displacement.to_le_bytes());
         Ok(())
     }
@@ -441,9 +491,10 @@ impl Stub {
     /// known, and answers where that distance sits.
     fn transfer(&mut self, condition: Option<Condition>) -> u64 {
         match condition {
-            Some(condition) => {
-                self.code.extend_from_slice(&[0x0f, condition.tail()])
-            }
+            Some(condition) => self.code.extend_from_slice(&[
+                x86_64::escape(),
+                Escaped::JumpOnCondition.conditioned(Conditioned { condition }),
+            ]),
             None => self.code.push(0xe9),
         }
         let at = self.here();
@@ -522,9 +573,9 @@ impl Stub {
 /// happens.
 pub(crate) fn refused(options: NativeMachineOptions) -> Stub {
     let mut stub = Stub::default();
-    stub.place(SCRATCH, REFUSED_ANSWER);
-    stub.store_register(GUEST_RESULT, SCRATCH);
-    stub.place(SCRATCH, options.status_trapped);
+    stub.place(self::scratch(), REFUSED_ANSWER);
+    stub.store_register(GUEST_RESULT, self::scratch());
+    stub.place(self::scratch(), options.status_trapped);
     stub.answer();
     stub
 }
@@ -538,7 +589,7 @@ pub(crate) fn refused(options: NativeMachineOptions) -> Stub {
 /// because a symbol of this object is the linker's to place.
 pub(crate) fn manifest_pointer() -> Stub {
     let mut stub = Stub::default();
-    stub.address_symbol(SCRATCH, Reach::Manifest);
+    stub.address_symbol(self::scratch(), Reach::Manifest);
     stub.answer();
     stub
 }
@@ -550,7 +601,7 @@ pub(crate) fn manifest_pointer() -> Stub {
 /// second copy of a fact the manifest's own bytes fix.
 pub(crate) fn manifest_length(bytes: u32) -> Stub {
     let mut stub = Stub::default();
-    stub.place(SCRATCH, bytes);
+    stub.place(self::scratch(), bytes);
     stub.answer();
     stub
 }
@@ -592,15 +643,15 @@ pub(crate) fn indirect(
 
     let search = stub.here();
     stub.compare_registers(INDIRECT_LOW, INDIRECT_HIGH);
-    let missing = stub.transfer(Some(Condition::AboveOrEqual));
+    let missing = stub.transfer(Some(Condition::NotBelow));
     stub.copy(INDIRECT_PROBE, INDIRECT_HIGH);
     stub.subtract(INDIRECT_PROBE, INDIRECT_LOW);
     stub.halve(INDIRECT_PROBE);
     stub.add(INDIRECT_PROBE, INDIRECT_LOW);
     stub.scale(ENTRY_SECOND_SCRATCH, INDIRECT_PROBE);
-    stub.read_entry(SCRATCH, INDIRECT_INDEX, ENTRY_SECOND_SCRATCH, 0);
-    stub.compare_registers(SCRATCH, INDIRECT_ARGUMENT);
-    let found = stub.transfer(Some(Condition::Zero));
+    stub.read_entry(self::scratch(), INDIRECT_INDEX, ENTRY_SECOND_SCRATCH, 0);
+    stub.compare_registers(self::scratch(), self::indirect_argument());
+    let found = stub.transfer(Some(Condition::Equal));
     let higher = stub.transfer(Some(Condition::Below));
     stub.copy(INDIRECT_HIGH, INDIRECT_PROBE);
     let narrowed = stub.transfer(None);
@@ -613,17 +664,17 @@ pub(crate) fn indirect(
 
     stub.land(found)?;
     stub.read_entry(
-        SCRATCH,
+        self::scratch(),
         INDIRECT_INDEX,
         ENTRY_SECOND_SCRATCH,
         INDEX_ADDRESS_OFFSET,
     );
-    stub.enter_register(SCRATCH);
+    stub.enter_register(self::scratch());
 
     stub.land(missing)?;
-    stub.place(SCRATCH, REFUSED_ANSWER);
-    stub.store_register(GUEST_RESULT, SCRATCH);
-    stub.place(SCRATCH, options.status_trapped);
+    stub.place(self::scratch(), REFUSED_ANSWER);
+    stub.store_register(GUEST_RESULT, self::scratch());
+    stub.place(self::scratch(), options.status_trapped);
     stub.answer();
     Ok(stub)
 }
@@ -683,7 +734,7 @@ pub(crate) fn entry(
     stub.push(ENTRY_SAVED_ARGUMENT);
     stub.push(ENTRY_SAVED_SCRATCH);
     stub.push(ENTRY_SAVED_FRAME);
-    stub.copy(ENTRY_SAVED_ARGUMENT, FILE);
+    stub.copy(ENTRY_SAVED_ARGUMENT, self::file());
     // The register file is one per thread, so its address is the calling
     // thread's and the loader answers it. Two guests running at once would
     // otherwise enter through one file and write each other's registers, the
@@ -693,28 +744,32 @@ pub(crate) fn entry(
     // callee-saved register across the second resolution, because the resolver
     // is a call and every caller-saved register is its to use.
     stub.resolve_thread_local(Reach::MemoryBase);
-    stub.copy(ENTRY_SAVED_SCRATCH, SCRATCH);
+    stub.copy(ENTRY_SAVED_SCRATCH, self::scratch());
     stub.resolve_thread_local(Reach::File);
-    stub.copy(FILE, SCRATCH);
-    stub.read_through(MEMORY, ENTRY_SAVED_SCRATCH);
+    stub.copy(self::file(), self::scratch());
+    stub.read_through(self::memory(), ENTRY_SAVED_SCRATCH);
     // The two dispatch pointers reach code, and code stands at one address for
     // every thread, so they are one per process and each entry carries them
     // into the thread's own file.
     stub.load_dispatch(options)?;
-    stub.place(SCRATCH, stack);
-    stub.store_register(GUEST_STACK_POINTER, SCRATCH);
+    stub.place(self::scratch(), stack);
+    stub.store_register(self::guest_stack_pointer()?, self::scratch());
 
     match role {
         Role::Alloc => {
-            stub.place(SCRATCH, layout_bytes);
-            stub.store_register(GUEST_FIRST_ARGUMENT, SCRATCH);
-            stub.place(SCRATCH, layout_align);
-            stub.store_register(GUEST_SECOND_ARGUMENT, SCRATCH);
+            stub.place(self::scratch(), layout_bytes);
+            stub.store_register(GUEST_FIRST_ARGUMENT, self::scratch());
+            stub.place(self::scratch(), layout_align);
+            stub.store_register(GUEST_SECOND_ARGUMENT, self::scratch());
             stub.enter(heap);
             stub.load_register(ENTRY_SAVED_SCRATCH, GUEST_RESULT);
             stub.enter(record);
-            stub.load_register(SCRATCH, GUEST_RESULT);
-            stub.resolve(ENTRY_FIRST_SCRATCH, MEMORY, ENTRY_SAVED_SCRATCH);
+            stub.load_register(self::scratch(), GUEST_RESULT);
+            stub.resolve(
+                ENTRY_FIRST_SCRATCH,
+                self::memory(),
+                ENTRY_SAVED_SCRATCH,
+            );
             for field in 0..fields {
                 let (Some(read), Some(written)) = (
                     field.checked_mul(guest_field),
@@ -742,25 +797,25 @@ pub(crate) fn entry(
             // base itself, an address the host cannot tell from a real
             // allocation, and one it then hands back to `drop` and `dealloc`.
             // Null in the guest is null in the host.
-            stub.test(SCRATCH);
-            stub.resolve(ENTRY_FIRST_SCRATCH, MEMORY, SCRATCH);
-            stub.carry_if_unequal(SCRATCH, ENTRY_FIRST_SCRATCH);
+            stub.test(self::scratch());
+            stub.resolve(ENTRY_FIRST_SCRATCH, self::memory(), self::scratch());
+            stub.carry_if_unequal(self::scratch(), ENTRY_FIRST_SCRATCH);
         }
         Role::Start | Role::Poll => {
-            stub.subtract(ENTRY_SAVED_ARGUMENT, MEMORY);
+            stub.subtract(ENTRY_SAVED_ARGUMENT, self::memory());
             stub.store_register(GUEST_FIRST_ARGUMENT, ENTRY_SAVED_ARGUMENT);
             stub.enter(record);
-            stub.copy(ENTRY_FIRST_SCRATCH, SCRATCH);
+            stub.copy(ENTRY_FIRST_SCRATCH, self::scratch());
             stub.load_register(ENTRY_SECOND_SCRATCH, GUEST_RESULT);
-            stub.clear(SCRATCH);
+            stub.clear(self::scratch());
             stub.test(ENTRY_SECOND_SCRATCH);
-            stub.set_if_unequal(SCRATCH);
+            stub.set_if_unequal(self::scratch());
             stub.compare(ENTRY_FIRST_SCRATCH, options.status_returned);
             stub.place(ENTRY_FIRST_SCRATCH, GUEST_POLL_TRAP);
-            stub.copy_if_unequal(SCRATCH, ENTRY_FIRST_SCRATCH);
+            stub.copy_if_unequal(self::scratch(), ENTRY_FIRST_SCRATCH);
         }
         Role::Drop | Role::Dealloc => {
-            stub.subtract(ENTRY_SAVED_ARGUMENT, MEMORY);
+            stub.subtract(ENTRY_SAVED_ARGUMENT, self::memory());
             stub.store_register(GUEST_FIRST_ARGUMENT, ENTRY_SAVED_ARGUMENT);
             stub.enter(record);
         }

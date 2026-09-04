@@ -13,10 +13,7 @@
 
 use core::fmt;
 
-use ::polytime_core::{
-    plugin::{Guard, Refusal, Refused},
-    portable::site::Site,
-};
+use ::polytime_core::plugin::{Guard, Refusal, Refused};
 use ::wasm_direct_core::result::Result;
 
 use crate::consts::DEFAULT_EMITTER;
@@ -98,13 +95,15 @@ fn widest_record(bodies: &::polytime_backend_jit::analysis::Bodies) -> usize {
     let mut scratch = ::alloc::vec::Vec::new();
     for body in bodies.bodies() {
         if ::polytime_backend_jit::walk::direct(
-            bodies,
-            body,
-            &(),
-            &mut counting,
-            &mut scratch,
-            &[],
-            usize::from(::polytime_core::consts::DEFAULT_MACHINE),
+            ::polytime_backend_jit::walk::Directing {
+                bodies,
+                body,
+                plugin: &(),
+                machine: &mut counting,
+                scratch: &mut scratch,
+                placed: &[],
+                here: usize::from(::polytime_core::consts::DEFAULT_MACHINE),
+            },
         )
         .is_err()
         {
@@ -232,9 +231,12 @@ fn linked_program(bytes: &[u8]) -> ::wasm_direct_core::result::Result<Linked> {
     )?;
     let linked =
         crate::core_host::map_result(::polytime_core::portable::link::link(
-            &sections,
-            header,
-            ::polytime_machine_host::portable::memory::stack_base(),
+            ::polytime_core::portable::link::Linkable {
+                sections: &sections,
+                header,
+                heap_end: ::polytime_machine_host::portable::memory::stack_base(
+                ),
+            },
         ))?;
     let pointer_width = linked.pointer_width;
     let Some(lifecycle) = linked.lifecycle else {
@@ -284,6 +286,12 @@ fn linked_program(bytes: &[u8]) -> ::wasm_direct_core::result::Result<Linked> {
 /// the record it is emitting half written and open and a machine has no way
 /// to abandon one.
 ///
+/// The trial's landings, its waiting jumps and its unwritten entries are
+/// emptied before every body for that same reason. A record the trial refused
+/// never closed, so nothing emptied them for it, and the next body would land
+/// on a step of a record that is not its own and fill the room the trial holds
+/// for entries with bodies that were never kept.
+///
 /// The opcode tallies are the live opcodes of the records that failed, less
 /// every opcode some record did lower, counted by how many refused records
 /// carry each one and ordered by that count. A record refuses for one reason
@@ -311,20 +319,22 @@ pub(crate) fn compile_shared_object(
     };
     use ::polytime_backend_jit::analysis::{Metrics, shape_ir};
     use ::polytime_backend_jit::options::JitOptions;
+    use ::polytime_backend_jit::walk::Directing;
     use ::polytime_backend_jit::walk::direct;
+    use ::wasm_direct_core::primitive::Primitive;
+
     use ::polytime_machine_host::{
-        NativeMachine,
-        arch::x86_64::Entry,
-        native::{Pending, Placed},
+        Assembler, NativeEmitter, Waiting, native::Pending,
         options::NativeMachineOptions,
     };
 
-    use crate::consts::{
-        MACHINE_HOST_CODE_BYTES_PER_DIRECTIVE,
-        MACHINE_HOST_CODE_BYTES_PER_RECORD,
-        MACHINE_HOST_INSTRUCTIONS_PER_DIRECTIVE,
-        MACHINE_HOST_MAP_ENTRIES_PER_RECORD,
-        MACHINE_HOST_PENDING_ENTRIES_PER_RECORD, MACHINE_HOST_REGISTERS,
+    use crate::{
+        consts::{
+            MACHINE_HOST_CODE_BYTES_PER_DIRECTIVE,
+            MACHINE_HOST_CODE_BYTES_PER_RECORD,
+            MACHINE_HOST_PENDING_ENTRIES_PER_RECORD, MACHINE_HOST_REGISTERS,
+        },
+        object::Placement,
     };
 
     let Linked {
@@ -349,31 +359,37 @@ pub(crate) fn compile_shared_object(
     let lent = records.max(1);
 
     let native = NativeMachineOptions::default();
-    let widest = self::widest_record(&bodies);
+    let widest = self::widest_record(&bodies).max(1);
     let mut trial_code =
         vec![0_u8; widest * MACHINE_HOST_CODE_BYTES_PER_DIRECTIVE];
-    let mut trial_map =
-        vec![Entry::EMPTY; widest * MACHINE_HOST_INSTRUCTIONS_PER_DIRECTIVE];
-    let mut trial_placed = vec![Placed::EMPTY; 1];
-    let mut trial_pending = vec![Pending::EMPTY; widest];
+    let mut trial_landings: Vec<Option<usize>> = vec![None; widest];
+    let mut trial_transfers: Vec<Option<Waiting>> = vec![None; widest];
+    let mut trial_pendings: Vec<Option<Pending>> = vec![None; widest];
     let mut trial_linear = Vec::new();
+    let mut trial_file = vec![0_u64; MACHINE_HOST_REGISTERS];
 
     let mut code = vec![0_u8; lent * MACHINE_HOST_CODE_BYTES_PER_RECORD];
-    let mut map =
-        vec![Entry::EMPTY; lent * MACHINE_HOST_MAP_ENTRIES_PER_RECORD];
-    let mut placed = vec![Placed::EMPTY; lent];
-    let mut pending =
-        vec![Pending::EMPTY; lent * MACHINE_HOST_PENDING_ENTRIES_PER_RECORD];
+    let mut landings: Vec<Option<usize>> = vec![None; widest];
+    let mut transfers: Vec<Option<Waiting>> = vec![None; widest];
+    let mut pendings: Vec<Option<Pending>> =
+        vec![None; lent * MACHINE_HOST_PENDING_ENTRIES_PER_RECORD];
     let mut linear = Vec::new();
-    let mut machine = NativeMachine::<MACHINE_HOST_REGISTERS>::new(
-        native,
-        Capabilities::NATIVE,
-        &mut code,
-        &mut map,
-        &mut placed,
-        &mut pending,
-        &mut linear,
-    );
+    let mut file = vec![0_u64; MACHINE_HOST_REGISTERS];
+    let mut placed: Vec<Placement> = Vec::with_capacity(lent);
+    let mut machine = NativeEmitter {
+        assembler: Assembler {
+            into: &mut code,
+            written: 0,
+        },
+        options: native,
+        capabilities: Capabilities::NATIVE,
+        linear: &mut linear,
+        file: &mut file,
+        opened: None,
+        landings: &mut landings,
+        transfers: &mut transfers,
+        pendings: &mut pendings,
+    };
 
     let here = usize::from(::polytime_core::consts::DEFAULT_MACHINE);
     let mut scratch = Vec::new();
@@ -385,37 +401,50 @@ pub(crate) fn compile_shared_object(
             capabilities: Capabilities::NATIVE,
             ..::polytime_backend_jit::Counting::default()
         };
-        let shaped = direct(
-            &bodies,
+        let shaped = direct(Directing {
+            bodies: &bodies,
             body,
-            &causes,
-            &mut counting,
-            &mut scratch,
-            &[],
+            plugin: &causes,
+            machine: &mut counting,
+            scratch: &mut scratch,
+            placed: &[],
             here,
-        );
-        let mut attempt = NativeMachine::<MACHINE_HOST_REGISTERS>::new(
-            native,
-            Capabilities::NATIVE,
-            &mut trial_code,
-            &mut trial_map,
-            &mut trial_placed,
-            &mut trial_pending,
-            &mut trial_linear,
-        );
+        });
+        for landing in &mut trial_landings {
+            *landing = None;
+        }
+        for transfer in &mut trial_transfers {
+            *transfer = None;
+        }
+        for pending in &mut trial_pendings {
+            *pending = None;
+        }
+        let mut attempt = NativeEmitter {
+            assembler: Assembler {
+                into: &mut trial_code,
+                written: 0,
+            },
+            options: native,
+            capabilities: Capabilities::NATIVE,
+            linear: &mut trial_linear,
+            file: &mut trial_file,
+            opened: None,
+            landings: &mut trial_landings,
+            transfers: &mut trial_transfers,
+            pendings: &mut trial_pendings,
+        };
         let spelling = match shaped {
-            Ok(_) => direct(
-                &bodies,
+            Ok(_) => direct(Directing {
+                bodies: &bodies,
                 body,
-                &causes,
-                &mut attempt,
-                &mut scratch,
-                &[],
+                plugin: &causes,
+                machine: &mut attempt,
+                scratch: &mut scratch,
+                placed: &[],
                 here,
-            ),
+            }),
             Err(refusal) => Err(refusal),
         };
-        let directed = attempt.at_pc();
         drop(attempt);
         if let Err(refusal) = spelling {
             let kind = refusal.kind();
@@ -436,18 +465,9 @@ pub(crate) fn compile_shared_object(
                 Some((_, refusal)) => {
                     ::alloc::format!("a check refused the body: {refusal:?}")
                 }
-                None => match directed
-                    .and_then(|pc| self::spelled_at(&bodies, body.record, pc))
-                {
-                    Some(tag) => ::alloc::format!(
-                        "the machine refuses {kind}, directed last at the \
-                         step spelled {tag:?}"
-                    ),
-                    None => ::alloc::format!(
-                        "the walk refuses {kind} before directing any step \
-                         of this body"
-                    ),
-                },
+                None => ::alloc::format!(
+                    "the machine refuses {kind} while spelling this body"
+                ),
             };
             match refused.iter_mut().find(|(held, _)| *held == cause) {
                 Some((_, records)) => *records += 1,
@@ -455,16 +475,47 @@ pub(crate) fn compile_shared_object(
             }
             continue;
         }
-        direct(&bodies, body, &(), &mut machine, &mut scratch, &[], here)?;
+        let opened = machine.assembler.written;
+        direct(Directing {
+            bodies: &bodies,
+            body,
+            plugin: &(),
+            machine: &mut machine,
+            scratch: &mut scratch,
+            placed: &[],
+            here,
+        })?;
+        let closed = machine.assembler.written;
+        let (Some(code), Some(code_len)) = (
+            u32::try_from_usize(opened),
+            closed.checked_sub(opened).and_then(u32::try_from_usize),
+        ) else {
+            refuse!(
+                InvalidData,
+                "record {} is written past the bytes an object addresses",
+                body.record
+            )
+        };
+        placed.push(Placement {
+            record: body.record,
+            code,
+            code_len,
+        });
         compiled += 1;
     }
     refused.sort_unstable_by(|left, right| right.1.cmp(&left.1));
 
-    let emitted_code = machine.code().to_vec();
-    let emitted_map = machine.map().to_vec();
-    let emitted_placed = machine.placed().to_vec();
-    let emitted_pending = machine.pending().to_vec();
+    let written = machine.assembler.written;
+    let emitted_pending: Vec<Pending> =
+        machine.pendings.iter().flatten().copied().collect();
     drop(machine);
+    let Some(emitted_code) = code.get(..written) else {
+        refuse!(
+            InvalidData,
+            "the emitter stands at byte {written} of {} it was lent",
+            code.len()
+        )
+    };
 
     let mut labels: Vec<(u32, u32, ::alloc::string::String)> = Vec::new();
     for body in bodies.bodies() {
@@ -493,12 +544,11 @@ pub(crate) fn compile_shared_object(
 
     let emitted = crate::object::write(
         crate::object::Image {
-            code: &emitted_code,
+            code: emitted_code,
             lifecycle: &lifecycle,
-            map: &emitted_map,
             options: native,
             pending: &emitted_pending,
-            placed: &emitted_placed,
+            placed: &placed,
             pointer_width,
             stack,
         },

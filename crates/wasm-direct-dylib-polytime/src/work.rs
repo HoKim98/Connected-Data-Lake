@@ -153,8 +153,9 @@ impl PolytimeWorkTemplate {
     /// one work per offloadable graph unit and a caller asking for a name is
     /// asking which of them, not whether all of them are named.
     #[must_use]
-    pub fn named(&self) -> Option<(alloc::string::String, alloc::string::String)>
-    {
+    pub fn named(
+        &self,
+    ) -> Option<(alloc::string::String, alloc::string::String)> {
         let carried = self.template.manifest_str()?;
         let (namespace, name) = ::core::str::from_utf8(carried.to_bytes())
             .ok()?

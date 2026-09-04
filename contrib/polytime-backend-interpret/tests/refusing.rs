@@ -30,7 +30,7 @@ use ::wasm_direct_core::{
 };
 
 use ::polytime_backend_interpret::{
-    Environment, InterpretBackend, InterpretOptions, Reach,
+    Calling, Environment, InterpretBackend, InterpretOptions, Ranged, Reach,
 };
 use ::polytime_backend_jit::analysis::{Bodies, ShapeOptions};
 use ::polytime_core::{
@@ -127,12 +127,7 @@ impl Environment for Bounded {
     }
 
     /// Refuses, because no body here reaches a host operation.
-    fn call(
-        &mut self,
-        _ordinal: u32,
-        _arguments: &[u64],
-        _answers: &mut [u64],
-    ) -> Result<usize> {
+    fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
         Err(Error::from_kind(ErrorKind::Unsupported))
     }
 
@@ -141,7 +136,8 @@ impl Environment for Bounded {
     /// The reading half is left to the trait, which lends the whole window,
     /// so the span below is readable and not writable and that is the only
     /// way the two answers can differ at all.
-    fn write_at(&mut self, at: u64, len: usize) -> Option<&mut [u8]> {
+    fn write_at(&mut self, ranged: Ranged) -> Option<&mut [u8]> {
+        let Ranged { at, len } = ranged;
         let start = usize::try_from(at).ok()?;
         let end = start.checked_add(len)?;
         if Self::forbidden(start, end) {

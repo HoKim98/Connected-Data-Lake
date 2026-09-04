@@ -3442,7 +3442,9 @@ fn held(step: &Step, registers: usize) -> Result<()> {
     if step.regs.iter().zip(step.opcode.banks().slots()).any(
         |(register, bank)| {
             matches!(bank, Some(Bank::Integer))
-                && usize::from(*register) >= registers
+                && register.is_some_and(|named| {
+                    usize::from(named.number()) >= registers
+                })
         },
     ) {
         bail!(

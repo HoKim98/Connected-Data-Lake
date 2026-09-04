@@ -56,7 +56,6 @@ clap = { workspace = true, features = ["derive", "env", "std"] }
 
 [dev-dependencies]
 criterion = { workspace = true }
-polytime-machine-host = { workspace = true }
 
 [[bench]]
 harness = false

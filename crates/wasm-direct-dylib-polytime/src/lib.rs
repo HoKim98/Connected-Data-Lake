@@ -218,7 +218,7 @@ pub fn compile_shared_object(
 /// bytes needs none of them.
 pub fn reserve_aot_guest_memory(
     poly: &Path,
-) -> Result<::polytime_machine_host::virtual_memory::GuestMapping> {
+) -> Result<::polytime_machine_host::sys::linux::virtual_memory::GuestMapping> {
     use ::wasm_direct_core::primitive::Primitive;
 
     let bytes_read = fs::read(poly)?;
@@ -240,22 +240,28 @@ pub fn reserve_aot_guest_memory(
     // so a caller that holds this holds both and a caller that drops it has
     // neither.
     let reserved =
-        ::polytime_machine_host::virtual_memory::GuestMapping::map(bytes)
-            .map_err(|_| {
-                refused!(
-                    OutOfMemory,
-                    "the kernel places no reservation of {bytes} guest bytes"
-                )
-            })?;
-    let base = reserved.base();
-    // SAFETY: the reservation is just made at this address for this length.
-    unsafe { ::polytime_machine_host::virtual_memory::commit_at(base, bytes) }
+        ::polytime_machine_host::sys::linux::virtual_memory::GuestMapping::map(
+            bytes,
+        )
         .map_err(|_| {
             refused!(
                 OutOfMemory,
-                "the kernel commits none of the {bytes} reserved guest bytes"
+                "the kernel places no reservation of {bytes} guest bytes"
             )
         })?;
+    let base = reserved.base();
+    // SAFETY: the reservation is just made at this address for this length.
+    unsafe {
+        ::polytime_machine_host::sys::linux::virtual_memory::commit_at(
+            base, bytes,
+        )
+    }
+    .map_err(|_| {
+        refused!(
+            OutOfMemory,
+            "the kernel commits none of the {bytes} reserved guest bytes"
+        )
+    })?;
     let runtime = ::polytime::Runtime::<(), (), (), ()>::default();
     let artifact = map_result(runtime.image(
         &bytes_read,
@@ -308,6 +314,8 @@ fn keep_read_only(
     bytes: usize,
     read_only: &[::core::ops::Range<usize>],
 ) -> Result<()> {
+    use ::polytime_machine_host::sys::linux::virtual_memory;
+
     for extent in read_only {
         if extent.end > bytes {
             refuse!(
@@ -327,9 +335,7 @@ fn keep_read_only(
         // ends no further than `bytes`, and narrowing moves both edges
         // inward, so this window lies inside the reservation just committed.
         unsafe {
-            ::polytime_machine_host::virtual_memory::protect_read_at(
-                window, len,
-            )
+            virtual_memory::protect_read_at(window, len)
         }
         .map_err(|_| {
             refused!(

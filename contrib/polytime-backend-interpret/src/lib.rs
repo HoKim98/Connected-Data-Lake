@@ -63,7 +63,7 @@ pub use ::polytime_core::{
         Backend, Compiling, Directing, Extending, Extent, Reach, Reacher,
     },
     capability::Capabilities,
-    environment::{Environment, Vectors},
+    environment::{Calling, Environment, Ranged, VectorFile, Vectors},
     machine::{Emitter, Machine},
     plugin::Guard,
 };
@@ -194,7 +194,8 @@ impl Reacher for InterpretBackend {
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "interpret_reach",
         level = tracing::Level::INFO,
-        skip(self, program, plugin, machine),
+        skip(self, directing),
+        fields(reach = ?directing.reach),
         err(Display),
     ))]
     fn reach<G, D>(&self, directing: Directing<'_, [u8], G, D>) -> Result<usize>

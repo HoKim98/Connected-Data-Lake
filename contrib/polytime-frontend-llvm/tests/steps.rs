@@ -85,7 +85,7 @@
 use ::core::num::NonZeroUsize;
 
 use ::polyasm_format::{
-    decode_container, decode_sections, executable, ir::Program,
+    decode_container, decode_sections, executable, ir::Program, saved,
 };
 use ::polytime_frontend_llvm::{
     Frontend, LlvmFrontend, options::LlvmFrontendOptions,
@@ -225,6 +225,30 @@ const SHAPES: &[Shaped] = &[
         body: "a_run_is_ordered",
         steps: steps(3),
     },
+    Shaped {
+        source: MEMORY_RUNS,
+        entry: "a_run_is_equal",
+        body: "a_run_is_equal",
+        steps: steps(3),
+    },
+    Shaped {
+        source: MEMORY_RUNS,
+        entry: "a_named_run_is_copied",
+        body: "a_named_run_is_copied",
+        steps: steps(2),
+    },
+    Shaped {
+        source: MEMORY_RUNS,
+        entry: "a_named_run_is_moved",
+        body: "a_named_run_is_moved",
+        steps: steps(2),
+    },
+    Shaped {
+        source: MEMORY_RUNS,
+        entry: "a_named_run_is_filled",
+        body: "a_named_run_is_filled",
+        steps: steps(2),
+    },
 ];
 
 /// Answers the steps one named body of one lowered module is spelled as.
@@ -294,5 +318,199 @@ fn every_body_is_spelled_as_many_steps_as_it_was() {
         SHAPES.len(),
         apart.join("\n"),
         lengths.join("\n")
+    );
+}
+
+/// Where the fixtures this census walks stand.
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+
+/// What the whole fixture set is spelled as, all bodies together.
+///
+/// `SHAPES` above records eighteen bodies a person chose, which is what makes
+/// it readable and also what makes it partial: a change that lengthens the
+/// other several hundred bodies moves nothing there. This walks every fixture
+/// this crate holds, lowers each one, and sums what came out. It is one
+/// number for a whole tree rather than a number per body, so it says only
+/// that something moved — `SHAPES` and the failure text below say what.
+///
+/// # What the three numbers are
+///
+/// The steps are the work. The frame words and the promised registers are
+/// what a body owes its caller, and they are counted apart because they cost
+/// differently: a frame word is one step at each end of a body, and each
+/// register it promises is a store at entry and a load at exit on top of
+/// that. A body promising the whole file pays fifteen of each and a hundred
+/// and twenty-eight bytes of frame, and `Lowering::settle_promises` writes
+/// the word again against the set the selection actually took.
+///
+/// So `WHOLE_FILE_PROMISES` is the standing target and not a fact about the
+/// tree: it counts the bodies that still promise every register the file can
+/// hand out. Each one is either a body under real pressure or a body the
+/// selection walked wider than it had to, and the failure text names them so
+/// the two can be told apart. It goes down or it stays; a change that raises
+/// it is a change that made every one of those bodies longer.
+struct Counted {
+    /// Fixtures that lowered, which is every one this census counted a body
+    /// of.
+    lowered: usize,
+    /// Bodies walked, across every fixture that lowered.
+    bodies: usize,
+    /// Steps those bodies are spelled as, all together.
+    steps: usize,
+    /// Frame words those bodies write, all together.
+    frame_words: usize,
+    /// Bank registers those frame words promise, all together.
+    promised: usize,
+    /// Bodies whose promise is every register the file can hand out.
+    whole_file: usize,
+}
+
+/// How many fixtures this crate holds that this census lowers.
+///
+/// Every one of them. A fixture that stopped lowering would be a refusal
+/// counted here and named in the failure text, and the number of bodies below
+/// would fall with it — which is why the two are held apart: a census that
+/// summed a refusal as a body of no steps would get cheaper as the frontend
+/// got worse.
+const LOWERED_FIXTURES: usize = 114;
+
+/// Every body of every lowered fixture.
+const BODIES: usize = 643;
+
+/// What those bodies are spelled as, all together.
+const STEPS: usize = 21_048;
+
+/// How many frame words they write between them.
+const FRAME_WORDS: usize = 366;
+
+/// How many bank registers those words promise between them.
+const PROMISED: usize = 2_904;
+
+/// How many of those bodies promise every register the file can hand out.
+const WHOLE_FILE_PROMISES: usize = 91;
+
+/// Walks every fixture and answers what the whole set costs.
+///
+/// A fixture this frontend cannot yet lower is counted as a refusal and never
+/// as a body of no steps, because the two are different answers and summing
+/// them together would let the census fall as the frontend got worse.
+fn counted() -> (Counted, Vec<String>, Vec<String>) {
+    let mut held = Counted {
+        lowered: 0,
+        bodies: 0,
+        steps: 0,
+        frame_words: 0,
+        promised: 0,
+        whole_file: 0,
+    };
+    let mut refused = Vec::new();
+    let mut widest = Vec::new();
+    let mut fixtures = Vec::new();
+    let reading = ::std::fs::read_dir(FIXTURES).expect("the fixtures read");
+    for entry in reading {
+        let path = entry.expect("a fixture entry reads").path();
+        if path.extension().is_some_and(|held| held == "ll") {
+            fixtures.push(path);
+        }
+    }
+    fixtures.sort();
+    for path in &fixtures {
+        let named = path
+            .file_name()
+            .and_then(|held| held.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let source = ::std::fs::read(path).expect("a fixture reads");
+        let mut options = LlvmFrontendOptions::default();
+        options.opt_level = 0;
+        let program = match LlvmFrontend::new(options).translate(&source) {
+            Ok(program) => program,
+            Err(error) => {
+                refused.push(format!("{named}\t{error}"));
+                continue;
+            }
+        };
+        let Some(encoded) = Program::encoded(&program) else {
+            refused.push(format!("{named}\tcarries no encoding"));
+            continue;
+        };
+        held.lowered += 1;
+        let bytes = encoded.to_vec();
+        let view = decode_container(&bytes).expect("the container decodes");
+        let sections =
+            decode_sections(view.payload()).expect("the table decodes");
+        for section in sections {
+            let Ok(image) = executable::decode(&section) else {
+                continue;
+            };
+            for function in image.functions() {
+                held.bodies += 1;
+                let mut promised = 0_usize;
+                for instruction in function.instructions() {
+                    held.steps += 1;
+                    if instruction.opcode() != executable::Opcode::PushFrameSave
+                    {
+                        continue;
+                    }
+                    held.frame_words += 1;
+                    let Ok(operands) =
+                        <[u8; 4]>::try_from(instruction.operands())
+                    else {
+                        continue;
+                    };
+                    let word = u32::from_le_bytes(operands);
+                    let mask = saved::preserved(word);
+                    let count = usize::try_from(saved::counted(mask))
+                        .unwrap_or_default();
+                    promised += count;
+                    if mask == saved::every() {
+                        held.whole_file += 1;
+                        widest.push(format!(
+                            "{named}\t{}\t{count}",
+                            function.name()
+                        ));
+                    }
+                }
+                held.promised += promised;
+            }
+        }
+    }
+    (held, refused, widest)
+}
+
+/// The whole fixture set still costs what this tree recorded it costing.
+#[test]
+fn every_fixture_together_costs_what_it_did() {
+    let (held, refused, widest) = counted();
+    assert_eq!(
+        held.whole_file,
+        WHOLE_FILE_PROMISES,
+        "{} bodies promise the whole file where this tree recorded \
+         {WHOLE_FILE_PROMISES}:\n{}",
+        held.whole_file,
+        widest.join("\n")
+    );
+    assert_eq!(
+        (held.bodies, held.steps, held.frame_words, held.promised),
+        (BODIES, STEPS, FRAME_WORDS, PROMISED),
+        "the fixture set is spelled as {} steps over {} bodies, writing {} \
+         frame words that promise {} registers, where this tree recorded \
+         {STEPS} over {BODIES}, writing {FRAME_WORDS} promising \
+         {PROMISED}\n\n{} fixtures this frontend refused:\n{}",
+        held.steps,
+        held.bodies,
+        held.frame_words,
+        held.promised,
+        refused.len(),
+        refused.join("\n")
+    );
+    assert_eq!(
+        held.lowered,
+        LOWERED_FIXTURES,
+        "{} fixtures lowered where this tree recorded {LOWERED_FIXTURES}, \
+         and {} were refused:\n{}",
+        held.lowered,
+        refused.len(),
+        refused.join("\n")
     );
 }

@@ -1,6 +1,6 @@
 use core::{fmt, panic::Location};
 
-use crate::portable::site::Site;
+use crate::portable::{container::ContainerRefusal, site::Site};
 
 /// A PolyASM execution failure category.
 ///
@@ -35,6 +35,16 @@ pub enum ErrorKind {
 /// A location-aware PolyASM execution error.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Error {
+    /// Which of the container pass's refusals answered and what it had read,
+    /// and nothing where the failure did not come from that pass.
+    ///
+    /// A category and a coordinate say what failed and where in the guest.
+    /// They say nothing of *why a reader turned the bytes down*, and the
+    /// container pass reads two candidate layouts, so its category alone left
+    /// a reader unable to tell a rejected layout from one nothing had
+    /// consulted. This is that half, and it is a closed name per refusal so a
+    /// refusal that gains a cause cannot be given a number instead.
+    container: Option<ContainerRefusal>,
     /// The body the failure belongs to, and nothing when it belongs to the
     /// module rather than to a body.
     function: Option<u32>,
@@ -118,6 +128,7 @@ impl Error {
     pub const fn in_function(at: InFunction) -> Self {
         let InFunction { function, kind } = at;
         Self {
+            container: None,
             function: Some(function),
             kind,
             pc: None,
@@ -133,6 +144,7 @@ impl Error {
     #[inline]
     pub const fn in_module(kind: ErrorKind) -> Self {
         Self {
+            container: None,
             function: None,
             kind,
             pc: None,
@@ -150,6 +162,7 @@ impl Error {
     pub const fn at(at: At) -> Self {
         let At { function, kind, pc } = at;
         Self {
+            container: None,
             function,
             kind,
             pc,
@@ -167,6 +180,7 @@ impl Error {
     pub const fn at_site(at: AtSite) -> Self {
         let AtSite { kind, site } = at;
         Self {
+            container: None,
             function: Some(site.function),
             kind,
             pc: Some(site.pc),
@@ -203,6 +217,28 @@ impl Error {
         }
     }
 
+    /// Returns this failure with what the container pass had read recorded
+    /// on it.
+    ///
+    /// The container pass consults two candidate payload layouts and refuses
+    /// when neither answers. Which of them was rejected, which was never
+    /// consulted, and what each reader said are what a producer is fixed by,
+    /// and the category alone carries none of it.
+    #[inline]
+    pub const fn from_container(self, refusal: ContainerRefusal) -> Self {
+        Self {
+            container: Some(refusal),
+            ..self
+        }
+    }
+
+    /// Returns what the container pass had read when it refused, and nothing
+    /// where the failure did not come from that pass.
+    #[inline]
+    pub const fn container(&self) -> Option<ContainerRefusal> {
+        self.container
+    }
+
     /// Returns the failing function index, and nothing when the failure
     /// belongs to the module rather than to a body.
     #[inline]
@@ -235,37 +271,64 @@ impl ::core::error::Error for Error {}
 
 /// Converts a location-aware PolyASM failure into the common core failure.
 ///
-/// The core error records only a category, so this is the one place the
-/// function and instruction are dropped; every boundary that reports a
-/// PolyASM failure to `wasm-direct-core` agrees on the category here.
+/// The core error records only a category, so this is where the function, the
+/// instruction, the container refusal and the origin stop being values a
+/// caller can read. That is exactly why every arm states the whole sentence
+/// on its way through: the category is what the caller branches on and the
+/// sentence is what a reader is fixed by, and a boundary that keeps only the
+/// first throws the second away with nothing to show for it.
+///
+/// The categories are as many as the core vocabulary has words for. Fifteen
+/// of these twenty once arrived as `InvalidData`, so a lane that was missing,
+/// a divisor that was zero, a region still held open and a run that had been
+/// asked to stop were one value by the time a caller read them, and no caller
+/// could act differently on any of them. Each arm now answers the core word
+/// that says what a caller can do about it, and the arms that still share one
+/// are the ones the core vocabulary genuinely does not separate.
 impl From<Error> for ::wasm_direct_core::error::Error {
     fn from(error: Error) -> Self {
-        use ::wasm_direct_core::error::ErrorKind as CoreErrorKind;
-
-        let category = match error.kind() {
-            ErrorKind::MemoryUnavailable => CoreErrorKind::OutOfMemory,
-            ErrorKind::MemoryReadOnly => CoreErrorKind::PermissionDenied,
-            ErrorKind::LaneUnavailable
-            | ErrorKind::UnsupportedInstruction
-            | ErrorKind::UnsupportedSyscall => CoreErrorKind::Unsupported,
-            ErrorKind::CallDepthExceeded
-            | ErrorKind::DivisionByZero
+        match error.kind() {
+            ErrorKind::CallDepthExceeded | ErrorKind::MemoryUnavailable => {
+                refused!(OutOfMemory, "a PolyASM budget ran out: {error}")
+            }
+            ErrorKind::DivisionByZero
             | ErrorKind::InvalidArgument
-            | ErrorKind::InvalidModule
-            | ErrorKind::InvalidWasm
-            | ErrorKind::KernelLoaderInfrastructure
-            | ErrorKind::KernelVerifierRejected
             | ErrorKind::MemoryOutOfBounds
             | ErrorKind::MissingDemandBounds
-            | ErrorKind::NumericOverflow
-            | ErrorKind::OpenEbpfRegion
-            | ErrorKind::TerminationPending
-            | ErrorKind::Trap
+            | ErrorKind::NumericOverflow => refused!(
+                InvalidInput,
+                "a value the PolyASM run was handed is wrong: {error}"
+            ),
+            ErrorKind::InvalidModule | ErrorKind::InvalidWasm => {
+                refused!(InvalidData, "a PolyASM image is malformed: {error}")
+            }
+            ErrorKind::KernelLoaderInfrastructure => refused!(
+                Other,
+                "the machinery that loads a PolyASM image failed: {error}"
+            ),
+            ErrorKind::KernelVerifierRejected | ErrorKind::MemoryReadOnly => {
+                refused!(
+                    PermissionDenied,
+                    "an authority refused a PolyASM access: {error}"
+                )
+            }
+            ErrorKind::LaneUnavailable
             | ErrorKind::UnsupportedEbpfAbiType
-            | ErrorKind::UnsupportedEbpfArity => CoreErrorKind::InvalidData,
-        };
-
-        Self::from_kind(category)
+            | ErrorKind::UnsupportedEbpfArity
+            | ErrorKind::UnsupportedInstruction
+            | ErrorKind::UnsupportedSyscall => refused!(
+                Unsupported,
+                "this host cannot run what the PolyASM image asks for: {error}"
+            ),
+            ErrorKind::OpenEbpfRegion => refused!(
+                ResourceBusy,
+                "a PolyASM region is still held open: {error}"
+            ),
+            ErrorKind::TerminationPending | ErrorKind::Trap => refused!(
+                Interrupted,
+                "the PolyASM run stopped where it stood: {error}"
+            ),
+        }
     }
 }
 
@@ -281,6 +344,9 @@ impl fmt::Display for Error {
                 "PolyASM {:?} in function {function} at instruction {pc}",
                 self.kind
             )?,
+        }
+        if let Some(refusal) = self.container {
+            write!(f, ", because {refusal}")?;
         }
         match self.origin {
             None => Ok(()),

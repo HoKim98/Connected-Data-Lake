@@ -29,7 +29,7 @@
 
 use ::polyasm_format::syscall::{self, Id};
 use ::polytime_core::portable::{
-    error::{Error, ErrorKind, Result},
+    error::{Error, ErrorKind, InSite, Result},
     site::Site,
 };
 use ::polytime_machine_host::{PortableGuestMemory, consts::HOST_CALL_WIDTH};
@@ -120,7 +120,7 @@ impl PortableGuestMemory for FixedGuestMemory {
 /// Reports one refusal at the place it happened.
 #[inline]
 fn failure(kind: ErrorKind, site: Option<Site>) -> Error {
-    Error::in_site(kind, site)
+    Error::in_site(InSite { kind, site })
 }
 
 /// What one registered numeric identity is, read once at compile time.

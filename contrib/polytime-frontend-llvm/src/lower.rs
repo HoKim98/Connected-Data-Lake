@@ -674,6 +674,7 @@ impl Registers {
         Some(register)
     }
 
+
     /// Records that one register has been given to a value of this body.
     ///
     /// A body destroys every register it is ever handed, and it owes its

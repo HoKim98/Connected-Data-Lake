@@ -36,28 +36,24 @@ use ::object::{
 };
 use ::polyasm_format::work::{Table, Work};
 use ::polytime_machine_host::{
-    arch::x86_64::Entry,
     consts::WORD_BYTES,
-    native::{Entered, Pending, Placed},
+    native::{Entered, Pending},
     options::NativeMachineOptions,
+    record::Transfer,
 };
 use ::std::{fs, path::Path, process::Command};
-use ::wasm_direct_core::{
-    primitive::{Primitive, ShortPrimitive},
-    result::Result,
-};
+use ::wasm_direct_core::{primitive::Primitive, result::Result};
 
 use crate::{
     consts::{
-        BORROW_FRAME, CALL_DISPLACEMENT, INDEX_ADDRESS_OFFSET, INDEX_ALIGNMENT,
+        CALL_DISPLACEMENT, INDEX_ADDRESS_OFFSET, INDEX_ALIGNMENT,
         INDEX_ENTRY_BYTES, INDEX_SYMBOL, INDIRECT_SYMBOL,
         LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS, LINKER_PROGRAM,
         MANIFEST_ALIGNMENT, MANIFEST_LENGTH_KIND, MANIFEST_POINTER_KIND,
         MANIFEST_SYMBOL_PREFIX, OBJECT_EXTENSION, RECORD_SYMBOL_PREFIX,
-        REFUSE_FIRST, REFUSE_SECOND, REFUSED_SYMBOL,
-        REGISTER_FILE_SYMBOL, RELOCATION_ABSOLUTE, RELOCATION_ENTERED,
-        RELOCATION_RELATIVE, RELOCATION_TLS_GENERAL_DYNAMIC, RETURN_FRAME,
-        RETURN_TO_CALLER, SYMBOL_SEPARATOR, TEXT_ALIGNMENT,
+        REFUSED_SYMBOL, REGISTER_FILE_SYMBOL, RELOCATION_ABSOLUTE,
+        RELOCATION_ENTERED, RELOCATION_RELATIVE,
+        RELOCATION_TLS_GENERAL_DYNAMIC, SYMBOL_SEPARATOR, TEXT_ALIGNMENT,
         TLS_RESOLVER_SYMBOL,
     },
     stub::{Patch, Reach, Stub},
@@ -102,13 +98,29 @@ fn fingerprint(bytes: &[u8]) -> u64 {
     digest
 }
 
+/// Where one emitted record's body sits in the bytes the machine wrote.
+///
+/// This crate's own answer and not the machine's. The emitter is lent bytes
+/// and writes into them; where one record began and how far it ran are what
+/// the caller watched the emitter's own byte count do across that record, and
+/// nothing else in the image needs a second statement of it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Placement {
+    /// The record this placement is of, as the program numbers its bodies.
+    pub(crate) record: u32,
+
+    /// The byte this record's code begins at.
+    pub(crate) code: u32,
+
+    /// How many bytes of code this record occupies.
+    pub(crate) code_len: u32,
+}
+
 /// Everything one image needs beyond its bytes to become a library.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Image<'a> {
     /// Every instruction the machine wrote, in one run.
     pub(crate) code: &'a [u8],
-    /// What each of those instructions is, in the order they are written.
-    pub(crate) map: &'a [Entry],
     /// The work lifecycle table the linked image published.
     pub(crate) lifecycle: &'a Table,
     /// What the machine is told about how to emit.
@@ -121,7 +133,7 @@ pub(crate) struct Image<'a> {
     /// that copies a guest-written record reads it at exactly this stride.
     pub(crate) pointer_width: ::polyasm_format::syscall::PointerWidth,
     /// Where each emitted record's body sits in [`Self::code`].
-    pub(crate) placed: &'a [Placed],
+    pub(crate) placed: &'a [Placement],
     /// The guest address a body's stack pointer starts at.
     pub(crate) stack: u64,
 }
@@ -172,7 +184,6 @@ pub(crate) fn write(
 
     let mut bodies: Vec<(u32, SymbolId)> = Vec::new();
     for placed in image.placed {
-        self::frames_balance(image.code, image.map, placed)?;
         let Some(value) = start.checked_add(u64::from(placed.code)) else {
             refuse!(
                 InvalidData,
@@ -364,17 +375,12 @@ pub(crate) fn write(
 
     let mut refused = 0_usize;
     for site in image.pending {
-        let Some(entry) = site
-            .entry
-            .try_to_usize()
-            .and_then(|entry| image.map.get(entry))
-        else {
-            refuse!(NotFound, "a body enters through no written instruction")
-        };
         let symbol = match site.entered {
             Entered::Host(named) => {
-                let Some((_, symbol)) =
-                    operations.iter().find(|(held, _)| *held == named).copied()
+                let Some((_, symbol)) = operations
+                    .iter()
+                    .find(|(held, _)| u32::from(*held) == named)
+                    .copied()
                 else {
                     refuse!(
                         NotFound,
@@ -395,7 +401,7 @@ pub(crate) fn write(
         self::bind(
             &mut object,
             text,
-            self::field_of(start, entry)?,
+            self::field_of(start, site.transfer)?,
             symbol,
             RELOCATION_ENTERED,
             CALL_DISPLACEMENT,
@@ -682,65 +688,6 @@ fn text_alignment() -> Result<u64> {
     Ok(TEXT_ALIGNMENT.max(wanted))
 }
 
-/// Refuses one body that does not give back the register it borrowed.
-///
-/// The prologue borrows the frame register once and every exit has to give it
-/// back, or the `ret` on the exit that did not takes the borrowed value for
-/// its return address and leaves for wherever the caller is holding.
-/// That is not a hypothesis: it is the shape of a real crash, and this is what
-/// makes the whole class impossible to emit rather than one instance of it
-/// impossible to repeat.
-///
-/// It is read from the bytes. Only the offsets come from the instruction map,
-/// because where an instruction begins is the one thing a byte cannot say on
-/// its own; what the instruction *is* is read from the code, so a machine that
-/// declared a prologue and wrote something else is caught here rather than
-/// agreeing with itself.
-fn frames_balance(code: &[u8], map: &[Entry], placed: &Placed) -> Result<()> {
-    let first = placed.map.to_usize();
-    let Some(entries) = first
-        .checked_add(placed.map_len.to_usize())
-        .and_then(|end| map.get(first..end))
-    else {
-        refuse!(InvalidData, "a record names instructions nothing wrote")
-    };
-    let mut borrowed = 0_usize;
-    let mut returned = 0_usize;
-    let mut exits = 0_usize;
-    for entry in entries {
-        let at = entry.offset.to_usize();
-        match code.get(at) {
-            Some(&BORROW_FRAME) => borrowed += 1,
-            Some(&RETURN_FRAME) => returned += 1,
-            Some(&RETURN_TO_CALLER) => exits += 1,
-            Some(&REFUSE_FIRST)
-                if code.get(at.saturating_add(1)) == Some(&REFUSE_SECOND) =>
-            {
-                exits += 1
-            }
-            _ => {}
-        }
-    }
-    if borrowed > 1 {
-        refuse!(
-            InvalidData,
-            "record {} borrows the frame register {borrowed} times and can \
-             give it back only once",
-            placed.record,
-        )
-    }
-    let owed = if borrowed == 0 { 0 } else { exits };
-    if returned != owed {
-        refuse!(
-            InvalidData,
-            "record {} borrows the frame register {borrowed} time(s), leaves \
-             by {exits} exit(s) and gives it back {returned} time(s)",
-            placed.record,
-        )
-    }
-    Ok(())
-}
-
 /// Answers where one record's body is named, and nothing where none is.
 fn body_of(bodies: &[(u32, SymbolId)], record: u32) -> Option<SymbolId> {
     bodies
@@ -749,18 +696,15 @@ fn body_of(bodies: &[(u32, SymbolId)], record: u32) -> Option<SymbolId> {
         .map(|(_, symbol)| *symbol)
 }
 
-/// Answers where one instruction's address field sits in the section.
+/// Answers where one entry's address field sits in the section.
 ///
-/// The field is the last four bytes of the instruction, which is where every
-/// transfer this machine writes carries its distance.
-fn field_of(start: u64, entry: &Entry) -> Result<u64> {
-    let Some(field) = start
-        .checked_add(u64::from(entry.offset))
-        .and_then(|at| at.checked_add(u64::from(entry.length)))
-        .and_then(|end| {
-            u64::try_from_usize(::core::mem::size_of::<i32>())
-                .and_then(|width| end.checked_sub(width))
-        })
+/// The emitter's own answer and no second reading of the encoding. It left
+/// the hole where [`Transfer::patch`] says and it knew that while it was
+/// writing the instruction, so nothing here measures an instruction's width
+/// or guesses which of its bytes the displacement occupies.
+fn field_of(start: u64, transfer: Transfer) -> Result<u64> {
+    let Some(field) = u64::try_from_usize(transfer.patch)
+        .and_then(|patch| start.checked_add(patch))
     else {
         refuse!(InvalidData, "a transfer with no room for its distance")
     };

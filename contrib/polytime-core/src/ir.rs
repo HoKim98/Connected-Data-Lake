@@ -143,12 +143,16 @@ impl Image {
     /// so a caller that has genuinely nothing to state may still say so.
     pub fn try_linked(image: LinkedBytes) -> Result<Self> {
         let LinkedBytes { bytes, heap_end } = image;
-        let Ok(crate::portable::container::ExecutableContainer {
+        let crate::portable::container::ExecutableContainer {
             header,
             sections,
-        }) = crate::portable::container::decode(&bytes)
-        else {
-            refuse!(InvalidData, "not a container")
+        } = match crate::portable::container::decode(&bytes) {
+            Err(error) => refuse!(
+                InvalidData,
+                "the image is not a container: {error}, over {} bytes",
+                bytes.len()
+            ),
+            Ok(container) => container,
         };
         let linked = match link(Linkable {
             sections: &sections,

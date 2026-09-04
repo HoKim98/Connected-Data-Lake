@@ -83,6 +83,21 @@ pub use ::polytime_core::{
 /// name.
 pub type NativeEmitter<'lent> = self::arch::x86_64::emitter::Emission<'lent>;
 
+/// The machine of the architecture this process runs on.
+///
+/// One line beside [`NativeEmitter`], and the same type: a machine is an
+/// emitter that has also been asked about a program, so the half that answers
+/// rows and the half that walks a record are one value and not two. An alias
+/// and never a wrapper — a type that held the emitter and forwarded to it
+/// would be the delegation this tree removes, and it would answer a record
+/// differently from the value it wrapped the moment either half gained a
+/// method.
+///
+/// A second architecture adds a module beside [`arch::x86_64`] and this alias
+/// follows the `cfg` that names the target, so nothing above ever writes a
+/// chip's name.
+pub type NativeMachine<'lent> = self::arch::x86_64::emitter::Emission<'lent>;
+
 pub use self::{
     arch::x86_64::{Assembler, Register, Vector},
     file::Region,

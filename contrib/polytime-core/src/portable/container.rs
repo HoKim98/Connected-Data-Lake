@@ -5,9 +5,11 @@
 //! immediately before [`super::link`], so it lives beside the linker it feeds
 //! rather than in a crate of its own above it.
 
+use core::fmt;
+
 use alloc::vec::Vec;
 
-use crate::portable::error::{Error, ErrorKind, Result};
+use crate::portable::error::{At, Error, ErrorKind, Result};
 use ::polyasm_format::{Header, Section, decode_container, decode_sections};
 
 /// One verified v6 envelope with an unambiguous section-table boundary.
@@ -17,6 +19,130 @@ pub struct ExecutableContainer {
     pub header: Header,
     /// Every section the payload resolved to.
     pub sections: Vec<Section>,
+}
+
+/// Why the section-table candidate answered no section table.
+///
+/// "Never read" and "read and rejected" are two different facts and both were
+/// spelled `None`. A payload whose envelope declares source records cannot
+/// open with a section table, so that layout is not consulted at all; a
+/// payload whose envelope declares none is consulted and may still be
+/// rejected. Folded together, a refusal that named "both candidates answered
+/// nothing" counted a layout nothing had touched as a layout that had been
+/// tried and had said no, and the reader looked for a fault in bytes no
+/// reader had read. Absence is an `Option`; neither of these is an absence.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SectionTableCandidate {
+    /// The envelope declares source records, so its payload cannot open with
+    /// a section table and this layout was never read.
+    NotConsulted {
+        /// How many source records the envelope declares.
+        source_count: u32,
+    },
+
+    /// This layout was read through the payload and rejected it.
+    Refused {
+        /// What the wire-format reader answered.
+        error: ::polyasm_format::Error,
+    },
+}
+
+impl fmt::Display for SectionTableCandidate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotConsulted { source_count } => write!(
+                f,
+                "the section-table layout was never consulted because the \
+                 envelope declares {source_count} source records"
+            ),
+            Self::Refused { error } => write!(
+                f,
+                "the section-table layout was consulted and refused the \
+                 payload with {error}"
+            ),
+        }
+    }
+}
+
+/// What both candidate layouts answered where neither answered a table.
+///
+/// The source-domain layout is read for every payload, so it always has a
+/// refusal of its own to name; the section-table layout answers whichever of
+/// its two facts applies. Kept as one value because the pair is what tells a
+/// producer that wrote a bad record from a producer that wrote the wrong
+/// layout, and either half alone tells neither.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct NeitherCandidate {
+    /// What the source-domain reader answered.
+    pub source_domain: ::polyasm::Error,
+
+    /// What the section-table layout answered, or why it was never read.
+    pub section_table: SectionTableCandidate,
+}
+
+/// Which of this pass's refusals answered, and what it had read.
+///
+/// The pass refuses in four places and every one of them answered the one
+/// category with no sentence, so the value a caller read said which file it
+/// read and nothing of what had been rejected or by which reader. This is
+/// that half, as a closed name per refusal rather than a number or a string:
+/// a refusal that gains a cause has to be given a variant here, and the
+/// compiler is what asks for it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ContainerRefusal {
+    /// Both candidate layouts answered a section table and the two disagree.
+    Conflict {
+        /// How many sections the source-domain layout answered.
+        source_domain_sections: usize,
+
+        /// How many sections the section-table layout answered.
+        section_table_sections: usize,
+    },
+
+    /// The envelope itself did not decode.
+    Envelope {
+        /// What the wire-format reader answered.
+        error: ::polyasm_format::Error,
+    },
+
+    /// Neither candidate layout answered a section table.
+    Neither(NeitherCandidate),
+
+    /// The envelope decoded and declares an image that occupies no memory.
+    NoMemory,
+}
+
+impl fmt::Display for ContainerRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Conflict {
+                source_domain_sections,
+                section_table_sections,
+            } => write!(
+                f,
+                "both payload layouts answered and they disagree: the \
+                 source-domain layout answered {source_domain_sections} \
+                 sections and the section-table layout answered \
+                 {section_table_sections}"
+            ),
+            Self::Envelope { error } => {
+                write!(f, "the envelope did not decode: {error}")
+            }
+            Self::Neither(NeitherCandidate {
+                source_domain,
+                section_table,
+            }) => write!(
+                f,
+                "neither payload layout answered a section table: the \
+                 source-domain layout was refused with {source_domain}, and \
+                 {section_table}"
+            ),
+            Self::NoMemory => write!(
+                f,
+                "the envelope declares an image that occupies no memory"
+            ),
+        }
+    }
 }
 
 /// Decodes both supported v6 payload layouts without scanning for byte magic.
@@ -33,41 +159,56 @@ pub struct ExecutableContainer {
     err(Display),
 ))]
 pub fn decode(bytes: &[u8]) -> Result<ExecutableContainer> {
-    let view = decode_container(bytes).map_err(|_| invalid())?;
+    let view = match decode_container(bytes) {
+        Ok(view) => view,
+        Err(error) => {
+            return Err(Error::in_module(ErrorKind::InvalidModule)
+                .from_container(ContainerRefusal::Envelope { error })
+                .from_origin(::core::panic::Location::caller()));
+        }
+    };
     let header = view.header();
     if header.memory_bytes == 0 {
-        return Err(invalid());
+        return Err(Error::in_module(ErrorKind::InvalidModule)
+            .from_container(ContainerRefusal::NoMemory)
+            .from_origin(::core::panic::Location::caller()));
     }
 
-    let domain = ::polyasm::decode(bytes)
-        .ok()
-        .map(|module| module.sections);
-    let section_only = (header.source_count == 0)
-        .then(|| decode_sections(view.payload()).ok())
-        .flatten();
-    let sections = match (domain, section_only) {
-        (Some(domain), Some(section_only)) if domain != section_only => {
-            return Err(invalid());
+    let source_domain = ::polyasm::decode(bytes).map(|module| module.sections);
+    let section_table = match header.source_count {
+        0 => decode_sections(view.payload())
+            .map_err(|error| SectionTableCandidate::Refused { error }),
+        source_count => {
+            Err(SectionTableCandidate::NotConsulted { source_count })
         }
-        (Some(domain), _) => domain,
-        (_, Some(section_only)) => section_only,
-        (None, None) => return Err(invalid()),
+    };
+    let sections = match (source_domain, section_table) {
+        (Ok(source_domain), Ok(section_table))
+            if source_domain != section_table =>
+        {
+            return Err(Error::in_module(ErrorKind::InvalidModule)
+                .from_container(ContainerRefusal::Conflict {
+                    source_domain_sections: source_domain.len(),
+                    section_table_sections: section_table.len(),
+                })
+                .from_origin(::core::panic::Location::caller()));
+        }
+        (Ok(source_domain), _) => source_domain,
+        (Err(_), Ok(section_table)) => section_table,
+        (Err(source_domain), Err(section_table)) => {
+            return Err(Error::at(At {
+                function: source_domain.function(),
+                kind: ErrorKind::InvalidModule,
+                pc: source_domain.instruction_index(),
+            })
+            .from_container(ContainerRefusal::Neither(NeitherCandidate {
+                source_domain,
+                section_table,
+            }))
+            .from_origin(::core::panic::Location::caller()));
+        }
     };
     Ok(ExecutableContainer { header, sections })
-}
-
-/// Refuses the envelope, and records which of this pass's refusals answered.
-///
-/// This pass refuses in five places and every one of them answers the one
-/// category and names no record, so the value a caller reads says which file
-/// it read and nothing of where it stopped reading. The caller's coordinate is
-/// what tells a truncated envelope from a payload whose two candidate layouts
-/// disagree.
-#[inline]
-#[track_caller]
-fn invalid() -> Error {
-    Error::in_module(ErrorKind::InvalidModule)
-        .from_origin(::core::panic::Location::caller())
 }
 
 #[cfg(test)]
