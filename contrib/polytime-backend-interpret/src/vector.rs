@@ -399,6 +399,8 @@ fn lane_of(step: &Step) -> Result<usize> {
         | OperandLayout::AddressOffsetStore
         | OperandLayout::AddressGuardedLoad
         | OperandLayout::AddressGuardedStore
+        | OperandLayout::AddressIndexedLoad
+        | OperandLayout::AddressIndexedStore
         | OperandLayout::U32
         | OperandLayout::TwoU16
         | OperandLayout::SyscallId

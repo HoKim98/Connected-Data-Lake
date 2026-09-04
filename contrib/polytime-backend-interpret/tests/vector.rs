@@ -225,7 +225,7 @@ impl Environment for Lent {
     }
 
     fn vectors(&mut self) -> Option<Vectors<'_>> {
-        Vectors::new(&mut self.vectors, self.width?)
+        Vectors::try_whole_registers(&mut self.vectors, self.width?)
     }
 
     fn enter(&mut self, _record: u32) -> Result<u32> {
@@ -434,8 +434,7 @@ fn declared() -> Vec<Opcode> {
     (0..=u16::MAX)
         .filter_map(Opcode::from_tag)
         .filter(|opcode| {
-            !matches!(opcode.operand_layout(), OperandLayout::Unsupported)
-                && opcode
+            opcode
                     .banks()
                     .slots()
                     .iter()
@@ -633,7 +632,8 @@ fn placed(body: &mut Body, opcode: Opcode) {
         OperandLayout::ThreeRegistersU128 => {
             body.three_registers_ordered(opcode, 1, 2, 3, 0);
         }
-        OperandLayout::AddressGuarded => body.guarded(opcode, 1, 0),
+        OperandLayout::AddressGuardedLoad
+        | OperandLayout::AddressGuardedStore => body.guarded(opcode, 1, 0),
         OperandLayout::RegisterU128 => body.register_wide(opcode, 1, 0),
         OperandLayout::TwoRegistersU8 => {
             body.two_registers_lane(opcode, 1, 2, 0);

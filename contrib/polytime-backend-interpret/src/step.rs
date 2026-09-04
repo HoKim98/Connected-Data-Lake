@@ -321,13 +321,10 @@ where
             "a run reached a refusal the guest placed at {}",
             step.pc
         ),
-        Opcode::XJump => bail!(
-            Unsupported,
-            "`XJump` at {} transfers to the guest program counter a register \
-             holds, and this lane resolves a transfer to the step ordinal the \
-             decoder settled",
-            step.pc
-        ),
+        Opcode::AtomicFence => {
+            performed_fence();
+            Next::Onward
+        }
         Opcode::XmovLr => bail!(
             Unsupported,
             "`XmovLr` at {} reads the return address into a register, and \
@@ -429,6 +426,8 @@ where
         | OperandLayout::AddressOffsetStore
         | OperandLayout::AddressGuardedLoad
         | OperandLayout::AddressGuardedStore
+        | OperandLayout::AddressIndexedLoad
+        | OperandLayout::AddressIndexedStore
         | OperandLayout::U32
         | OperandLayout::TwoU16
         | OperandLayout::SyscallId
@@ -552,6 +551,8 @@ const fn atomic(layout: OperandLayout) -> bool {
         | OperandLayout::AddressOffsetStore
         | OperandLayout::AddressGuardedLoad
         | OperandLayout::AddressGuardedStore
+        | OperandLayout::AddressIndexedLoad
+        | OperandLayout::AddressIndexedStore
         | OperandLayout::U32
         | OperandLayout::TwoU16
         | OperandLayout::SyscallId
@@ -619,6 +620,8 @@ where
         | OperandLayout::AddressOffsetStore
         | OperandLayout::AddressGuardedLoad
         | OperandLayout::AddressGuardedStore
+        | OperandLayout::AddressIndexedLoad
+        | OperandLayout::AddressIndexedStore
         | OperandLayout::U32
         | OperandLayout::TwoU16
         | OperandLayout::SyscallId
@@ -851,6 +854,8 @@ fn immediate(step: &Step) -> i64 {
         | OperandLayout::AddressOffsetStore
         | OperandLayout::AddressGuardedLoad
         | OperandLayout::AddressGuardedStore
+        | OperandLayout::AddressIndexedLoad
+        | OperandLayout::AddressIndexedStore
         | OperandLayout::U32
         | OperandLayout::TwoU16
         | OperandLayout::SyscallId
@@ -961,6 +966,8 @@ where
         | OperandLayout::RegisterF64
         | OperandLayout::AddressOffsetLoad
         | OperandLayout::AddressOffsetStore
+        | OperandLayout::AddressIndexedLoad
+        | OperandLayout::AddressIndexedStore
         | OperandLayout::U32
         | OperandLayout::TwoU16
         | OperandLayout::SyscallId
@@ -3009,6 +3016,24 @@ where
     write(environment, answer, ordered(ordering))
 }
 
+/// Orders the accesses around it, which one stepping thread has already done.
+///
+/// The one row of the atomic family that carries no address, and — since the
+/// registry stopped spelling it `Atomic` and gave it the schema of a row with
+/// no operands at all — **the one that no longer reaches
+/// [`performed_atomic`] through the family gate.** It was reached through it,
+/// and answered by a tag re-read at the top of that function; the gate is now
+/// the schema and the schema says this row carries nothing, so the fence
+/// arrived at the arithmetic path and was refused. A fixture caught it.
+///
+/// What it does here is nothing, and that is the whole answer rather than an
+/// omission: this backend steps one program and shares no memory with another
+/// stepping thread, so every access this run makes is already ordered against
+/// every other one it makes. A machine emits a real barrier because its
+/// silicon may reorder; a walk that takes one step after another cannot.
+#[inline]
+const fn performed_fence() {}
+
 /// Answers what a comparison of two runs writes into the register its row
 /// names.
 ///
@@ -3057,9 +3082,6 @@ fn performed_atomic<E>(step: &Step, environment: &mut E) -> Result<()>
 where
     E: Environment + ?Sized,
 {
-    if step.opcode == Opcode::AtomicFence {
-        return Ok(());
-    }
     let Some(operation) = ::polyasm_format::access::access(step.opcode)
         .and_then(|shape| shape.atomic.map(|atomic| (shape, atomic)))
     else {

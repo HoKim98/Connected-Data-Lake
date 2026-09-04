@@ -705,7 +705,8 @@ mod tests {
     use crate::{
         bank::{
             Bank::{Float, Integer, Vector},
-            Banks, floats, four, integers, nothing, three, two, vectors,
+            Banks, FourFiles, ThreeFiles, TwoFiles, floats, four, integers,
+            nothing, three, two, vectors,
         },
         executable::Opcode,
     };

@@ -135,7 +135,31 @@ pub const fn banks(opcode: Opcode) -> Banks {
 /// Declares that the first `count` slots all name the floating-point file.
 #[inline]
 pub const fn floats(count: usize) -> Banks {
-    uniform(Bank::Float, count)
+    uniform(Repeated {
+        file: Bank::Float,
+        count,
+    })
+}
+
+/// The four files a [`four`] row names, one slot each.
+///
+/// A struct and not four parameters because every one of them is a [`Bank`]:
+/// a row that swapped its second and third file would read as well as the one
+/// that meant it, and nothing between here and the wire would say a word. Named
+/// slots make that swap a different sentence.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FourFiles {
+    /// The file the first operand slot names.
+    pub first: Bank,
+
+    /// The file the second operand slot names.
+    pub second: Bank,
+
+    /// The file the third operand slot names.
+    pub third: Bank,
+
+    /// The file the fourth operand slot names.
+    pub fourth: Bank,
 }
 
 /// Declares four slots that do not all name the same file.
@@ -143,12 +167,13 @@ pub const fn floats(count: usize) -> Banks {
 /// `FSelect32` is why this exists: a destination and two values in the
 /// floating-point file with an integer condition between them.
 #[inline]
-pub const fn four(
-    first: Bank,
-    second: Bank,
-    third: Bank,
-    fourth: Bank,
-) -> Banks {
+pub const fn four(files: FourFiles) -> Banks {
+    let FourFiles {
+        first,
+        second,
+        third,
+        fourth,
+    } = files;
     Banks([
         Some(first),
         Some(second),
@@ -162,7 +187,10 @@ pub const fn four(
 /// Declares that the first `count` slots all name the integer file.
 #[inline]
 pub const fn integers(count: usize) -> Banks {
-    uniform(Bank::Integer, count)
+    uniform(Repeated {
+        file: Bank::Integer,
+        count,
+    })
 }
 
 /// Declares that no slot names a register.
@@ -176,14 +204,50 @@ pub const fn nothing() -> Banks {
     Banks([None; SCHEMA_SLOTS])
 }
 
+/// The three files a [`three`] row names, one slot each.
+///
+/// Named for the same reason [`FourFiles`] is: three values of one type in a
+/// row is three chances to write them in an order nothing checks.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ThreeFiles {
+    /// The file the first operand slot names.
+    pub first: Bank,
+
+    /// The file the second operand slot names.
+    pub second: Bank,
+
+    /// The file the third operand slot names.
+    pub third: Bank,
+}
+
 /// Declares three slots that do not all name the same file.
 ///
 /// The floating-point comparisons are spelled with it (two float sources and an
 /// integer destination) as is every vector shift whose amount rides the integer
 /// file.
 #[inline]
-pub const fn three(first: Bank, second: Bank, third: Bank) -> Banks {
+pub const fn three(files: ThreeFiles) -> Banks {
+    let ThreeFiles {
+        first,
+        second,
+        third,
+    } = files;
     Banks([Some(first), Some(second), Some(third), None, None, None])
+}
+
+/// The two files a [`two`] row names, one slot each.
+///
+/// `two(Float, Integer)` and `two(Integer, Float)` are both spelled by this
+/// registry, one for a load and one for a store, and the pair is the whole
+/// argument for naming the slots: the two calls differ only in an order the
+/// compiler had no opinion about.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TwoFiles {
+    /// The file the first operand slot names.
+    pub first: Bank,
+
+    /// The file the second operand slot names.
+    pub second: Bank,
 }
 
 /// Declares two slots that do not name the same file.
@@ -192,14 +256,28 @@ pub const fn three(first: Bank, second: Bank, third: Bank) -> Banks {
 /// as is a floating-point or vector access, whose value is in its own file
 /// and whose address is in the integer one.
 #[inline]
-pub const fn two(first: Bank, second: Bank) -> Banks {
+pub const fn two(files: TwoFiles) -> Banks {
+    let TwoFiles { first, second } = files;
     Banks([Some(first), Some(second), None, None, None, None])
 }
 
 /// Declares that the first `count` slots all name the vector file.
 #[inline]
 pub const fn vectors(count: usize) -> Banks {
-    uniform(Bank::Vector, count)
+    uniform(Repeated {
+        file: Bank::Vector,
+        count,
+    })
+}
+
+/// One file repeated across a run of leading slots.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Repeated {
+    /// The file every filled slot names.
+    file: Bank,
+
+    /// How many leading slots name it.
+    count: usize,
 }
 
 /// Declares that the first `count` slots all name one file.
@@ -208,7 +286,8 @@ pub const fn vectors(count: usize) -> Banks {
 /// there is no seventh slot to fill. Nothing here refuses it: what holds a
 /// row's count honest is the test that compares it against the opcode's own
 /// operand schema, which is an independent statement of the same number.
-const fn uniform(bank: Bank, count: usize) -> Banks {
+const fn uniform(repeated: Repeated) -> Banks {
+    let Repeated { file: bank, count } = repeated;
     let mut slots: [Option<Bank>; SCHEMA_SLOTS] = [None; SCHEMA_SLOTS];
     let mut at = 0;
     while at < count && at < SCHEMA_SLOTS {
@@ -386,7 +465,14 @@ mod tests {
                 OperandLayout::TwoRegisters,
                 "{opcode:?} carries some other schema than the move beside it"
             );
-            assert_eq!(opcode.banks(), two(bank, bank), "{opcode:?}");
+            assert_eq!(
+                opcode.banks(),
+                two(TwoFiles {
+                    first: bank,
+                    second: bank
+                }),
+                "{opcode:?}"
+            );
             assert_eq!(opcode.immediate(), None, "{opcode:?}");
             assert_eq!(access(opcode), None, "{opcode:?} touches no memory");
         }

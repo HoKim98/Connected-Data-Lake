@@ -102,6 +102,15 @@ const ASKED_SITE: u32 = 0;
 /// The counter the return closing the record stands at.
 const RETURN_SITE: u32 = 1;
 
+/// The image address a row that reads none is issued with.
+///
+/// `Issue::address` is not an `Option`, because it is what a decoder read out
+/// of the bytes a linker wrote and a walk holding a step holds it. `Xpcadd`
+/// is the row that reads it and no row issued here is one, so nothing below
+/// is ever read out of this. It is named rather than left as a bare zero so
+/// that a reader sees a field the row does not name.
+const UNREAD_ADDRESS: u32 = 0;
+
 /// How many bytes the mapping the emitted record is entered through covers.
 const PAGE: usize = 4096;
 
@@ -912,6 +921,7 @@ fn issued(opcode: Opcode, registers: [u8; SLOTS], site: u32) -> Issue {
         site,
         target: None,
         record: None,
+        address: UNREAD_ADDRESS,
     }
 }
 

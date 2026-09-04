@@ -642,8 +642,12 @@ impl Guest {
             .ok_or("more records than a container names")?;
         let memory_bytes = u64::try_from_usize(LINEAR_BYTES)
             .ok_or("more memory than a container names")?;
-        let header =
-            Header::new(memory_bytes, image.entry(), functions, NO_SOURCES);
+        let header = Header {
+            entry: image.entry(),
+            function_count: functions,
+            memory_bytes,
+            source_count: NO_SOURCES,
+        };
         let bytes = encode_container(header, &[], &[section])
             .map_err(|error| format!("the container: {error}"))?;
 
@@ -766,10 +770,12 @@ fn framed(
         };
         let advance =
             advance_of(item).ok_or("a frame outgrew its own advance")?;
-        records.push(
-            InstructionRecord::new(opcode, advance, OPERAND_OFFSET, operands)
-                .map_err(|error| format!("the frame: {error}"))?,
-        );
+        records.push(InstructionRecord {
+            advance,
+            opcode,
+            operand_offset: OPERAND_OFFSET,
+            operands,
+        });
     }
     InstructionStream::new(&records)
         .map_err(|error| format!("the record: {error}"))

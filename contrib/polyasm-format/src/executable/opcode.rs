@@ -27,7 +27,8 @@ use crate::{
     },
     bank::{
         Bank::{Float, Integer, Vector},
-        Banks, floats, four, integers, nothing, three, two, vectors,
+        Banks, FourFiles, ThreeFiles, TwoFiles, floats, four, integers, nothing,
+        three, two, vectors,
     },
     executable::{AtomicOperation, ByteOrder},
     immediate::Immediate::{self, Signed, Unsigned},
@@ -736,69 +737,89 @@ macro_rules! opcode_registry {
                     => integer(
                         Write, Offset,4, Eight, false, ByteOrder::Big);
                 Fload32BeO32 = 4336 => AddressOffsetLoad
-                    => two(Float, Integer)
+                    => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
                     => float(Read, Offset, 4, Four, ByteOrder::Big);
                 Fload64BeO32 = 4337 => AddressOffsetLoad
-                    => two(Float, Integer)
+                    => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
                     => float(Read, Offset, 4, Eight, ByteOrder::Big);
                 Fstore32BeO32 = 4338 => AddressOffsetStore
-                    => two(Float, Integer)
+                    => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
                     => float(Write, Offset, 4, Four, ByteOrder::Big);
                 Fstore64BeO32 = 4339 => AddressOffsetStore
-                    => two(Float, Integer)
+                    => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
                     => float(Write, Offset, 4, Eight, ByteOrder::Big);
                 Fload32LeO32 = 4340 => AddressOffsetLoad
-                    => two(Float, Integer)
+                    => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
                     => float(Read, Offset, 4, Four, ByteOrder::Little);
                 Fload64LeO32 = 4341 => AddressOffsetLoad
-                    => two(Float, Integer)
+                    => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
                     => float(Read, Offset, 4, Eight, ByteOrder::Little);
                 Fstore32LeO32 = 4342 => AddressOffsetStore
-                    => two(Float, Integer)
+                    => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
                     => float(Write, Offset, 4, Four, ByteOrder::Little);
                 Fstore64LeO32 = 4343 => AddressOffsetStore
-                    => two(Float, Integer)
+                    => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
                     => float(Write, Offset, 4, Eight, ByteOrder::Little);
-                Fload32LeZ = 4344 => AddressOffsetLoad => two(Float, Integer)
+                Fload32LeZ = 4344 => AddressOffsetLoad => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
                     => float(Read, Zero, 4, Four, ByteOrder::Little);
-                Fload64LeZ = 4345 => AddressOffsetLoad => two(Float, Integer)
+                Fload64LeZ = 4345 => AddressOffsetLoad => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
                     => float(Read, Zero, 4, Eight, ByteOrder::Little);
                 Fstore32LeZ = 4346 => AddressOffsetStore
-                    => two(Float, Integer)
+                    => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
                     => float(Write, Zero, 4, Four, ByteOrder::Little);
                 Fstore64LeZ = 4347 => AddressOffsetStore
-                    => two(Float, Integer)
+                    => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
                     => float(Write, Zero, 4, Eight, ByteOrder::Little);
                 Fload32LeG32 = 4348 => AddressGuardedLoad
-                    => four(Float, Integer, Integer, Integer)
+                    => four(FourFiles {
+                        first: Float,
+                        second: Integer,
+                        third: Integer,
+                        fourth: Integer,
+                    })
                     => Some(Unsigned)
                     => float(Read, Guarded, 4, Four, ByteOrder::Little);
                 Fload64LeG32 = 4349 => AddressGuardedLoad
-                    => four(Float, Integer, Integer, Integer)
+                    => four(FourFiles {
+                        first: Float,
+                        second: Integer,
+                        third: Integer,
+                        fourth: Integer,
+                    })
                     => Some(Unsigned)
                     => float(Read, Guarded, 4, Eight, ByteOrder::Little);
                 Fstore32LeG32 = 4350 => AddressGuardedStore
-                    => four(Float, Integer, Integer, Integer)
+                    => four(FourFiles {
+                        first: Float,
+                        second: Integer,
+                        third: Integer,
+                        fourth: Integer,
+                    })
                     => Some(Unsigned)
                     => float(Write, Guarded, 4, Four, ByteOrder::Little);
                 Fstore64LeG32 = 4351 => AddressGuardedStore
-                    => four(Float, Integer, Integer, Integer)
+                    => four(FourFiles {
+                        first: Float,
+                        second: Integer,
+                        third: Integer,
+                        fourth: Integer,
+                    })
                     => Some(Unsigned)
                     => float(Write, Guarded, 4, Eight, ByteOrder::Little);
                 VLoad128O32 = 4352 => AddressOffsetLoad
-                    => two(Vector, Integer)
+                    => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -810,7 +831,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 Vstore128LeO32 = 4353 => AddressOffsetStore
-                    => two(Vector, Integer)
+                    => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Write,
@@ -821,7 +842,7 @@ macro_rules! opcode_registry {
                         lane_register_bytes: 1,
                         signed: false,
                     });
-                VLoad128Z = 4354 => AddressOffsetLoad => two(Vector, Integer)
+                VLoad128Z = 4354 => AddressOffsetLoad => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -833,7 +854,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 Vstore128LeZ = 4355 => AddressOffsetStore
-                    => two(Vector, Integer)
+                    => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Write,
@@ -845,7 +866,12 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 VLoad128G32 = 4356 => AddressGuardedLoad
-                    => four(Vector, Integer, Integer, Integer)
+                    => four(FourFiles {
+                        first: Vector,
+                        second: Integer,
+                        third: Integer,
+                        fourth: Integer,
+                    })
                     => Some(Unsigned)
                     => vector(Packing {
                         direction: Read,
@@ -857,7 +883,12 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 Vstore128LeG32 = 4357 => AddressGuardedStore
-                    => four(Vector, Integer, Integer, Integer)
+                    => four(FourFiles {
+                        first: Vector,
+                        second: Integer,
+                        third: Integer,
+                        fourth: Integer,
+                    })
                     => Some(Unsigned)
                     => vector(Packing {
                         direction: Write,
@@ -871,90 +902,100 @@ macro_rules! opcode_registry {
                 Fmov = 4358 => TwoRegisters => floats(2) => None;
                 Vmov = 4359 => TwoRegisters => vectors(2) => None;
                 BitcastIntFromFloat32 = 4360 => TwoRegisters
-                    => two(Integer, Float)
+                    => two(TwoFiles { first: Integer, second: Float })
                     => None;
                 BitcastIntFromFloat64 = 4361 => TwoRegisters
-                    => two(Integer, Float)
+                    => two(TwoFiles { first: Integer, second: Float })
                     => None;
                 BitcastFloatFromInt32 = 4362 => TwoRegisters
-                    => two(Float, Integer)
+                    => two(TwoFiles { first: Float, second: Integer })
                     => None;
                 BitcastFloatFromInt64 = 4363 => TwoRegisters
-                    => two(Float, Integer)
+                    => two(TwoFiles { first: Float, second: Integer })
                     => None;
                 FConst32 = 4364 => RegisterU32 => floats(1) => Some(Unsigned);
                 FConst64 = 4365 => RegisterF64 => floats(1) => Some(Unsigned);
-                Feq32 = 4366 => ThreeRegisters => three(Integer, Float, Float)
+                Feq32 = 4366 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
                     => None;
-                Fneq32 = 4367 => ThreeRegisters => three(Integer, Float, Float)
+                Fneq32 = 4367 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
                     => None;
-                Flt32 = 4368 => ThreeRegisters => three(Integer, Float, Float)
+                Flt32 = 4368 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
                     => None;
-                Flteq32 = 4369 => ThreeRegisters => three(Integer, Float, Float)
+                Flteq32 = 4369 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
                     => None;
-                Feq64 = 4370 => ThreeRegisters => three(Integer, Float, Float)
+                Feq64 = 4370 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
                     => None;
-                Fneq64 = 4371 => ThreeRegisters => three(Integer, Float, Float)
+                Fneq64 = 4371 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
                     => None;
-                Flt64 = 4372 => ThreeRegisters => three(Integer, Float, Float)
+                Flt64 = 4372 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
                     => None;
-                Flteq64 = 4373 => ThreeRegisters => three(Integer, Float, Float)
+                Flteq64 = 4373 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
                     => None;
                 FSelect32 = 4374 => SelectRegisters
-                    => four(Float, Integer, Float, Float)
+                    => four(FourFiles {
+                        first: Float,
+                        second: Integer,
+                        third: Float,
+                        fourth: Float,
+                    })
                     => None;
                 FSelect64 = 4375 => SelectRegisters
-                    => four(Float, Integer, Float, Float)
+                    => four(FourFiles {
+                        first: Float,
+                        second: Integer,
+                        third: Float,
+                        fourth: Float,
+                    })
                     => None;
                 F32FromF64 = 4376 => TwoRegisters => floats(2) => None;
                 F64FromF32 = 4377 => TwoRegisters => floats(2) => None;
-                F32FromX32S = 4378 => TwoRegisters => two(Float, Integer)
+                F32FromX32S = 4378 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
                     => None;
-                F32FromX32U = 4379 => TwoRegisters => two(Float, Integer)
+                F32FromX32U = 4379 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
                     => None;
-                F32FromX64S = 4380 => TwoRegisters => two(Float, Integer)
+                F32FromX64S = 4380 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
                     => None;
-                F32FromX64U = 4381 => TwoRegisters => two(Float, Integer)
+                F32FromX64U = 4381 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
                     => None;
-                F64FromX32S = 4382 => TwoRegisters => two(Float, Integer)
+                F64FromX32S = 4382 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
                     => None;
-                F64FromX32U = 4383 => TwoRegisters => two(Float, Integer)
+                F64FromX32U = 4383 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
                     => None;
-                F64FromX64S = 4384 => TwoRegisters => two(Float, Integer)
+                F64FromX64S = 4384 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
                     => None;
-                F64FromX64U = 4385 => TwoRegisters => two(Float, Integer)
+                F64FromX64U = 4385 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
                     => None;
-                X32FromF32S = 4386 => TwoRegisters => two(Integer, Float)
+                X32FromF32S = 4386 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
-                X32FromF32U = 4387 => TwoRegisters => two(Integer, Float)
+                X32FromF32U = 4387 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
-                X32FromF64S = 4388 => TwoRegisters => two(Integer, Float)
+                X32FromF64S = 4388 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
-                X32FromF64U = 4389 => TwoRegisters => two(Integer, Float)
+                X32FromF64U = 4389 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
-                X64FromF32S = 4390 => TwoRegisters => two(Integer, Float)
+                X64FromF32S = 4390 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
-                X64FromF32U = 4391 => TwoRegisters => two(Integer, Float)
+                X64FromF32U = 4391 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
-                X64FromF64S = 4392 => TwoRegisters => two(Integer, Float)
+                X64FromF64S = 4392 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
-                X64FromF64U = 4393 => TwoRegisters => two(Integer, Float)
+                X64FromF64U = 4393 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
-                X32FromF32SSat = 4394 => TwoRegisters => two(Integer, Float)
+                X32FromF32SSat = 4394 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
-                X32FromF32USat = 4395 => TwoRegisters => two(Integer, Float)
+                X32FromF32USat = 4395 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
-                X32FromF64SSat = 4396 => TwoRegisters => two(Integer, Float)
+                X32FromF64SSat = 4396 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
-                X32FromF64USat = 4397 => TwoRegisters => two(Integer, Float)
+                X32FromF64USat = 4397 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
-                X64FromF32SSat = 4398 => TwoRegisters => two(Integer, Float)
+                X64FromF32SSat = 4398 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
-                X64FromF32USat = 4399 => TwoRegisters => two(Integer, Float)
+                X64FromF32USat = 4399 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
-                X64FromF64SSat = 4400 => TwoRegisters => two(Integer, Float)
+                X64FromF64SSat = 4400 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
-                X64FromF64USat = 4401 => TwoRegisters => two(Integer, Float)
+                X64FromF64USat = 4401 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
                     => None;
                 FCopySign32 = 4402 => PackedRegisters => floats(3) => None;
                 FCopySign64 = 4403 => PackedRegisters => floats(3) => None;
@@ -986,7 +1027,7 @@ macro_rules! opcode_registry {
                 Fabs64 = 4444 => TwoRegisters => floats(2) => None;
                 Vconst128 = 4445 => RegisterU128 => vectors(1)
                     => Some(Unsigned);
-                VLoad8x8SZ = 4476 => AddressOffsetLoad => two(Vector, Integer)
+                VLoad8x8SZ = 4476 => AddressOffsetLoad => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -997,7 +1038,7 @@ macro_rules! opcode_registry {
                         lane_register_bytes: 2,
                         signed: true,
                     });
-                VLoad8x8UZ = 4477 => AddressOffsetLoad => two(Vector, Integer)
+                VLoad8x8UZ = 4477 => AddressOffsetLoad => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -1009,7 +1050,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 VLoad16x4LeSZ = 4478 => AddressOffsetLoad
-                    => two(Vector, Integer)
+                    => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -1021,7 +1062,7 @@ macro_rules! opcode_registry {
                         signed: true,
                     });
                 VLoad16x4LeUZ = 4479 => AddressOffsetLoad
-                    => two(Vector, Integer)
+                    => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -1033,7 +1074,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 VLoad32x2LeSZ = 4480 => AddressOffsetLoad
-                    => two(Vector, Integer)
+                    => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -1045,7 +1086,7 @@ macro_rules! opcode_registry {
                         signed: true,
                     });
                 VLoad32x2LeUZ = 4481 => AddressOffsetLoad
-                    => two(Vector, Integer)
+                    => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -1056,46 +1097,46 @@ macro_rules! opcode_registry {
                         lane_register_bytes: 8,
                         signed: false,
                     });
-                XExtractV8x16 = 4544 => TwoRegistersU8 => two(Integer, Vector)
+                XExtractV8x16 = 4544 => TwoRegistersU8 => two(TwoFiles { first: Integer, second: Vector })
                     => Some(Unsigned),
                     Lane { lanes: 16, bytes: 1, signed: Some(false) };
-                XExtractV16x8 = 4545 => TwoRegistersU8 => two(Integer, Vector)
+                XExtractV16x8 = 4545 => TwoRegistersU8 => two(TwoFiles { first: Integer, second: Vector })
                     => Some(Unsigned),
                     Lane { lanes: 8, bytes: 2, signed: Some(false) };
-                XExtractV32x4 = 4546 => TwoRegistersU8 => two(Integer, Vector)
+                XExtractV32x4 = 4546 => TwoRegistersU8 => two(TwoFiles { first: Integer, second: Vector })
                     => Some(Unsigned),
                     Lane { lanes: 4, bytes: 4, signed: None };
-                XExtractV64x2 = 4547 => TwoRegistersU8 => two(Integer, Vector)
+                XExtractV64x2 = 4547 => TwoRegistersU8 => two(TwoFiles { first: Integer, second: Vector })
                     => Some(Unsigned),
                     Lane { lanes: 2, bytes: 8, signed: None };
-                FExtractV32x4 = 4548 => TwoRegistersU8 => two(Float, Vector)
+                FExtractV32x4 = 4548 => TwoRegistersU8 => two(TwoFiles { first: Float, second: Vector })
                     => Some(Unsigned),
                     Lane { lanes: 4, bytes: 4, signed: None };
-                FExtractV64x2 = 4549 => TwoRegistersU8 => two(Float, Vector)
+                FExtractV64x2 = 4549 => TwoRegistersU8 => two(TwoFiles { first: Float, second: Vector })
                     => Some(Unsigned),
                     Lane { lanes: 2, bytes: 8, signed: None };
                 VInsertX8 = 4550 => ThreeRegistersU8
-                    => three(Vector, Vector, Integer)
+                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
                     => Some(Unsigned),
                     Lane { lanes: 16, bytes: 1, signed: None };
                 VInsertX16 = 4551 => ThreeRegistersU8
-                    => three(Vector, Vector, Integer)
+                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
                     => Some(Unsigned),
                     Lane { lanes: 8, bytes: 2, signed: None };
                 VInsertX32 = 4552 => ThreeRegistersU8
-                    => three(Vector, Vector, Integer)
+                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
                     => Some(Unsigned),
                     Lane { lanes: 4, bytes: 4, signed: None };
                 VInsertX64 = 4553 => ThreeRegistersU8
-                    => three(Vector, Vector, Integer)
+                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
                     => Some(Unsigned),
                     Lane { lanes: 2, bytes: 8, signed: None };
                 VInsertF32 = 4554 => ThreeRegistersU8
-                    => three(Vector, Vector, Float)
+                    => three(ThreeFiles { first: Vector, second: Vector, third: Float })
                     => Some(Unsigned),
                     Lane { lanes: 4, bytes: 4, signed: None };
                 VInsertF64 = 4555 => ThreeRegistersU8
-                    => three(Vector, Vector, Float)
+                    => three(ThreeFiles { first: Vector, second: Vector, third: Float })
                     => Some(Unsigned),
                     Lane { lanes: 2, bytes: 8, signed: None };
                 VShuffle = 4607 => ThreeRegistersU128 => vectors(3)
@@ -1895,10 +1936,10 @@ macro_rules! opcode_registry {
                         ByteOrder::Big,
                     );
                 AtomicFence = 4724 => None => nothing() => None;
-                VectorSplat8X128 = 4800 => TwoRegisters => two(Vector, Integer)
+                VectorSplat8X128 = 4800 => TwoRegisters => two(TwoFiles { first: Vector, second: Integer })
                     => None;
                 VectorLoadX128 = 4801 => AddressOffsetLoad
-                    => two(Vector, Integer)
+                    => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -1910,7 +1951,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 VectorStoreX128 = 4802 => AddressOffsetStore
-                    => two(Vector, Integer)
+                    => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Write,
@@ -1926,18 +1967,18 @@ macro_rules! opcode_registry {
                 VectorAndX128 = 4804 => ThreeRegisters => vectors(3) => None;
                 VectorOrX128 = 4805 => ThreeRegisters => vectors(3) => None;
                 VectorBitmask8X128 = 4806 => TwoRegisters
-                    => two(Integer, Vector)
+                    => two(TwoFiles { first: Integer, second: Vector })
                     => None;
                 VectorSwizzle8X128 = 4807 => ThreeRegisters => vectors(3)
                     => None;
                 VectorShiftLeft8X128 = 4808 => ThreeRegisters
-                    => three(Vector, Vector, Integer)
+                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
                     => None;
                 VectorShiftRightUnsigned8X128 = 4809 => ThreeRegisters
-                    => three(Vector, Vector, Integer)
+                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
                     => None;
                 VectorShiftRightSigned8X128 = 4810 => ThreeRegisters
-                    => three(Vector, Vector, Integer)
+                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
                     => None;
                 VectorShuffle8X128 = 4811 => ThreeRegistersU128 => vectors(3)
                     => Some(Unsigned);
@@ -1949,10 +1990,10 @@ macro_rules! opcode_registry {
                     => None;
                 VectorCompareUlteq8X128 = 4815 => ThreeRegisters => vectors(3)
                     => None;
-                VectorSplat8X256 = 4816 => TwoRegisters => two(Vector, Integer)
+                VectorSplat8X256 = 4816 => TwoRegisters => two(TwoFiles { first: Vector, second: Integer })
                     => None;
                 VectorLoadX256 = 4817 => AddressOffsetLoad
-                    => two(Vector, Integer)
+                    => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -1964,7 +2005,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 VectorStoreX256 = 4818 => AddressOffsetStore
-                    => two(Vector, Integer)
+                    => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Write,
@@ -1980,25 +2021,25 @@ macro_rules! opcode_registry {
                 VectorAndX256 = 4820 => ThreeRegisters => vectors(3) => None;
                 VectorOrX256 = 4821 => ThreeRegisters => vectors(3) => None;
                 VectorBitmask8X256 = 4822 => TwoRegisters
-                    => two(Integer, Vector)
+                    => two(TwoFiles { first: Integer, second: Vector })
                     => None;
                 VectorSwizzle8X256 = 4823 => ThreeRegisters => vectors(3)
                     => None;
                 VectorShiftLeft8X256 = 4824 => ThreeRegisters
-                    => three(Vector, Vector, Integer)
+                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
                     => None;
                 VectorShiftRightUnsigned8X256 = 4825 => ThreeRegisters
-                    => three(Vector, Vector, Integer)
+                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
                     => None;
                 VectorShiftRightSigned8X256 = 4826 => ThreeRegisters
-                    => three(Vector, Vector, Integer)
+                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
                     => None;
                 VectorShuffle8X256 = 4827 => ThreeRegistersU128 => vectors(3)
                     => Some(Unsigned);
-                VectorSplat8X512 = 4832 => TwoRegisters => two(Vector, Integer)
+                VectorSplat8X512 = 4832 => TwoRegisters => two(TwoFiles { first: Vector, second: Integer })
                     => None;
                 VectorLoadX512 = 4833 => AddressOffsetLoad
-                    => two(Vector, Integer)
+                    => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -2010,7 +2051,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 VectorStoreX512 = 4834 => AddressOffsetStore
-                    => two(Vector, Integer)
+                    => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
                     => vector(Packing {
                         direction: Write,
@@ -2026,18 +2067,18 @@ macro_rules! opcode_registry {
                 VectorAndX512 = 4836 => ThreeRegisters => vectors(3) => None;
                 VectorOrX512 = 4837 => ThreeRegisters => vectors(3) => None;
                 VectorBitmask8X512 = 4838 => TwoRegisters
-                    => two(Integer, Vector)
+                    => two(TwoFiles { first: Integer, second: Vector })
                     => None;
                 VectorSwizzle8X512 = 4839 => ThreeRegisters => vectors(3)
                     => None;
                 VectorShiftLeft8X512 = 4840 => ThreeRegisters
-                    => three(Vector, Vector, Integer)
+                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
                     => None;
                 VectorShiftRightUnsigned8X512 = 4841 => ThreeRegisters
-                    => three(Vector, Vector, Integer)
+                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
                     => None;
                 VectorShiftRightSigned8X512 = 4842 => ThreeRegisters
-                    => three(Vector, Vector, Integer)
+                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
                     => None;
                 VectorShuffle8X512 = 4843 => ThreeRegistersU128 => vectors(3)
                     => Some(Unsigned);
