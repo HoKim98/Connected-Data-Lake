@@ -12923,6 +12923,44 @@ fn transparent(instruction: InstructionValue<'_>) -> bool {
     crate::is_transparent(&pointer.get_name().to_string_lossy())
 }
 
+/// Whether one call is answered by rows this machine spells for itself.
+///
+/// A counted run over memory is spelled as a call in LLVM and as one
+/// instruction here, and an instruction enters no body: it writes over no
+/// argument place, it saves nothing and it needs no frame. So a body whose
+/// only calls are these is a leaf, and everything that reads
+/// [`Shape::calls`] has to read it as one.
+///
+/// It did not. `tests/fixtures/memory-runs.ll` stood at seven steps for a
+/// copy, of which one was the copy: three were the parameters carried out of
+/// the window into seats no call was going to write over, and two were the
+/// frame rows that carry a promise a leaf owes nobody. That is the entry
+/// convention charged for a call that never happens, and it is charged to
+/// every body in this position and not only to a copy.
+///
+/// Only the four counted runs are read here. The set is the one
+/// [`Lowering::call`] answers before it resolves any callee at all, so a name
+/// that reaches a row cannot reach a record, and a name absent from it keeps
+/// the reading it had. An intrinsic the selection open-codes belongs to the
+/// same statement and is not claimed here: [`Lowering::intrinsic`] decides
+/// that set while lowering, several of its arms answer `false` and fall
+/// through to a record, and a predicate that guessed which is a miscompile
+/// wherever it guessed wrong.
+fn answered_by_rows(instruction: InstructionValue<'_>) -> bool {
+    let arity = instruction.get_num_operands().saturating_sub(1);
+    let Some(BasicValueEnum::PointerValue(pointer)) = instruction
+        .basic_operand(arity)
+        .and_then(|operand| operand.value())
+    else {
+        return false;
+    };
+    let name = pointer.get_name().to_string_lossy().into_owned();
+    crate::names_memory_copy(name.as_str())
+        || crate::names_memory_move(name.as_str())
+        || crate::names_memory_set(name.as_str())
+        || crate::names_memory_compare(name.as_str())
+}
+
 /// Answers the record one division of a pair of halves is answered by.
 ///
 /// Absent for everything else, so a caller asking this question is asking
@@ -12963,7 +13001,7 @@ fn spelled_type(ty: BasicTypeEnum<'_>) -> String {
 /// ask here, so none of them can hold a different opinion of what a call is.
 fn enters_another_body(instruction: InstructionValue<'_>) -> bool {
     if instruction.get_opcode() == InstructionOpcode::Call {
-        return !transparent(instruction);
+        return !transparent(instruction) && !answered_by_rows_disabled(instruction);
     }
     entered_as_operator(instruction)
 }

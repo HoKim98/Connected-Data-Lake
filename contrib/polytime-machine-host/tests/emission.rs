@@ -215,14 +215,14 @@ fn a_memory_set_is_the_repeated_byte_store() {
 #[test]
 fn a_memory_compare_answers_one_of_three_signs() {
     assert_eq!(
-        spelled(
-            |emission| emission.emit_MemoryCompare(&carried::MemoryCompare {
+        spelled(|emission| emission.emit_MemoryCompare(
+            &carried::MemoryCompare {
                 answer: guest(Guest::R0),
                 lhs: guest(Guest::R1),
                 rhs: guest(Guest::R2),
                 count: guest(Guest::R3),
-            })
-        ),
+            }
+        )),
         Some(vec![
             0x57, 0x56, 0x48, 0x8b, 0x47, 0x18, 0x48, 0x8b, 0xc8, 0x48, 0x8b,
             0x47, 0x08, 0x48, 0x03, 0xc6, 0x50, 0x48, 0x8b, 0x47, 0x10, 0x48,
@@ -347,8 +347,11 @@ fn the_narrow_comparisons_name_six_conditions_and_no_two_agree() {
         }),
         spelled(|emission| {
             emission.emit_label(target)?;
-            emission
-                .emit_BrIfXslteq32(&carried::BrIfXslteq32 { lhs, rhs, target })
+            emission.emit_BrIfXslteq32(&carried::BrIfXslteq32 {
+                lhs,
+                rhs,
+                target,
+            })
         }),
         spelled(|emission| {
             emission.emit_label(target)?;
@@ -356,17 +359,17 @@ fn the_narrow_comparisons_name_six_conditions_and_no_two_agree() {
         }),
         spelled(|emission| {
             emission.emit_label(target)?;
-            emission
-                .emit_BrIfXulteq32(&carried::BrIfXulteq32 { lhs, rhs, target })
+            emission.emit_BrIfXulteq32(&carried::BrIfXulteq32 {
+                lhs,
+                rhs,
+                target,
+            })
         }),
     ];
     let conditions: Vec<Option<u8>> = spellings
         .iter()
         .map(|spelling| {
-            spelling
-                .as_ref()
-                .and_then(|bytes| bytes.get(7))
-                .copied()
+            spelling.as_ref().and_then(|bytes| bytes.get(7)).copied()
         })
         .collect();
     assert_eq!(
@@ -404,8 +407,11 @@ fn the_wide_comparisons_name_the_same_six_conditions() {
         }),
         spelled(|emission| {
             emission.emit_label(target)?;
-            emission
-                .emit_BrIfXslteq64(&carried::BrIfXslteq64 { lhs, rhs, target })
+            emission.emit_BrIfXslteq64(&carried::BrIfXslteq64 {
+                lhs,
+                rhs,
+                target,
+            })
         }),
         spelled(|emission| {
             emission.emit_label(target)?;
@@ -413,17 +419,17 @@ fn the_wide_comparisons_name_the_same_six_conditions() {
         }),
         spelled(|emission| {
             emission.emit_label(target)?;
-            emission
-                .emit_BrIfXulteq64(&carried::BrIfXulteq64 { lhs, rhs, target })
+            emission.emit_BrIfXulteq64(&carried::BrIfXulteq64 {
+                lhs,
+                rhs,
+                target,
+            })
         }),
     ];
     let conditions: Vec<Option<u8>> = spellings
         .iter()
         .map(|spelling| {
-            spelling
-                .as_ref()
-                .and_then(|bytes| bytes.get(9))
-                .copied()
+            spelling.as_ref().and_then(|bytes| bytes.get(9)).copied()
         })
         .collect();
     assert_eq!(
@@ -437,6 +443,146 @@ fn the_wide_comparisons_name_the_same_six_conditions() {
             Some(0x86),
         ],
         "je, jne, jl, jle, jb, jbe",
+    );
+}
+
+/// A move of a guest register moves the whole register.
+#[test]
+fn a_register_move_moves_the_whole_register() {
+    assert_eq!(
+        spelled(|emission| emission.emit_Xmov(&carried::Xmov {
+            into: guest(Guest::R0),
+            from: guest(Guest::R1),
+        })),
+        Some(vec![0x48, 0x8b, 0x47, 0x08, 0x48, 0x89, 0x07]),
+        "movq 8(%rdi), %rax; movq %rax, (%rdi)",
+    );
+}
+
+/// Nothing and one are written into the whole slot and not its low half.
+#[test]
+fn the_two_constant_rows_write_the_whole_slot() {
+    assert_eq!(
+        spelled(|emission| emission.emit_Xzero(&carried::Xzero {
+            into: guest(Guest::R1),
+        })),
+        Some(vec![0x48, 0xc7, 0x47, 0x08, 0x00, 0x00, 0x00, 0x00]),
+        "movq $0, 8(%rdi)",
+    );
+    assert_eq!(
+        spelled(|emission| emission.emit_Xone(&carried::Xone {
+            into: guest(Guest::R1),
+        })),
+        Some(vec![0x48, 0xc7, 0x47, 0x08, 0x01, 0x00, 0x00, 0x00]),
+        "movq $1, 8(%rdi)",
+    );
+}
+
+/// A narrow row forms its answer narrow and stores the whole register.
+///
+/// Both halves matter and neither is spelled by the other. The arithmetic is
+/// narrow, so the processor clears the upper half of the register it writes,
+/// which is the zero-filling the format states; the store is wide, so the
+/// four bytes above the answer are the answer's own zeroes rather than what
+/// the guest wrote into that slot before.
+#[test]
+fn a_narrow_row_forms_narrow_and_stores_wide() {
+    assert_eq!(
+        spelled(|emission| emission.emit_Xadd32(&carried::Xadd32 {
+            into: guest(Guest::R0),
+            lhs: guest(Guest::R1),
+            rhs: guest(Guest::R2),
+        })),
+        Some(vec![0x8b, 0x47, 0x08, 0x03, 0x47, 0x10, 0x48, 0x89, 0x07,]),
+        "movl 8(%rdi), %eax; addl 16(%rdi), %eax; movq %rax, (%rdi)",
+    );
+}
+
+/// A wide row is the same three instructions all carrying the prefix.
+#[test]
+fn a_wide_row_carries_the_prefix_throughout() {
+    assert_eq!(
+        spelled(|emission| emission.emit_Xadd64(&carried::Xadd64 {
+            into: guest(Guest::R0),
+            lhs: guest(Guest::R1),
+            rhs: guest(Guest::R2),
+        })),
+        Some(vec![
+            0x48, 0x8b, 0x47, 0x08, 0x48, 0x03, 0x47, 0x10, 0x48, 0x89, 0x07,
+        ]),
+        "movq 8(%rdi), %rax; addq 16(%rdi), %rax; movq %rax, (%rdi)",
+    );
+}
+
+/// A one-operand row works on the accumulator and stores it whole.
+#[test]
+fn the_one_operand_rows_name_two_different_operations() {
+    assert_eq!(
+        spelled(|emission| emission.emit_XBnot32(&carried::XBnot32 {
+            into: guest(Guest::R0),
+            from: guest(Guest::R1),
+        })),
+        Some(vec![0x8b, 0x47, 0x08, 0xf7, 0xd0, 0x48, 0x89, 0x07]),
+        "movl 8(%rdi), %eax; notl %eax; movq %rax, (%rdi)",
+    );
+    assert_eq!(
+        spelled(|emission| emission.emit_Xneg32(&carried::Xneg32 {
+            into: guest(Guest::R0),
+            from: guest(Guest::R1),
+        })),
+        Some(vec![0x8b, 0x47, 0x08, 0xf7, 0xd8, 0x48, 0x89, 0x07]),
+        "movl 8(%rdi), %eax; negl %eax; movq %rax, (%rdi)",
+    );
+}
+
+/// The narrow two-operand rows name six different operations.
+///
+/// The denominator is every narrow arithmetic row this emitter answers, and
+/// what is read out of each is the opcode byte of its middle instruction —
+/// the one byte that separates them. Two rows folded onto one opcode would
+/// compute the same answer for different questions, and every other assertion
+/// in this file would still pass.
+#[test]
+fn the_narrow_two_operand_rows_name_six_operations_and_no_two_agree() {
+    let into = guest(Guest::R0);
+    let lhs = guest(Guest::R1);
+    let rhs = guest(Guest::R2);
+    let spellings = [
+        spelled(|emission| {
+            emission.emit_Xadd32(&carried::Xadd32 { into, lhs, rhs })
+        }),
+        spelled(|emission| {
+            emission.emit_Xsub32(&carried::Xsub32 { into, lhs, rhs })
+        }),
+        spelled(|emission| {
+            emission.emit_XBand32(&carried::XBand32 { into, lhs, rhs })
+        }),
+        spelled(|emission| {
+            emission.emit_XBor32(&carried::XBor32 { into, lhs, rhs })
+        }),
+        spelled(|emission| {
+            emission.emit_XBxor32(&carried::XBxor32 { into, lhs, rhs })
+        }),
+    ];
+    let operations: Vec<Option<u8>> = spellings
+        .iter()
+        .map(|spelling| {
+            spelling.as_ref().and_then(|bytes| bytes.get(3)).copied()
+        })
+        .collect();
+    assert_eq!(
+        operations,
+        vec![Some(0x03), Some(0x2b), Some(0x23), Some(0x0b), Some(0x33)],
+        "addl, subl, andl, orl, xorl",
+    );
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_XMul32(&carried::XMul32 { into, lhs, rhs })
+        }),
+        Some(vec![
+            0x8b, 0x47, 0x08, 0x0f, 0xaf, 0x47, 0x10, 0x48, 0x89, 0x07,
+        ]),
+        "movl 8(%rdi), %eax; imull 16(%rdi), %eax; movq %rax, (%rdi)",
     );
 }
 

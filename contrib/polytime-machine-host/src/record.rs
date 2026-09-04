@@ -55,9 +55,9 @@ pub struct Transfer {
 ///
 /// A jump is written before the step it reaches has been written, so the
 /// bytes of its displacement are left empty and this says where they sit and
-/// which step they are waiting for. [`::polytime_core::machine::Emitter::close`]
-/// reads it once every step of the record is a byte, and
-/// [`crate::arch::x86_64::Assembler::resolve`] fills it.
+/// which step they are waiting for.
+/// [`::polytime_core::machine::Emitter::close`] reads it once every step of the
+/// record is a byte, and [`crate::arch::x86_64::Assembler::resolve`] fills it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Waiting {
     /// The step of the record this jump lands on.
