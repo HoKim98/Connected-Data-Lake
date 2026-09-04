@@ -57,11 +57,9 @@
 //! because having no bytes is an ordinary state and not
 //! a failure.
 
-pub use crate::consts::STEP_REGISTERS;
 use crate::{
+    operands::OpCode,
     error::{Error, ErrorKind},
-    executable::Opcode,
-    register::Register,
     result::Result,
 };
 
@@ -154,124 +152,23 @@ impl Attributes {
     }
 }
 
-/// One decoded PolyASM instruction, in the form every stage reads and a
-/// plugin rewrites.
+/// One place in a program: which record, and which step of it.
 ///
-/// `Copy` and heap-free by construction, because it crosses the trait
-/// boundary by value in both directions and a stage that may not allocate has
-/// to be able to hold one on its stack.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Step {
-    /// The named instruction this step performs.
-    pub opcode: Opcode,
+/// **The two were adjacent `u32` parameters** on every method of
+/// [`Program`] that names a step, so a call with them the wrong way round
+/// compiled and asked about a step of some other body. Six of the eight
+/// positional signatures this crate owned came out of that one trait.
+///
+/// A struct because the names are the only thing that can tell two numbers
+/// apart, and one type because the pair travels together: a caller that has
+/// a site has both halves of it or neither.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Site {
+    /// The record, by ordinal.
+    pub record: u32,
 
-    /// The registers this step's operand schema named, in schema order.
-    ///
-    /// [`Register`] and never a bare `u8`, so a number that came out of a
-    /// step can be seen to have come from one. A bare integer says nothing
-    /// about which file it indexes and nothing about being a register at all,
-    /// and both silences are paid for here: a `PackedU6` shift amount
-    /// is read out of this array as register sixty-three, and a load took
-    /// the number of a floating-point register and read the integer file with
-    /// it. Which file each slot indexes is [`Opcode::banks`], which is the
-    /// other half of the same answer.
-    ///
-    /// [`Register`]: crate::register::Register
-    /// [`Opcode::banks`]: crate::executable::Opcode::banks
-    ///
-    /// Fixed at [`STEP_REGISTERS`] because that is the widest register schema
-    /// the registry carries. A schema naming fewer leaves the rest zero, which
-    /// is a register a spelling may name and never a register this step reads,
-    /// the opcode's schema, not this array's length, says how many are live.
-    pub registers: [Register; STEP_REGISTERS],
-
-    /// The signed immediate this step's operand schema named.
-    ///
-    /// Widened to `i64` for every schema, so a displacement, a small signed
-    /// operand and a full-width constant have one spelling rather than three
-    /// a reader would have to match on.
-    pub immediate: i64,
-
-    /// The unsigned immediate this step's operand schema named.
-    ///
-    /// Separate from [`Step::immediate`] because several schemas carry both at
-    /// once (a register, a signed displacement and an unsigned width or
-    /// count), and folding them would make those schemas unspellable.
-    pub auxiliary: u32,
-
-    /// The hundred-and-twenty-eight-bit immediate this step's operand schema
-    /// named, zero where the schema names none.
-    ///
-    /// [`Step::immediate`] and [`Step::auxiliary`] hold ninety-six bits
-    /// between them, and two schemas carry more than that across five rows:
-    /// `Vconst128` places sixteen bytes into a vector register, and four byte
-    /// shuffles name one source lane per output lane over the same sixteen.
-    /// The wire carries those bytes and the decoder reads them, so a step
-    /// without a field to hold them drops them between the two, and every
-    /// machine below then refuses the five rows for a fact about the step
-    /// while the target spells all five.
-    ///
-    /// Named for the shuffle because that is how the machines' own directive
-    /// spells it, and the vector constant is the same shape: sixteen bytes
-    /// read one lane at a time, whether each names a byte of a value or the
-    /// place a byte comes from.
-    ///
-    /// Zero and not an `Option` because it is the value of a field the schema
-    /// either carries or does not, and which of those it is is
-    /// [`Opcode::operand_layout`]'s answer and never this field's. A row that
-    /// names no wide immediate has no absent one to represent.
-    ///
-    /// [`Opcode::operand_layout`]: crate::executable::Opcode::operand_layout
-    pub mask: u128,
-
-    /// The index of the step this transfer names, absent where this step
-    /// names no transfer.
-    ///
-    /// An index into the record, so a plugin that
-    /// rewrites the steps around a branch does not have to re-derive what the
-    /// branch reaches. An `Option`, because this
-    /// value is never encoded (the wire spells a transfer as a signed
-    /// displacement in the immediate), so nothing on disk needs the absent
-    /// case to occupy four bytes, and a pass that adds one to a target
-    /// must not be able to turn "no transfer" into step zero.
-    pub target: Option<u32>,
-
-    /// The record this step enters, by ordinal, absent where it enters none.
-    ///
-    /// A call is the one transfer whose destination leaves the record that
-    /// makes it, so [`Step::target`] is empty for one and the destination
-    /// had nowhere else to travel. A machine reading a step alone learned
-    /// that a call happened and never where it went, and four machines
-    /// refused every direct call for exactly that reason.
-    ///
-    /// A field of its own and never [`Step::target`] or [`Step::immediate`].
-    /// A target is an index **within** the record, which is what lets
-    /// [`Program::commit`] repair every one of them when steps move, and an
-    /// ordinal placed there is repaired as though it names a step of this
-    /// record. The immediate means a different thing per opcode. **A record
-    /// ordinal survives both**: inserting or dropping steps renumbers the
-    /// steps of a record and leaves the records themselves where they are,
-    /// so this field needs no repair and `commit` walks past it.
-    ///
-    /// [`Program::callee`] answers the same number for a consumer holding a
-    /// program. The two agree by construction, and this is the one a machine
-    /// handed a lone step can reach.
-    pub callee: Option<u32>,
-
-    /// The program counter the guest's own image gave this step.
-    ///
-    /// Carried so a refusal can name a site the guest can be shown. It is not
-    /// an identity and not an index: a plugin that drops the steps around this
-    /// one does not move it.
-    pub pc: u32,
-}
-
-impl Step {
-    /// Answers whether this step names a transfer at all.
-    #[inline]
-    pub const fn transfers(&self) -> bool {
-        self.target.is_some()
-    }
+    /// The step within that record, by index.
+    pub index: u32,
 }
 
 /// What one record is, apart from the steps in it.
@@ -295,6 +192,25 @@ pub struct Record {
     /// first of them, which is why it is part of the record rather than
     /// something summed from the steps.
     pub code_size: u32,
+
+    /// How many registers this record's answer occupies, absent where the
+    /// program that answered it states no count.
+    ///
+    /// [`crate::answer::answered`] is what a producer reads it out of: the
+    /// declared returns of the function the record came from, counted in
+    /// registers. `Ret` names no register and never has, so a machine
+    /// reaching the end of a body had nothing to read and kept every register
+    /// it held; this is the number that was missing, carried on the record
+    /// rather than on the step because it belongs to the whole body and every
+    /// `Ret` in it answers the same.
+    ///
+    /// `Some(0)` is a record whose answer occupies no register, which is the
+    /// case this is worth carrying for. `None` is a program that does not say
+    /// — a stage that built its records without an image behind them, or an
+    /// image whose return declaration this format states no count for — and a
+    /// machine reading `None` learns nothing and keeps everything, which is
+    /// what every machine did before this field existed.
+    pub answers: Option<u32>,
 }
 
 /// One PolyASM program, in whatever shape the stage that made it holds it.
@@ -348,13 +264,13 @@ pub trait Program {
     ///
     /// The same figure as [`Record::steps`], asked without the rest of the
     /// record, because a walk asks it once per record and per step.
-    fn steps(&self, record: u32) -> u32;
+    fn length(&self, record: u32) -> u32;
 
     /// Answers one step by its index in one record.
     ///
     /// This is the whole of what a machine needs to spell one instruction,
     /// and half of what a plugin needs to rewrite one.
-    fn step(&self, record: u32, index: u32) -> Option<Step>;
+    fn at(&self, site: Site) -> Option<OpCode<'_>>;
 
     /// Answers the record one call step enters, by ordinal.
     ///
@@ -377,7 +293,39 @@ pub trait Program {
     /// [`Step::callee`] carries: the step field serves a machine handed one
     /// step, and this serves a consumer walking a program, and the two are
     /// one number read two ways.
-    fn callee(&self, record: u32, index: u32) -> Option<u32>;
+    fn callee(&self, site: Site) -> Option<u32>;
+
+    /// Answers the program counter the image gave one step.
+    ///
+    /// **The counter is a fact about the site and not an operand of the
+    /// row.** One row of the five hundred and fifty names `(pc)` in
+    /// its own schema — a refusal spells the place it is written — and the
+    /// other five hundred and forty-nine name nothing, so a consumer that
+    /// reached a program only through [`Program::at`] was handed rows that
+    /// had lost the counters the image gave them. A form reopened through
+    /// this trait then carried counters the rows stated rather than the ones
+    /// the guest wrote, and two readings of one image parted on every step of
+    /// every body.
+    ///
+    /// It cannot be recovered from anything else here. [`Record::pc`] is
+    /// where a body's first step sits and [`Record::code_size`] is how far
+    /// the whole body advances the counter, and between them they say nothing
+    /// about where the second step sits: how far one step advances is a field
+    /// of the encoded frame and not a property of the opcode, so no walk over
+    /// the rows this trait answers can sum it.
+    ///
+    /// A separate accessor for the same reason [`Program::callee`] is one: it
+    /// is a number the row has no field for, and packing it into one the row
+    /// does have would make a repair that rewrote that field corrupt it
+    /// silently.
+    ///
+    /// `None` where the site names no step, and also where the implementor
+    /// gave its steps no counters — a frontend that built its records from an
+    /// AST has an image behind none of them, and answering `None` is what
+    /// that says. A reader handed `None` learns nothing and is where it was
+    /// before this method existed; a reader handed a number may hold it
+    /// against the one the row states for the one row that states one.
+    fn counter(&self, site: Site) -> Option<u32>;
 
     /// Writes one step back over the one at that index.
     ///
@@ -390,54 +338,7 @@ pub trait Program {
     ///
     /// Answers an error where the index names no step, or where the
     /// implementor cannot hold what it is handed.
-    fn replace_step(
-        &mut self,
-        record: u32,
-        index: u32,
-        step: Step,
-    ) -> Result<()>;
-
-    /// Writes one step's jump-table arms into `arms` and answers how many
-    /// are written.
-    ///
-    /// A table is the one operand a [`Step`] cannot carry by value, because
-    /// its length is the program's to decide. The caller owns the buffer and
-    /// its length is the bound on the answer, so reading a table allocates
-    /// nothing. A step with no table answers zero.
-    ///
-    /// An arm is an `Option` for the same reason [`Step::target`] is: an arm
-    /// that reaches nothing (a switch slot no case claimed and no default
-    /// covers, or one whose destination left the record) has to be told apart
-    /// from an arm that reaches step zero, and a reserved index in a plain
-    /// `u32` buffer cannot do that.
-    fn table(&self, record: u32, index: u32, arms: &mut [Option<u32>])
-    -> usize;
-
-    /// Answers the wide immediate one step carries.
-    ///
-    /// The second operand a [`Step`] cannot carry by value. A byte shuffle
-    /// names where each output lane reads from, which is one hundred and
-    /// twenty-eight bits, and widening [`Step`] to hold them would cost every
-    /// one of the other six hundred and eighty opcodes the space. So the
-    /// wide half is read the way a jump table is: separately, by the stage
-    /// that needs it, and only for the steps that carry one.
-    ///
-    /// This is required and has no default. A default answering zero would be
-    /// wrong rather than empty (an all-zero shuffle mask is a mask, one that
-    /// makes every output lane read the first source's first lane), so an
-    /// implementor that carries masks and never overrode it would emit a
-    /// shuffle that silently does something else. Requiring it makes the
-    /// compiler name every implementor instead.
-    ///
-    /// `VShuffle`, `VectorShuffle8X128`, `VectorShuffle8X256` and
-    /// `VectorShuffle8X512` are the four rows that carry one, and `Vconst128`
-    /// is the fifth row whose field is this wide. An implementor whose
-    /// program holds none of them still has to say what it answers, and zero
-    /// is the honest answer there, because a step that names no mask is never
-    /// asked. [`tests::the_rows_whose_field_outgrows_a_step_are_these_five`]
-    /// holds the set, so a shuffle added to the registry stops being reachable
-    /// through a doc comment nobody counted.
-    fn mask(&self, record: u32, index: u32) -> u128;
+    fn replace(&mut self, site: Site, opcode: &OpCode<'_>) -> Result<()>;
 
     /// Answers the linked read-only data this program addresses.
     ///
@@ -459,7 +360,7 @@ pub trait Program {
     /// applied.
     ///
     /// The caller allocates nothing: the step arrives by value.
-    fn stage(&mut self, record: u32, index: u32, step: Step) -> Result<()>;
+    fn stage(&mut self, site: Site, opcode: &OpCode<'_>) -> Result<()>;
 
     /// Applies every staged insertion and repairs the program around them.
     ///
@@ -523,32 +424,41 @@ impl Program for () {
     }
 
     #[inline]
-    fn steps(&self, _record: u32) -> u32 {
+    fn length(&self, _record: u32) -> u32 {
         0
     }
 
     #[inline]
-    fn step(&self, _record: u32, _index: u32) -> Option<Step> {
+    fn at(&self, _site: Site) -> Option<OpCode<'_>> {
         None
     }
 
     #[inline]
-    fn callee(&self, _record: u32, _index: u32) -> Option<u32> {
+    fn callee(&self, _site: Site) -> Option<u32> {
+        None
+    }
+
+    /// Answers no counter, because `()` holds no step to sit at one.
+    #[inline]
+    fn counter(&self, _site: Site) -> Option<u32> {
         None
     }
 
     #[inline]
-    fn replace_step(
+    fn replace(
         &mut self,
-        _record: u32,
-        _index: u32,
-        _step: Step,
+        _site: Site,
+        _opcode: &OpCode<'_>,
     ) -> Result<()> {
         Err(Error::module(ErrorKind::InvalidSection))
     }
 
     #[inline]
-    fn stage(&mut self, _record: u32, _index: u32, _step: Step) -> Result<()> {
+    fn stage(
+        &mut self,
+        _site: Site,
+        _opcode: &OpCode<'_>,
+    ) -> Result<()> {
         Err(Error::module(ErrorKind::InvalidSection))
     }
 
@@ -557,22 +467,7 @@ impl Program for () {
         Ok(())
     }
 
-    #[inline]
-    fn table(
-        &self,
-        _record: u32,
-        _index: u32,
-        _arms: &mut [Option<u32>],
-    ) -> usize {
-        0
-    }
-
     /// Answers no mask, because `()` holds no step to carry one.
-    #[inline]
-    fn mask(&self, _record: u32, _index: u32) -> u128 {
-        0
-    }
-
     #[inline]
     fn constants(&self) -> &[u8] {
         &[]
@@ -585,7 +480,7 @@ mod tests {
 
     use alloc::vec::Vec;
 
-    use super::*;
+    use crate::executable::Opcode;
     use crate::executable::OperandLayout;
 
     /// Answers every opcode the registry holds, in wire order.
@@ -634,13 +529,13 @@ mod tests {
 
     /// The registry is the size every count in this file is a share of.
     ///
-    /// [`Program::mask`] states what widening [`Step`] would cost the rest of
-    /// the registry, and that number is the registry's size less the rows
-    /// above. Stated as its own claim so the two move together: a row added
-    /// anywhere changes this, and a row added in one of the two wide schemas
-    /// changes both.
+    /// The rows above carry a hundred-and-twenty-eight-bit immediate and the
+    /// rest do not, and what a value passing through this trait would cost is
+    /// stated as a share of that split. Kept as its own claim so the two move
+    /// together: a row added anywhere changes this, and a row added in one of
+    /// the two wide schemas changes both.
     #[test]
-    fn the_rest_of_the_registry_is_six_hundred_and_eighty_rows() {
+    fn the_rest_of_the_registry_is_five_hundred_and_forty_five_rows() {
         let rows = registry().len();
         let wide = registry()
             .into_iter()
@@ -654,7 +549,7 @@ mod tests {
             .count();
         assert_eq!(
             (rows, rows - wide),
-            (685, 680),
+            (550, 545),
             "the registry is not the size this file's prose counts from",
         );
     }

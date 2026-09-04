@@ -44,6 +44,15 @@ pub const ENTRY_RECORD: u32 = 0;
 /// the size of a memory and no second one that has to agree with it.
 pub const MEMORY_BYTES: u64 = 64 << 10;
 
+/// How many operand bytes one instruction leaves for a distance to come.
+///
+/// None, for every instruction but a transfer. It is a count and not a
+/// sentinel: a writer that is handed this writes the operand runs it was
+/// given and stops, where one handed a transfer's four leaves that many zero
+/// bytes behind them for [`crate::emit::PolyasmMachine`] to fill once the
+/// landing is known.
+pub(crate) const NOTHING_RESERVED: usize = 0;
+
 /// The source-record count the emitted container's header carries.
 ///
 /// This machine writes bytecode from directives and not from a source unit,
@@ -83,7 +92,8 @@ pub const RECORD_ALIGNMENT: u32 = 1;
 /// width spelling puts record ten before record two. Reading the width off
 /// the two constants below is what keeps the buffer and the writer from
 /// disagreeing.
-pub const RECORD_NAME_BYTES: usize = 1 + RECORD_NAME_DIGITS;
+pub const RECORD_NAME_BYTES: usize =
+    RECORD_NAME_PREFIX_BYTES + RECORD_NAME_DIGITS;
 
 /// How many digits a record ordinal's decimal spelling takes.
 ///
@@ -93,18 +103,14 @@ pub const RECORD_NAME_BYTES: usize = 1 + RECORD_NAME_DIGITS;
 /// lexicographic order the same order.
 pub(crate) const RECORD_NAME_DIGITS: usize = 10;
 
-/// The byte a synthesised record name begins with.
+/// The byte one synthesised record name begins with.
 ///
-/// A machine is handed ordinals and never names (the directive stream a backend
-/// issues carries no symbol), so a name has to be made, and it has two jobs
-/// beyond being unique. It must sort before every host-call name the image
-/// imports, because the format refuses functions whose names do not ascend and
-/// the records have to hold the low indices a call names; every registered host
-/// call begins with a lowercase letter, and this is upper case, which is below
-/// all of them. And it must be a name no memory helper answers to, because
-/// `MemoryHelper::named` reads a record's name and a body accidentally called
-/// `memcpy` would be taken for the helper.
-pub(crate) const RECORD_NAME_PREFIX: u8 = b'R';
+/// A letter, because a name whose first byte is a digit is not an identifier
+/// anywhere the name is read back, and `r` for the thing being named: this
+/// crate calls a body a record everywhere else. Nothing about the wire format
+/// asks for it; the format asks only that the names ascend, which the ten
+/// padded digits after this answer.
+pub(crate) const RECORD_NAME_PREFIX: u8 = b'r';
 
 /// How many bytes stand before a record name's digits.
 ///

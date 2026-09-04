@@ -29,9 +29,12 @@ use ::polyasm_format::{
     access::{Direction, access},
     bank::Bank,
     executable::{Opcode, OperandLayout},
+    frame::frames_by_schema,
     immediate::Immediate,
     ir::STEP_REGISTERS,
+    place::{Placement, placement},
     register::Register,
+    saved,
     transfer::{branches, calls, calls_direct},
 };
 use ::polytime_core::Result;
@@ -254,17 +257,55 @@ fn admitted(
 
 /// Answers the value one constant-placing step names.
 ///
-/// `Xzero` and `Xone` carry theirs in the opcode and nowhere else (their schema
-/// is one register and no immediate), so reading the immediate field answers
-/// zero for both and turns every `Xone` into an `Xzero`.
+/// Where the value is written down is [`placement`]'s answer and never this
+/// module's, which is how `polytime-machine-wasm` and
+/// `polytime-machine-ebpf` already ask it. This machine read three rows off
+/// the opcode's *name* and answered the signed immediate field for every
+/// other row: `Xzero` and `Xone` carry theirs in the opcode and have no field
+/// at all, so reading the field answers zero for both and turns every `Xone`
+/// into an `Xzero`, and `FConst32` carries a word-wide unsigned field, which
+/// is the step's `auxiliary` and not its `immediate`.
+///
+/// Naming those three was a second reading of the registry, and the wildcard
+/// under them is what made it silent. `Xpcadd` places the address a
+/// relocation resolved and `Vconst128` places sixteen bytes, and each would
+/// have been placed out of a field it does not carry rather than refused. The
+/// field is chosen off the schema now, as the two machines above choose it,
+/// so a constant row added to the registry reaches this call by the shape it
+/// declares and not by whether somebody added its name here.
 #[inline]
-fn constant_of(selected: &Selected, opcode: Opcode) -> u64 {
-    match opcode {
-        Opcode::Xzero => 0,
-        Opcode::Xone => 1,
-        Opcode::FConst32 => u64::from(selected.auxiliary),
-        _ => selected.immediate.to_unsigned(),
-    }
+fn constant_of(selected: &Selected, opcode: Opcode) -> Result<u64> {
+    let value = match placement(opcode) {
+        Some(Placement::Opcode(named)) => {
+            let Ok(narrow) = u64::try_from(named) else {
+                bail!(
+                    Unsupported,
+                    "{opcode:?} names a constant wider than a register of \
+                     this machine"
+                )
+            };
+            narrow
+        }
+        Some(Placement::Immediate) => match opcode.operand_layout() {
+            OperandLayout::RegisterU32 => u64::from(selected.auxiliary),
+            OperandLayout::RegisterU128 => bail!(
+                Unsupported,
+                "{opcode:?} places a hundred-and-twenty-eight-bit constant \
+                 and this machine writes no register that holds one"
+            ),
+            _ => selected.immediate.to_unsigned(),
+        },
+        Some(Placement::Relocation) => bail!(
+            Unsupported,
+            "{opcode:?} places the address a relocation resolved in the \
+             linked image, and no register this machine writes names one"
+        ),
+        None => bail!(
+            InvalidData,
+            "{opcode:?} places no constant and this step is directed as one"
+        ),
+    };
+    Ok(value)
 }
 
 /// Answers the constant one immediate-carrying step combines.
@@ -316,20 +357,25 @@ fn compared(selected: &Selected, opcode: Opcode) -> i64 {
 
 /// The frame width one frame step reserves or releases.
 ///
-/// `PushFrameSave` and `PopFrameRestore` pack their one word operand as two
-/// halves, the width below and the callee-saved bank above; every other frame
-/// opcode carries its width where the schema says. This convention saves the
-/// frame pointer and the link register in its own prologue and preserves no
-/// further bank, so only the width is read here.
+/// The word is not halved here. Which rows pack a callee-saved bank into
+/// their one operand and where the extent sits inside it are the registry's
+/// answers, [`::polyasm_format::saved::halves`] and
+/// [`::polyasm_format::saved::extent`]; four machines each halved it
+/// themselves and a fifth reader halved it the other way round, which is five
+/// statements of the packing one function performs. A row whose schema
+/// carries no word at all reserves nothing, and
+/// [`::polyasm_format::frame::frames_by_schema`] is what separates those.
+///
+/// This convention saves the frame pointer and the link register in its own
+/// prologue and preserves no further bank, so only the width is read here.
 fn framed(selected: &Selected, opcode: Opcode) -> u32 {
-    match opcode {
-        Opcode::PushFrame | Opcode::PopFrame => 0,
-        Opcode::PushFrameSave | Opcode::PopFrameRestore => {
-            let [low, high, ..] = selected.auxiliary.to_le_bytes();
-            u32::from(u16::from_le_bytes([low, high]))
-        }
-        _ => selected.auxiliary,
+    if !frames_by_schema(opcode) {
+        return 0;
     }
+    if saved::halves(opcode) {
+        return saved::extent(selected.auxiliary);
+    }
+    selected.auxiliary
 }
 
 /// Answers whether some transfer in the selection lands on one index.
@@ -443,12 +489,11 @@ pub fn lower(
             )
         };
         let slots: [u8; FLOAT_SLOTS] = [first, second, third, fourth.number()];
-        return emit::floating(
-            sink,
-            shape,
-            slots,
-            constant_of(selected, opcode),
-        );
+        let placed = match placement(opcode) {
+            Some(_) => Some(constant_of(selected, opcode)?),
+            None => None,
+        };
+        return emit::floating(sink, shape, slots, placed);
     }
     match opcode {
         Opcode::Nop => Ok(()),
@@ -478,7 +523,7 @@ pub fn lower(
         | Opcode::Xconst16
         | Opcode::Xconst32
         | Opcode::Xconst64 => {
-            emit::constant(sink, first, constant_of(selected, opcode))
+            emit::constant(sink, first, constant_of(selected, opcode)?)
         }
         Opcode::Zext8
         | Opcode::Zext16

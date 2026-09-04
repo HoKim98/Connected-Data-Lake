@@ -12,7 +12,8 @@ pub use crate::consts::{
     FLOATING_REGISTERS, INTEGER_ARGUMENT_REGISTERS, INTEGER_REGISTERS,
     LAST_ATOMIC_OPCODE, NO_ENTRY, NO_STRUCT_SIZE, NO_SYSCALL_ID,
     NO_TARGET_INDEX, PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
-    PACKED_REGISTERS, REGISTER_SET_WIDTH, STACK_POINTER, STACK_SLOT_BYTES,
+    PACKED_REGISTERS, PACKED_SHIFT_AMOUNT_MASK, REGISTER_SET_WIDTH,
+    STACK_POINTER, STACK_SLOT_BYTES,
     TRANSFER_BYTES, VECTOR_ARGUMENT_REGISTERS,
 };
 use crate::{
@@ -189,107 +190,49 @@ impl AbiParam {
 /// One closed relocation over PolyASM instruction operands or data bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Relocation {
-    addend: i64,
-    kind: RelocationKind,
-    name: String,
-    offset: u32,
-    place_offset: u32,
-    target: RelocationTarget,
-    target_index: u32,
-    target_offset: u32,
-}
+    /// The number added to the resolved address before it is written.
+    pub addend: i64,
 
-impl Relocation {
-    /// Creates one relocation over the fields its wire record carries.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a wire record names every field it carries, and a constructor \\
-                  that took fewer would leave one of them to be set later"
-    )]
-    pub fn new(
-        offset: u32,
-        place_offset: u32,
-        kind: RelocationKind,
-        target: RelocationTarget,
-        name: impl Into<String>,
-        addend: i64,
-        target_index: u32,
-        target_offset: u32,
-    ) -> Self {
-        Self {
-            addend,
-            kind,
-            name: name.into(),
-            offset,
-            place_offset,
-            target,
-            target_index,
-            target_offset,
-        }
-    }
+    /// How the resolved address is written into the field.
+    pub kind: RelocationKind,
 
-    #[inline]
-    pub const fn addend(&self) -> i64 {
-        self.addend
-    }
+    /// The symbol this relocation resolves against.
+    pub name: String,
 
-    #[inline]
-    pub const fn kind(&self) -> RelocationKind {
-        self.kind
-    }
+    /// Where in the carrier's bytes the field this relocation writes begins.
+    pub offset: u32,
 
-    #[inline]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
+    /// Where in the placement the field this relocation writes begins.
+    pub place_offset: u32,
 
-    #[inline]
-    pub const fn offset(&self) -> u32 {
-        self.offset
-    }
+    /// Which namespace [`Relocation::target_index`] indexes.
+    pub target: RelocationTarget,
 
-    #[inline]
-    pub const fn place_offset(&self) -> u32 {
-        self.place_offset
-    }
+    /// Which record of [`Relocation::target`] this relocation resolves to.
+    pub target_index: u32,
 
-    #[inline]
-    pub const fn target(&self) -> RelocationTarget {
-        self.target
-    }
-
-    #[inline]
-    pub const fn target_index(&self) -> u32 {
-        self.target_index
-    }
-
-    #[inline]
-    pub const fn target_offset(&self) -> u32 {
-        self.target_offset
-    }
+    /// How far into the target record the resolved address lands.
+    pub target_offset: u32,
 }
 
 impl AtomicOperation {
+    /// Answers which atomic operation one opcode is, or `None` for a row that
+    /// is no atomic.
+    ///
+    /// Read off the row's own memory declaration, which names the operation
+    /// where the row is written. It used to be read off the tag: the atomics
+    /// sit in one run laid out operation-major, so dividing the distance from
+    /// the run's first tag by the number of spellings recovered the
+    /// operation. That is an answer built out of the *order* of the numbering
+    /// and out of the run staying whole — a row inserted anywhere in it moves
+    /// every answer below, and nothing says so. The declaration moves with
+    /// the row.
     #[inline]
     pub const fn from_opcode(opcode: Opcode) -> Option<Self> {
-        let index = match atomic_index(opcode) {
-            Some(index) if !matches!(opcode, Opcode::AtomicFence) => index,
-            _ => return None,
-        };
-        match u8::try_from(index / ATOMIC_SPELLINGS) {
-            Ok(operation) => Self::from_byte(operation),
-            Err(_) => None,
+        match opcode.access() {
+            Some(access) => access.atomic,
+            None => None,
         }
-    }
-
-    #[inline]
-    pub const fn names_destination(self) -> bool {
-        !matches!(self, Self::Store)
-    }
-
-    #[inline]
-    pub const fn names_source(self) -> bool {
-        !matches!(self, Self::Load)
     }
 }
 
@@ -340,34 +283,34 @@ pub struct Instruction<'a> {
 /// One owned instruction supplied by the compiler-private translation inlet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstructionRecord {
-    advance: u16,
-    opcode: Opcode,
-    operand_offset: u16,
-    operands: Vec<u8>,
+    /// How many bytes this record's frame spends, header and operands
+    /// together.
+    pub advance: u16,
+
+    /// Which instruction this record spells.
+    pub opcode: Opcode,
+
+    /// How far into the frame this record's operands begin.
+    pub operand_offset: u16,
+
+    /// The operand bytes this record's opcode reads.
+    pub operands: Vec<u8>,
 }
 
-impl InstructionRecord {
-    /// Creates one instruction in the independent PolyASM operand schema.
-    pub fn new(
-        opcode: Opcode,
-        advance: u16,
-        operand_offset: u16,
-        operands: Vec<u8>,
-    ) -> Result<Self> {
-        if advance == 0
-            || usize::from(operand_offset) + operands.len()
-                != usize::from(advance)
-            || operand_len(opcode, &operands)? != operands.len()
-        {
-            return Err(Error::module(ErrorKind::InvalidSection));
-        }
-        Ok(Self {
-            advance,
-            opcode,
-            operand_offset,
-            operands,
-        })
-    }
+/// One operand byte of one framed instruction, named by both halves.
+///
+/// **The two were adjacent `usize` parameters.** A relocation asks where an
+/// operand byte landed so it may write an address there, and a call with the
+/// halves the wrong way round answers the offset of some other instruction's
+/// operand — an offset inside the stream, so nothing refuses it and the
+/// address is written over whatever sits there.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OperandSite {
+    /// The framed instruction, by its index in the stream.
+    pub instruction: usize,
+
+    /// The byte within that instruction's own operands.
+    pub operand: usize,
 }
 
 /// Canonical encoding of owned PolyASM instruction records.
@@ -386,6 +329,14 @@ impl InstructionStream {
         let mut code_size = 0_u32;
         let mut operand_starts = Vec::with_capacity(records.len());
         for record in records {
+            if record.advance == 0
+                || usize::from(record.operand_offset) + record.operands.len()
+                    != usize::from(record.advance)
+                || operand_len(record.opcode, &record.operands)?
+                    != record.operands.len()
+            {
+                return Err(Error::module(ErrorKind::InvalidSection));
+            }
             bytes.extend_from_slice(&record.opcode.tag().to_le_bytes());
             bytes.extend_from_slice(
                 &u16_len(record.operands.len())?.to_le_bytes(),
@@ -409,13 +360,9 @@ impl InstructionStream {
 
     /// Maps one record-local operand byte into canonical wire storage.
     #[inline]
-    pub fn operand_wire_offset(
-        &self,
-        record: usize,
-        operand: usize,
-    ) -> Option<u32> {
-        let start = *self.operand_starts.get(record)?;
-        start.checked_add(u32::try_from(operand).ok()?)
+    pub fn operand_wire_offset(&self, at: OperandSite) -> Option<u32> {
+        let start = *self.operand_starts.get(at.instruction)?;
+        start.checked_add(u32::try_from(at.operand).ok()?)
     }
 
     /// Returns the canonical framed bytes produced by this builder.
@@ -636,81 +583,38 @@ impl Function {
 
 /// One initialized data object in a PolyASM executable image.
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// **The fields are public and there is no constructor.** `writable` and
+/// `tls` were adjacent `bool` parameters of a `Data::new`, so a call with
+/// them the wrong way round compiled and placed a thread-local object in
+/// read-only storage — an image that links, loads, and gives every thread
+/// the same copy of what each was to have its own of.
 pub struct Data {
-    alignment: Option<u32>,
-    bytes: Vec<u8>,
-    linkage: Linkage,
-    name: String,
-    relocations: Vec<Relocation>,
-    tls: bool,
-    writable: bool,
-}
-
-impl Data {
-    /// Creates one initialized data object.
+    /// The alignment this object asks of a placement, absent where it asks
+    /// for none.
     ///
-    /// Every field a wire record carries is named here, because a constructor
-    /// that took fewer would leave one of them to be set later.
-    pub fn new(
-        name: impl Into<String>,
-        linkage: Linkage,
-        alignment: Option<u32>,
-        writable: bool,
-        tls: bool,
-        bytes: Vec<u8>,
-        relocations: Vec<Relocation>,
-    ) -> Self {
-        Self {
-            alignment,
-            bytes,
-            linkage,
-            name: name.into(),
-            relocations,
-            tls,
-            writable,
-        }
-    }
+    /// An imported boundary names an address and carries no bytes, so it
+    /// constrains nothing about where a placement puts it, and a figure
+    /// written there would be this object asking for padding on behalf of
+    /// storage it does not have.
+    pub alignment: Option<u32>,
 
-    /// Returns the alignment this object asks of a placement.
-    ///
-    /// Absent where the object asks for none. An imported boundary names an
-    /// address and carries no bytes, so it constrains nothing about where a
-    /// placement puts it, and a figure written there would be this object
-    /// asking for padding on behalf of storage it does not have.
-    #[inline]
-    pub const fn alignment(&self) -> Option<u32> {
-        self.alignment
-    }
+    /// The bytes this object is initialized with.
+    pub bytes: Vec<u8>,
 
-    #[inline]
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
+    /// How this object is linked.
+    pub linkage: Linkage,
 
-    #[inline]
-    pub const fn is_tls(&self) -> bool {
-        self.tls
-    }
+    /// The symbol this object is placed on.
+    pub name: String,
 
-    #[inline]
-    pub const fn is_writable(&self) -> bool {
-        self.writable
-    }
+    /// The relocations this object's bytes carry.
+    pub relocations: Vec<Relocation>,
 
-    #[inline]
-    pub const fn linkage(&self) -> Linkage {
-        self.linkage
-    }
+    /// Whether each thread gets its own copy.
+    pub tls: bool,
 
-    #[inline]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    #[inline]
-    pub fn relocations(&self) -> &[Relocation] {
-        &self.relocations
-    }
+    /// Whether the placement may be written to.
+    pub writable: bool,
 }
 
 /// A verified, fully PolyASM-owned portable executable image.
@@ -820,7 +724,11 @@ pub fn decode(section: &Section) -> Result<Image> {
     if section.standardized_kind() != SectionKind::PolytimeExecutable {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
     }
-    let mut cursor = Cursor::new(section.contents(), 0);
+    let mut cursor = Cursor {
+        base: 0,
+        bytes: section.contents(),
+        position: 0,
+    };
     if cursor.take(PXE2_MAGIC.len())? != PXE2_MAGIC {
         return Err(cursor.error(ErrorKind::InvalidMagic));
     }
@@ -970,25 +878,25 @@ fn decode_function(
 }
 
 fn encode_data(writer: &mut Writer, data: &Data) -> Result<()> {
-    let name_len = name_len(data.name())?;
-    let bytes_len = u32_len(data.bytes().len())?;
-    let relocation_count = u32_len(data.relocations().len())?;
+    let name_len = name_len(&data.name)?;
+    let bytes_len = u32_len(data.bytes.len())?;
+    let relocation_count = u32_len(data.relocations.len())?;
     let flags = 1
-        | (u8::from(data.is_writable()) << 1)
-        | (u8::from(data.is_tls()) << 2);
+        | (u8::from(data.writable) << 1)
+        | (u8::from(data.tls) << 2);
     let start = writer.0.len();
     writer.u16(name_len);
-    writer.byte(data.linkage().to_byte());
+    writer.byte(data.linkage.to_byte());
     writer.byte(flags);
-    writer.u32(data.alignment().map_or(NO_ALIGNMENT, u32::from));
+    writer.u32(data.alignment.map_or(NO_ALIGNMENT, u32::from));
     writer.u32(bytes_len);
     writer.u32(relocation_count);
     if writer.0.len().checked_sub(start) != Some(DATA_HEADER_BYTES) {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
-    writer.bytes(data.name().as_bytes());
-    writer.bytes(data.bytes());
-    for relocation in data.relocations() {
+    writer.bytes(data.name.as_bytes());
+    writer.bytes(&data.bytes);
+    for relocation in &data.relocations {
         encode_relocation(writer, relocation)?;
     }
     Ok(())
@@ -1071,20 +979,20 @@ fn encode_relocation(
     writer: &mut Writer,
     relocation: &Relocation,
 ) -> Result<()> {
-    let name_len = name_len(relocation.name())?;
+    let name_len = name_len(&relocation.name)?;
     let start = writer.0.len();
-    writer.u32(relocation.offset());
-    writer.u32(relocation.place_offset());
-    writer.byte(relocation.kind().to_byte());
-    writer.byte(relocation.target().to_byte());
+    writer.u32(relocation.offset);
+    writer.u32(relocation.place_offset);
+    writer.byte(relocation.kind.to_byte());
+    writer.byte(relocation.target.to_byte());
     writer.u16(name_len);
-    writer.i64(relocation.addend());
-    writer.u32(relocation.target_offset());
-    writer.u32(relocation.target_index());
+    writer.i64(relocation.addend);
+    writer.u32(relocation.target_offset);
+    writer.u32(relocation.target_index);
     if writer.0.len().checked_sub(start) != Some(RELOCATION_HEADER_BYTES) {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
-    writer.bytes(relocation.name().as_bytes());
+    writer.bytes(relocation.name.as_bytes());
     Ok(())
 }
 
@@ -1111,35 +1019,44 @@ fn decode_relocations(
         let target_offset = cursor.u32()?;
         let target_index = cursor.u32()?;
         let name = cursor.string(name_len)?;
-        relocations.push(Relocation::new(
+        relocations.push(Relocation {
+            addend,
+            kind,
+            name,
             offset,
             place_offset,
-            kind,
             target,
-            name,
-            addend,
             target_index,
             target_offset,
-        ));
+        });
     }
     Ok(relocations)
 }
 
 fn operand_len(opcode: Opcode, operands: &[u8]) -> Result<usize> {
     let fixed = match opcode.operand_layout() {
-        OperandLayout::None => 0,
-        OperandLayout::Target | OperandLayout::U32 => 4,
+        OperandLayout::None | OperandLayout::Site => 0,
+        OperandLayout::Target
+        | OperandLayout::Record
+        | OperandLayout::U32
+        | OperandLayout::TwoU16 => 4,
         OperandLayout::RegistersTarget(registers) => usize::from(registers) + 4,
-        OperandLayout::Register | OperandLayout::Byte => 1,
+        OperandLayout::Register
+        | OperandLayout::RegisterIndirect
+        | OperandLayout::SyscallId => 1,
         OperandLayout::RegisterTarget
-        | OperandLayout::RegisterU32
-        | OperandLayout::U32Register => 5,
+        | OperandLayout::RegisterDisplacement
+        | OperandLayout::RegisterU32 => 5,
         OperandLayout::TwoRegistersTarget
         | OperandLayout::RegisterImmediate8Target
-        | OperandLayout::AddressOffset
+        | OperandLayout::AddressOffsetLoad
+        | OperandLayout::AddressOffsetStore
         | OperandLayout::SixRegisters => 6,
+        OperandLayout::AddressIndexedLoad
+        | OperandLayout::AddressIndexedStore => 8,
         OperandLayout::RegisterImmediate32Target
-        | OperandLayout::RegisterI64 => 9,
+        | OperandLayout::RegisterI64
+        | OperandLayout::RegisterF64 => 9,
         OperandLayout::JumpTable => {
             let count = operands
                 .get(1..5)
@@ -1165,22 +1082,22 @@ fn operand_len(opcode: Opcode, operands: &[u8]) -> Result<usize> {
         OperandLayout::RegisterI16
         | OperandLayout::TwoRegistersU8
         | OperandLayout::TwoRegistersI8
-        | OperandLayout::ThreeRegisters => 3,
-        OperandLayout::RegisterI32 | OperandLayout::AddressGuarded => 5,
+        | OperandLayout::ThreeRegisters
+        | OperandLayout::CountedCopy
+        | OperandLayout::CountedFill => 3,
+        OperandLayout::RegisterI32
+        | OperandLayout::AddressGuardedLoad
+        | OperandLayout::AddressGuardedStore => 5,
         OperandLayout::TwoRegistersU32 => 6,
         OperandLayout::RegisterU128 => 17,
         OperandLayout::ThreeRegistersU128 => 19,
-        OperandLayout::ThreeRegistersU8 | OperandLayout::FourRegisters => 4,
-        OperandLayout::Atomic if opcode == Opcode::AtomicFence => 0,
-        OperandLayout::Atomic => {
-            let operation = AtomicOperation::from_opcode(opcode)
-                .ok_or_else(|| Error::module(ErrorKind::InvalidType))?;
-            5 + usize::from(operation.names_destination())
-                + usize::from(operation.names_source())
-        }
-        OperandLayout::Unsupported => {
-            return Err(Error::module(ErrorKind::InvalidSection));
-        }
+        OperandLayout::ThreeRegistersU8
+        | OperandLayout::AccumulateRegisters
+        | OperandLayout::SelectRegisters
+        | OperandLayout::WideMultiply
+        | OperandLayout::CountedCompare => 4,
+        OperandLayout::AtomicLoad | OperandLayout::AtomicStore => 6,
+        OperandLayout::Atomic => 7,
     };
     if operands.len() < fixed {
         return Err(Error::module(ErrorKind::UnexpectedEnd));
@@ -1220,10 +1137,12 @@ fn image_pointer_width(image: &Image) -> Option<crate::syscall::PointerWidth> {
         image.functions.iter().all(|function| {
             function.syscall_id.is_none_or(|id| {
                 crate::syscall::matches_executable(
-                    id,
-                    &function.params,
-                    &function.returns,
-                    *width,
+                    crate::syscall::Offered {
+                        id,
+                        params: &function.params,
+                        returns: &function.returns,
+                        width: *width,
+                    },
                 )
             })
         })
@@ -1243,7 +1162,7 @@ fn verify(image: &Image) -> Result<()> {
         }
     }
     verify_names(image.functions.iter().map(Function::name))?;
-    verify_names(image.data.iter().map(Data::name))?;
+    verify_names(image.data.iter().map(|data| data.name.as_str()))?;
     let width = image_pointer_width(image)
         .ok_or_else(|| Error::module(ErrorKind::InvalidType))?;
     for function in &image.functions {
@@ -1274,10 +1193,12 @@ fn verify(image: &Image) -> Result<()> {
                     return Err(Error::module(ErrorKind::InvalidSection));
                 }
                 if !crate::syscall::matches_executable(
-                    id,
-                    &function.params,
-                    &function.returns,
-                    width,
+                    crate::syscall::Offered {
+                        id,
+                        params: &function.params,
+                        returns: &function.returns,
+                        width,
+                    },
                 ) {
                     return Err(Error::module(ErrorKind::InvalidType));
                 }
@@ -1510,8 +1431,18 @@ mod tests {
 
     fn image() -> Image {
         let stream = InstructionStream::new(&[
-            InstructionRecord::new(Opcode::Xconst8, 3, 1, vec![0, 42]).unwrap(),
-            InstructionRecord::new(Opcode::Ret, 1, 1, vec![]).unwrap(),
+            InstructionRecord {
+                advance: 3,
+                opcode: Opcode::Xconst8,
+                operand_offset: 1,
+                operands: vec![0, 42],
+            },
+            InstructionRecord {
+                advance: 1,
+                opcode: Opcode::Ret,
+                operand_offset: 1,
+                operands: vec![],
+            },
         ])
         .unwrap();
         let mut image = Image::new(Some(0));
@@ -1557,9 +1488,12 @@ mod tests {
     /// frame to its first operand byte, and holds it to the constant.
     #[test]
     fn one_frame_is_the_bytes_this_constant_names() {
-        let stream = InstructionStream::new(&[
-            InstructionRecord::new(Opcode::Xconst8, 3, 1, vec![0, 42]).unwrap(),
-        ])
+        let stream = InstructionStream::new(&[InstructionRecord {
+            advance: 3,
+            opcode: Opcode::Xconst8,
+            operand_offset: 1,
+            operands: vec![0, 42],
+        }])
         .unwrap();
         assert_eq!(
             stream.operand_starts.first().copied(),

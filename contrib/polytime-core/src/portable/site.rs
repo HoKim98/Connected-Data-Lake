@@ -19,30 +19,17 @@
 /// the body, and `pc` numbers the instruction within the whole program. They
 /// are the two numbers [`crate::portable::error::Error`] reports a refusal
 /// by, and the type keeps them in the order that error expects.
+/// The fields are named at every construction and read by name everywhere,
+/// because a constructor taking `(u32, u32)` re-opens the very hole this type
+/// was written to close: `Site::new(pc, function)` type-checks and reports the
+/// wrong instruction, which is the loose pair again wearing the type's name. A
+/// struct literal has to spell `function:` and `pc:`, so an order written
+/// wrongly is a field named twice and a field left out, and the compiler says
+/// both.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Site {
     /// The body the machine is executing.
-    function: u32,
+    pub function: u32,
     /// The instruction within the program the machine is executing.
-    pc: u32,
-}
-
-impl Site {
-    /// Creates a site naming one instruction of one body.
-    #[inline]
-    pub const fn new(function: u32, pc: u32) -> Self {
-        Self { function, pc }
-    }
-
-    /// Returns the body the machine is executing.
-    #[inline]
-    pub const fn function(&self) -> u32 {
-        self.function
-    }
-
-    /// Returns the instruction within the program the machine is executing.
-    #[inline]
-    pub const fn pc(&self) -> u32 {
-        self.pc
-    }
+    pub pc: u32,
 }

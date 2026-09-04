@@ -44,6 +44,7 @@ use ::polytime_core::{
 use ::polytime_machine_ebpf::{
     BpfMachine, BpfMachineOptions, Emitter, INSTRUCTION_BYTES, Insn,
     MAX_STACK_BYTES, Selected,
+    consts::{ALU64, OP_DIV, SIGNED, SOURCE_REGISTER},
 };
 use ::wasm_direct_core::primitive::UnsignedPrimitive;
 
@@ -1304,6 +1305,49 @@ fn the_one_word_signed_narrow_load_is_one_the_kernel_verifier_admits() {
     );
 }
 
+/// Both spellings of a byte swap are words this kernel's verifier admits.
+///
+/// The gate [`BpfMachineOptions::byte_swap`] opens is a claim about a kernel,
+/// so it is put to one, the way the signed narrow load above is. Two bodies
+/// and not one, because the two spellings are not one answer at two lengths:
+/// `bswap` is the fourth revision's word and reverses on every kernel, and
+/// the conversion this machine falls back to is a first-revision word that
+/// reverses only on a target that reads numbers the other way round.
+///
+/// What the verifier settles is that both are words this kernel takes. That
+/// the fallback *reverses* is settled where a program runs, in
+/// `polytime-machine-ubpf`, and neither claim stands for the other: a word
+/// the verifier admits may compute the wrong number, and a number a userspace
+/// runtime answers says nothing about what the kernel loads.
+#[test]
+fn both_spellings_of_a_byte_swap_are_words_the_kernel_verifier_admits() {
+    for (byte_swap, named) in [(true, "bswap"), (false, "byte_order")] {
+        let mut machine = Box::new(Narrow::new(BpfMachineOptions {
+            byte_swap,
+            ..BpfMachineOptions::default()
+        }));
+        Emitter::open(&mut machine, 0).expect("a record refused to open");
+        Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 1, 1 << 40)
+            .expect("a constant is refused");
+        Emitter::emit_unary(&mut machine, tag(Opcode::Bswap64), 2, 1)
+            .expect("a byte swap is refused");
+        Emitter::emit_unary(&mut machine, tag(Opcode::Bswap32), 3, 2)
+            .expect("a narrow byte swap is refused");
+        Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 0, 0)
+            .expect("a constant is refused");
+        Emitter::emit_return(&mut machine).expect("a return is refused");
+        Emitter::close(&mut machine).expect("a record refused to close");
+
+        let answer = verified(machine.instructions(), named);
+        assert!(
+            answer.status.success(),
+            "the kernel verifier refused a byte swap this machine wrote with \
+             its gate {byte_swap}:\n{}",
+            String::from_utf8_lossy(&answer.stderr)
+        );
+    }
+}
+
 /// A step naming a file this instruction set has not got is refused, not
 /// written as an integer one.
 ///
@@ -1428,6 +1472,74 @@ fn the_words_a_wide_step_becomes_are_words_the_kernel_verifier_admits() {
     assert!(
         answer.status.success(),
         "the kernel verifier refused the words four wide steps spell:\n{}",
+        String::from_utf8_lossy(&answer.stderr)
+    );
+}
+
+/// The signed divide this machine claims its kernel carries is one the
+/// running kernel takes.
+///
+/// [`BpfMachineOptions::signed_division`] is not a spelling and not a
+/// preference. It is a claim about which revision of the instruction set the
+/// kernel underneath is built from: the signed divide arrived in the fourth,
+/// spelled as the unsigned opcode with [`SIGNED`] in the offset field, and a
+/// kernel from an earlier revision reads that word as a divide carrying a
+/// field it does not know and refuses it.
+///
+/// Nothing in this tree could tell. The fixture beside this one asserts the
+/// byte and the capability flag, which is this crate reading back what this
+/// crate wrote; the disassembler is told `-mcpu=v4` and so answers for the
+/// revision it was told about rather than for the kernel that is running.
+/// The verifier is the only judge here that is neither: it is the kernel
+/// this machine's option is a claim about, and it either takes the word or
+/// says which revision it is from.
+///
+/// So the two halves are made separately. The word is held to the opcode the
+/// constants spell — the unsigned divide, its source bit set, the offset
+/// field carrying the sign — which stops a machine that quietly emitted the
+/// unsigned divide from passing on the verifier's goodwill toward a word it
+/// has always had. Then the kernel is asked. The divide writes the answer
+/// register itself, so a verifier that did not understand the word could not
+/// admit the program: it would have an `exit` reading a register nothing
+/// defined.
+#[test]
+fn the_signed_divide_this_machine_claims_is_one_the_running_kernel_takes() {
+    let mut machine = Box::new(Narrow::new(BpfMachineOptions {
+        signed_division: true,
+        ..BpfMachineOptions::default()
+    }));
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 1, 7)
+        .expect("a constant is refused");
+    Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 2, 2)
+        .expect("a constant is refused");
+    Emitter::emit_binary(&mut machine, tag(Opcode::XDiv64S), 0, 1, 2)
+        .expect("a divide is refused");
+    Emitter::emit_return(&mut machine).expect("a return is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
+
+    let divide = machine
+        .instructions()
+        .iter()
+        .find(|insn| insn.opcode == OP_DIV | SOURCE_REGISTER | ALU64)
+        .copied()
+        .expect(
+            "the machine wrote no whole-word divide of one register by \
+             another, so what reaches the verifier below is not the word \
+             this fixture is about",
+        );
+    assert_eq!(
+        divide.offset, SIGNED,
+        "the machine wrote the unsigned divide, which every revision of the \
+         instruction set carries, so the verifier admitting it would say \
+         nothing about the one this machine claims"
+    );
+
+    let answer = verified(machine.instructions(), "signed_divide");
+    assert!(
+        answer.status.success(),
+        "this machine was told its kernel carries the signed divide and the \
+         kernel it is running on refused the word:\n{}",
         String::from_utf8_lossy(&answer.stderr)
     );
 }

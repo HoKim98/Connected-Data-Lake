@@ -28,8 +28,11 @@ use ::polyasm_format::{
     access::{Direction, access},
     bank::Bank,
     executable::{Opcode, OperandLayout},
+    frame::frames_by_schema,
     immediate::Immediate,
     ir::STEP_REGISTERS,
+    place::{Placement, placement},
+    saved,
     transfer::{branches, calls},
 };
 use ::polytime_core::Result;
@@ -194,16 +197,57 @@ pub fn reached(opcode: Opcode) -> Result<()> {
 
 /// Answers the value one constant-placing step names.
 ///
-/// `Xzero` and `Xone` carry theirs in the opcode and nowhere else (their schema
-/// is one register and no immediate), so reading the immediate field answers
-/// zero for both and turns every `Xone` into an `Xzero`.
+/// Where the value is written down is [`placement`]'s answer and never this
+/// module's, which is how `polytime-machine-wasm` and
+/// `polytime-machine-ebpf` already ask it. This design read two rows off the
+/// opcode's *name* and answered the signed immediate field for every other
+/// row: `Xzero` and `Xone` carry theirs in the opcode and have no field at
+/// all, so reading the field answers zero for both and turns every `Xone`
+/// into an `Xzero`.
+///
+/// Naming those two was a second reading of the registry, and the wildcard
+/// under them is what made it silent. It was already one row shorter than the
+/// same call in `polytime-machine-dpu` and `polytime-machine-gpu`, which name
+/// `FConst32` as well because its constant is in the word-wide `auxiliary`
+/// and not the `immediate`; nothing here noticed, because [`banked`] refuses
+/// the floating file before a float row can reach this. The field is chosen
+/// off the schema now, so this design and the two beside it read one
+/// statement and the guard is what refuses the row rather than what hides a
+/// wrong reading of it.
 #[inline]
-fn constant_of(selected: &Selected, opcode: Opcode) -> u64 {
-    match opcode {
-        Opcode::Xzero => 0,
-        Opcode::Xone => 1,
-        _ => selected.immediate.to_unsigned(),
-    }
+fn constant_of(selected: &Selected, opcode: Opcode) -> Result<u64> {
+    let value = match placement(opcode) {
+        Some(Placement::Opcode(named)) => {
+            let Ok(narrow) = u64::try_from(named) else {
+                bail!(
+                    Unsupported,
+                    "{opcode:?} names a constant wider than a register of \
+                     this design"
+                )
+            };
+            narrow
+        }
+        Some(Placement::Immediate) => match opcode.operand_layout() {
+            OperandLayout::RegisterU32 => u64::from(selected.auxiliary),
+            OperandLayout::RegisterU128 => bail!(
+                Unsupported,
+                "{opcode:?} places a hundred-and-twenty-eight-bit constant \
+                 and this design declares no register that wide"
+            ),
+            _ => selected.immediate.to_unsigned(),
+        },
+        Some(Placement::Relocation) => bail!(
+            Unsupported,
+            "{opcode:?} places the address a relocation resolved in the \
+             linked image, and a record here is a module of its own that \
+             names no address in it"
+        ),
+        None => bail!(
+            InvalidData,
+            "{opcode:?} places no constant and this step is directed as one"
+        ),
+    };
+    Ok(value)
 }
 
 /// Answers the constant one immediate-carrying step combines.
@@ -217,15 +261,35 @@ fn constant_of(selected: &Selected, opcode: Opcode) -> u64 {
 /// answer. `Xadd64U32` and `Xband64S32` are one schema, one field width and
 /// two readings, and the registry declares which reading each row takes, so
 /// this widens by the declaration and refuses nothing.
-fn folded(selected: &Selected, opcode: Opcode) -> Result<i64> {
+///
+/// **Both roads call it.** It took the emitter's own [`Selected`] once, and
+/// the software evaluation beside it read its `aux` field straight through as
+/// an unsigned word instead, with no arm for [`Immediate::Signed`] at all.
+/// That is one schema read two ways by the two halves of this crate: at
+/// `Width::Whole` nothing narrows the operand afterwards, so `Xband64S32`
+/// would fold a negative constant into the emitted module and the same
+/// constant, four thousand million and something, into the evaluation the
+/// crate reports its cycle counts from. Taking the two fields rather than the
+/// emitter's own type is what lets the walk beside the design call the same
+/// function, so there is one reading and not two.
+///
+/// **No fixture in this crate drove the difference.** The registry walk
+/// carries a small positive word, at which the two readings agree, and the
+/// simulation judge reaches these rows through the register form and never
+/// the folded one. The disagreement is read off the two code paths and is not
+/// a number this crate has measured, which is why it is written here rather
+/// than asserted somewhere.
+pub(crate) fn folded(
+    immediate: i64,
+    auxiliary: u32,
+    opcode: Opcode,
+) -> Result<i64> {
     let answer = match opcode.operand_layout() {
-        OperandLayout::TwoRegistersI8 => selected.immediate,
-        OperandLayout::TwoRegistersU8 => i64::from(selected.auxiliary),
+        OperandLayout::TwoRegistersI8 => immediate,
+        OperandLayout::TwoRegistersU8 => i64::from(auxiliary),
         OperandLayout::TwoRegistersU32 => match opcode.immediate() {
-            Some(Immediate::Signed) => {
-                i64::from(selected.auxiliary.cast_signed())
-            }
-            Some(Immediate::Unsigned) => i64::from(selected.auxiliary),
+            Some(Immediate::Signed) => i64::from(auxiliary.cast_signed()),
+            Some(Immediate::Unsigned) => i64::from(auxiliary),
             None => bail!(
                 InvalidData,
                 "{opcode:?} folds a constant its row declares none of"
@@ -255,20 +319,33 @@ fn compared(selected: &Selected, opcode: Opcode) -> i64 {
 
 /// The frame width one frame step reserves or releases.
 ///
-/// `PushFrameSave` and `PopFrameRestore` pack their one word operand as two
-/// halves, the width below and the callee-saved bank above; every other frame
-/// opcode carries its width where the schema says. This design preserves no
-/// bank (the register file is a module register array that nothing else
-/// touches), so only the width is read.
-fn framed(selected: &Selected, opcode: Opcode) -> u32 {
-    match opcode {
-        Opcode::PushFrame | Opcode::PopFrame => 0,
-        Opcode::PushFrameSave | Opcode::PopFrameRestore => {
-            let [low, high, ..] = selected.auxiliary.to_le_bytes();
-            u32::from(u16::from_le_bytes([low, high]))
-        }
-        _ => selected.auxiliary,
+/// The word is not halved here. Which rows pack a callee-saved bank into
+/// their one operand and where the extent sits inside it are the registry's
+/// answers, [`::polyasm_format::saved::halves`] and
+/// [`::polyasm_format::saved::extent`]; four machines each halved it
+/// themselves and a fifth reader halved it the other way round, which is five
+/// statements of the packing one function performs. A row whose schema
+/// carries no word at all reserves nothing, and
+/// [`::polyasm_format::frame::frames_by_schema`] is what separates those.
+///
+/// This design preserves no bank (the register file is a module register
+/// array that nothing else touches, and nothing here calls), so only the
+/// width is read.
+///
+/// The word and not the whole selection, because both halves of this crate
+/// ask. The emitted arm is `sp <= sp - bytes` and the software evaluation of
+/// that arm moves the same pointer by the same number, so a design that
+/// halved the word one way in its text and the other way in its walk would
+/// answer two different stack pointers for one row. It reads the word once,
+/// here.
+pub(crate) fn framed(auxiliary: u32, opcode: Opcode) -> u32 {
+    if !frames_by_schema(opcode) {
+        return 0;
     }
+    if saved::halves(opcode) {
+        return saved::extent(auxiliary);
+    }
+    auxiliary
 }
 
 /// Writes the arm one selected step becomes.
@@ -375,14 +452,20 @@ pub(crate) fn lower(
             emit::moved(sink, options, position, registers, *first, *second)
         }
         Opcode::PushFrame | Opcode::PushFrameSave | Opcode::StackAlloc32 => {
-            emit::frame(sink, options, position, framed(selected, opcode), true)
+            emit::frame(
+                sink,
+                options,
+                position,
+                framed(selected.auxiliary, opcode),
+                true,
+            )
         }
         Opcode::PopFrame | Opcode::PopFrameRestore | Opcode::StackFree32 => {
             emit::frame(
                 sink,
                 options,
                 position,
-                framed(selected, opcode),
+                framed(selected.auxiliary, opcode),
                 false,
             )
         }
@@ -397,7 +480,7 @@ pub(crate) fn lower(
             position,
             registers,
             *first,
-            constant_of(selected, opcode),
+            constant_of(selected, opcode)?,
         ),
         Opcode::Zext8
         | Opcode::Zext16
@@ -408,7 +491,9 @@ pub(crate) fn lower(
         | Opcode::Xneg32
         | Opcode::Xneg64
         | Opcode::XBnot32
-        | Opcode::XBnot64 => emit::unary(
+        | Opcode::XBnot64
+        | Opcode::XAbs32
+        | Opcode::XAbs64 => emit::unary(
             sink, options, position, registers, operation, *first, *second,
         ),
         _ => match opcode.operand_layout() {
@@ -428,7 +513,17 @@ pub(crate) fn lower(
                 operation,
                 *first,
                 *second,
-                folded(selected, opcode)?,
+                folded(selected.immediate, selected.auxiliary, opcode)?,
+            ),
+            OperandLayout::PackedU6 => emit::binary_constant(
+                sink,
+                options,
+                position,
+                registers,
+                operation,
+                *first,
+                *second,
+                i64::from(*third),
             ),
             layout => bail!(
                 Unsupported,

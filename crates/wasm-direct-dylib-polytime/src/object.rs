@@ -36,7 +36,8 @@ use ::object::{
 };
 use ::polyasm_format::work::{Table, Work};
 use ::polytime_machine_host::{
-    encode::{Entry, WORD_BYTES},
+    arch::x86_64::Entry,
+    consts::WORD_BYTES,
     native::{Entered, Pending, Placed},
     options::NativeMachineOptions,
 };
@@ -147,11 +148,12 @@ pub(crate) fn write(
         Endianness::Little,
     );
     let text = object.section_id(StandardSection::Text);
-    let start = object.append_section_data(text, image.code, TEXT_ALIGNMENT);
+    let start =
+        object.append_section_data(text, image.code, self::text_alignment()?);
 
     let mut works: Vec<(&Work, &str, &str)> = Vec::new();
     let mut reserved: Vec<String> = Vec::new();
-    for work in image.lifecycle.works() {
+    for work in &image.lifecycle.works {
         let Some((namespace, name)) = self::named(work) else {
             refuse!(
                 InvalidData,
@@ -454,7 +456,7 @@ pub(crate) fn write(
             let stub = crate::stub::entry(
                 role,
                 work.function(role),
-                image.lifecycle.heap_alloc(),
+                image.lifecycle.heap_alloc,
                 image.stack,
                 image.pointer_width,
                 image.options,
@@ -525,7 +527,7 @@ pub(crate) fn write(
 /// end; the dylib contract hands a host a pointer *and* a length, so the
 /// terminator is not part of what the length counts.
 fn manifest_of(work: &Work) -> &[u8] {
-    let carried = work.manifest();
+    let carried = &work.manifest;
     match carried.split_last() {
         Some((0, rest)) => rest,
         _ => carried,
@@ -541,7 +543,7 @@ fn manifest_of(work: &Work) -> &[u8] {
 /// name instead would publish a library whose symbols name a work the image
 /// does not have.
 fn named(work: &Work) -> Option<(&str, &str)> {
-    let manifest = work.manifest();
+    let manifest = &work.manifest;
     let bytes = match manifest.split_last() {
         Some((0, rest)) => rest,
         _ => manifest,
@@ -591,6 +593,40 @@ fn register_file_bytes(options: NativeMachineOptions) -> Result<usize> {
 /// Spelled from [`::polytime_core::geometry::guest_page_bytes`] rather than
 /// written as a figure, so a host whose page is not this one carries this with
 /// it instead of leaving a number here that agreed with nothing.
+///
+/// What this is worth in time is **nothing measurable**, and two numbers that
+/// said otherwise are withdrawn here. Both arms exist on disk, one image
+/// lowered twice differing only in what the file is aligned to, and
+/// `copy-64-1000-x` of `demo-guest-yield` reads 10,430.8 ns aligned to a page
+/// against 10,429.5 ns aligned to a word: four alternating rounds of each on
+/// the sibling pair 20 and 44 pinned together, started on a one-minute load
+/// of 0.53, every one of the eight confidence bands inside 0.13% of its own
+/// median. The 1.2 ns between the arms is a thirtieth of the 35 ns either arm
+/// spans against itself, so this body cannot tell the two seats apart at all.
+///
+/// The two withdrawn numbers were a 17.7% gain on this same body and a second
+/// mode this alignment was said to introduce on it, where six rounds of the
+/// page arm were supposed to split about 5.6% while the word arm converged.
+/// Six separate processes of the page arm recorded on a settled floor read
+/// 10.499, 10.492, 10.477, 10.484, 10.477 and 10.480 µs, which is a spread of
+/// 0.21% and not a mode; the one run in that whole set with a wide band was a
+/// *word* run at 10.878 µs against its own 10.490 µs sibling. So the mode
+/// belonged to the floor the readings were taken off, not to the seat, and
+/// the same is true of the 17.7%.
+///
+/// The load addresses say the alignment does what it was written to do while
+/// costing nothing. In every one of the six page processes the file's own
+/// residues stand at 0x008, 0x088 and 0x010 with the same counts, and the
+/// residue that moves from process to process — 0x778, 0x798, 0x1f8, 0xff8,
+/// 0x9a8, 0x5a8 — is not the file and does not move the time. The word arm
+/// carries the file at 0x508, 0x588 and 0x510 instead, which is the seat
+/// allocation history handed it.
+///
+/// So this stays, and it stays on the argument written above rather than on a
+/// stopwatch: it takes the refusal count off allocation history, which is
+/// worth having whether or not the count is on the critical path of any body
+/// measured so far. A reading that claims a time difference for this seat
+/// again should be taken against these eight rows first.
 fn register_file_alignment() -> usize {
     ::polytime_core::geometry::guest_page_bytes()
 }
@@ -618,6 +654,32 @@ fn place(
     });
     let at = object.add_symbol_data(symbol, section, code, TEXT_ALIGNMENT);
     (symbol, at)
+}
+
+/// Answers what the emitted code is laid down at.
+///
+/// [`TEXT_ALIGNMENT`] is the floor and the machine's landing window is the
+/// other half of it. The machine seats a landing at the head of a window by
+/// counting offsets inside the buffer it writes, and it cannot see where that
+/// buffer is laid down; so a buffer laid down at a narrower alignment than
+/// the window carries every seated landing to an address that is not a window
+/// head, and the whole of the seating would be a seating inside the buffer
+/// alone. Reading the machine's own answer here is what keeps the two from
+/// disagreeing without saying so.
+///
+/// The wider of the two, and never the window alone, because the window's
+/// default is the width at which every address is already a window head and
+/// a section aligned to it would be a section aligned to nothing.
+fn text_alignment() -> Result<u64> {
+    let window = crate::global::machine_options().landing_window;
+    let Ok(wanted) = u64::try_from(window) else {
+        refuse!(
+            InvalidData,
+            "a landing window of {window} bytes is wider than an alignment \
+             this object format names"
+        )
+    };
+    Ok(TEXT_ALIGNMENT.max(wanted))
 }
 
 /// Refuses one body that does not give back the register it borrowed.

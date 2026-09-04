@@ -226,14 +226,14 @@ macro_rules! operandless_instruction {
         #[doc = $documentation]
         #[inline]
         pub const fn $name() -> Self {
-            Self::new(
-                Opcode::$opcode,
-                ValueType::I32,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                0,
-            )
+            Self {
+                opcode: Opcode::$opcode,
+                ty: ValueType::I32,
+                dst: UNUSED_REGISTER,
+                src0: UNUSED_REGISTER,
+                src1: UNUSED_REGISTER,
+                immediate: 0,
+            }
         }
     };
 }
@@ -262,7 +262,14 @@ impl Instruction {
             ByteOrder::Little => Opcode::AtomicLoadLittle,
             ByteOrder::Big => Opcode::AtomicLoadBig,
         };
-        Self::new(opcode, ty, dst, address, UNUSED_REGISTER, offset)
+        Self {
+            opcode,
+            ty,
+            dst,
+            src0: address,
+            src1: UNUSED_REGISTER,
+            immediate: offset,
+        }
     }
 
     /// Creates an atomic linear-memory store.
@@ -278,7 +285,14 @@ impl Instruction {
             ByteOrder::Little => Opcode::AtomicStoreLittle,
             ByteOrder::Big => Opcode::AtomicStoreBig,
         };
-        Self::new(opcode, ty, UNUSED_REGISTER, address, value, offset)
+        Self {
+            opcode,
+            ty,
+            dst: UNUSED_REGISTER,
+            src0: address,
+            src1: value,
+            immediate: offset,
+        }
     }
 
     /// Creates a binary register operation.
@@ -290,33 +304,40 @@ impl Instruction {
         lhs: Register,
         rhs: Register,
     ) -> Self {
-        Self::new(opcode, ty, dst, lhs, rhs, 0)
+        Self {
+            opcode,
+            ty,
+            dst,
+            src0: lhs,
+            src1: rhs,
+            immediate: 0,
+        }
     }
 
     /// Creates an unconditional branch.
     #[inline]
     pub const fn branch(target: u32) -> Self {
-        Self::new(
-            Opcode::Branch,
-            ValueType::I32,
-            UNUSED_REGISTER,
-            UNUSED_REGISTER,
-            UNUSED_REGISTER,
-            i64::from(target),
-        )
+        Self {
+            opcode: Opcode::Branch,
+            ty: ValueType::I32,
+            dst: UNUSED_REGISTER,
+            src0: UNUSED_REGISTER,
+            src1: UNUSED_REGISTER,
+            immediate: i64::from(target),
+        }
     }
 
     /// Creates a conditional branch.
     #[inline]
     pub const fn branch_if(condition: Register, target: u32) -> Self {
-        Self::new(
-            Opcode::BranchIf,
-            ValueType::I32,
-            UNUSED_REGISTER,
-            condition,
-            UNUSED_REGISTER,
-            i64::from(target),
-        )
+        Self {
+            opcode: Opcode::BranchIf,
+            ty: ValueType::I32,
+            dst: UNUSED_REGISTER,
+            src0: condition,
+            src1: UNUSED_REGISTER,
+            immediate: i64::from(target),
+        }
     }
 
     /// Creates a local function call with contiguous argument registers.
@@ -333,27 +354,27 @@ impl Instruction {
         } else {
             first_arg
         };
-        Self::new(
-            Opcode::Call,
+        Self {
+            opcode: Opcode::Call,
             ty,
             dst,
-            first_arg,
-            arg_count,
-            i64::from(function),
-        )
+            src0: first_arg,
+            src1: arg_count,
+            immediate: i64::from(function),
+        }
     }
 
     /// Creates a typed constant.
     #[inline]
     pub const fn constant(ty: ValueType, dst: Register, bits: i64) -> Self {
-        Self::new(
-            Opcode::Const,
+        Self {
+            opcode: Opcode::Const,
             ty,
             dst,
-            UNUSED_REGISTER,
-            UNUSED_REGISTER,
-            bits,
-        )
+            src0: UNUSED_REGISTER,
+            src1: UNUSED_REGISTER,
+            immediate: bits,
+        }
     }
 
     /// Creates a linear-memory load.
@@ -369,26 +390,13 @@ impl Instruction {
             ByteOrder::Little => Opcode::LoadLittle,
             ByteOrder::Big => Opcode::LoadBig,
         };
-        Self::new(opcode, ty, dst, address, UNUSED_REGISTER, offset)
-    }
-
-    /// Creates a raw instruction.
-    #[inline]
-    pub const fn new(
-        opcode: Opcode,
-        ty: ValueType,
-        dst: Register,
-        src0: Register,
-        src1: Register,
-        immediate: i64,
-    ) -> Self {
         Self {
             opcode,
             ty,
             dst,
-            src0,
-            src1,
-            immediate,
+            src0: address,
+            src1: UNUSED_REGISTER,
+            immediate: offset,
         }
     }
 
@@ -396,14 +404,14 @@ impl Instruction {
     /// dense function index.
     #[inline]
     pub const fn portable_fallback(function: u32) -> Self {
-        Self::new(
-            Opcode::PortableFallback,
-            ValueType::I32,
-            UNUSED_REGISTER,
-            UNUSED_REGISTER,
-            UNUSED_REGISTER,
-            i64::from(function),
-        )
+        Self {
+            opcode: Opcode::PortableFallback,
+            ty: ValueType::I32,
+            dst: UNUSED_REGISTER,
+            src0: UNUSED_REGISTER,
+            src1: UNUSED_REGISTER,
+            immediate: i64::from(function),
+        }
     }
 
     /// Reinterprets one float/integer register under an explicit byte order.
@@ -418,13 +426,27 @@ impl Instruction {
             ByteOrder::Little => Opcode::ReinterpretLittle,
             ByteOrder::Big => Opcode::ReinterpretBig,
         };
-        Self::new(opcode, ty, dst, src, UNUSED_REGISTER, 0)
+        Self {
+            opcode,
+            ty,
+            dst,
+            src0: src,
+            src1: UNUSED_REGISTER,
+            immediate: 0,
+        }
     }
 
     /// Creates a return instruction.
     #[inline]
     pub const fn return_(ty: ValueType, src: Register) -> Self {
-        Self::new(Opcode::Return, ty, UNUSED_REGISTER, src, UNUSED_REGISTER, 0)
+        Self {
+            opcode: Opcode::Return,
+            ty,
+            dst: UNUSED_REGISTER,
+            src0: src,
+            src1: UNUSED_REGISTER,
+            immediate: 0,
+        }
     }
 
     /// Creates a linear-memory store.
@@ -440,7 +462,14 @@ impl Instruction {
             ByteOrder::Little => Opcode::StoreLittle,
             ByteOrder::Big => Opcode::StoreBig,
         };
-        Self::new(opcode, ty, UNUSED_REGISTER, address, value, offset)
+        Self {
+            opcode,
+            ty,
+            dst: UNUSED_REGISTER,
+            src0: address,
+            src1: value,
+            immediate: offset,
+        }
     }
 
     /// Creates an eDMA/ePipe syscall with contiguous argument registers.
@@ -450,14 +479,14 @@ impl Instruction {
         first_arg: Register,
         syscall: Syscall,
     ) -> Self {
-        Self::new(
-            Opcode::Syscall,
-            syscall.result(),
+        Self {
+            opcode: Opcode::Syscall,
+            ty: syscall.result(),
             dst,
-            first_arg,
-            syscall.arity(),
-            i64::from(syscall.to_number()),
-        )
+            src0: first_arg,
+            src1: syscall.arity(),
+            immediate: i64::from(syscall.to_number()),
+        }
     }
 
     /// Creates a unary register operation.
@@ -468,7 +497,14 @@ impl Instruction {
         dst: Register,
         src: Register,
     ) -> Self {
-        Self::new(opcode, ty, dst, src, UNUSED_REGISTER, 0)
+        Self {
+            opcode,
+            ty,
+            dst,
+            src0: src,
+            src1: UNUSED_REGISTER,
+            immediate: 0,
+        }
     }
 }
 

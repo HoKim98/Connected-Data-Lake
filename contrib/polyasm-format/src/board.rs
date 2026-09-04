@@ -32,6 +32,13 @@ pub enum AtomicImplementation {
 }
 
 /// One immutable FPGA board target ABI.
+///
+/// Declared by writing the literal. The constructor that stood here took the
+/// target and the diagnostic item as two adjacent `&'static str` parameters,
+/// which is a signature that accepts them in each other's places without a
+/// word said: a board declared the wrong way round resolves under the wrong
+/// name from both [`from_target`] and [`from_diagnostic_item`], and every
+/// board in the table is well formed either way.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FpgaBoard {
     atomic: AtomicImplementation,
@@ -42,22 +49,6 @@ pub struct FpgaBoard {
 }
 
 impl FpgaBoard {
-    const fn new(
-        target: &'static str,
-        diagnostic_item: &'static str,
-        clock_hz: u64,
-        cycles: [u16; INSTRUCTION_CLASS_COUNT],
-        atomic: AtomicImplementation,
-    ) -> Self {
-        Self {
-            atomic,
-            clock_hz,
-            cycles,
-            diagnostic_item,
-            target,
-        }
-    }
-
     /// Returns the mandatory atomic implementation.
     #[inline]
     pub const fn atomic(&self) -> AtomicImplementation {
@@ -165,13 +156,13 @@ macro_rules! define_boards {
     ),+ $(,)?) => {
         $(
             #[doc = concat!("Immutable board ABI for `", $target, "`.")]
-            pub const $constant: FpgaBoard = FpgaBoard::new(
-                $target,
-                $diagnostic_item,
-                $clock_hz,
-                $cycles,
-                AtomicImplementation::$atomic,
-            );
+            pub const $constant: FpgaBoard = FpgaBoard {
+                atomic: AtomicImplementation::$atomic,
+                clock_hz: $clock_hz,
+                cycles: $cycles,
+                diagnostic_item: $diagnostic_item,
+                target: $target,
+            };
         )+
 
         /// Every registered FPGA board in stable target order.

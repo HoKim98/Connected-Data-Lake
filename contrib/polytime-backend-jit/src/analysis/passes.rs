@@ -18,11 +18,13 @@ use ::wasm_direct_core::primitive::{Primitive, ShortPrimitive, U64Primitive};
 use crate::analysis::{
     metrics::Metrics,
     options::ShapeOptions,
-    steps::{Bodies, Body, Step},
+    steps::{self, Bodies, Body, Rewritten, Step},
 };
 use crate::consts::{MINIMUM_SWEEPS, UNGUARDED_ADDRESS_BYTES};
 
-pub use ::polyasm_format::access::{Access, AddressFamily, Direction, Value};
+pub use ::polyasm_format::access::{
+    Access, AddressFamily, Direction, Span, Value,
+};
 
 /// Answers the access one opcode performs, when it is one this pass reads.
 ///
@@ -38,11 +40,34 @@ pub use ::polyasm_format::access::{Access, AddressFamily, Direction, Value};
 /// address this pass's cell model does not distinguish from the four-byte one
 /// through the same base, so both are left alone rather than folded in
 /// silently.
+/// Answers whether one address is formed the way this pass's cell model reads.
+///
+/// Every family is named and the permitted ones are named **positively**.
+/// This stood as `!matches!(family, Guarded)`, which is a permit written as a
+/// refusal of one name: a family added to the registry joins the permitted
+/// set by saying nothing, and this pass would fold cells through an address
+/// it has never been told how to form. Named the other way round, a new
+/// family is a compile error and stays outside until somebody puts it in.
+///
+/// `Indexed` is the first family to arrive since, and it arrived outside, the
+/// way this is arranged for. Its address is a base, an index register shifted
+/// by the row's scale, and a displacement; this pass's cells are keyed on a
+/// base and a displacement alone, so a second register's contribution is
+/// invisible to the key and two accesses that differ only in their index
+/// would read as one cell. Folding it in is a change to the model and not a
+/// name added here.
+const fn formed_plainly(family: AddressFamily) -> bool {
+    match family {
+        AddressFamily::Offset | AddressFamily::Zero => true,
+        AddressFamily::Guarded | AddressFamily::Indexed => false,
+    }
+}
+
 pub fn access(opcode: Opcode) -> Option<Access> {
     ::polyasm_format::access::access(opcode).filter(|shape| {
         shape.atomic.is_none()
             && shape.address_bytes == UNGUARDED_ADDRESS_BYTES
-            && !matches!(shape.family, AddressFamily::Guarded)
+            && self::formed_plainly(shape.family)
             && matches!(shape.value, Value::Integer { .. } | Value::Float)
             && !matches!(shape.order, Some(ByteOrder::Big))
     })
@@ -61,7 +86,10 @@ pub fn access(opcode: Opcode) -> Option<Access> {
 /// something this cannot name rather than register zero.
 fn names_first(step: &Step) -> Option<Banked> {
     let bank = (*step.opcode.banks().slots().first()?)?;
-    Some(Banked::new(bank, Register::new(*step.regs.first()?)))
+    Some(Banked {
+        bank,
+        register: Register::new(*step.regs.first()?),
+    })
 }
 
 /// Answers the vector access one opcode performs, when it is one.
@@ -84,7 +112,7 @@ pub fn vector_access(opcode: Opcode) -> Option<Access> {
     ::polyasm_format::access::access(opcode).filter(|shape| {
         shape.atomic.is_none()
             && shape.address_bytes == UNGUARDED_ADDRESS_BYTES
-            && !matches!(shape.family, AddressFamily::Guarded)
+            && self::formed_plainly(shape.family)
             && !matches!(shape.order, Some(ByteOrder::Big))
             && matches!(
                 shape.value,
@@ -108,8 +136,18 @@ enum Written {
     Unknown,
 }
 
+/// Answers what one step leaves in the register file.
+///
+/// The schema match below names **every** operand schema and carries no `_`
+/// arm. A catch-all here reads as caution and is the opposite: a schema split
+/// in two upstream keeps compiling and every row that moved lands silently on
+/// `Unknown`, which this pass reads as "give up on that register". Three rows
+/// had already moved that way — a refusal, a wide float constant and a
+/// counter-relative address each left a schema this named and arrived at one
+/// it did not — and nothing said so. Exhaustive, the next split is a compile
+/// error naming this line.
 fn written(step: &Step) -> Written {
-    if step.calls() {
+    if ::polyasm_format::transfer::calls(step.opcode) {
         return Written::Unknown;
     }
     if matches!(step.opcode, Opcode::PushFrameSave | Opcode::PopFrameRestore) {
@@ -119,35 +157,64 @@ fn written(step: &Step) -> Written {
         return Written::None;
     }
     if let Some(access) = access(step.opcode) {
-        return if matches!(access.direction, Direction::Read) {
-            names_first(step).map_or(Written::Unknown, Written::One)
-        } else {
-            Written::None
+        return match access.direction {
+            Direction::Read | Direction::ReadModifyWrite => {
+                names_first(step).map_or(Written::Unknown, Written::One)
+            }
+            Direction::Write => Written::None,
         };
     }
     match step.opcode.operand_layout() {
         OperandLayout::None
+        | OperandLayout::Site
         | OperandLayout::U32
-        | OperandLayout::Byte
+        | OperandLayout::TwoU16
+        | OperandLayout::SyscallId
         | OperandLayout::Target
+        | OperandLayout::Record
+        | OperandLayout::RegisterIndirect
         | OperandLayout::JumpTable => Written::None,
         OperandLayout::Register
         | OperandLayout::RegisterTarget
+        | OperandLayout::RegisterDisplacement
         | OperandLayout::TwoRegisters
         | OperandLayout::RegisterI8
         | OperandLayout::RegisterI16
         | OperandLayout::RegisterI32
         | OperandLayout::RegisterI64
+        | OperandLayout::RegisterF64
         | OperandLayout::PackedRegisters
         | OperandLayout::PackedU6
         | OperandLayout::TwoRegistersU8
         | OperandLayout::TwoRegistersI8
         | OperandLayout::TwoRegistersU32
-        | OperandLayout::FourRegisters
+        | OperandLayout::SelectRegisters
+        | OperandLayout::AccumulateRegisters
         | OperandLayout::ThreeRegisters => {
             names_first(step).map_or(Written::Unknown, Written::One)
         }
-        _ => Written::Unknown,
+        OperandLayout::RegistersTarget(_)
+        | OperandLayout::TwoRegistersTarget
+        | OperandLayout::RegisterImmediate8Target
+        | OperandLayout::RegisterImmediate32Target
+        | OperandLayout::WideMultiply
+        | OperandLayout::CountedCopy
+        | OperandLayout::CountedFill
+        | OperandLayout::CountedCompare
+        | OperandLayout::AddressOffsetLoad
+        | OperandLayout::AddressOffsetStore
+        | OperandLayout::AddressGuardedLoad
+        | OperandLayout::AddressGuardedStore
+        | OperandLayout::AddressIndexedLoad
+        | OperandLayout::AddressIndexedStore
+        | OperandLayout::RegisterU32
+        | OperandLayout::RegisterU128
+        | OperandLayout::ThreeRegistersU8
+        | OperandLayout::ThreeRegistersU128
+        | OperandLayout::SixRegisters
+        | OperandLayout::AtomicLoad
+        | OperandLayout::AtomicStore
+        | OperandLayout::Atomic => Written::Unknown,
     }
 }
 
@@ -173,16 +240,21 @@ pub fn elide_frames(
     let mut elided = Vec::new();
     for (position, body) in bodies.bodies().iter().enumerate() {
         let window = bodies.window(body);
-        let reachable = window
-            .iter()
-            .any(|step| step.live && (step.reads_frame() || step.calls()));
+        let reachable = window.iter().any(|step| {
+            step.live
+                && (step.reads_frame()
+                    || ::polyasm_format::transfer::calls(step.opcode))
+        });
         if reachable {
             continue;
         }
         let Some(frames) = Some(
             window
                 .iter()
-                .filter(|step| step.live && step.frames())
+                .filter(|step| {
+                    step.live
+                        && ::polyasm_format::frame::frame(step.opcode).is_some()
+                })
                 .count(),
         )
         .filter(|frames| *frames != 0)
@@ -196,7 +268,7 @@ pub fn elide_frames(
             continue;
         };
         for step in window {
-            if step.frames() {
+            if ::polyasm_format::frame::frame(step.opcode).is_some() {
                 step.live = false;
             }
         }
@@ -211,14 +283,14 @@ pub fn elide_frames(
 
 /// Answers the step a jump at `target` really reaches.
 fn follow(bodies: &Bodies, target: Option<u32>, limit: usize) -> Option<u32> {
-    let mut cursor = bodies.live_at(target);
+    let mut cursor = bodies.live_within(target);
     for _ in 0..limit {
         let at = cursor?;
         let step = bodies.steps().get(at.to_usize())?;
         if step.opcode != Opcode::Jump || step.target.is_none() {
             return cursor;
         }
-        let next = bodies.live_at(step.target);
+        let next = bodies.live_within(step.target);
         if next == cursor {
             return cursor;
         }
@@ -246,7 +318,7 @@ fn thunked(bodies: &Bodies, body: &Body) -> Option<u32> {
     let returns = live.next()?;
     if live.next().is_some()
         || returns.opcode != Opcode::Ret
-        || !entered.calls()
+        || !::polyasm_format::transfer::calls(entered.opcode)
         || !entered.reads_target()
         || entered.call_arguments() != 0
     {
@@ -261,7 +333,7 @@ fn follow_call(
     target: Option<u32>,
     limit: usize,
 ) -> Option<u32> {
-    let mut cursor = bodies.live_at(target);
+    let mut cursor = bodies.live_within(target);
     for _ in 0..limit {
         let at = cursor?;
         let Some(body) = body_at(bodies, at) else {
@@ -270,7 +342,7 @@ fn follow_call(
         let Some(entered) = thunked(bodies, body) else {
             return cursor;
         };
-        let next = bodies.live_at(Some(entered));
+        let next = bodies.live_within(Some(entered));
         if next == cursor || next.is_none() {
             return cursor;
         }
@@ -330,7 +402,7 @@ pub fn thread_jumps(
         if !step.live || step.target.is_none() || !step.reads_target() {
             continue;
         }
-        let calls = step.calls();
+        let calls = ::polyasm_format::transfer::calls(step.opcode);
         let threaded = if calls {
             follow_call(bodies, step.target, options.thread_limit)
         } else {
@@ -360,7 +432,7 @@ pub fn thread_jumps(
         if step.opcode == Opcode::Jump {
             let next = u32::try_from_usize(index)
                 .and_then(|at| at.checked_add(1))
-                .and_then(|after| bodies.live_at(Some(after)));
+                .and_then(|after| bodies.live_within(Some(after)));
             let same = next.is_some_and(|next| {
                 bodies.bodies().iter().any(|body| {
                     let range = Bodies::range(body);
@@ -373,7 +445,7 @@ pub fn thread_jumps(
             continue;
         }
         if let Some(target) = step.target
-            && step.calls()
+            && ::polyasm_format::transfer::calls(step.opcode)
             && step.call_arguments() == 0
             && !reads_link
         {
@@ -423,7 +495,7 @@ pub fn drop_unreachable(
     let mut pending = Vec::new();
     for body in bodies.bodies() {
         let range = Bodies::range(body);
-        let Some(entry) = bodies.live_at(Some(body.first)) else {
+        let Some(entry) = bodies.live_within(Some(body.first)) else {
             continue;
         };
         if !range.contains(&entry.to_usize()) {
@@ -441,15 +513,20 @@ pub fn drop_unreachable(
             let Some(step) = bodies.steps().get(index.to_usize()) else {
                 continue;
             };
-            if let Some(target) = bodies.live_at(step.target)
+            if let Some(target) = bodies.live_within(step.target)
                 && range.contains(&target.to_usize())
             {
                 pending.push((target, range.clone()));
             }
+            let held = bodies.owning(index);
             let arms: Vec<Option<u32>> = bodies
                 .table(step)
                 .iter()
-                .map(|arm| bodies.live_at(*arm))
+                .map(|arm| {
+                    let flat = held
+                        .and_then(|held| steps::program_target(*arm, held))?;
+                    bodies.live_within(Some(flat))
+                })
                 .collect();
             for arm in arms.into_iter().flatten() {
                 if range.contains(&arm.to_usize()) {
@@ -461,7 +538,7 @@ pub fn drop_unreachable(
             };
             if !step.closes()
                 && let Some(next) =
-                    index.checked_add(1).and_then(|at| bodies.live_at(Some(at)))
+                    index.checked_add(1).and_then(|at| bodies.live_within(Some(at)))
                 && range.contains(&next.to_usize())
             {
                 pending.push((next, range.clone()));
@@ -477,26 +554,44 @@ pub fn drop_unreachable(
 }
 
 /// Answers the branch that is taken exactly when `opcode` is not.
-fn inverted(opcode: Opcode, regs: [u8; 6]) -> Option<(Opcode, [u8; 6])> {
-    let swapped = [regs[1], regs[0], 0, 0, 0, 0];
-    let (opcode, regs) = match opcode {
-        Opcode::BrIf => (Opcode::BrIfNot, regs),
-        Opcode::BrIfNot => (Opcode::BrIf, regs),
-        Opcode::BrIfXeq32 => (Opcode::BrIfXneq32, regs),
-        Opcode::BrIfXneq32 => (Opcode::BrIfXeq32, regs),
-        Opcode::BrIfXeq64 => (Opcode::BrIfXneq64, regs),
-        Opcode::BrIfXneq64 => (Opcode::BrIfXeq64, regs),
-        Opcode::BrIfXslt32 => (Opcode::BrIfXslteq32, swapped),
-        Opcode::BrIfXslteq32 => (Opcode::BrIfXslt32, swapped),
-        Opcode::BrIfXult32 => (Opcode::BrIfXulteq32, swapped),
-        Opcode::BrIfXulteq32 => (Opcode::BrIfXult32, swapped),
-        Opcode::BrIfXslt64 => (Opcode::BrIfXslteq64, swapped),
-        Opcode::BrIfXslteq64 => (Opcode::BrIfXslt64, swapped),
-        Opcode::BrIfXult64 => (Opcode::BrIfXulteq64, swapped),
-        Opcode::BrIfXulteq64 => (Opcode::BrIfXult64, swapped),
-        _ => return None,
-    };
-    Some((opcode, regs))
+///
+/// [`::polyasm_format::transfer::inverse`]'s answer, which is the registry's
+/// own: twenty-seven pairs covering all fifty-four branch rows, each pair
+/// written once so a relation that held one way and not the other cannot be
+/// spelled there.
+///
+/// This stood as fourteen opcode names, and the registry declares fifty-four
+/// branch rows — so **every branch that compares against an immediate
+/// answered nothing**, and [`rotate_loops`] read that nothing as "leave this
+/// loop alone". Thirty-two spellings, which is seventy per cent of the
+/// family, kept a guard at the top and a jump at the bottom and paid both on
+/// every turn, because a list somebody wrote covered the register-against-
+/// register forms and stopped.
+///
+/// `swapped` is read and is not optional. The registry spells only `<` and
+/// `<=` between two registers and says `>` by reading the operands the other
+/// way round, so the negation of `a < b` is `<=` read backwards. Dropping the
+/// swap on those eight rows compiles, rotates, and compares the guest's `b`
+/// where it wrote `a`.
+///
+/// It answers the whole row and not an opcode beside some registers, because
+/// thirty-two of the fifty-four branch rows carry their comparand in the
+/// unsigned word: an inverse that handed back two fields would leave that
+/// word behind, and the rotated branch would compare against whatever the
+/// step it overwrote had been carrying.
+fn inverted(head: &Step) -> Option<Rewritten> {
+    let inverse = ::polyasm_format::transfer::inverse(head.opcode)?;
+    let mut regs = head.regs;
+    if inverse.swapped {
+        regs[0] = head.regs[1];
+        regs[1] = head.regs[0];
+    }
+    Some(Rewritten {
+        opcode: inverse.opcode,
+        regs,
+        immediate: head.immediate,
+        aux: head.aux,
+    })
 }
 
 /// Rewrites every top-tested loop to test at its bottom.
@@ -527,7 +622,7 @@ pub fn rotate_loops(
             if !jump.live || jump.opcode != Opcode::Jump {
                 continue;
             }
-            let Some(header) = bodies.live_at(jump.target) else {
+            let Some(header) = bodies.live_within(jump.target) else {
                 continue;
             };
             if header.to_usize() >= bottom
@@ -538,37 +633,40 @@ pub fn rotate_loops(
             let Some(head) = bodies.steps().get(header.to_usize()) else {
                 continue;
             };
-            if !head.branches() {
+            if !::polyasm_format::transfer::branches(head.opcode) {
                 continue;
             }
             let exit = u32::try_from_usize(bottom)
                 .and_then(|at| at.checked_add(1))
-                .and_then(|after| bodies.live_at(Some(after)));
-            if exit.is_none() || bodies.live_at(head.target) != exit {
+                .and_then(|after| bodies.live_within(Some(after)));
+            if exit.is_none() || bodies.live_within(head.target) != exit {
                 continue;
             }
             let Some(first) = header
                 .checked_add(1)
-                .and_then(|after| bodies.live_at(Some(after)))
+                .and_then(|after| bodies.live_within(Some(after)))
             else {
                 continue;
             };
             if first.to_usize() > bottom {
                 continue;
             }
-            let Some((opcode, regs)) = inverted(head.opcode, head.regs) else {
+            let Some(rewritten) = inverted(head) else {
                 continue;
             };
-            rotations.push((bottom, opcode, regs, first));
+            rotations.push((bottom, rewritten, first));
         }
     }
-    for (bottom, opcode, regs, first) in rotations {
-        bodies.rewrite(bottom, opcode, regs);
+    for (bottom, rewritten, first) in rotations {
+        bodies.rewrite(bottom, rewritten);
         let Some(step) = bodies.steps_mut().get_mut(bottom) else {
             continue;
         };
         step.target = Some(first);
         metrics.loops_rotated += 1;
+        if crate::schema::schema(rewritten.opcode).compares_immediate {
+            metrics.loops_rotated_against_an_immediate += 1;
+        }
     }
 }
 
@@ -578,7 +676,13 @@ struct Cell {
     family: AddressFamily,
     base: u8,
     offset: i64,
-    width: u8,
+    /// How far the access reaches, as the registry's own named span.
+    ///
+    /// A [`Span`] and not a byte count, so that "is this a whole register"
+    /// reads as `Span::Eight` rather than as an `8` somebody wrote down. The
+    /// registry publishes the seven spans an access can have; a number here
+    /// would be an eighth statement of them.
+    width: Span,
     /// The register whose value the cell holds, and the file it is in.
     ///
     /// The file is carried and not assumed. A float load and an integer load
@@ -598,9 +702,32 @@ struct Cell {
 
 impl Cell {
     #[inline]
-    fn overlaps(&self, offset: i64, width: u8) -> bool {
-        let end = self.offset.saturating_add(self.width.to_i64());
-        offset < end && self.offset < offset.saturating_add(width.to_i64())
+    fn overlaps(&self, offset: i64, width: Span) -> bool {
+        let end = self.offset.saturating_add(self.width.bytes().to_i64());
+        offset < end
+            && self.offset < offset.saturating_add(width.bytes().to_i64())
+    }
+
+    /// Whether this is the cell an access of that shape, through that base
+    /// and that displacement, into that file would be answered out of.
+    ///
+    /// Asked in two places of one arm and written once, because a load that
+    /// is answered out of a cell has to leave that same cell behind: the two
+    /// questions are the same question and a table that found a cell by one
+    /// spelling and replaced it by another kept both.
+    #[inline]
+    fn names(
+        &self,
+        memory: &Access,
+        base: u8,
+        offset: i64,
+        bank: Bank,
+    ) -> bool {
+        self.family == memory.family
+            && self.base == base
+            && self.offset == offset
+            && self.width == memory.width
+            && self.held.bank == bank
     }
 }
 
@@ -611,6 +738,34 @@ impl Cell {
 /// only the second observable, because a straight run reaches nothing that
 /// could look. A call, a branch, a landing or an access this pass cannot
 /// place all end the run.
+///
+/// # A load destroys a register whether or not it is answered out of a cell
+///
+/// Every cell of the table names two registers: the one it is held in and
+/// the one its address is formed from. A step that writes either of them
+/// destroys the cell, and that is what the [`Written::One`] arm and the arm
+/// that opens a fresh cell both ask.
+///
+/// A load answered out of a cell is a load all the same, and it writes its
+/// destination all the same. That arm asked nothing: it repointed the cell it
+/// had been answered out of and left every other cell standing, so a cell
+/// held in the destination went on naming a register the load had just
+/// written over, and a cell whose *base* was the destination went on naming
+/// an address that no longer existed. The next forward out of such a cell is
+/// emitted as a copy from a register holding something else, and where the
+/// value forwarded was a pointer, what comes out is a store through a base
+/// holding nothing.
+///
+/// That is not a refusal and no census can see it: the record links, the walk
+/// runs, and one store lands at the displacement alone. Both frontends stood
+/// on it, because the table is downstream of either lowering and neither one
+/// can see it — a frontend that never handed a live base away still had the
+/// base taken here.
+///
+/// So the write is applied once, to the whole table, on both paths. What is
+/// answered out of a cell is read before it, because the read of a load
+/// happens before its write and a load through its own base is exactly that
+/// order.
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "forward_memory",
     level = tracing::Level::INFO,
@@ -634,14 +789,27 @@ pub fn forward_memory(
             if !step.live {
                 continue;
             }
-            if step.landed || step.transfers() || step.calls() {
+            if step.landed
+                || step.transfers()
+                || ::polyasm_format::transfer::calls(step.opcode)
+            {
                 cells.clear();
-                if step.transfers() || step.calls() {
+                if step.transfers()
+                    || ::polyasm_format::transfer::calls(step.opcode)
+                {
                     continue;
                 }
             }
             match access(step.opcode) {
                 Some(memory) if !memory.whole => cells.clear(),
+                Some(memory)
+                    if matches!(
+                        memory.direction,
+                        Direction::ReadModifyWrite
+                    ) =>
+                {
+                    cells.clear();
+                }
                 Some(memory) if matches!(memory.direction, Direction::Read) => {
                     let base = step.regs[1];
                     let offset = step.immediate;
@@ -650,11 +818,7 @@ pub fn forward_memory(
                         continue;
                     };
                     let hit = cells.iter().position(|cell| {
-                        cell.family == memory.family
-                            && cell.base == base
-                            && cell.offset == offset
-                            && cell.width == memory.width
-                            && cell.held.bank == answered.bank
+                        cell.names(&memory, base, offset, answered.bank)
                     });
                     for cell in cells.iter_mut() {
                         if cell.base != base
@@ -665,31 +829,30 @@ pub fn forward_memory(
                     }
                     let held = hit
                         .filter(|_| options.forward_loads)
-                        .and_then(|hit| cells.get_mut(hit));
-                    if let Some(cell) = held {
-                        forwarded.push((index, cell.held, cell.whole));
-                        cell.held = answered;
-                        cell.whole = true;
-                    } else {
-                        cells.retain(|cell| {
-                            cell.held != answered
-                                && !(answered.bank == Bank::Integer
-                                    && cell.base == answered.register.number())
-                        });
-                        push_cell(
-                            &mut cells,
-                            options.forward_cells,
-                            Cell {
-                                family: memory.family,
-                                base,
-                                offset,
-                                width: memory.width,
-                                held: answered,
-                                whole: true,
-                                store: None,
-                            },
-                        );
+                        .and_then(|hit| cells.get(hit))
+                        .map(|cell| (cell.held, cell.whole));
+                    if let Some((source, whole)) = held {
+                        forwarded.push((index, source, whole));
                     }
+                    cells.retain(|cell| {
+                        cell.held != answered
+                            && !(answered.bank == Bank::Integer
+                                && cell.base == answered.register.number())
+                            && !cell.names(&memory, base, offset, answered.bank)
+                    });
+                    push_cell(
+                        &mut cells,
+                        options.forward_cells,
+                        Cell {
+                            family: memory.family,
+                            base,
+                            offset,
+                            width: memory.width,
+                            held: answered,
+                            whole: true,
+                            store: None,
+                        },
+                    );
                 }
                 Some(memory) => {
                     let base = step.regs[1];
@@ -725,7 +888,7 @@ pub fn forward_memory(
                             offset,
                             width: memory.width,
                             held: stored,
-                            whole: memory.width == 8,
+                            whole: matches!(memory.width, Span::Eight),
                             store: u32::try_from(index).ok(),
                         },
                     );
@@ -757,8 +920,15 @@ pub fn forward_memory(
             let Some(opcode) = copying(held.bank, whole) else {
                 continue;
             };
-            let regs = [destination, held.register.number(), 0, 0, 0, 0];
-            bodies.rewrite(index, opcode, regs);
+            bodies.rewrite(
+                index,
+                Rewritten {
+                    opcode,
+                    regs: [destination, held.register.number(), 0, 0, 0, 0],
+                    immediate: 0,
+                    aux: 0,
+                },
+            );
         }
         metrics.loads_forwarded += 1;
     }

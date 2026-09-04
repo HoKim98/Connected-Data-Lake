@@ -1,0 +1,23 @@
+LLVM rustc -> 벤치마킹 우위 달성 (memcpy, loop, inline, vector, asm+gdb 최적화 순으로 우선) 순으로 문제를 해결하라. 나머지는 내가 명령할 때까지 모두 중단이다. 멈추지 마라. LLVM rustc 의 기능하는 시나리오는 별도 agent 로 벤치마킹과 최적화를 진행해야 한다. Cranelift rustc 와 AOT 또한 각각의 최적화 및 문제해결을 별도 agent 에게 맡겨야만 한다. rustc 는 cranelift 와 llvm 을, bench 에는 cranelift 를 사용해야 하며, rustc 는 둘 중 더 빠른 값만 취한다. memcpy 등 성능에 민감한 기능들은 독립적인 PolyASM 명령어로 존재해야 하며, 헬퍼 따위는 모두 명령으로 옮기고 존재조차 해선 안 된다, 모두 명령어로 호출할 수 있게 rust core 등의 코드를 수정해 전용 명령어에 대한 instrinsic call 로 대체해야만 한다. 기계의존적인 함수들도 모두 단일 명령어 추상화 + instrinsic call 호출로 AOT/JIT 에게 작업을 이양해야 한다. `Bulk` memory, `MemoryHelper` 등 일체의 헬퍼가 없도록, 모두 PolyASM native 명령어가 되도록 전수조사 및 소급 적용. bulk operands (memory 에 한정된 개념이라면 전부 삭제), eBPF helper 등 관련없는 것들과 구분하라. 별도 agent 에게 시켜 리팩토링한 다음 agent 들을 시켜라, 모든 poly\* crates 를 봐야 한다.
+
+한 opcode = 한 emit method 원칙을 지켜라. operator 가 emit 에 인자 형태로 넘어가는 것 자체가 명령 위반이다. emit 메소드는 default fn 로 Unsupprted 나 Unimplemented (즉 TODO) 계열을 가질 수 없다, 각 machine impl 이 어떤 emit 을 구현하지 않았는지 컴파일 시점에 확인하기 위함이다. `Emitter` trait (즉, polytime-core crate) 에서 "한 opcode = 한 emit method 원칙" 으로 리팩토링한 다음 각 machine/backend/frontend 별로 agent 를 만들어 각자의 crate 에서 리팩토링한다. 그 다음, 기존 agent 들을 재개하고 벤치마킹을 해결하라. 기존 agent 는 이 계획을 이해 못하므로 새로 생성하라. `impl Emitter for ()` 는 아무 역할도 없으므로 제거하라.
+
+앞으로도 새 기능/명령/범용최적화가 필요하면 opcode 추가 -> crate 별 리팩토링 agent 수행하라. 다른 방법은 그 어떤 조건에도 용납하지 않는다.
+
+레거시를 만들지 마라. 기존 문법과 안 맞으면 일단 제거하고 다시 만들지 마라. 없어서 문제가 생기면 그 때 해결할 일이고, 기억력 없는 니놈들이 신경쓸 것이 아니다. 설계상 잘못된 것이 있으면 컴파일러나 gdb 가 친절하게 알려줄 것이다. 삭제한 것이 무엇이었는지 기억도 보고도 할 필요가 없다.같은 말이니 하나로 기억해라.
+
+opcode 는 반드시 하나의 역할만 수행해야 한다. 그 안에 다른 역할을 분기하거나 임차하는 것은 명백한 명령 위반이다. 예를 들어 분기의 경우, emit 구현 시 if/cfg/match 등 로직이 등장해선 안 된다. 이 외에도 분기나 임차 패턴은 절대 존재해선 안 된다.
+
+opcode 추가 변경 삭제 등은 자유롭게 하라. 벤치마킹 우위 도달 전까지는 확정된 opcode 가 하나도 없다. 레거시를 만들지 말라는 명령을 명심하라.
+
+모든 agent 업무처리는 군대식으로, 상하관계를 만들어 진행해야 한다. 나는 정점에 있고, 내가 처음부터 지금까지 말한 모든 명령을 영구적 항구적 재귀적 소급 준수해야 한다. 예를 들어 내 명령과 상급자의 명령이 충돌하면 계급이 가장 높은 내 명령을 복종해야 한다. 모든 일처리와 보고 형식은 군대식으로 진행한다. 모든 agent 는 계급을 가져야 하며, 이에 따라 명령과 작업 공간 충돌 시 군대식으로 처리하라. 예를 들어, polytime-core 를 수정하는 agent 는 machine-host 를 수정하는 agent 보다 계급이 높다. 실행중인 agent 수량의 총합은 5개로 제한한다. 우선순위 또한 계급으로 표현한다.
+
+모든 emit 메소드는 `#[inline]` 처리되어야 한다. `Step::new` 같은 방식은 argument 순서를 니놈들이 분명 까먹기 때문에 금지한다. 순서가 중요한 함수/메소드들은 struct 방식만 허용한다. emit 도 마찬가지다. 예를 들어, `fn emit_XDiv32S(&mut self, a: u8, b: u8, c: u8) -> Result<()>​` 같은 메소드는 훗날 인자 순서가 뒤바뀌었을 때 오류를 잡아내지 못한다. `struct XDiv32S { a: u8, b: u8, c: u8 }` 식의 단일 인자만 받게 하라. `fn emit(&mut self, opcode: &OpCode) -> Result<_>` 에서 모든 `fn emit_*` 이 분기하도록 하라, `enum OpCode { XDiv32S(XDiv32S), ... }` 꼴이어야 한다, 그 외의 호출은 금지한다. 또한, 필드명은 `a`, `b` 꼴이 아니라 `lhs`, `rhs` 등 읽을 수 있는 형태여야만 한다. `fn emit` 또한 `#[inline]` 처리하라, enum 값을 알고 있으므로 사실상 `fn emit_*` 를 호출한 것이 된다. `fn emit` 는 trait 에서 default fn 으로 정의해야 하며, impl 에선 절대 구현할 수 없다. 구현이 안정되면 `fn emit` 는 내가 제거를 명령할 수 있다.
+
+난 struct, enum 등 rust 방식으로 모든 필드와 변수에 좋은 이름을 붙이고 이름을 사용하는 것을 강제하는 것을 선호한다. 이러면 한 쪽에서 수정이 발생하면 다른 쪽에서는 잠재적 문제가 발생하지 않고 컴파일 에러를 낼 수 있기 때문이다. 인자를 사용하는 것은 C/C++ 스타일의 잘못된 개발 방식이다.
+
+`fn emit_*` 구현 시 `fn branches`, `fn named`, `fn step`, `fn unary`, `fn binary` 등을 만들어 delegate 하는 방식을 금지한다. 명령 위반이다. 일체의 패턴화를 금지한다.
+
+`polytime-machine-host` 등은 x86_64 외에 다른 아키텍처도 지원할 수 있도록 `src/arch/x86_64.rs` 등 mod 로 나누어 작성해야 한다.
+
+`SendMessage` 등 agent 에게 중간보고 내리는 방식을 금지한다. agent 를 죽이고 새로 만드는 방법만 허용한다.

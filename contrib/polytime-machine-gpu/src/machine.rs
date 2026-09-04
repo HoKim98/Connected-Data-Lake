@@ -576,8 +576,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         };
         if let Some(shape) = Self::floating(operation)? {
             let slots: [u8; FLOAT_SLOTS] = [register, 0, 0, 0];
-            return self
-                .write(|sink, _| emit::floating(sink, shape, slots, held));
+            return self.write(|sink, _| {
+                emit::floating(sink, shape, slots, Some(held))
+            });
         }
         self.write(|sink, _| emit::constant(sink, register, held))
     }
@@ -586,7 +587,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     fn emit_move(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         if let Some(shape) = Self::floating(operation)? {
             let slots: [u8; FLOAT_SLOTS] = [into, from, 0, 0];
-            return self.write(|sink, _| emit::floating(sink, shape, slots, 0));
+            return self
+                .write(|sink, _| emit::floating(sink, shape, slots, None));
         }
         self.write(|sink, _| emit::moved(sink, into, from))
     }
@@ -608,7 +610,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             )
         };
         let slots: [u8; FLOAT_SLOTS] = [into, condition, when_true, when_false];
-        self.write(|sink, _| emit::floating(sink, shape, slots, 0))
+        self.write(|sink, _| emit::floating(sink, shape, slots, None))
     }
 
     #[inline]
@@ -621,7 +623,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     ) -> Result<()> {
         if let Some(shape) = Self::floating(operation)? {
             let slots: [u8; FLOAT_SLOTS] = [into, left, right, 0];
-            return self.write(|sink, _| emit::floating(sink, shape, slots, 0));
+            return self
+                .write(|sink, _| emit::floating(sink, shape, slots, None));
         }
         let shape = emit::operation(operation)?;
         self.write(|sink, _| emit::binary(sink, shape, into, left, right))
@@ -835,37 +838,10 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         if let Some(shape) = Self::floating(operation)? {
             let slots: [u8; FLOAT_SLOTS] = [into, from, 0, 0];
-            return self.write(|sink, _| emit::floating(sink, shape, slots, 0));
+            return self
+                .write(|sink, _| emit::floating(sink, shape, slots, None));
         }
         self.write(|sink, _| emit::unary(sink, operation, into, from))
-    }
-
-    /// Refuses the bulk step, having no instruction that moves a run.
-    #[inline]
-    fn emit_memory(
-        &mut self,
-        _helper: u32,
-        _destination: u8,
-        _source: u8,
-        _count: u8,
-    ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "a GPU moves a run by spreading it over lanes, which is a launch \
-             geometry and not an instruction"
-        )
-    }
-
-    /// Declines the constant form, for the same reason.
-    #[inline]
-    fn emit_memory_constant(
-        &mut self,
-        _helper: u32,
-        _destination: u8,
-        _source: u8,
-        _bytes: u64,
-    ) -> Result<bool> {
-        Ok(false)
     }
 
     /// Refuses a vector step, which is the wrong kind of width here.

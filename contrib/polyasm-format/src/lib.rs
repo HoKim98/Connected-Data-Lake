@@ -14,6 +14,13 @@ extern crate std;
 /// decoder reads one fail-closed cursor whose bounds and reported offsets
 /// are described exactly once. A site names only the accessors it reads, so
 /// no decoder carries a reader it never calls.
+///
+/// A decoder opens one by writing the literal. There is no constructor,
+/// because the two things it would take are a slice and a number and a
+/// signature holding both accepts them in either order without a word — and
+/// the number is the offset every error this cursor reports is measured
+/// from, so a caller that handed the wrong one would move every reported
+/// offset of a whole section.
 #[macro_export]
 macro_rules! little_endian_cursor {
     (
@@ -24,21 +31,17 @@ macro_rules! little_endian_cursor {
     ) => {
         $(#[$attribute])*
         struct $name<'a> {
+            /// The offset within the image this cursor's own zero sits at.
             base: usize,
+
+            /// The bytes this walks.
             bytes: &'a [u8],
+
+            /// How far into [`Self::bytes`] the walk has reached.
             position: usize,
         }
 
         impl<'a> $name<'a> {
-            #[inline]
-            const fn new(bytes: &'a [u8], base: usize) -> Self {
-                Self {
-                    base,
-                    bytes,
-                    position: 0,
-                }
-            }
-
             #[inline]
             fn error(&self, kind: ErrorKind) -> Error {
                 u32::try_from(self.position()).map_or_else(
@@ -305,17 +308,23 @@ macro_rules! stable_enum {
 }
 
 pub mod access;
+pub mod answer;
 pub mod bank;
 pub mod board;
 mod consts;
 pub mod container;
+pub mod compose;
+pub mod convert;
+pub mod decode;
 pub mod error;
 pub mod executable;
+pub mod fault;
 pub mod frame;
 mod global;
 pub mod immediate;
 pub mod ir;
 pub mod limits;
+pub mod operands;
 pub mod options;
 pub mod packed;
 pub mod place;
@@ -324,8 +333,10 @@ pub mod record;
 pub mod register;
 pub mod saved;
 mod section;
+pub mod signature;
 pub mod syscall;
 pub mod transfer;
+pub mod width;
 pub mod work;
 
 /// Results produced by canonical wire-format codecs.

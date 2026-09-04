@@ -77,9 +77,34 @@ const PLANTED: u128 = 1;
 /// whatever register seven holds, which in these bodies is nothing at all.
 const AMOUNT: u8 = 7;
 
-/// Answers the wire tag one opcode carries.
-fn tag(opcode: Opcode) -> u32 {
-    u32::from(opcode.tag())
+/// Directs one packed shift through the method its own row carries.
+///
+/// Six rows and six methods, named apart rather than reached through a tag:
+/// the whole point of the row being the method is that a walk asking for
+/// `Xshl64U6` cannot arrive at `Xshl64`'s lowering, so a fixture that wants
+/// to ask each of the six has to name each of the six.
+fn shifted(machine: &mut Fixture, opcode: Opcode, by: u8) {
+    let written = match opcode {
+        Opcode::Xshl32U6 => Emitter::emit_Xshl32U6(machine, INTO, FROM, by),
+        Opcode::Xshl64U6 => Emitter::emit_Xshl64U6(machine, INTO, FROM, by),
+        Opcode::Xshr32SU6 => Emitter::emit_Xshr32SU6(machine, INTO, FROM, by),
+        Opcode::Xshr64SU6 => Emitter::emit_Xshr64SU6(machine, INTO, FROM, by),
+        Opcode::Xshr32UU6 => Emitter::emit_Xshr32UU6(machine, INTO, FROM, by),
+        Opcode::Xshr64UU6 => Emitter::emit_Xshr64UU6(machine, INTO, FROM, by),
+        other => panic!("{other:?} packs no shift amount in its third slot"),
+    };
+    written.unwrap_or_else(|error| panic!("{opcode:?} is refused: {error}"));
+}
+
+/// Places the word a fixture shifts, through the row that carries it.
+///
+/// `Xconst64` names its value as a signed word, so a planted pattern whose
+/// top bit is set crosses as the negative number those bits are and reaches
+/// the same `i64.const` the whole-width value would have.
+fn planting(machine: &mut Fixture, value: u128) {
+    let held = u64::try_from(value).expect("the planted word is a register");
+    Emitter::emit_Xconst64(machine, FROM, held.cast_signed())
+        .expect("the planted word");
 }
 
 /// Writes one module out and refuses anything the format does not accept.
@@ -155,17 +180,9 @@ fn ran(module: &[u8], name: &str) -> u64 {
 fn directed(opcode: Opcode, planted: u128, amount: u8, name: &str) -> u64 {
     let mut machine = Fixture::new(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), FROM, planted)
-        .expect("the planted word");
-    Emitter::emit_binary_constant(
-        &mut machine,
-        tag(opcode),
-        INTO,
-        FROM,
-        i64::from(amount),
-    )
-    .unwrap_or_else(|error| panic!("{opcode:?} is refused: {error}"));
-    Emitter::emit_return(&mut machine).expect("a return");
+    planting(&mut machine, planted);
+    shifted(&mut machine, opcode, amount);
+    Emitter::emit_Ret(&mut machine).expect("a return");
     Emitter::close(&mut machine).expect("the record closed");
     ran(&validated(&machine, name), name)
 }
@@ -323,17 +340,9 @@ fn a_selection_writes_the_body_the_directive_road_wrote_for_the_same_shift() {
     ] {
         let mut machine = Fixture::new(WasmMachineOptions::wasm32());
         Emitter::open(&mut machine, 0).expect("a record opened");
-        Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), FROM, PLANTED)
-            .expect("the planted word");
-        Emitter::emit_binary_constant(
-            &mut machine,
-            tag(opcode),
-            INTO,
-            FROM,
-            i64::from(AMOUNT),
-        )
-        .unwrap_or_else(|error| panic!("{opcode:?} is refused: {error}"));
-        Emitter::emit_return(&mut machine).expect("a return");
+        planting(&mut machine, PLANTED);
+        shifted(&mut machine, opcode, AMOUNT);
+        Emitter::emit_Ret(&mut machine).expect("a return");
         Emitter::close(&mut machine).expect("the record closed");
         let directed = machine.record(0).expect("the record is written");
 

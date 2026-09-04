@@ -27,9 +27,12 @@ use ::polyasm_format::{
     access::{AddressFamily, Direction, Value, access},
     bank::Bank,
     executable::{AtomicOperation, ByteOrder, Opcode, OperandLayout},
+    frame::frames_by_schema,
     ir::STEP_REGISTERS,
     place::{Placement, moves, placement, places_constant},
+    saved,
     transfer::{branches, calls, calls_direct},
+    width::{Extension, extension},
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::{
@@ -438,6 +441,37 @@ pub fn named(operation: u32) -> Result<Opcode> {
     Ok(opcode)
 }
 
+/// Answers the byte-order word that leaves the bytes it reads reversed.
+///
+/// PolyASM's `Bswap32` and `Bswap64` reverse, and eBPF spells three words
+/// where only one of them says that. `be` and `le` name the order the bytes
+/// are to be **left in**, so each is a reversal on a kernel that reads
+/// numbers the other way and the register unchanged on a kernel that reads
+/// them that way already; `bswap` is the reversal itself and is a reversal
+/// everywhere.
+///
+/// So this answers `bswap` where the caller has told the machine its kernel
+/// carries the fourth instruction set revision, and otherwise the conversion
+/// whose named order is the one the target does *not* read numbers in. The
+/// target's byte order is asked of the target rather than assumed, through
+/// [`crate::consts::LITTLE_ENDIAN_TARGET`], because the program this machine
+/// writes is loaded by the kernel of the machine it is emitted on.
+///
+/// What stood here was `be` alone. On this host that is the reversal and
+/// every fixture beside it passed; on a big-endian kernel it is the register
+/// handed back unchanged, and a byte swap that swaps nothing is the kind of
+/// answer no fixture written on one host can see.
+#[inline]
+const fn reversing(byte_swap: bool) -> u8 {
+    if byte_swap {
+        return ALU64 | OP_END | SOURCE_IMMEDIATE;
+    }
+    if crate::consts::LITTLE_ENDIAN_TARGET {
+        return ALU32 | OP_END | SOURCE_REGISTER;
+    }
+    ALU32 | OP_END | SOURCE_IMMEDIATE
+}
+
 /// Answers whether an arithmetic operation may read its operands either way
 /// round.
 #[inline]
@@ -710,20 +744,25 @@ fn compared(selected: &Selected, opcode: Opcode) -> i64 {
 
 /// The frame width one frame step reserves or releases.
 ///
-/// `PushFrameSave` and `PopFrameRestore` pack their one word operand as two
-/// halves, the width below and the callee-saved bank above; every other frame
-/// opcode carries its width where the schema says. eBPF preserves no bank of
-/// its own (the verifier sizes the frame from the offsets a program names), so
-/// only the width is read here.
+/// The word is not halved here. Which rows pack a callee-saved bank into
+/// their one operand and where the extent sits inside it are the registry's
+/// answers, [`::polyasm_format::saved::halves`] and
+/// [`::polyasm_format::saved::extent`]; four machines each halved it
+/// themselves and a fifth reader halved it the other way round, which is five
+/// statements of the packing one function performs. A row whose schema
+/// carries no word at all reserves nothing, and
+/// [`::polyasm_format::frame::frames_by_schema`] is what separates those.
+///
+/// eBPF preserves no bank of its own (the verifier sizes the frame from the
+/// offsets a program names), so only the width is read here.
 fn framed(selected: &Selected, opcode: Opcode) -> u32 {
-    match opcode {
-        Opcode::PushFrame | Opcode::PopFrame => NO_FRAME_BYTES,
-        Opcode::PushFrameSave | Opcode::PopFrameRestore => {
-            let [low, high, ..] = selected.auxiliary.to_le_bytes();
-            u32::from(u16::from_le_bytes([low, high]))
-        }
-        _ => selected.auxiliary,
+    if !frames_by_schema(opcode) {
+        return NO_FRAME_BYTES;
     }
+    if saved::halves(opcode) {
+        return saved::extent(selected.auxiliary);
+    }
+    selected.auxiliary
 }
 
 /// The lowering, over whatever a caller lends it.
@@ -869,16 +908,40 @@ impl<'a, S: Sink> Assembler<'a, S> {
         Ok(displacement)
     }
 
-    /// Narrows an immediate to the signed word eBPF carries.
-    fn narrow(&self, immediate: i64) -> Result<i32> {
-        let Ok(narrow) = i32::try_from(immediate) else {
-            bail!(
-                InvalidInput,
-                "eBPF carries a signed word immediate and is given \
-                 {immediate}"
-            )
-        };
-        Ok(narrow)
+    /// Narrows an immediate to the word eBPF carries, at the width the step
+    /// reads it.
+    ///
+    /// `low` says the step uses that word at thirty-two bits and nothing
+    /// above them. It is read off the class this assembler chooses for the
+    /// step, so it is the same answer and never a second one.
+    ///
+    /// The width is what separates the two ranges. A sixty-four-bit step
+    /// sign-extends the word before it uses it, so an immediate above the
+    /// signed word is a different number by the time the step reads it and
+    /// there is no one instruction that carries it. A thirty-two-bit step
+    /// wraps at the same place the word does, so the signed reading and the
+    /// unsigned one land on the same four bytes and both are spellable.
+    ///
+    /// Upstream's own assembler is what says so, and it said it in one
+    /// fixture: `add32 %r9, 0xffffffff` and `add %r9, 0xffffffff` are one
+    /// field value under two classes, and this refused both. PolyASM names
+    /// the first of them, `Xadd32U32` carrying an unsigned four thousand
+    /// million, and refusing it left a step the format declares and the
+    /// target spells with no way through.
+    fn narrow(&self, low: bool, immediate: i64) -> Result<i32> {
+        if let Ok(narrow) = i32::try_from(immediate) {
+            return Ok(narrow);
+        }
+        if low {
+            if let Ok(wide) = u32::try_from(immediate) {
+                return Ok(wide.cast_signed());
+            }
+        }
+        bail!(
+            InvalidInput,
+            "eBPF carries a word immediate and is given {immediate}, which \
+             no word this step reads holds"
+        )
     }
 
     /// Answers the class, operation and modifier one arithmetic opcode lands
@@ -952,7 +1015,12 @@ impl<'a, S: Sink> Assembler<'a, S> {
                     Opcode::XDiv32S => (ALU32, OP_DIV, SIGNED),
                     Opcode::XDiv64S => (ALU64, OP_DIV, SIGNED),
                     Opcode::XRem32S => (ALU32, OP_MOD, SIGNED),
-                    _ => (ALU64, OP_MOD, SIGNED),
+                    Opcode::XRem64S => (ALU64, OP_MOD, SIGNED),
+                    _ => bail!(
+                        Unsupported,
+                        "{opcode:?} reached the signed divide's arm and is \
+                         none of the four rows it spells"
+                    ),
                 }
             }
             _ => bail!(
@@ -999,6 +1067,65 @@ impl<'a, S: Sink> Assembler<'a, S> {
             0,
             0,
             shift,
+        ))?;
+        Ok(())
+    }
+
+    /// Writes one extension as eBPF spells it.
+    ///
+    /// **How many low bits an extension reads and whether their highest fills
+    /// the register above them are the registry's answers and not this
+    /// machine's.** This file used to write `0xff` against `0xffff` in one arm
+    /// and `Sext8 => 8` in the next, both read off the opcode's spelling, and
+    /// five other machines in this tree each wrote the same numbers down
+    /// again from the same place. A spelling is not a statement, and the six
+    /// readings could not disagree with anything.
+    ///
+    /// eBPF spells one of the six outright: an unsigned extension that keeps
+    /// a whole subregister is the `ALU32` move, which is one instruction and
+    /// leaves zeroes above what it kept. Every other unsigned extension is a
+    /// mask, and every signed one is the pair of shifts [`Self::sign_extend`]
+    /// writes, because eBPF below the newer instruction set has no sign
+    /// extending move at all.
+    fn extension(
+        &mut self,
+        reads: Extension,
+        into: u8,
+        from: u8,
+    ) -> Result<()> {
+        let Ok(bits) = i32::try_from(reads.bits()) else {
+            bail!(
+                Unsupported,
+                "an extension reads more bits than an eBPF shift names"
+            )
+        };
+        if reads.is_signed() {
+            self.stage(into, from)?;
+            return self.sign_extend(into, bits);
+        }
+        if bits == HALF_WORD_BITS {
+            self.put(Insn::new(
+                ALU32 | OP_MOV | SOURCE_REGISTER,
+                into,
+                from,
+                0,
+                0,
+            ))?;
+            return Ok(());
+        }
+        let Ok(mask) = i32::try_from(reads.mask()) else {
+            bail!(
+                Unsupported,
+                "an extension keeps more bits than an eBPF immediate names"
+            )
+        };
+        self.stage(into, from)?;
+        self.put(Insn::new(
+            ALU64 | OP_AND | SOURCE_IMMEDIATE,
+            into,
+            0,
+            0,
+            mask,
         ))?;
         Ok(())
     }
@@ -1540,7 +1667,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         let into = self.holds(into)?;
         let left = self.holds(left)?;
         let (class, operation, modifier) = self.arithmetic(opcode)?;
-        let immediate = self.narrow(immediate)?;
+        let immediate = self.narrow(class == ALU32, immediate)?;
         self.stage(into, left)?;
         self.put(Insn::new(
             class | operation | SOURCE_IMMEDIATE,
@@ -1602,7 +1729,13 @@ impl<'a, S: Sink> Assembler<'a, S> {
             let bits = match size {
                 SIZE_B => 8,
                 SIZE_H => 16,
-                _ => 32,
+                SIZE_W => 32,
+                _ => bail!(
+                    InvalidInput,
+                    "a load of eight bytes fills the register and leaves \
+                     nothing above them, so there is no width to widen it \
+                     from"
+                ),
             };
             self.sign_extend(into, bits)?;
         }
@@ -1662,7 +1795,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         let left = self.holds(left)?;
         let (class, transfer, folded) = transfer(opcode)?;
         let at = if folded {
-            let immediate = self.narrow(immediate)?;
+            let immediate = self.narrow(class == JMP32, immediate)?;
             self.put(Insn::new(
                 class | transfer | SOURCE_IMMEDIATE,
                 left,
@@ -1749,40 +1882,10 @@ impl<'a, S: Sink> Assembler<'a, S> {
         integral(opcode)?;
         let into = self.holds(into)?;
         let from = self.holds(from)?;
+        if let Some(reads) = extension(opcode) {
+            return self.extension(reads, into, from);
+        }
         match opcode {
-            Opcode::Zext8 | Opcode::Zext16 => {
-                let mask = if opcode == Opcode::Zext8 {
-                    0xff
-                } else {
-                    0xffff
-                };
-                self.stage(into, from)?;
-                self.put(Insn::new(
-                    ALU64 | OP_AND | SOURCE_IMMEDIATE,
-                    into,
-                    0,
-                    0,
-                    mask,
-                ))?;
-            }
-            Opcode::Zext32 => {
-                self.put(Insn::new(
-                    ALU32 | OP_MOV | SOURCE_REGISTER,
-                    into,
-                    from,
-                    0,
-                    0,
-                ))?;
-            }
-            Opcode::Sext8 | Opcode::Sext16 | Opcode::Sext32 => {
-                let bits = match opcode {
-                    Opcode::Sext8 => 8,
-                    Opcode::Sext16 => 16,
-                    _ => 32,
-                };
-                self.stage(into, from)?;
-                self.sign_extend(into, bits)?;
-            }
             Opcode::Xneg32 | Opcode::Xneg64 => {
                 let class = if opcode == Opcode::Xneg32 {
                     ALU32
@@ -1817,7 +1920,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
                 let bits = if opcode == Opcode::Bswap32 { 32 } else { 64 };
                 self.stage(into, from)?;
                 self.put(Insn::new(
-                    ALU32 | OP_END | SOURCE_REGISTER,
+                    self::reversing(self.options.byte_swap),
                     into,
                     0,
                     0,

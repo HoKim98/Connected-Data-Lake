@@ -547,6 +547,7 @@ impl Program for CIr {
             steps: body.steps,
             pc: body.first,
             code_size: body.steps,
+            answers: None,
         })
     }
 

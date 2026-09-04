@@ -21,33 +21,24 @@ use crate::{
     fixed::{FixedMemory, MemoryLayout},
 };
 
-/// Returns whether one guest's non-writable extent is one the host refuses.
+/// Returns whether one non-writable extent of a guest is one the host refuses.
 ///
-/// The linker offers a single host-page-aligned extent, or nothing. Where it
-/// offered one, exactly that extent is made unwritable here and every write the
-/// image forbids is refused by the host rather than by a test the compiled lane
-/// emits. Where it did not (a guest whose grouped image would have reached past
-/// its own heap) nothing is protected and the lane keeps its test.
-fn protect_read_only(layout: MemoryLayout, read_only: &[Range<usize>]) -> bool {
-    if read_only.is_empty() {
-        return true;
-    }
-    if !layout.is_reserved() || read_only.len() != 1 {
-        return false;
-    }
-    let Some(range) = read_only.first() else {
-        return false;
-    };
+/// One extent and never a run of them. The linker records where each of the
+/// guest's non-writable objects begins and ends, and the writable heap stands
+/// between two of them as often as not; a caller that took the first start
+/// and the last end would hand this a window with the heap inside it and the
+/// host would refuse the guest's own first allocation.
+///
+/// The linker records where a non-writable object actually ends and rounds to
+/// nothing, because a page belongs to the host that maps. Narrowing inward is
+/// what keeps the two answers safe together: the start climbs to the next
+/// page and the end falls to the one below, so every byte protected is one
+/// the image forbids writing, and an extent too short to hold a whole page
+/// protects nothing and leaves the compiled lane its own test.
+fn protect_one(layout: MemoryLayout, range: &Range<usize>) -> bool {
     if range.end > layout.bytes() {
         return false;
     }
-    // The linker records where the guest's non-writable objects actually end
-    // and rounds to nothing, because a page belongs to the host that maps.
-    // Narrowing inward is what keeps the two answers safe together: the start
-    // climbs to the next page and the end falls to the one below, so every
-    // byte protected is one the image forbids writing, and a range too short
-    // to hold a whole page protects nothing and leaves the compiled lane its
-    // own test.
     let start = ::wasm_direct_core::page::page_size_upper(range.start);
     let end = ::wasm_direct_core::page::page_size(range.end);
     let Some(bytes) = end.checked_sub(start).filter(|bytes| *bytes > 0) else {
@@ -62,6 +53,33 @@ fn protect_read_only(layout: MemoryLayout, read_only: &[Range<usize>]) -> bool {
     unsafe { crate::virtual_memory::protect_read_at(ptr, bytes) }.is_ok()
 }
 
+/// Returns whether the host refuses every write this guest's image forbids.
+///
+/// Every extent the linker recorded, each protected on its own. It answered
+/// for one extent and refused the rest outright before this, which is the
+/// same defect as folding them: a guest whose non-writable objects are two
+/// runs with its heap between them is the ordinary shape of a linked image,
+/// and both readings answered it wrongly — one by refusing to protect
+/// anything, the other by protecting the heap.
+///
+/// A guest with no such extent has nothing to refuse and is answered `true`,
+/// which is what makes a lane emit no test for it at all: this is a PolyASM
+/// semantic that WebAssembly has no counterpart for, so a guest that does not
+/// use it must not pay for it.
+fn protect_read_only(layout: MemoryLayout, read_only: &[Range<usize>]) -> bool {
+    if read_only.is_empty() {
+        return true;
+    }
+    if !layout.is_reserved() {
+        return false;
+    }
+    let mut enforced = true;
+    for range in read_only {
+        enforced &= self::protect_one(layout, range);
+    }
+    enforced
+}
+
 /// Where one instance keeps its private PolyASM execution stack.
 ///
 /// The compiled lane resolves a guest address by adding it to one base, and the
@@ -71,6 +89,58 @@ fn protect_read_only(layout: MemoryLayout, read_only: &[Range<usize>]) -> bool {
 /// linear memory is an ordinary allocation rather than the reservation) the
 /// stack is an ordinary allocation too and only the switch loop can run the
 /// guest.
+/// What a capture leaves in the bytes the image it lands does not cover.
+///
+/// A schema and not a `bool`. `build(.., true, true)` said neither which of
+/// the two flags it was answering nor what either answer meant, and the two
+/// stood side by side so a call written the other way round was the same
+/// program; these names cannot be handed to each other's slot.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Residue {
+    /// Every byte outside the image is written to zero first.
+    Zeroed,
+
+    /// Whatever the allocation already held is left where it is.
+    Kept,
+}
+
+impl Residue {
+    /// Answers whether the bytes outside the image are cleared.
+    #[inline]
+    #[must_use]
+    pub const fn zeroed(self) -> bool {
+        match self {
+            Self::Zeroed => true,
+            Self::Kept => false,
+        }
+    }
+}
+
+/// Whether the window a capture takes carries the guest's own private stack.
+///
+/// The second of the two flags `build` took positionally, named apart from
+/// the first so that neither can stand in the other's slot.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PrivateStack {
+    /// The window holds a stack for portable code, and must have room for it.
+    Present,
+
+    /// The window holds no stack, because nothing portable runs over it.
+    Absent,
+}
+
+impl PrivateStack {
+    /// Answers whether a stack is asked for.
+    #[inline]
+    #[must_use]
+    pub const fn wanted(self) -> bool {
+        match self {
+            Self::Present => true,
+            Self::Absent => false,
+        }
+    }
+}
+
 enum StackStore {
     /// An ordinary allocation, at whatever address it is given.
     Owned(Vec<u8>),
@@ -88,7 +158,12 @@ unsafe impl Send for StackStore {}
 unsafe impl Sync for StackStore {}
 
 impl StackStore {
-    fn new(layout: MemoryLayout, bytes: usize) -> Result<Self> {
+    /// Answers the private stack of one window, or why none could be held.
+    ///
+    /// What is checked is the reservation: a stack the guest's own address
+    /// space already holds is taken where the layout reserved one of exactly
+    /// this length, and allocated beside it otherwise.
+    fn try_reserved(layout: MemoryLayout, bytes: usize) -> Result<Self> {
         if bytes == 0 {
             return Ok(Self::Owned(Vec::new()));
         }
@@ -158,19 +233,9 @@ impl Drop for StackStore {
             return;
         };
         // SAFETY: this value owns the window and no borrow of it survives.
-        let _ =
+        let _released =
             unsafe { crate::virtual_memory::release_at(ptr.as_ptr(), *len) };
     }
-}
-
-/// Returns the one range covering every non-writable byte, or none.
-///
-/// The ranges belong to the artifact, not to any one instance of its memory,
-/// so a body compiled against this hull is valid for every instance of that
-/// artifact. That is what lets one compilation be shared rather than repeated
-/// per instance.
-pub fn read_only_hull(read_only: &[Range<usize>]) -> Option<Range<usize>> {
-    Some(read_only.first()?.start..read_only.last()?.end)
 }
 
 /// Returns whether one fixed linear extent leaves the 32-bit stack namespace
@@ -421,6 +486,16 @@ macro_rules! impl_atomic_accesses {
             /// is a read-modify-write and neither belongs here; both are
             /// refused before the slot is touched.
             ///
+            /// The two are named rather than asked about. The format answered
+            /// this through `names_destination` and `names_source`, each a
+            /// `matches!` against one operation name, and both are gone: the
+            /// registry states `AtomicLoad`, `AtomicStore` and `Atomic` as
+            /// three schemas, so a row reaches the body its schema names and
+            /// the question no longer has an opcode to be asked of. What
+            /// arrives here is a decoded operation and not a row, so the pair
+            /// that is no fold is stated here, at the one body that cannot
+            /// perform it.
+            ///
             /// One atomic names more values than Clippy's argument count
             /// allows, and the narrowing and the widening around the accessed
             /// width both vanish at the widest one.
@@ -441,8 +516,10 @@ macro_rules! impl_atomic_accesses {
                 operand: u64,
                 site: Option<Site>,
             ) -> Result<u64> {
-                if !operation.names_destination() || !operation.names_source()
-                {
+                if matches!(
+                    operation,
+                    AtomicOperation::Load | AtomicOperation::Store
+                ) {
                     let kind = ErrorKind::InvalidArgument;
                     return Err(failure(kind, site));
                 }
@@ -481,23 +558,42 @@ where
         },
     ];
 
-    pub fn new(
+    /// Captures one allocation, zeroing everything the image does not cover.
+    ///
+    /// Named for what it does to the bytes, which is the whole of what parts
+    /// it from [`Self::preserving`].
+    pub fn clearing(
         linear: M,
         pages: u32,
         initialized: &[u8],
         read_only: &[Range<usize>],
     ) -> Result<Self> {
-        Self::build(linear, pages, initialized, read_only, true, true)
+        Self::build(
+            linear,
+            pages,
+            initialized,
+            read_only,
+            Residue::Zeroed,
+            PrivateStack::Present,
+        )
     }
 
+    /// Captures one allocation, leaving what the image does not cover alone.
     pub fn preserving(
         linear: M,
         pages: u32,
         initialized: &[u8],
         read_only: &[Range<usize>],
-        with_stack: bool,
+        stack: PrivateStack,
     ) -> Result<Self> {
-        Self::build(linear, pages, initialized, read_only, false, with_stack)
+        Self::build(
+            linear,
+            pages,
+            initialized,
+            read_only,
+            Residue::Kept,
+            stack,
+        )
     }
 
     /// Captures one fixed allocation as this instance's guest memory.
@@ -527,10 +623,10 @@ where
         pages: u32,
         initialized: &[u8],
         read_only: &[Range<usize>],
-        clear: bool,
-        with_stack: bool,
+        residue: Residue,
+        stack: PrivateStack,
     ) -> Result<Self> {
-        if with_stack && !private_stack_pages(pages) {
+        if stack.wanted() && !private_stack_pages(pages) {
             return Err(Error::in_module(ErrorKind::InvalidModule));
         }
         let mut linear = Box::new(linear);
@@ -559,7 +655,7 @@ where
             }
         }
         let bytes = linear.as_mut_slice();
-        if clear {
+        if residue.zeroed() {
             bytes.fill(0);
         }
         let head = bytes
@@ -568,13 +664,13 @@ where
         head.copy_from_slice(initialized);
         let read_only_enforced = protect_read_only(layout, read_only);
 
-        let stack_bytes = if with_stack {
-            self::stack_bytes()
-                .ok_or_else(|| Error::in_module(ErrorKind::MemoryUnavailable))?
-        } else {
-            0
+        let stack_bytes = match stack {
+            PrivateStack::Present => self::stack_bytes().ok_or_else(|| {
+                Error::in_module(ErrorKind::MemoryUnavailable)
+            })?,
+            PrivateStack::Absent => 0,
         };
-        let stack = StackStore::new(layout, stack_bytes)?;
+        let stack = StackStore::try_reserved(layout, stack_bytes)?;
         let stack_address = stack.as_ptr().addr();
         if !layout.address().is_multiple_of(ATOMIC_ALIGNMENT)
             || (stack_bytes > 0
@@ -632,18 +728,6 @@ where
         Ok(())
     }
 
-    /// Returns the one range covering every non-writable byte, or none.
-    ///
-    /// A compiled body tests this hull inline and reaches the exact answer only
-    /// for a store that falls inside it. A guest with no non-writable data has
-    /// no hull, and then no test is emitted at all: this is a PolyASM semantic
-    /// that WebAssembly has no counterpart for (every linear byte is writable
-    /// there and read-only data is an ordinary segment), so a guest that does
-    /// not use it must not pay for it.
-    pub fn read_only_hull(&self) -> Option<Range<usize>> {
-        read_only_hull(&self.read_only)
-    }
-
     /// Returns whether the host refuses every write the image forbids.
     #[inline]
     pub const fn read_only_enforced(&self) -> bool {
@@ -666,13 +750,18 @@ where
         }
     }
 
-    /// Records that a compiled body wrote the stack from `offset` upward.
+    /// Records that a body wrote the stack from `offset` upward.
     ///
-    /// The switch loop lowers this mark on every stack write it performs, so
-    /// the next `reset_stack` zeroes exactly what the last call dirtied. A
-    /// compiled body writes the stack itself and reports the lowest offset it
-    /// reached once, on the way out, rather than through this method on every
-    /// store.
+    /// Every stack write this memory serves lowers the mark through here, so
+    /// the next [`Self::reset_stack`] zeroes exactly what the last call
+    /// dirtied. The three writing paths reached it by restating
+    /// `stack_dirty.min(start)` in their own words, which is three readings of
+    /// one rule and three places for it to drift; the offset is clamped to the
+    /// stack here so no caller has to know the length to report a write.
+    ///
+    /// A compiled body writes the stack itself and reports the lowest offset
+    /// it reached once, on the way out, rather than through this method on
+    /// every store.
     pub fn mark_stack_dirty(&mut self, offset: usize) {
         self.stack_dirty = self.stack_dirty.min(offset.min(self.stack.len()));
     }
@@ -878,7 +967,7 @@ where
             }
             Region::Stack(range) => {
                 if write {
-                    self.stack_dirty = self.stack_dirty.min(range.start);
+                    self.mark_stack_dirty(range.start);
                 }
                 self.stack
                     .get_mut(range)
@@ -996,6 +1085,19 @@ where
         self.linear.len()
     }
 
+    /// Borrows a range through [`Self::region`], which is what `write` reads
+    /// its range through.
+    ///
+    /// One resolution for both halves, so the two prove the same things about
+    /// the memory before they answer. That matters to a caller holding both
+    /// answers: `stepped` discards the error `write` carries and
+    /// `polytime-backend-interpret` rebuilds a reason from the difference
+    /// between the two, and a span lent for reading while refused for writing
+    /// names the image's non-writable spans only where reading proved
+    /// everything writing did. Reading three probes of its own proved the
+    /// range and not the memory, so a provider that had moved underneath both
+    /// refused the write for a reason the reader could not see and the caller
+    /// stated the one reason left, which was the wrong one.
     #[inline]
     fn read(
         &self,
@@ -1003,26 +1105,17 @@ where
         len: usize,
         site: Option<Site>,
     ) -> Result<&[u8]> {
-        let linear = self.linear.as_slice();
-        if let Some(range) = offset_range(address, len, linear.len())
-            && let Some(held) = linear.get(range)
-        {
-            return Ok(held);
+        match self.region(address, len, site)? {
+            Region::Linear(range) => self
+                .linear
+                .as_slice()
+                .get(range)
+                .ok_or_else(|| failure(ErrorKind::MemoryOutOfBounds, site)),
+            Region::Stack(range) => self
+                .stack
+                .get(range)
+                .ok_or_else(|| failure(ErrorKind::MemoryOutOfBounds, site)),
         }
-        if let Some(offset) = address.checked_sub(self.linear_base())
-            && let Some(range) = offset_range(offset, len, linear.len())
-            && let Some(held) = linear.get(range)
-        {
-            return Ok(held);
-        }
-        if let Some(base) = stack_base()
-            && let Some(offset) = address.checked_sub(base)
-            && let Some(range) = offset_range(offset, len, self.stack.len())
-            && let Some(held) = self.stack.get(range)
-        {
-            return Ok(held);
-        }
-        Err(failure(ErrorKind::MemoryOutOfBounds, site))
     }
 
     #[inline]
@@ -1036,7 +1129,7 @@ where
             && let Some(offset) = address.checked_sub(base)
             && let Some(range) = offset_range(offset, len, self.stack.len())
         {
-            self.stack_dirty = self.stack_dirty.min(range.start);
+            self.mark_stack_dirty(range.start);
             return self
                 .stack
                 .get_mut(range)
@@ -1053,7 +1146,7 @@ where
                     .ok_or_else(|| failure(ErrorKind::MemoryOutOfBounds, site))
             }
             Region::Stack(range) => {
-                self.stack_dirty = self.stack_dirty.min(range.start);
+                self.mark_stack_dirty(range.start);
                 self.stack
                     .get_mut(range)
                     .ok_or_else(|| failure(ErrorKind::MemoryOutOfBounds, site))
@@ -1156,7 +1249,8 @@ mod tests {
     }
 
     impl Skewed {
-        fn new(residue: usize) -> Self {
+        /// Answers a buffer whose guest base sits at the residue named.
+        fn at_residue(residue: usize) -> Self {
             let bytes = vec![0; PAGE_SIZE + ATOMIC_ALIGNMENT];
             let base = bytes.as_ptr().addr();
             let skew = (ATOMIC_ALIGNMENT + residue - base % ATOMIC_ALIGNMENT)
@@ -1179,31 +1273,31 @@ mod tests {
     #[test]
     fn allocation_identity_and_explicit_endian_are_stable() {
         let mut memory =
-            Memory::new([0_u8; PAGE_SIZE], 1, &[1, 2, 3, 4], &[]).unwrap();
+            Memory::clearing([0_u8; PAGE_SIZE], 1, &[1, 2, 3, 4], &[]).unwrap();
         let base = memory.linear_base_ptr();
         assert_eq!(memory.linear_base_mut_ptr().cast_const(), base);
         memory
-            .store_big(8, 4, 0x0102_0304, Some(Site::new(1, 2)))
+            .store_big(8, 4, 0x0102_0304, Some(Site { function: 1, pc: 2 }))
             .unwrap();
         memory
-            .store_little(12, 4, 0x0102_0304, Some(Site::new(1, 3)))
+            .store_little(12, 4, 0x0102_0304, Some(Site { function: 1, pc: 3 }))
             .unwrap();
 
         assert_eq!(
-            memory.load_big(8, 4, Some(Site::new(1, 4))).unwrap(),
+            memory.load_big(8, 4, Some(Site { function: 1, pc: 4 })).unwrap(),
             0x0102_0304
         );
         assert_eq!(
-            memory.load_little(12, 4, Some(Site::new(1, 5))).unwrap(),
+            memory.load_little(12, 4, Some(Site { function: 1, pc: 5 })).unwrap(),
             0x0102_0304
         );
         assert_eq!(
-            memory.read(8, 8, Some(Site::new(1, 6))).unwrap(),
+            memory.read(8, 8, Some(Site { function: 1, pc: 6 })).unwrap(),
             &[1, 2, 3, 4, 4, 3, 2, 1]
         );
         assert_eq!(memory.linear_base_ptr(), base);
         assert_eq!(memory.stack_pointer(), stack_top());
-        memory.check_identity(Some(Site::new(1, 7))).unwrap();
+        memory.check_identity(Some(Site { function: 1, pc: 7 })).unwrap();
     }
 
     #[test]
@@ -1218,9 +1312,9 @@ mod tests {
         assert_eq!(u64::from(most) * u64::from_usize(PAGE_SIZE), base);
         assert_eq!(base + u64::from_usize(bytes), top);
 
-        let memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
-        assert!(memory.read(base, 1, Some(Site::new(1, 8))).is_ok());
-        assert!(memory.read(top - 1, 1, Some(Site::new(1, 9))).is_ok());
+        let memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        assert!(memory.read(base, 1, Some(Site { function: 1, pc: 8 })).is_ok());
+        assert!(memory.read(top - 1, 1, Some(Site { function: 1, pc: 9 })).is_ok());
         for address in [
             u64::from_usize(PAGE_SIZE),
             base - 1,
@@ -1229,7 +1323,7 @@ mod tests {
         ] {
             assert_eq!(
                 memory
-                    .read(address, 1, Some(Site::new(1, 10)))
+                    .read(address, 1, Some(Site { function: 1, pc: 10 }))
                     .unwrap_err()
                     .kind(),
                 ErrorKind::MemoryOutOfBounds,
@@ -1243,7 +1337,7 @@ mod tests {
     #[test]
     fn atomic_accesses_name_their_byte_order_and_refuse_misalignment() {
         let read_only = 4..8;
-        let mut memory = Memory::new(
+        let mut memory = Memory::clearing(
             [0_u8; PAGE_SIZE],
             1,
             &[0; 8],
@@ -1252,52 +1346,52 @@ mod tests {
         .unwrap();
 
         memory
-            .atomic_store_little(8, 4, 0x0102_0304, Some(Site::new(1, 2)))
+            .atomic_store_little(8, 4, 0x0102_0304, Some(Site { function: 1, pc: 2 }))
             .unwrap();
         memory
-            .atomic_store_big(16, 8, 0x0102_0304, Some(Site::new(1, 3)))
+            .atomic_store_big(16, 8, 0x0102_0304, Some(Site { function: 1, pc: 3 }))
             .unwrap();
 
         assert_eq!(
-            memory.read(8, 4, Some(Site::new(1, 4))).unwrap(),
+            memory.read(8, 4, Some(Site { function: 1, pc: 4 })).unwrap(),
             &[4, 3, 2, 1]
         );
         assert_eq!(
-            memory.read(16, 8, Some(Site::new(1, 5))).unwrap(),
+            memory.read(16, 8, Some(Site { function: 1, pc: 5 })).unwrap(),
             &[0, 0, 0, 0, 1, 2, 3, 4]
         );
         assert_eq!(
             memory
-                .atomic_load_little(8, 4, Some(Site::new(1, 6)))
+                .atomic_load_little(8, 4, Some(Site { function: 1, pc: 6 }))
                 .unwrap(),
             0x0102_0304
         );
         assert_eq!(
             memory
-                .atomic_load_big(16, 8, Some(Site::new(1, 7)))
+                .atomic_load_big(16, 8, Some(Site { function: 1, pc: 7 }))
                 .unwrap(),
             0x0102_0304
         );
         assert_eq!(
-            memory.load_little(8, 4, Some(Site::new(1, 8))).unwrap(),
+            memory.load_little(8, 4, Some(Site { function: 1, pc: 8 })).unwrap(),
             0x0102_0304
         );
         assert_eq!(
             memory
-                .atomic_load_little(4, 4, Some(Site::new(1, 9)))
+                .atomic_load_little(4, 4, Some(Site { function: 1, pc: 9 }))
                 .unwrap(),
             0
         );
         assert_eq!(
             memory
-                .atomic_store_little(4, 4, 1, Some(Site::new(1, 10)))
+                .atomic_store_little(4, 4, 1, Some(Site { function: 1, pc: 10 }))
                 .unwrap_err()
                 .kind(),
             ErrorKind::MemoryReadOnly
         );
         assert_eq!(
             memory
-                .atomic_load_big(10, 4, Some(Site::new(1, 11)))
+                .atomic_load_big(10, 4, Some(Site { function: 1, pc: 11 }))
                 .unwrap_err()
                 .kind(),
             ErrorKind::MemoryOutOfBounds
@@ -1308,7 +1402,7 @@ mod tests {
                     u64::from_usize(PAGE_SIZE),
                     4,
                     0,
-                    Some(Site::new(1, 12)),
+                    Some(Site { function: 1, pc: 12 }),
                 )
                 .unwrap_err()
                 .kind(),
@@ -1316,7 +1410,7 @@ mod tests {
         );
         assert_eq!(
             memory
-                .atomic_load_little(0, 3, Some(Site::new(1, 13)))
+                .atomic_load_little(0, 3, Some(Site { function: 1, pc: 13 }))
                 .unwrap_err()
                 .kind(),
             ErrorKind::InvalidArgument
@@ -1335,24 +1429,24 @@ mod tests {
     fn atomic_alignment_follows_the_guest_address_not_the_host_base() {
         let stack = stack_base().expect("this host lends no stack");
         for residue in 1..ATOMIC_ALIGNMENT {
-            let Err(error) = Memory::new(Skewed::new(residue), 1, &[], &[])
+            let Err(error) = Memory::clearing(Skewed::at_residue(residue), 1, &[], &[])
             else {
                 panic!("residue {residue} is accepted");
             };
             assert_eq!(error.kind(), ErrorKind::MemoryUnavailable);
         }
 
-        let provider = Skewed::new(0);
+        let provider = Skewed::at_residue(0);
         let base = provider.as_slice().as_ptr().addr();
         assert!(base.is_multiple_of(ATOMIC_ALIGNMENT));
-        let mut memory = Memory::new(provider, 1, &[], &[]).unwrap();
+        let mut memory = Memory::clearing(provider, 1, &[], &[]).unwrap();
 
         for len in [2, 4, 8] {
             let width = u64::from_usize(len);
             for address in 1..width {
                 assert_eq!(
                     memory
-                        .atomic_load_big(address, len, Some(Site::new(1, 2)))
+                        .atomic_load_big(address, len, Some(Site { function: 1, pc: 2 }))
                         .unwrap_err()
                         .kind(),
                     ErrorKind::MemoryOutOfBounds
@@ -1363,7 +1457,7 @@ mod tests {
                             address,
                             len,
                             1,
-                            Some(Site::new(1, 3))
+                            Some(Site { function: 1, pc: 3 })
                         )
                         .unwrap_err()
                         .kind(),
@@ -1377,7 +1471,7 @@ mod tests {
                             AtomicOperation::Add,
                             0,
                             1,
-                            Some(Site::new(1, 4)),
+                            Some(Site { function: 1, pc: 4 }),
                         )
                         .unwrap_err()
                         .kind(),
@@ -1386,11 +1480,11 @@ mod tests {
             }
 
             memory
-                .atomic_store_little(0, len, 3, Some(Site::new(1, 5)))
+                .atomic_store_little(0, len, 3, Some(Site { function: 1, pc: 5 }))
                 .unwrap();
             assert_eq!(
                 memory
-                    .atomic_load_little(0, len, Some(Site::new(1, 6)))
+                    .atomic_load_little(0, len, Some(Site { function: 1, pc: 6 }))
                     .unwrap(),
                 3
             );
@@ -1402,30 +1496,30 @@ mod tests {
                         AtomicOperation::Add,
                         0,
                         5,
-                        Some(Site::new(1, 7)),
+                        Some(Site { function: 1, pc: 7 }),
                     )
                     .unwrap(),
                 0
             );
             assert_eq!(
                 memory
-                    .atomic_load_big(width, len, Some(Site::new(1, 8)))
+                    .atomic_load_big(width, len, Some(Site { function: 1, pc: 8 }))
                     .unwrap(),
                 5
             );
             assert_eq!(
                 memory
-                    .atomic_load_little(stack + 1, len, Some(Site::new(1, 9)))
+                    .atomic_load_little(stack + 1, len, Some(Site { function: 1, pc: 9 }))
                     .unwrap_err()
                     .kind(),
                 ErrorKind::MemoryOutOfBounds
             );
             memory
-                .atomic_store_big(stack + width, len, 9, Some(Site::new(1, 10)))
+                .atomic_store_big(stack + width, len, 9, Some(Site { function: 1, pc: 10 }))
                 .unwrap();
             assert_eq!(
                 memory
-                    .atomic_load_big(stack + width, len, Some(Site::new(1, 11)))
+                    .atomic_load_big(stack + width, len, Some(Site { function: 1, pc: 11 }))
                     .unwrap(),
                 9
             );
@@ -1443,7 +1537,7 @@ mod tests {
             allocations: [vec![0; PAGE_SIZE], vec![0; PAGE_SIZE]],
         };
         let read_only = 1..3;
-        let mut memory = Memory::new(
+        let mut memory = Memory::clearing(
             provider,
             1,
             &[1, 2, 3, 4],
@@ -1453,14 +1547,14 @@ mod tests {
 
         assert_eq!(
             memory
-                .write(1, 1, Some(Site::new(4, 5)))
+                .write(1, 1, Some(Site { function: 4, pc: 5 }))
                 .unwrap_err()
                 .kind(),
             ErrorKind::MemoryReadOnly
         );
         assert_eq!(
             memory
-                .read(u64::from_usize(PAGE_SIZE), 1, Some(Site::new(4, 6)))
+                .read(u64::from_usize(PAGE_SIZE), 1, Some(Site { function: 4, pc: 6 }))
                 .unwrap_err()
                 .kind(),
             ErrorKind::MemoryOutOfBounds
@@ -1468,9 +1562,52 @@ mod tests {
         memory.linear.active = 1;
         assert_eq!(
             memory
-                .check_linear_identity(Some(Site::new(4, 7)))
+                .check_linear_identity(Some(Site { function: 4, pc: 7 }))
                 .unwrap_err()
                 .kind(),
+            ErrorKind::MemoryUnavailable
+        );
+    }
+
+    /// A reader and a writer of the same relocated memory answer the same
+    /// absence, because a caller holding both answers subtracts them.
+    ///
+    /// [`super::super::stepped`] discards the error `write` carries and
+    /// `polytime-backend-interpret` rebuilds a reason by asking `read` for the
+    /// same span afterwards: a span lent for reading and refused for writing
+    /// is the one the image forbids. That subtraction is only sound where the
+    /// two halves prove the same things about the memory. While `read`
+    /// re-proved nothing, a provider that moved underneath both refused the
+    /// write as `MemoryUnavailable` and served the read, and the reason the
+    /// caller printed named a non-writable span the image never marked.
+    #[test]
+    fn a_relocated_memory_refuses_a_read_as_it_refuses_a_write() {
+        let read_only = 1..3;
+        let mut memory = Memory::clearing(
+            Relocating {
+                active: 0,
+                allocations: [vec![0; PAGE_SIZE], vec![0; PAGE_SIZE]],
+            },
+            1,
+            &[1, 2, 3, 4],
+            ::core::slice::from_ref(&read_only),
+        )
+        .unwrap();
+
+        assert_eq!(
+            memory.read(8, 4, Some(Site { function: 5, pc: 1 })).unwrap(),
+            &[0, 0, 0, 0]
+        );
+        memory.linear.active = 1;
+        assert_eq!(
+            memory
+                .write(8, 4, Some(Site { function: 5, pc: 2 }))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::MemoryUnavailable
+        );
+        assert_eq!(
+            memory.read(8, 4, Some(Site { function: 5, pc: 3 })).unwrap_err().kind(),
             ErrorKind::MemoryUnavailable
         );
     }

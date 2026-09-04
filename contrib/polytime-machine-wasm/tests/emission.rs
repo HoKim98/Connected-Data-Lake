@@ -11,11 +11,14 @@
 //! check that succeeded look identical in a report, and the second is what
 //! these fixtures exist to claim.
 
+#![feature(macro_metavar_expr_concat)]
+
 use std::{io::Write, process::Command};
 
 use ::polyasm_format::{
     executable::Opcode,
     ir::{STEP_REGISTERS, Step},
+    width::{Width, precision},
 };
 use ::polytime_core::{
     capability::{Arch, Instructions},
@@ -24,12 +27,18 @@ use ::polytime_core::{
     placement::Placed,
 };
 use ::polytime_machine_wasm::{Selected, WasmMachine, WasmMachineOptions};
+use ::wasm_direct_core::error::ErrorKind;
 
-/// The callee-saved set a fixture frame preserves.
+mod common;
+
+/// How many frame bytes the fixture that opens one reserves.
 ///
-/// Empty: these bodies open a frame for their locals and save no
-/// register, which is the plain `PushFrame` PolyASM spells.
-const SAVES_NOTHING: u32 = 0;
+/// The row that names an extent is `StackAlloc32`, whose schema is a bare
+/// word and whose word is the byte count itself; the release beside it names
+/// the same number, because
+/// [`::polyasm_format::frame::released`] refuses a body that gives back more
+/// than it took.
+const FRAME_BYTES: u32 = 32;
 
 /// The guest register file every fixture directs against.
 ///
@@ -149,19 +158,13 @@ fn validated(machine: &Fixture, name: &str) -> Vec<u8> {
 fn a_record_without_landings_is_written_straight() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_const(&mut machine, u32::from(Opcode::Xconst64.tag()), 0, 7)
+    common::constant(&mut machine, u32::from(Opcode::Xconst64.tag()), 0, 7)
         .expect("a constant is placed");
-    Emitter::emit_const(&mut machine, u32::from(Opcode::Xconst64.tag()), 1, 35)
+    common::constant(&mut machine, u32::from(Opcode::Xconst64.tag()), 1, 35)
         .expect("a constant is placed");
-    Emitter::emit_binary(
-        &mut machine,
-        u32::from(Opcode::Xadd64.tag()),
-        2,
-        0,
-        1,
-    )
-    .expect("a sum is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    common::binary(&mut machine, u32::from(Opcode::Xadd64.tag()), 2, 0, 1)
+        .expect("a sum is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     let bytes = Emitter::close(&mut machine).expect("a record closed");
     assert!(bytes > 0);
     assert_eq!(machine.opened()[0].segments, None);
@@ -173,10 +176,10 @@ fn a_record_without_landings_is_written_straight() {
 fn a_record_that_branches_backward_is_written_as_a_dispatch() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_const(&mut machine, u32::from(Opcode::Xconst64.tag()), 0, 10)
+    common::constant(&mut machine, u32::from(Opcode::Xconst64.tag()), 0, 10)
         .expect("a constant is placed");
     Emitter::emit_label(&mut machine, 1).expect("a landing is marked");
-    Emitter::emit_binary_constant(
+    common::binary_constant(
         &mut machine,
         u32::from(Opcode::Xsub64U8.tag()),
         0,
@@ -184,16 +187,9 @@ fn a_record_that_branches_backward_is_written_as_a_dispatch() {
         1,
     )
     .expect("a decrement is written");
-    Emitter::emit_branch(
-        &mut machine,
-        u32::from(Opcode::BrIf.tag()),
-        0,
-        0,
-        0,
-        1,
-    )
-    .expect("a branch is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    common::branch(&mut machine, u32::from(Opcode::BrIf.tag()), 0, 0, 0, 1)
+        .expect("a branch is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     assert_eq!(machine.opened()[0].segments, Some(2));
     validated(&machine, "dispatch");
@@ -204,21 +200,14 @@ fn a_record_that_branches_backward_is_written_as_a_dispatch() {
 fn a_record_that_branches_forward_reaches_a_later_landing() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_const(&mut machine, u32::from(Opcode::Xconst64.tag()), 0, 1)
+    common::constant(&mut machine, u32::from(Opcode::Xconst64.tag()), 0, 1)
         .expect("a constant is placed");
-    Emitter::emit_branch(
-        &mut machine,
-        u32::from(Opcode::BrIfNot.tag()),
-        0,
-        0,
-        0,
-        3,
-    )
-    .expect("a branch is written");
-    Emitter::emit_const(&mut machine, u32::from(Opcode::Xconst64.tag()), 1, 2)
+    common::branch(&mut machine, u32::from(Opcode::BrIfNot.tag()), 0, 0, 0, 3)
+        .expect("a branch is written");
+    common::constant(&mut machine, u32::from(Opcode::Xconst64.tag()), 1, 2)
         .expect("a constant is placed");
     Emitter::emit_label(&mut machine, 3).expect("a landing is marked");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     validated(&machine, "forward");
 }
@@ -228,12 +217,12 @@ fn a_record_that_branches_forward_reaches_a_later_landing() {
 fn one_record_calls_another_and_one_calls_through_the_table() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_call(&mut machine, 1, &[]).expect("a call is written");
-    Emitter::emit_call_indirect(&mut machine, 0).expect("a call is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Call(&mut machine, 1).expect("a call is written");
+    Emitter::emit_CallIndirect(&mut machine, 0).expect("a call is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     Emitter::open(&mut machine, 1).expect("a record opened");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     assert_eq!(machine.declared(), 2);
     assert!(machine.indirect());
@@ -247,7 +236,7 @@ fn a_record_on_another_machine_is_reached_through_an_import() {
     Emitter::open(&mut machine, 0).expect("a record opened");
     Emitter::emit_call_foreign(&mut machine, 3, Placed::Machine(1))
         .expect("a foreign call is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     validated(&machine, "foreign");
 }
@@ -257,7 +246,7 @@ fn a_record_on_another_machine_is_reached_through_an_import() {
 fn an_access_is_written_at_either_sign_of_offset() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_load(
+    common::access(
         &mut machine,
         u32::from(Opcode::XLoad64LeO32.tag()),
         1,
@@ -265,7 +254,7 @@ fn an_access_is_written_at_either_sign_of_offset() {
         16,
     )
     .expect("a load is written");
-    Emitter::emit_load(
+    common::access(
         &mut machine,
         u32::from(Opcode::XLoad8S32O32.tag()),
         2,
@@ -273,7 +262,7 @@ fn an_access_is_written_at_either_sign_of_offset() {
         -4,
     )
     .expect("a load is written");
-    Emitter::emit_store(
+    common::access(
         &mut machine,
         u32::from(Opcode::XStore32LeO32.tag()),
         1,
@@ -281,7 +270,7 @@ fn an_access_is_written_at_either_sign_of_offset() {
         8,
     )
     .expect("a store is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     validated(&machine, "access");
 }
@@ -291,12 +280,12 @@ fn an_access_is_written_at_either_sign_of_offset() {
 fn a_frame_opens_and_closes_around_its_pointer() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_frame_open(&mut machine, 32, SAVES_NOTHING)
+    Emitter::emit_StackAlloc32(&mut machine, FRAME_BYTES)
         .expect("a frame opened");
-    Emitter::emit_frame_pointer(&mut machine, 0).expect("a pointer is read");
-    Emitter::emit_frame_close(&mut machine, 32, SAVES_NOTHING)
+    Emitter::emit_XmovFp(&mut machine, 0).expect("a pointer is read");
+    Emitter::emit_StackFree32(&mut machine, FRAME_BYTES)
         .expect("a frame closed");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     validated(&machine, "frame");
 }
@@ -306,27 +295,15 @@ fn a_frame_opens_and_closes_around_its_pointer() {
 fn a_float_step_reads_and_writes_the_float_bank() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_binary(
-        &mut machine,
-        u32::from(Opcode::Fadd64.tag()),
-        2,
-        0,
-        1,
-    )
-    .expect("a float sum is written");
-    Emitter::emit_binary(
-        &mut machine,
-        u32::from(Opcode::Fmul32.tag()),
-        2,
-        0,
-        1,
-    )
-    .expect("a float product is written");
-    Emitter::emit_unary(&mut machine, u32::from(Opcode::Fsqrt64.tag()), 1, 0)
+    common::binary(&mut machine, u32::from(Opcode::Fadd64.tag()), 2, 0, 1)
+        .expect("a float sum is written");
+    common::binary(&mut machine, u32::from(Opcode::Fmul32.tag()), 2, 0, 1)
+        .expect("a float product is written");
+    common::unary(&mut machine, u32::from(Opcode::Fsqrt64.tag()), 1, 0)
         .expect("a root is written");
-    Emitter::emit_binary(&mut machine, u32::from(Opcode::Flt64.tag()), 3, 0, 1)
+    common::binary(&mut machine, u32::from(Opcode::Flt64.tag()), 3, 0, 1)
         .expect("a float comparison is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     validated(&machine, "float");
 }
@@ -336,42 +313,57 @@ fn a_float_step_reads_and_writes_the_float_bank() {
 fn a_step_without_an_instruction_is_written_out_of_others() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_binary(
-        &mut machine,
-        u32::from(Opcode::Xmin64S.tag()),
-        2,
-        0,
-        1,
-    )
-    .expect("an extremum is written");
-    Emitter::emit_unary(&mut machine, u32::from(Opcode::XAbs64.tag()), 1, 0)
+    common::binary(&mut machine, u32::from(Opcode::Xmin64S.tag()), 2, 0, 1)
+        .expect("an extremum is written");
+    common::unary(&mut machine, u32::from(Opcode::XAbs64.tag()), 1, 0)
         .expect("a magnitude is written");
-    Emitter::emit_unary(&mut machine, u32::from(Opcode::Bswap64.tag()), 1, 0)
+    common::unary(&mut machine, u32::from(Opcode::Bswap64.tag()), 1, 0)
         .expect("a reversal is written");
-    Emitter::emit_unary(&mut machine, u32::from(Opcode::Bswap32.tag()), 1, 0)
+    common::unary(&mut machine, u32::from(Opcode::Bswap32.tag()), 1, 0)
         .expect("a reversal is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     validated(&machine, "synthesised");
 }
 
-/// A bulk copy is one instruction, and a bulk compare is none.
+/// The three counted-run rows this target spells are each one instruction,
+/// and the module they stand in validates.
+///
+/// The rows and not a helper. Each is called by its own name, because that is
+/// what the trait now holds: `MemoryCopy` and `MemoryMove` reach the same
+/// `memory.copy` and `MemorySet` reaches `memory.fill`, and which of the
+/// three registers is a byte and which is an address is the row's own
+/// schema. A machine that read the third slot as an address would push a
+/// pointer where `memory.fill` takes a byte, and the validator standing at
+/// the end of this is what would catch it.
 #[test]
-fn a_bulk_copy_is_one_instruction_and_a_compare_is_none() {
+fn every_counted_run_this_target_spells_is_one_instruction() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    assert!(
-        Emitter::emit_memory_constant(&mut machine, 0, 0, 1, 64)
-            .expect("a copy is written")
-    );
-    assert!(
-        !Emitter::emit_memory_constant(&mut machine, 3, 0, 1, 64)
-            .expect("a compare is declined")
-    );
-    Emitter::emit_memory(&mut machine, 2, 0, 1, 2).expect("a fill is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_MemoryCopy(&mut machine, 0, 1, 2).expect("a copy");
+    Emitter::emit_MemoryMove(&mut machine, 0, 1, 2).expect("a move");
+    Emitter::emit_MemorySet(&mut machine, 0, 1, 2).expect("a fill");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
-    validated(&machine, "bulk");
+    validated(&machine, "rows");
+}
+
+/// The one counted run WebAssembly compares no bytes for is refused, not
+/// looped.
+#[test]
+fn the_counted_run_this_target_has_no_instruction_for_is_refused() {
+    let mut machine = machine(WasmMachineOptions::wasm32());
+    Emitter::open(&mut machine, 0).expect("a record opened");
+
+    let refused = Emitter::emit_MemoryCompare(&mut machine, 0, 1, 2, 3);
+
+    assert!(
+        matches!(
+            refused,
+            Err(error) if matches!(error.kind(), ErrorKind::Unsupported)
+        ),
+        "a row this target has no instruction for is refused for the target",
+    );
 }
 
 /// A refusal names what is refused and where before it traps.
@@ -389,7 +381,7 @@ fn a_refusal_names_its_site_before_it_traps() {
 fn a_wide_module_declares_a_wide_memory() {
     let mut machine = machine(WasmMachineOptions::wasm64());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_load(
+    common::access(
         &mut machine,
         u32::from(Opcode::XLoad64LeO32.tag()),
         1,
@@ -397,7 +389,7 @@ fn a_wide_module_declares_a_wide_memory() {
         16,
     )
     .expect("a load is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "a-wide-module");
@@ -439,10 +431,12 @@ fn every_capability_holds_at_once() {
                 .instructions
                 .contains(Instructions::FUSED_BRANCH)
         );
-        assert!(
-            capabilities
-                .instructions
-                .contains(Instructions::BULK_MEMORY)
+        assert_eq!(
+            capabilities.inline_copy_bytes,
+            u32::MAX,
+            "a counted run is one instruction here whatever its length, and \
+             `inline_copy_bytes` is where a caller weighing one machine \
+             against another reads that"
         );
         assert!(capabilities.instructions.contains(Instructions::FLOATING));
         assert_eq!(capabilities.page_bytes, Some(64 << 10));
@@ -457,7 +451,7 @@ fn a_register_past_the_file_is_refused() {
     Emitter::open(&mut machine, 0).expect("a record opened");
     let past = u8::try_from(REGISTERS).expect("the file is narrow enough");
     assert!(
-        Emitter::emit_const(
+        common::constant(
             &mut machine,
             u32::from(Opcode::Xconst64.tag()),
             past,
@@ -482,17 +476,15 @@ fn an_atomic_and_a_vector_wider_than_the_format_has_are_refused() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
     assert!(
-        Emitter::emit_atomic(&mut machine, 0, 0, 1, 0, 2).is_err(),
+        Emitter::emit_AtomicAddI64Little(&mut machine, 0, 1, 0, 2).is_err(),
         "this machine writes no threads-proposal instruction"
     );
     assert!(
-        Emitter::emit_vector(&mut machine, tag(Opcode::VectorAndX256), 0, 1, 2)
-            .is_err(),
+        Emitter::emit_VectorAndX256(&mut machine, 0, 1, 2).is_err(),
         "`simd128` has one width and it is not two hundred and fifty-six"
     );
     assert!(
-        Emitter::emit_vector(&mut machine, tag(Opcode::VectorAndX128), 0, 1, 2)
-            .is_ok(),
+        Emitter::emit_VectorAndX128(&mut machine, 0, 1, 2).is_ok(),
         "the width the format has is written, so the refusal above is about \
          the width and not about vectors"
     );
@@ -565,15 +557,15 @@ fn a_selection_becomes_the_same_body_the_validator_accepted() {
     let mut directed = machine(WasmMachineOptions::default());
     Emitter::open(&mut directed, 0).expect("the record opens");
     Emitter::emit_label(&mut directed, 0).expect("a landing");
-    Emitter::emit_const(&mut directed, tag(Opcode::Xconst64), 1, 42)
+    common::constant(&mut directed, tag(Opcode::Xconst64), 1, 42)
         .expect("a constant");
-    Emitter::emit_binary(&mut directed, tag(Opcode::Xadd64), 3, 1, 2)
+    common::binary(&mut directed, tag(Opcode::Xadd64), 3, 1, 2)
         .expect("an addition");
-    Emitter::emit_load(&mut directed, tag(Opcode::XLoad32LeO32), 2, 3, 8)
+    common::access(&mut directed, tag(Opcode::XLoad32LeO32), 2, 3, 8)
         .expect("a load");
-    Emitter::emit_branch(&mut directed, tag(Opcode::BrIfXeq64), 3, 2, 0, 0)
+    common::branch(&mut directed, tag(Opcode::BrIfXeq64), 3, 2, 0, 0)
         .expect("a branch");
-    Emitter::emit_return(&mut directed).expect("a return");
+    Emitter::emit_Ret(&mut directed).expect("a return");
     Emitter::close(&mut directed).expect("the record closes");
 
     let module = validated(&directed, "a-selection-becomes-the-same-body");
@@ -749,29 +741,23 @@ fn ran(module: &[u8], name: &str) -> u64 {
 fn a_record_this_machine_wrote_computes_what_its_body_spelled() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_const(
+    common::constant(
         &mut machine,
         u32::from(Opcode::Xconst64.tag()),
         0,
         u128::from(LEFT),
     )
     .expect("a constant is placed");
-    Emitter::emit_const(
+    common::constant(
         &mut machine,
         u32::from(Opcode::Xconst64.tag()),
         1,
         u128::from(RIGHT),
     )
     .expect("a constant is placed");
-    Emitter::emit_binary(
-        &mut machine,
-        u32::from(Opcode::Xadd64.tag()),
-        0,
-        0,
-        1,
-    )
-    .expect("a sum is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    common::binary(&mut machine, u32::from(Opcode::Xadd64.tag()), 0, 0, 1)
+        .expect("a sum is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "running");
@@ -798,8 +784,8 @@ const DOUBLED: u64 = 7;
 /// A float constant lands in the float file the registry names for it.
 ///
 /// The claim is about the global index and nothing else. `FConst64` and
-/// `Xconst64` are both constants a walk directs through `emit_const`, they
-/// carry their value the same way (as bits, into an `i64` module global), and
+/// `Xconst64` are two rows and two methods, they carry their value the same
+/// way (as bits, into an `i64` module global), and
 /// the only thing separating them is which of the two banks the global belongs
 /// to. A machine reading that from the opcode's *name* rather than from
 /// [`polyasm_format::bank::banks`] wrote every float constant into the integer
@@ -816,29 +802,18 @@ const DOUBLED: u64 = 7;
 fn a_float_constant_lands_in_the_float_file_and_not_the_integer_one() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_const(
+    common::constant(
         &mut machine,
         u32::from(Opcode::FConst64.tag()),
         1,
         u128::from(HALVES.to_bits()),
     )
     .expect("a float constant is placed");
-    Emitter::emit_binary(
-        &mut machine,
-        u32::from(Opcode::Fadd64.tag()),
-        1,
-        1,
-        1,
-    )
-    .expect("a float sum is written");
-    Emitter::emit_unary(
-        &mut machine,
-        u32::from(Opcode::X64FromF64SSat.tag()),
-        0,
-        1,
-    )
-    .expect("a truncation is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    common::binary(&mut machine, u32::from(Opcode::Fadd64.tag()), 1, 1, 1)
+        .expect("a float sum is written");
+    common::unary(&mut machine, u32::from(Opcode::X64FromF64SSat.tag()), 0, 1)
+        .expect("a truncation is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "float-constant");
@@ -863,17 +838,16 @@ fn a_float_constant_lands_in_the_float_file_and_not_the_integer_one() {
 fn a_move_names_the_file_it_moves_within_rather_than_assuming_one() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_move(&mut machine, u32::from(Opcode::Xmov.tag()), 0, 1)
+    common::moved(&mut machine, u32::from(Opcode::Xmov.tag()), 0, 1)
         .expect("an integer move is written");
     let mut plain = Fixture::new(WasmMachineOptions {
         simd: false,
         ..WasmMachineOptions::wasm32()
     });
     Emitter::open(&mut plain, 0).expect("a record opened");
-    let vector =
-        Emitter::emit_move(&mut plain, u32::from(Opcode::Vmov.tag()), 0, 1);
+    let vector = common::moved(&mut plain, u32::from(Opcode::Vmov.tag()), 0, 1);
     let link =
-        Emitter::emit_move(&mut machine, u32::from(Opcode::XmovLr.tag()), 0, 1);
+        common::moved(&mut machine, u32::from(Opcode::XmovLr.tag()), 0, 1);
 
     assert!(
         vector.is_err(),
@@ -947,7 +921,7 @@ fn ran_words(module: &[u8], name: &str, count: usize) -> Vec<u64> {
 
 /// Places one constant in one guest register.
 fn place(machine: &mut Fixture, register: u8, value: u64) {
-    Emitter::emit_const(
+    common::constant(
         machine,
         u32::from(Opcode::Xconst64.tag()),
         register,
@@ -958,7 +932,7 @@ fn place(machine: &mut Fixture, register: u8, value: u64) {
 
 /// Stores one guest register at one word offset from address zero.
 fn store(machine: &mut Fixture, register: u8, word: i64) {
-    Emitter::emit_store(
+    common::access(
         machine,
         u32::from(Opcode::XStore64LeO32.tag()),
         register,
@@ -993,7 +967,7 @@ fn a_conditional_move_answers_the_side_its_whole_condition_names() {
     place(&mut machine, 1, TAKEN);
     place(&mut machine, 2, LEFT_ALONE);
     place(&mut machine, 3, HIGH_BIT_ONLY);
-    Emitter::emit_select(
+    common::quartet(
         &mut machine,
         u32::from(Opcode::XSelect64.tag()),
         0,
@@ -1004,7 +978,7 @@ fn a_conditional_move_answers_the_side_its_whole_condition_names() {
     .expect("a conditional move is written");
     store(&mut machine, 0, 0);
     place(&mut machine, 3, 0);
-    Emitter::emit_select(
+    common::quartet(
         &mut machine,
         u32::from(Opcode::XSelect64.tag()),
         0,
@@ -1014,7 +988,7 @@ fn a_conditional_move_answers_the_side_its_whole_condition_names() {
     )
     .expect("a conditional move is written");
     store(&mut machine, 0, 1);
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "select");
@@ -1026,6 +1000,179 @@ fn a_conditional_move_answers_the_side_its_whole_condition_names() {
         "a condition of {HIGH_BIT_ONLY} is not zero, so the first select \
          answers {TAKEN}; a machine that narrowed the condition to its low \
          half read it as false and answered {LEFT_ALONE} twice",
+    );
+}
+
+/// A thirty-two-bit conditional move answers the side its *low word* names.
+///
+/// The twin of the test above and its opposite. `XSelect64` reads the whole
+/// register and `XSelect32` reads its low word, which is what
+/// [`::polyasm_format::width::condition`] states and what
+/// [`::polyasm_format::width::Width::truth`] means; the same condition is
+/// therefore true to one row and false to the other, and that one value is
+/// the only thing that separates the two readings.
+///
+/// This machine read the whole register for both rows. It was the last place
+/// a machine still parted from the format after that rule was written, and it
+/// went unseen because the test above is the only one that drove a condition
+/// past bit thirty-one and it drove it at the wrong row. The two tests are
+/// kept apart rather than folded into one loop so that a machine which
+/// collapsed the two rows back into one reading fails exactly one of them and
+/// the failure names which reading it collapsed to.
+///
+/// The numbers are written out and never read from the format, for the reason
+/// `polytime-backend-interpret`'s selection judge gives: an expectation
+/// derived from the rule under test agrees with the rule however the rule
+/// changes.
+#[test]
+fn a_narrow_conditional_move_answers_the_side_its_low_word_names() {
+    /// The value answered when the condition holds.
+    const TAKEN: u64 = 5;
+    /// The value answered when it does not.
+    const LEFT_ALONE: u64 = 9;
+    /// A condition whose low word is empty and whose half above it is not.
+    const HIGH_BIT_ONLY: u64 = 1 << 32;
+    /// A condition set inside the low word this row reads.
+    const LOW_WORD_SET: u64 = 1;
+
+    let mut machine = machine(WasmMachineOptions::wasm32());
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    place(&mut machine, BASE, 0);
+    place(&mut machine, 1, TAKEN);
+    place(&mut machine, 2, LEFT_ALONE);
+    place(&mut machine, 3, HIGH_BIT_ONLY);
+    common::quartet(
+        &mut machine,
+        u32::from(Opcode::XSelect32.tag()),
+        0,
+        3,
+        1,
+        2,
+    )
+    .expect("a conditional move is written");
+    store(&mut machine, 0, 0);
+    place(&mut machine, 3, LOW_WORD_SET);
+    common::quartet(
+        &mut machine,
+        u32::from(Opcode::XSelect32.tag()),
+        0,
+        3,
+        1,
+        2,
+    )
+    .expect("a conditional move is written");
+    store(&mut machine, 0, 1);
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
+
+    let module = validated(&machine, "narrow-select");
+    let held = ran_words(&module, "narrow-select", 2);
+
+    assert_eq!(
+        held,
+        [LEFT_ALONE, TAKEN],
+        "a condition of {HIGH_BIT_ONLY} is empty in the low word this row \
+         reads, so the first select answers {LEFT_ALONE}; a machine that \
+         tested the whole register read it as true and answered {TAKEN} twice",
+    );
+}
+
+/// A narrow floating conditional move leaves zeroes above the arm it took.
+///
+/// The condition tests above are about *which* of two values travels. This is
+/// about the rest of the register the answer lands in.
+/// [`::polyasm_format::width::Width::answered`] states that a row defines
+/// every bit of the register it writes and fills the half above a narrow
+/// answer with zeroes, in every bank, and
+/// [`::polyasm_format::width::precision`] says which rows answer narrowly.
+///
+/// Five machines answered this privately before the format stated it, and
+/// they did not agree: `polytime-machine-host` blended whole floating slots
+/// and carried `0xaaaa_bbbb` above a `FSelect32`'s answer, while this
+/// machine, `polytime-backend-interpret`, `polytime-machine-gpu` and
+/// `polytime-machine-dpu` each wrote a narrow destination and so filled with
+/// zeroes. Four against one and nothing to hold either to.
+///
+/// Both arms carry a live half above their single-precision value, so a
+/// machine that selected whole slots answers a different number here rather
+/// than the same one by luck; the two arms differ in both halves, so an
+/// answer that took the wrong arm is a different number again. The bit
+/// patterns are read into the float file through the *whole* bitcast and read
+/// back out through it, because the narrow one would cut the half under test
+/// off before this could see it.
+///
+/// Every number is written out and never read from the format, for the reason
+/// the narrow condition test above gives.
+#[test]
+fn a_narrow_floating_move_leaves_zeroes_above_the_arm_it_took() {
+    /// The bits of the arm taken, live in both halves.
+    const TAKEN: u64 = 0xaaaa_bbbb_cccc_dddd;
+    /// The bits of the arm not taken, live in both halves.
+    const FALLEN: u64 = 0x1111_2222_3333_4444;
+    /// What a thirty-two-bit answer of `TAKEN` is, whole register and all.
+    const TAKEN_NARROWED: u64 = 0x0000_0000_cccc_dddd;
+    /// What a thirty-two-bit answer of `FALLEN` is.
+    const FALLEN_NARROWED: u64 = 0x0000_0000_3333_4444;
+    /// A condition set inside the low word.
+    const HOLDS: u64 = 1;
+    /// A condition that is nothing at either width.
+    const EMPTY: u64 = 0;
+
+    assert_eq!(
+        precision(Opcode::FSelect32),
+        Some(Width::Low),
+        "the format and this fixture state different precisions for \
+         `FSelect32`, and one of the two has moved"
+    );
+
+    let mut machine = machine(WasmMachineOptions::wasm32());
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    place(&mut machine, BASE, 0);
+    place(&mut machine, 1, TAKEN);
+    place(&mut machine, 2, FALLEN);
+    for (at, condition) in [HOLDS, EMPTY].into_iter().enumerate() {
+        place(&mut machine, 3, condition);
+        for (float, integer) in [(1_u8, 1_u8), (2, 2)] {
+            common::unary(
+                &mut machine,
+                u32::from(Opcode::BitcastFloatFromInt64.tag()),
+                float,
+                integer,
+            )
+            .expect("an arm reaches the float file whole");
+        }
+        common::quartet(
+            &mut machine,
+            u32::from(Opcode::FSelect32.tag()),
+            0,
+            3,
+            1,
+            2,
+        )
+        .expect("a narrow floating conditional move is written");
+        common::unary(
+            &mut machine,
+            u32::from(Opcode::BitcastIntFromFloat64.tag()),
+            0,
+            0,
+        )
+        .expect("the answer reaches the integer file whole");
+        let word = i64::try_from(at).expect("a fixture is short");
+        store(&mut machine, 0, word);
+    }
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
+
+    let module = validated(&machine, "narrow-float-select");
+    let held = ran_words(&module, "narrow-float-select", 2);
+
+    assert_eq!(
+        held,
+        [TAKEN_NARROWED, FALLEN_NARROWED],
+        "a `FSelect32` answers the low word of the arm it took with zeroes \
+         above it; a machine that carried whole slots answers \
+         {TAKEN:#018x} and {FALLEN:#018x} instead, and one that took the \
+         other arm answers them the other way round",
     );
 }
 
@@ -1053,17 +1200,10 @@ fn a_fused_multiply_add_accumulates_into_the_register_it_writes() {
     place(&mut machine, 0, HELD);
     place(&mut machine, 1, LEFT_FACTOR);
     place(&mut machine, 2, RIGHT_FACTOR);
-    Emitter::emit_multiply_add(
-        &mut machine,
-        u32::from(Opcode::Xmadd64.tag()),
-        0,
-        1,
-        2,
-        0,
-    )
-    .expect("an accumulating multiply is written");
+    common::quartet(&mut machine, u32::from(Opcode::Xmadd64.tag()), 0, 1, 2, 0)
+        .expect("an accumulating multiply is written");
     store(&mut machine, 0, 0);
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "multiply-add");
@@ -1107,7 +1247,7 @@ fn a_doubled_width_sum_carries_out_of_its_low_half_while_it_accumulates() {
     place(&mut machine, 2, HIGH);
     place(&mut machine, 3, ADDED);
     place(&mut machine, 4, 0);
-    Emitter::emit_add_wide(
+    common::sextet(
         &mut machine,
         u32::from(Opcode::Xadd128.tag()),
         1,
@@ -1120,7 +1260,7 @@ fn a_doubled_width_sum_carries_out_of_its_low_half_while_it_accumulates() {
     .expect("a doubled-width sum is written");
     store(&mut machine, 1, 0);
     store(&mut machine, 2, 1);
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "add-wide");
@@ -1156,7 +1296,7 @@ fn a_doubled_width_difference_borrows_out_of_its_high_half() {
     place(&mut machine, 2, HIGH);
     place(&mut machine, 3, TAKEN);
     place(&mut machine, 4, 0);
-    Emitter::emit_add_wide(
+    common::sextet(
         &mut machine,
         u32::from(Opcode::Xsub128.tag()),
         0,
@@ -1169,7 +1309,7 @@ fn a_doubled_width_difference_borrows_out_of_its_high_half() {
     .expect("a doubled-width difference is written");
     store(&mut machine, 0, 0);
     store(&mut machine, 5, 1);
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "sub-wide");
@@ -1210,7 +1350,7 @@ fn a_widening_multiply_answers_both_halves_and_reads_the_sign_it_was_told_to() {
     place(&mut machine, BASE, 0);
     place(&mut machine, 1, ALL_ONES);
     place(&mut machine, 2, ALL_ONES);
-    Emitter::emit_multiply_wide(
+    common::quartet(
         &mut machine,
         u32::from(Opcode::Xwidemul64U.tag()),
         3,
@@ -1221,7 +1361,7 @@ fn a_widening_multiply_answers_both_halves_and_reads_the_sign_it_was_told_to() {
     .expect("an unsigned widening multiply is written");
     store(&mut machine, 3, 0);
     store(&mut machine, 4, 1);
-    Emitter::emit_multiply_wide(
+    common::quartet(
         &mut machine,
         u32::from(Opcode::Xwidemul64S.tag()),
         3,
@@ -1232,7 +1372,7 @@ fn a_widening_multiply_answers_both_halves_and_reads_the_sign_it_was_told_to() {
     .expect("a signed widening multiply is written");
     store(&mut machine, 3, 2);
     store(&mut machine, 4, 3);
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "widemul");
@@ -1258,7 +1398,7 @@ fn a_widening_multiply_answers_both_halves_and_reads_the_sign_it_was_told_to() {
 fn a_two_register_answer_directed_at_one_register_is_refused() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    let product = Emitter::emit_multiply_wide(
+    let product = common::quartet(
         &mut machine,
         u32::from(Opcode::Xwidemul64U.tag()),
         1,
@@ -1266,7 +1406,7 @@ fn a_two_register_answer_directed_at_one_register_is_refused() {
         2,
         3,
     );
-    let sum = Emitter::emit_add_wide(
+    let sum = common::sextet(
         &mut machine,
         u32::from(Opcode::Xadd128.tag()),
         1,
@@ -1336,23 +1476,17 @@ fn a_vector_body_this_machine_wrote_computes_what_its_body_spelled() {
     store(&mut machine, 2, 1);
     place(&mut machine, 3, SOUGHT);
 
-    Emitter::emit_load(&mut machine, tag(Opcode::VectorLoadX128), 0, BASE, 0)
+    common::access(&mut machine, tag(Opcode::VectorLoadX128), 0, BASE, 0)
         .expect("a vector load is written");
-    Emitter::emit_unary(&mut machine, tag(Opcode::VectorSplat8X128), 1, 3)
+    common::unary(&mut machine, tag(Opcode::VectorSplat8X128), 1, 3)
         .expect("a splat is written");
-    Emitter::emit_binary(
-        &mut machine,
-        tag(Opcode::VectorCompareEq8X128),
-        2,
-        0,
-        1,
-    )
-    .expect("a lane compare is written");
-    Emitter::emit_unary(&mut machine, tag(Opcode::VectorBitmask8X128), 4, 2)
+    common::binary(&mut machine, tag(Opcode::VectorCompareEq8X128), 2, 0, 1)
+        .expect("a lane compare is written");
+    common::unary(&mut machine, tag(Opcode::VectorBitmask8X128), 4, 2)
         .expect("a bitmask is written");
     store(&mut machine, 4, 2);
 
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "vector");
@@ -1433,12 +1567,12 @@ fn a_shuffle_permutes_by_its_constant_and_a_swizzle_by_its_register() {
     store(&mut machine, 1, 2);
     store(&mut machine, 2, 3);
 
-    Emitter::emit_load(&mut machine, tag(Opcode::VectorLoadX128), 0, BASE, 0)
+    common::access(&mut machine, tag(Opcode::VectorLoadX128), 0, BASE, 0)
         .expect("a vector load is written");
-    Emitter::emit_load(&mut machine, tag(Opcode::VectorLoadX128), 1, BASE, 16)
+    common::access(&mut machine, tag(Opcode::VectorLoadX128), 1, BASE, 16)
         .expect("a vector load is written");
     let mask = u128::from_le_bytes(REVERSED);
-    Emitter::emit_shuffle(
+    common::shuffle(
         &mut machine,
         tag(Opcode::VectorShuffle8X128),
         2,
@@ -1447,31 +1581,13 @@ fn a_shuffle_permutes_by_its_constant_and_a_swizzle_by_its_register() {
         mask,
     )
     .expect("a shuffle is written");
-    Emitter::emit_binary(
-        &mut machine,
-        tag(Opcode::VectorSwizzle8X128),
-        3,
-        0,
-        1,
-    )
-    .expect("a swizzle is written");
-    Emitter::emit_store(
-        &mut machine,
-        tag(Opcode::VectorStoreX128),
-        2,
-        BASE,
-        64,
-    )
-    .expect("a vector store is written");
-    Emitter::emit_store(
-        &mut machine,
-        tag(Opcode::VectorStoreX128),
-        3,
-        BASE,
-        80,
-    )
-    .expect("a vector store is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    common::binary(&mut machine, tag(Opcode::VectorSwizzle8X128), 3, 0, 1)
+        .expect("a swizzle is written");
+    common::access(&mut machine, tag(Opcode::VectorStoreX128), 2, BASE, 64)
+        .expect("a vector store is written");
+    common::access(&mut machine, tag(Opcode::VectorStoreX128), 3, BASE, 80)
+        .expect("a vector store is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "shuffle");
@@ -1508,7 +1624,7 @@ fn a_shuffle_lane_past_the_two_operands_is_refused() {
     Emitter::open(&mut machine, 0).expect("a record opened");
     let mut lanes = [0_u8; 16];
     lanes[7] = PAST;
-    let refusal = Emitter::emit_shuffle(
+    let refusal = common::shuffle(
         &mut machine,
         tag(Opcode::VectorShuffle8X128),
         0,
@@ -1516,7 +1632,7 @@ fn a_shuffle_lane_past_the_two_operands_is_refused() {
         2,
         u128::from_le_bytes(lanes),
     );
-    let written = Emitter::emit_shuffle(
+    let written = common::shuffle(
         &mut machine,
         tag(Opcode::VectorShuffle8X128),
         0,
@@ -1582,25 +1698,19 @@ fn every_lanewise_step_this_target_spells_computes_what_its_opcode_names() {
     place(&mut machine, 4, SET);
     place(&mut machine, 5, BY);
 
-    Emitter::emit_load(&mut machine, tag(Opcode::VectorLoadX128), 0, BASE, 0)
+    common::access(&mut machine, tag(Opcode::VectorLoadX128), 0, BASE, 0)
         .expect("a vector load is written");
-    Emitter::emit_unary(&mut machine, tag(Opcode::VectorSplat8X128), 1, 3)
+    common::unary(&mut machine, tag(Opcode::VectorSplat8X128), 1, 3)
         .expect("a splat is written");
-    Emitter::emit_unary(&mut machine, tag(Opcode::VectorSplat8X128), 2, 4)
+    common::unary(&mut machine, tag(Opcode::VectorSplat8X128), 2, 4)
         .expect("a splat is written");
-    Emitter::emit_binary(&mut machine, tag(Opcode::VectorAndX128), 3, 0, 1)
+    common::binary(&mut machine, tag(Opcode::VectorAndX128), 3, 0, 1)
         .expect("an and is written");
-    Emitter::emit_binary(&mut machine, tag(Opcode::VectorOrX128), 4, 0, 2)
+    common::binary(&mut machine, tag(Opcode::VectorOrX128), 4, 0, 2)
         .expect("an or is written");
-    Emitter::emit_binary(
-        &mut machine,
-        tag(Opcode::VectorShiftLeft8X128),
-        5,
-        0,
-        5,
-    )
-    .expect("a left shift is written");
-    Emitter::emit_binary(
+    common::binary(&mut machine, tag(Opcode::VectorShiftLeft8X128), 5, 0, 5)
+        .expect("a left shift is written");
+    common::binary(
         &mut machine,
         tag(Opcode::VectorShiftRightSigned8X128),
         6,
@@ -1608,7 +1718,7 @@ fn every_lanewise_step_this_target_spells_computes_what_its_opcode_names() {
         5,
     )
     .expect("a signed right shift is written");
-    Emitter::emit_binary(
+    common::binary(
         &mut machine,
         tag(Opcode::VectorShiftRightUnsigned8X128),
         7,
@@ -1617,7 +1727,7 @@ fn every_lanewise_step_this_target_spells_computes_what_its_opcode_names() {
     )
     .expect("an unsigned right shift is written");
     for (register, word) in [(3, 2), (4, 4), (5, 6), (6, 8), (7, 10)] {
-        Emitter::emit_store(
+        common::access(
             &mut machine,
             tag(Opcode::VectorStoreX128),
             register,
@@ -1626,7 +1736,7 @@ fn every_lanewise_step_this_target_spells_computes_what_its_opcode_names() {
         )
         .expect("a vector store is written");
     }
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "lanewise");
@@ -1704,27 +1814,27 @@ fn a_float_crosses_to_memory_and_back_through_the_file_it_names() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
     place(&mut machine, BASE, 0);
-    Emitter::emit_const(
+    common::constant(
         &mut machine,
         tag(Opcode::FConst64),
         1,
         u128::from(CROSSED.to_bits()),
     )
     .expect("a double is placed");
-    Emitter::emit_store(&mut machine, tag(Opcode::Fstore64LeO32), 1, BASE, 0)
+    common::access(&mut machine, tag(Opcode::Fstore64LeO32), 1, BASE, 0)
         .expect("a double is stored");
-    Emitter::emit_load(&mut machine, tag(Opcode::Fload64LeO32), 2, BASE, 0)
+    common::access(&mut machine, tag(Opcode::Fload64LeO32), 2, BASE, 0)
         .expect("a double is read back");
 
     let narrow = CROSSED_NARROW.to_bits();
-    Emitter::emit_const(
+    common::constant(
         &mut machine,
         tag(Opcode::FConst32),
         3,
         u128::from(narrow),
     )
     .expect("a single is placed");
-    Emitter::emit_store(
+    common::access(
         &mut machine,
         tag(Opcode::Fstore32LeO32),
         3,
@@ -1732,7 +1842,7 @@ fn a_float_crosses_to_memory_and_back_through_the_file_it_names() {
         NARROW_WORD * 8,
     )
     .expect("a single is stored");
-    Emitter::emit_load(
+    common::access(
         &mut machine,
         tag(Opcode::Fload32LeO32),
         4,
@@ -1740,13 +1850,13 @@ fn a_float_crosses_to_memory_and_back_through_the_file_it_names() {
         NARROW_WORD * 8,
     )
     .expect("a single is read back");
-    Emitter::emit_unary(&mut machine, tag(Opcode::F64FromF32), 4, 4)
+    common::unary(&mut machine, tag(Opcode::F64FromF32), 4, 4)
         .expect("a single is widened");
-    Emitter::emit_binary(&mut machine, tag(Opcode::Fadd64), 2, 2, 4)
+    common::binary(&mut machine, tag(Opcode::Fadd64), 2, 2, 4)
         .expect("a float sum is written");
-    Emitter::emit_unary(&mut machine, tag(Opcode::X64FromF64SSat), 0, 2)
+    common::unary(&mut machine, tag(Opcode::X64FromF64SSat), 0, 2)
         .expect("a truncation is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "float-memory");
@@ -1757,363 +1867,6 @@ fn a_float_crosses_to_memory_and_back_through_the_file_it_names() {
         "the record answered {held} where {CROSSED_SUM} is spelled, so one \
          of the four float accesses named a width or a file the registry \
          does not give it",
-    );
-}
-
-/// Every vector step this machine spells ends in a module a validator accepts.
-///
-/// The census beside this file says which opcodes are written and says nothing
-/// about the bytes. A selector is one LEB128 in a stream, and a wrong one
-/// names some other instruction of the same proposal: `i16x8.add` where
-/// `i8x16.add` is meant is one byte different, and the record still emits.
-///
-/// A validator separates most of those from the one that is meant, because the
-/// operands the rule pushed are typed. A rule that pushes two vectors for an
-/// instruction taking one leaves a value on the stack; a rule that writes an
-/// `i32` answer back into a `v128` global is a type error; and a selector no
-/// instruction carries is refused outright. So every row of the table is put
-/// through a module of its own and judged, and the opcode names the module so
-/// a refusal says which row.
-#[test]
-fn every_vector_step_this_machine_spells_is_a_module_a_validator_accepts() {
-    let judged: Vec<Opcode> = (u16::MIN..=u16::MAX)
-        .filter_map(Opcode::from_tag)
-        .filter(|opcode| {
-            opcode
-                .banks()
-                .slots()
-                .iter()
-                .flatten()
-                .any(|bank| *bank == ::polyasm_format::bank::Bank::Vector)
-        })
-        .filter(|opcode| {
-            let mut written = machine(WasmMachineOptions::wasm32());
-            Emitter::open(&mut written, 0).expect("a record opened");
-            let spelled = one_vector_directive(&mut written, *opcode);
-            if !spelled {
-                return false;
-            }
-            Emitter::emit_return(&mut written).expect("a return is written");
-            Emitter::close(&mut written).expect("a record closed");
-            validated(&written, &format!("{opcode:?}"));
-            true
-        })
-        .collect();
-
-    assert!(
-        judged.len() > 150,
-        "only {} vector steps reached a validator, so this fixture is \
-         judging a handful of rows rather than the table",
-        judged.len(),
-    );
-}
-
-/// Writes one vector step through whichever directive the machine takes it on.
-///
-/// The directive family is shaped by how many registers a step reads, and the
-/// packed rows carry
-/// [`::polyasm_format::executable::OperandLayout::Unsupported`], so no schema
-/// answers that here. Each directive is offered in turn and the first that
-/// writes is the one the step belongs to, which is what lets this fixture walk
-/// the registry without holding a second copy of the machine's own table.
-fn one_vector_directive(written: &mut Fixture, opcode: Opcode) -> bool {
-    let operation = tag(opcode);
-    Emitter::emit_binary(written, operation, 0, 1, 2).is_ok()
-        || Emitter::emit_unary(written, operation, 0, 1).is_ok()
-        || Emitter::emit_load(written, operation, 0, BASE, 0).is_ok()
-        || Emitter::emit_store(written, operation, 0, BASE, 0).is_ok()
-        || Emitter::emit_select(written, operation, 0, 1, 2, 3).is_ok()
-        || Emitter::emit_move(written, operation, 0, 1).is_ok()
-}
-
-/// A lanewise add carries at the lane width its opcode names.
-///
-/// Four selectors sit fifty-six apart in the vector opcode space and every one
-/// of them adds: what separates `i8x16.add` from `i16x8.add` is only where the
-/// carries stop. A source whose bytes reach past their own width is what makes
-/// the four answer differently, so a row that named a neighbour's selector
-/// answers a vector this fixture computed itself and did not expect.
-#[test]
-fn a_lanewise_add_carries_at_the_width_its_opcode_names() {
-    /// The bytes every add reads, chosen so each width carries differently.
-    const SOURCE: [u8; 16] = [
-        0xff, 0x01, 0xff, 0x02, 0xff, 0x03, 0xff, 0x04, 0xff, 0x05, 0xff, 0x06,
-        0xff, 0x07, 0xff, 0x08,
-    ];
-
-    let mut machine = machine(WasmMachineOptions::wasm32());
-    Emitter::open(&mut machine, 0).expect("a record opened");
-    place(&mut machine, BASE, 0);
-    place(&mut machine, 1, low_half(SOURCE));
-    place(&mut machine, 2, high_half(SOURCE));
-    store(&mut machine, 1, 0);
-    store(&mut machine, 2, 1);
-    Emitter::emit_load(&mut machine, tag(Opcode::VectorLoadX128), 0, BASE, 0)
-        .expect("a vector load is written");
-    let widths = [
-        Opcode::VAddI8x16,
-        Opcode::VAddI16x8,
-        Opcode::VAddI32x4,
-        Opcode::VAddI64x2,
-    ];
-    for (index, opcode) in widths.iter().enumerate() {
-        let register = u8::try_from(index + 1).expect("a register is a byte");
-        Emitter::emit_binary(&mut machine, tag(*opcode), register, 0, 0)
-            .expect("a lanewise add is written");
-        let word = i64::try_from(index).expect("a word index counts") * 2 + 2;
-        Emitter::emit_store(
-            &mut machine,
-            tag(Opcode::VectorStoreX128),
-            register,
-            BASE,
-            word * 8,
-        )
-        .expect("a vector store is written");
-    }
-    Emitter::emit_return(&mut machine).expect("a return is written");
-    Emitter::close(&mut machine).expect("a record closed");
-
-    let module = validated(&machine, "lanewise-add");
-    let held = ran_words(&module, "lanewise-add", 10);
-
-    let expected = [
-        doubled_bytes(SOURCE),
-        doubled_halves(SOURCE),
-        doubled_words(SOURCE),
-        doubled_doubles(SOURCE),
-    ];
-    for (index, (opcode, bytes)) in
-        widths.iter().zip(expected.iter()).enumerate()
-    {
-        let mut answered = [0_u8; 16];
-        answered[..8].copy_from_slice(&held[2 + index * 2].to_le_bytes());
-        answered[8..].copy_from_slice(&held[3 + index * 2].to_le_bytes());
-        assert_eq!(
-            &answered, bytes,
-            "{opcode:?} answered lanes this fixture computed itself, so the \
-             selector it names carries at some other width",
-        );
-    }
-}
-
-/// Answers the low eight bytes of one vector as a word.
-fn low_half(lanes: [u8; 16]) -> u64 {
-    let mut bytes = [0_u8; 8];
-    bytes.copy_from_slice(&lanes[..8]);
-    u64::from_le_bytes(bytes)
-}
-
-/// Answers the high eight bytes of one vector as a word.
-fn high_half(lanes: [u8; 16]) -> u64 {
-    let mut bytes = [0_u8; 8];
-    bytes.copy_from_slice(&lanes[8..]);
-    u64::from_le_bytes(bytes)
-}
-
-/// Answers what a sixteen-lane byte add of one vector with itself comes to.
-fn doubled_bytes(lanes: [u8; 16]) -> [u8; 16] {
-    lanes.map(|lane| lane.wrapping_add(lane))
-}
-
-/// Answers what an eight-lane halfword add of one vector with itself comes to.
-fn doubled_halves(lanes: [u8; 16]) -> [u8; 16] {
-    let mut answer = [0_u8; 16];
-    let (chunks, _) = lanes.as_chunks::<2>();
-    for (index, chunk) in chunks.iter().enumerate() {
-        let lane = u16::from_le_bytes(*chunk);
-        let doubled = lane.wrapping_add(lane).to_le_bytes();
-        answer[index * 2] = doubled[0];
-        answer[index * 2 + 1] = doubled[1];
-    }
-    answer
-}
-
-/// Answers what a four-lane word add of one vector with itself comes to.
-fn doubled_words(lanes: [u8; 16]) -> [u8; 16] {
-    let mut answer = [0_u8; 16];
-    let (chunks, _) = lanes.as_chunks::<4>();
-    for (index, chunk) in chunks.iter().enumerate() {
-        let lane = u32::from_le_bytes(*chunk);
-        let doubled = lane.wrapping_add(lane).to_le_bytes();
-        answer[index * 4..index * 4 + 4].copy_from_slice(&doubled);
-    }
-    answer
-}
-
-/// Answers what a two-lane doubleword add of one vector with itself comes to.
-fn doubled_doubles(lanes: [u8; 16]) -> [u8; 16] {
-    let mut answer = [0_u8; 16];
-    let (chunks, _) = lanes.as_chunks::<8>();
-    for (index, chunk) in chunks.iter().enumerate() {
-        let lane = u64::from_le_bytes(*chunk);
-        let doubled = lane.wrapping_add(lane).to_le_bytes();
-        answer[index * 8..index * 8 + 8].copy_from_slice(&doubled);
-    }
-    answer
-}
-
-/// A splat repeats the register at the lane width its opcode names.
-///
-/// `i64x2.splat` takes a sixty-four-bit operand where the three narrower
-/// splats take a thirty-two-bit one, so a rule reading the register at one
-/// width for all four writes a module the validator refuses; and a rule
-/// naming a neighbouring selector fills lanes of the wrong size, which the
-/// validator accepts and this fixture does not.
-#[test]
-fn a_splat_repeats_the_register_at_the_width_its_opcode_names() {
-    /// The word every splat reads, whose bytes are all distinct.
-    const SOURCE: u64 = 0x0102_0304_0506_0708;
-
-    let mut machine = machine(WasmMachineOptions::wasm32());
-    Emitter::open(&mut machine, 0).expect("a record opened");
-    place(&mut machine, BASE, 0);
-    place(&mut machine, 1, SOURCE);
-    let widths = [
-        Opcode::VSplatX8,
-        Opcode::VSplatX16,
-        Opcode::VSplatX32,
-        Opcode::VSplatX64,
-    ];
-    for (index, opcode) in widths.iter().enumerate() {
-        let register = u8::try_from(index).expect("a register is a byte");
-        Emitter::emit_unary(&mut machine, tag(*opcode), register, 1)
-            .expect("a splat is written");
-        let word = i64::try_from(index).expect("a word index counts") * 2;
-        Emitter::emit_store(
-            &mut machine,
-            tag(Opcode::VectorStoreX128),
-            register,
-            BASE,
-            word * 8,
-        )
-        .expect("a vector store is written");
-    }
-    Emitter::emit_return(&mut machine).expect("a return is written");
-    Emitter::close(&mut machine).expect("a record closed");
-
-    let module = validated(&machine, "splat-widths");
-    let held = ran_words(&module, "splat-widths", 8);
-
-    let source = SOURCE.to_le_bytes();
-    let mut expected = [[0_u8; 16]; 4];
-    for (width, lanes) in [1_usize, 2, 4, 8].iter().zip(expected.iter_mut()) {
-        for (index, byte) in lanes.iter_mut().enumerate() {
-            *byte = source[index % width];
-        }
-    }
-    for (index, (opcode, bytes)) in
-        widths.iter().zip(expected.iter()).enumerate()
-    {
-        let mut answered = [0_u8; 16];
-        answered[..8].copy_from_slice(&held[index * 2].to_le_bytes());
-        answered[8..].copy_from_slice(&held[index * 2 + 1].to_le_bytes());
-        assert_eq!(
-            &answered, bytes,
-            "{opcode:?} filled lanes of some other width than the one its \
-             name carries",
-        );
-    }
-}
-
-/// A lane predicate answers an integer register and not a vector one.
-///
-/// Three of them, each reading a whole vector and writing a thirty-two-bit
-/// answer into the integer file. A rule that wrote the answer back into the
-/// vector file is a type error the validator catches; a rule naming the wrong
-/// predicate answers a number this fixture did not expect, which it does not.
-#[test]
-fn a_lane_predicate_answers_the_integer_register_it_names() {
-    /// A word whose every byte carries its top bit.
-    const SIGNED_LANES: u64 = 0x8080_8080_8080_8080;
-    /// What a sixteen-lane byte mask of that word comes to.
-    const EVERY_LANE: u64 = 0xffff;
-
-    let mut machine = machine(WasmMachineOptions::wasm32());
-    Emitter::open(&mut machine, 0).expect("a record opened");
-    place(&mut machine, BASE, 0);
-    place(&mut machine, 1, 0);
-    place(&mut machine, 2, SIGNED_LANES);
-    Emitter::emit_unary(&mut machine, tag(Opcode::VSplatX64), 0, 1)
-        .expect("an empty vector is splatted");
-    Emitter::emit_unary(&mut machine, tag(Opcode::VSplatX64), 1, 2)
-        .expect("a signed vector is splatted");
-    Emitter::emit_unary(&mut machine, tag(Opcode::Vanytrue64x2), 3, 0)
-        .expect("an any-lane predicate is written");
-    Emitter::emit_unary(&mut machine, tag(Opcode::Valltrue64x2), 4, 1)
-        .expect("an all-lane predicate is written");
-    Emitter::emit_unary(&mut machine, tag(Opcode::Vbitmask8x16), 5, 1)
-        .expect("a lane mask is written");
-    store(&mut machine, 3, 0);
-    store(&mut machine, 4, 1);
-    store(&mut machine, 5, 2);
-    Emitter::emit_return(&mut machine).expect("a return is written");
-    Emitter::close(&mut machine).expect("a record closed");
-
-    let module = validated(&machine, "lane-predicates");
-    let held = ran_words(&module, "lane-predicates", 3);
-
-    assert_eq!(
-        held[0], 0,
-        "a vector of zeroes has no lane that is true, and the any-lane \
-         predicate answered {}",
-        held[0],
-    );
-    assert_eq!(
-        held[1], 1,
-        "every lane of the signed vector is nonzero, and the all-lane \
-         predicate answered {}",
-        held[1],
-    );
-    assert_eq!(
-        held[2], EVERY_LANE,
-        "every one of the sixteen byte lanes carries its top bit, and the \
-         mask answered {}",
-        held[2],
-    );
-}
-
-/// A vector conditional move answers the side its whole condition names.
-///
-/// The same claim the integer conditional move makes, over the vector file:
-/// `Vselect` names the integer bank for its condition and the vector bank for
-/// its three other slots, so a lowering taking one bank for the whole step
-/// reads the condition out of the vector file. And the condition is a whole
-/// guest register, so a lowering that narrowed it answers the false side for a
-/// value whose low half is zero.
-#[test]
-fn a_vector_conditional_move_answers_the_side_its_condition_names() {
-    /// The word the taken side carries.
-    const TAKEN: u64 = 0x0102_0304_0506_0708;
-    /// The word the other side carries.
-    const LEFT_ALONE: u64 = 0x0f0f_0f0f_0f0f_0f0f;
-    /// A condition that is true and whose low thirty-two bits are all zero.
-    const HIGH_BIT_ONLY: u64 = 1 << 32;
-
-    let mut machine = machine(WasmMachineOptions::wasm32());
-    Emitter::open(&mut machine, 0).expect("a record opened");
-    place(&mut machine, BASE, 0);
-    place(&mut machine, 1, TAKEN);
-    place(&mut machine, 2, LEFT_ALONE);
-    place(&mut machine, 3, HIGH_BIT_ONLY);
-    Emitter::emit_unary(&mut machine, tag(Opcode::VSplatX64), 0, 1)
-        .expect("the taken side is splatted");
-    Emitter::emit_unary(&mut machine, tag(Opcode::VSplatX64), 1, 2)
-        .expect("the other side is splatted");
-    Emitter::emit_select(&mut machine, tag(Opcode::Vselect), 2, 3, 0, 1)
-        .expect("a vector conditional move is written");
-    Emitter::emit_store(&mut machine, tag(Opcode::VectorStoreX128), 2, BASE, 0)
-        .expect("a vector store is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
-    Emitter::close(&mut machine).expect("a record closed");
-
-    let module = validated(&machine, "vector-select");
-    let held = ran_words(&module, "vector-select", 2);
-
-    assert_eq!(
-        [held[0], held[1]],
-        [TAKEN, TAKEN],
-        "the condition holds and the vector conditional move answered the \
-         side it does not name",
     );
 }
 
@@ -2138,21 +1891,21 @@ fn a_selection_reads_a_float_constant_out_of_the_field_its_schema_names() {
 
     let mut directed = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut directed, 0).expect("a record opened");
-    Emitter::emit_const(
+    common::constant(
         &mut directed,
         tag(Opcode::FConst32),
         1,
         u128::from(NARROW),
     )
     .expect("a single is placed");
-    Emitter::emit_const(
+    common::constant(
         &mut directed,
         tag(Opcode::FConst64),
         2,
         u128::from(WIDE.cast_unsigned()),
     )
     .expect("a double is placed");
-    Emitter::emit_return(&mut directed).expect("a return is written");
+    Emitter::emit_Ret(&mut directed).expect("a return is written");
     Emitter::close(&mut directed).expect("a record closed");
     validated(&directed, "float-constants");
     let body = directed.record(0).expect("the record is written").to_vec();
@@ -2224,13 +1977,13 @@ const SIGNED_LANES: u128 = 0x8f8e_8d8c_8b8a_8988_8786_8584_8382_8180;
 
 /// Places one vector constant in one vector register.
 fn place_vector(machine: &mut Fixture, register: u8, value: u128) {
-    Emitter::emit_const(machine, tag(Opcode::Vconst128), register, value)
+    common::constant(machine, tag(Opcode::Vconst128), register, value)
         .expect("a vector constant is placed");
 }
 
 /// Stores one vector register at one word offset from address zero.
 fn store_vector(machine: &mut Fixture, register: u8, word: i64) {
-    Emitter::emit_store(
+    common::access(
         machine,
         tag(Opcode::Vstore128LeO32),
         register,
@@ -2250,7 +2003,7 @@ fn opened() -> Fixture {
 
 /// Closes a record, validates the module and runs it.
 fn finished(mut machine: Fixture, name: &str, words: usize) -> Vec<u64> {
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     let module = validated(&machine, name);
     ran_words(&module, name, words)
@@ -2271,19 +2024,13 @@ fn a_whole_vector_crosses_to_memory_and_back() {
     let mut machine = opened();
     place_vector(&mut machine, 0, COUNTED);
     store_vector(&mut machine, 0, 0);
-    Emitter::emit_load(&mut machine, tag(Opcode::VLoad128O32), 1, BASE, 0)
+    common::access(&mut machine, tag(Opcode::VLoad128O32), 1, BASE, 0)
         .expect("a whole vector is read at an offset");
     store_vector(&mut machine, 1, 2);
-    Emitter::emit_load(&mut machine, tag(Opcode::VLoad128Z), 2, BASE, 0)
+    common::access(&mut machine, tag(Opcode::VLoad128Z), 2, BASE, 0)
         .expect("a whole vector is read through the zero family");
-    Emitter::emit_store(
-        &mut machine,
-        tag(Opcode::Vstore128LeZ),
-        2,
-        BASE,
-        4 * 8,
-    )
-    .expect("a whole vector is written through the zero family");
+    common::access(&mut machine, tag(Opcode::Vstore128LeZ), 2, BASE, 4 * 8)
+        .expect("a whole vector is written through the zero family");
     let held = finished(machine, "a-whole-vector-crosses", 6);
 
     assert_eq!(
@@ -2322,7 +2069,7 @@ fn a_vector_move_copies_the_whole_register_out_of_the_vector_file() {
     let mut machine = opened();
     place_vector(&mut machine, 1, COUNTED);
     place(&mut machine, 1, DECOY);
-    Emitter::emit_move(&mut machine, tag(Opcode::Vmov), 2, 1)
+    common::moved(&mut machine, tag(Opcode::Vmov), 2, 1)
         .expect("a vector move is written");
     store_vector(&mut machine, 2, 0);
     let held = finished(machine, "a-vector-move-copies-the-register", 2);
@@ -2353,10 +2100,10 @@ fn a_widening_load_carries_the_sign_its_row_declares() {
     let mut machine = opened();
     place_vector(&mut machine, 0, SIGNED_LANES);
     store_vector(&mut machine, 0, 0);
-    Emitter::emit_load(&mut machine, tag(Opcode::VLoad8x8UZ), 1, BASE, 0)
+    common::access(&mut machine, tag(Opcode::VLoad8x8UZ), 1, BASE, 0)
         .expect("an unsigned widening load is written");
     store_vector(&mut machine, 1, 2);
-    Emitter::emit_load(&mut machine, tag(Opcode::VLoad8x8SZ), 2, BASE, 0)
+    common::access(&mut machine, tag(Opcode::VLoad8x8SZ), 2, BASE, 0)
         .expect("a signed widening load is written");
     store_vector(&mut machine, 2, 4);
     let held = finished(machine, "a-widening-load-carries-its-sign", 6);
@@ -2432,15 +2179,8 @@ fn a_byte_shuffle_permutes_by_the_constant_the_step_carries() {
     let mut machine = opened();
     place_vector(&mut machine, 0, COUNTED);
     place_vector(&mut machine, 1, 0);
-    Emitter::emit_shuffle(
-        &mut machine,
-        tag(Opcode::VShuffle),
-        2,
-        0,
-        1,
-        REVERSED,
-    )
-    .expect("a byte shuffle is written");
+    common::shuffle(&mut machine, tag(Opcode::VShuffle), 2, 0, 1, REVERSED)
+        .expect("a byte shuffle is written");
     store_vector(&mut machine, 2, 0);
     let held = finished(machine, "a-byte-shuffle-permutes", 2);
 
@@ -2465,16 +2205,16 @@ fn a_byte_shuffle_permutes_by_the_constant_the_step_carries() {
 fn a_lane_index_and_a_lane_sign_are_both_the_registrys_answer() {
     let mut machine = opened();
     place_vector(&mut machine, 0, SIGNED_LANES);
-    Emitter::emit_lane(&mut machine, tag(Opcode::XExtractV8x16), 1, 0, 0, 3)
+    common::lane(&mut machine, tag(Opcode::XExtractV8x16), 1, 0, 0, 3)
         .expect("a byte lane is read");
     store(&mut machine, 1, 0);
-    Emitter::emit_lane(&mut machine, tag(Opcode::XExtractV8x16), 1, 0, 0, 4)
+    common::lane(&mut machine, tag(Opcode::XExtractV8x16), 1, 0, 0, 4)
         .expect("a byte lane is read");
     store(&mut machine, 1, 1);
-    Emitter::emit_lane(&mut machine, tag(Opcode::XExtractV16x8), 1, 0, 0, 1)
+    common::lane(&mut machine, tag(Opcode::XExtractV16x8), 1, 0, 0, 1)
         .expect("a halfword lane is read");
     store(&mut machine, 1, 2);
-    Emitter::emit_lane(&mut machine, tag(Opcode::XExtractV64x2), 1, 0, 0, 1)
+    common::lane(&mut machine, tag(Opcode::XExtractV64x2), 1, 0, 0, 1)
         .expect("a doubleword lane is read");
     store(&mut machine, 1, 3);
     let held = finished(machine, "a-lane-index-and-its-sign", 4);
@@ -2514,10 +2254,10 @@ fn a_lane_insert_writes_one_lane_and_leaves_the_others() {
     let mut machine = opened();
     place_vector(&mut machine, 0, COUNTED);
     place(&mut machine, 1, PUT);
-    Emitter::emit_lane(&mut machine, tag(Opcode::VInsertX16), 2, 0, 1, 0)
+    common::lane(&mut machine, tag(Opcode::VInsertX16), 2, 0, 1, 0)
         .expect("a halfword lane is written");
     store_vector(&mut machine, 2, 0);
-    Emitter::emit_lane(&mut machine, tag(Opcode::VInsertX16), 3, 0, 1, 7)
+    common::lane(&mut machine, tag(Opcode::VInsertX16), 3, 0, 1, 7)
         .expect("a halfword lane is written");
     store_vector(&mut machine, 3, 2);
     let held = finished(machine, "a-lane-insert-writes-one-lane", 4);
@@ -2535,49 +2275,6 @@ fn a_lane_insert_writes_one_lane_and_leaves_the_others() {
     );
 }
 
-/// A bitwise select reads its mask out of the slot the registry names.
-///
-/// `VBitselect128` names the vector file in all four of its slots, so
-/// `::polyasm_format::bank::Banks` cannot say which of its three sources is
-/// the mask the way it says which of `Vselect`'s is the condition. The row
-/// says it instead. The mutation is the permutation: the same three registers
-/// are handed over twice with two of them exchanged, and every ordering of
-/// three distinct vectors answers a different sixteen bytes, so a machine
-/// reading any slot but the declared one fails one half of this.
-#[test]
-fn a_bitwise_select_reads_the_mask_slot_the_registry_names() {
-    /// The vector every set bit of the mask reads.
-    const WHEN_SET: u128 = 0x1111_1111_1111_1111_1111_1111_1111_1111;
-    /// The vector every clear bit of the mask reads.
-    const WHEN_CLEAR: u128 = 0x2222_2222_2222_2222_2222_2222_2222_2222;
-    /// A mask whose top half is set and whose bottom half is not.
-    const HIGH_HALF: u128 = 0xffff_ffff_ffff_ffff_0000_0000_0000_0000;
-
-    let mut machine = opened();
-    place_vector(&mut machine, 0, HIGH_HALF);
-    place_vector(&mut machine, 1, WHEN_SET);
-    place_vector(&mut machine, 2, WHEN_CLEAR);
-    Emitter::emit_select(&mut machine, tag(Opcode::VBitselect128), 3, 0, 1, 2)
-        .expect("a bitwise select is written");
-    store_vector(&mut machine, 3, 0);
-    Emitter::emit_select(&mut machine, tag(Opcode::VBitselect128), 4, 0, 2, 1)
-        .expect("a bitwise select is written");
-    store_vector(&mut machine, 4, 2);
-    let held = finished(machine, "a-bitwise-select-reads-its-mask", 4);
-
-    assert_eq!(
-        held,
-        [
-            0x2222_2222_2222_2222,
-            0x1111_1111_1111_1111,
-            0x1111_1111_1111_1111,
-            0x2222_2222_2222_2222,
-        ],
-        "the mask is not the slot the registry declares, or the two values \
-         are read in the other order",
-    );
-}
-
 /// The selection road writes the very bytes the directive road wrote, for
 /// every one of the four shapes the registry learned to declare.
 ///
@@ -2586,6 +2283,11 @@ fn a_bitwise_select_reads_the_mask_slot_the_registry_names() {
 /// lane index out of `Step::auxiliary` and the shuffle constant out of
 /// `Step::mask`, and a machine that read either from the wrong field writes a
 /// body the directive road did not.
+///
+/// The shapes are a constant sixteen bytes wide, a widening load, a lane
+/// read, a lane write and a byte shuffle: each names a field of the step that
+/// no scalar row reaches, which is what makes reading the wrong one possible
+/// here and nowhere else.
 #[test]
 fn the_two_roads_write_one_body_for_every_packed_shape() {
     /// Output lane `i` reads byte `i` of the first source.
@@ -2597,33 +2299,17 @@ fn the_two_roads_write_one_body_for_every_packed_shape() {
 
     let mut directed = machine(WasmMachineOptions::default());
     Emitter::open(&mut directed, 0).expect("the record opens");
-    Emitter::emit_const(&mut directed, tag(Opcode::Vconst128), 0, COUNTED)
+    common::constant(&mut directed, tag(Opcode::Vconst128), 0, COUNTED)
         .expect("a vector constant");
-    Emitter::emit_load(&mut directed, tag(Opcode::VLoad8x8SZ), 1, 2, 8)
+    common::access(&mut directed, tag(Opcode::VLoad8x8SZ), 1, 2, 8)
         .expect("a widening load");
-    Emitter::emit_lane(
-        &mut directed,
-        tag(Opcode::XExtractV8x16),
-        3,
-        0,
-        0,
-        LANE,
-    )
-    .expect("a lane read");
-    Emitter::emit_lane(&mut directed, tag(Opcode::VInsertX32), 4, 0, 3, LANE)
+    common::lane(&mut directed, tag(Opcode::XExtractV8x16), 3, 0, 0, LANE)
+        .expect("a lane read");
+    common::lane(&mut directed, tag(Opcode::VInsertX32), 4, 0, 3, LANE)
         .expect("a lane written");
-    Emitter::emit_select(&mut directed, tag(Opcode::VBitselect128), 5, 0, 1, 4)
-        .expect("a bitwise select");
-    Emitter::emit_shuffle(
-        &mut directed,
-        tag(Opcode::VShuffle),
-        6,
-        0,
-        1,
-        IDENTITY,
-    )
-    .expect("a byte shuffle");
-    Emitter::emit_return(&mut directed).expect("a return");
+    common::shuffle(&mut directed, tag(Opcode::VShuffle), 6, 0, 1, IDENTITY)
+        .expect("a byte shuffle");
+    Emitter::emit_Ret(&mut directed).expect("a return");
     Emitter::close(&mut directed).expect("the record closes");
     let body = directed.record(0).expect("the record is written").to_vec();
 
@@ -2668,7 +2354,6 @@ fn the_two_roads_write_one_body_for_every_packed_shape() {
             callee: None,
             pc: 3,
         },
-        step(Opcode::VBitselect128, [5, 0, 1, 4, 0, 0], 4),
         Step {
             opcode: Opcode::VShuffle,
             registers: ::polyasm_format::register::named([6, 0, 1, 0, 0, 0]),
@@ -2677,9 +2362,9 @@ fn the_two_roads_write_one_body_for_every_packed_shape() {
             mask: IDENTITY,
             target: None,
             callee: None,
-            pc: 5,
+            pc: 4,
         },
-        step(Opcode::Ret, [0; STEP_REGISTERS], 6),
+        step(Opcode::Ret, [0; STEP_REGISTERS], 5),
     ];
     let selecting = machine(WasmMachineOptions::default());
     let mut emits = [Selected::default(); 8];

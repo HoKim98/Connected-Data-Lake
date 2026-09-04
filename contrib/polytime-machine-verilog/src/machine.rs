@@ -10,7 +10,7 @@
 //! caller lends, which is the same discipline the hardware works under.
 
 use ::polyasm_format::{
-    executable::{Instruction, Opcode},
+    executable::{Instruction, Opcode, OperandLayout},
     ir::{Program, Step},
     syscall::{self, Id},
     transfer::calls,
@@ -382,7 +382,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         next: u32,
     ) -> Result<(Edge, Port)> {
         let fields = fields(frame, pc)?;
-        let [first, second, third] = fields.regs;
+        let [first, second, third, fourth] = fields.regs;
         let taken = |taken: bool| {
             if taken {
                 (Edge::Pc(fields.target), Port::Taken)
@@ -416,7 +416,10 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 self.set_register(first, value)?;
                 Ok((Edge::Pc(next), Port::None))
             }
-            Opcode::Xconst32 | Opcode::Xconst64 => {
+            Opcode::Xconst8
+            | Opcode::Xconst16
+            | Opcode::Xconst32
+            | Opcode::Xconst64 => {
                 self.set_register(first, fields.immediate.cast_unsigned())?;
                 Ok((Edge::Pc(next), Port::None))
             }
@@ -445,22 +448,26 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 Ok((Edge::Pc(next), Port::None))
             }
             Opcode::Jump => Ok((Edge::Pc(fields.target), Port::Taken)),
-            Opcode::StackAlloc32 => {
+            row @ (Opcode::StackAlloc32
+            | Opcode::PushFrame
+            | Opcode::PushFrameSave) => {
                 let floor = self.floor()?;
                 self.stack = self
                     .stack
-                    .checked_sub(u64::from(fields.aux))
+                    .checked_sub(u64::from(select::framed(fields.aux, row)))
                     .filter(|stack| *stack >= floor)
                     .ok_or_else(|| {
                         error!(OutOfMemory, "the guest stack ran out")
                     })?;
                 Ok((Edge::Pc(next), Port::None))
             }
-            Opcode::StackFree32 => {
+            row @ (Opcode::StackFree32
+            | Opcode::PopFrame
+            | Opcode::PopFrameRestore) => {
                 let ceiling = linear_length(self.linear)?;
                 self.stack = self
                     .stack
-                    .checked_add(u64::from(fields.aux))
+                    .checked_add(u64::from(select::framed(fields.aux, row)))
                     .filter(|stack| *stack <= ceiling)
                     .ok_or_else(|| {
                         error!(InvalidInput, "the guest freed what it had not")
@@ -501,6 +508,32 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                         Right::Zero => 0,
                     };
                     return Ok(taken(relates(shape, left, right)));
+                }
+                let folded = match opcode.operand_layout() {
+                    OperandLayout::TwoRegisters => None,
+                    OperandLayout::PackedU6 => Some(u64::from(third)),
+                    OperandLayout::TwoRegistersI8
+                    | OperandLayout::TwoRegistersU8
+                    | OperandLayout::TwoRegistersU32 => Some(
+                        select::folded(fields.immediate, fields.aux, opcode)?
+                            .cast_unsigned(),
+                    ),
+                    _ => Some(self.register(third)?),
+                };
+                let accumulated = match opcode.operand_layout() {
+                    OperandLayout::FourRegisters => {
+                        Some(self.register(fourth)?)
+                    }
+                    _ => None,
+                };
+                if let Some(answer) = emit::performed(
+                    opcode,
+                    self.register(second)?,
+                    folded,
+                    accumulated,
+                )? {
+                    self.set_register(first, answer)?;
+                    return Ok((Edge::Pc(next), Port::None));
                 }
                 bail!(Unsupported, "this design has no {opcode:?}")
             }
@@ -926,6 +959,74 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })
     }
 
+    /// Writes the conditional move one choice is.
+    ///
+    /// A design has no flags register and no branch to spell a choice with:
+    /// one arm assigns a ternary and the condition is an operand of it, so
+    /// the case that made the default of this directive refuse — a machine
+    /// holding guest registers in host ones with one linear cache — does not
+    /// arise here.
+    ///
+    /// The banks are asked first, so a choice naming the floating or the
+    /// vector file is refused for the file it names and not for the width the
+    /// registry states about it.
+    #[inline]
+    fn emit_select(
+        &mut self,
+        operation: u32,
+        into: u8,
+        condition: u8,
+        when_true: u8,
+        when_false: u8,
+    ) -> Result<()> {
+        select::banked(emit::named(operation)?)?;
+        self.arm(|sink, options, position| {
+            emit::conditional_move(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                operation,
+                into,
+                condition,
+                when_true,
+                when_false,
+            )
+        })
+    }
+
+    /// Writes the fused multiply-add one accumulating step is.
+    ///
+    /// The default refuses because a machine with no register of its own
+    /// cannot hold the product while the addend is still needed. A design has
+    /// no such trouble: the arm assigns once, out of the three registers it
+    /// reads, and the register written is read in the same expression before
+    /// anything is assigned to it.
+    #[inline]
+    fn emit_multiply_add(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+        addend: u8,
+    ) -> Result<()> {
+        select::banked(emit::named(operation)?)?;
+        self.arm(|sink, options, position| {
+            emit::multiply_add(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                operation,
+                into,
+                left,
+                right,
+                addend,
+            )
+        })
+    }
+
     /// Folds a constant into the expression the arm assigns.
     ///
     /// A literal costs a design nothing (there is no immediate field to
@@ -1115,35 +1216,25 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })
     }
 
-    /// Refuses the bulk step.
+    /// Refuses one bulk row of the instruction set, in this design's words.
     ///
-    /// This design carries one memory port and no engine behind it, so a
-    /// copy is the loads and stores a backend knows how to direct on its own.
-    #[inline]
-    fn emit_memory(
-        &mut self,
-        _helper: u32,
-        _destination: u8,
-        _source: u8,
-        _count: u8,
-    ) -> Result<()> {
-        bail!(Unsupported, "this design has no bulk memory engine")
-    }
-
-    /// Declines the constant form.
+    /// The trait's default refuses too, and this stands beside it because the
+    /// two say different things. The default says a machine did not answer
+    /// for the row; this says why, and the why is a fact about the design: one
+    /// memory port, nothing behind it that walks a range, so a counted run is
+    /// as many port transactions as it has words and every one of them is a
+    /// load or a store the backend already directs.
     ///
-    /// A design with a transfer engine would take the length and spell one
-    /// port transaction; this one has none, so it passes and lets the
-    /// backend direct the step it can spell.
+    /// A design that grew a transfer engine spells the row here instead of
+    /// refusing, and its refusal or its spelling is the whole answer: no flag
+    /// stands beside it claiming the family on its behalf.
     #[inline]
-    fn emit_memory_constant(
-        &mut self,
-        _helper: u32,
-        _destination: u8,
-        _source: u8,
-        _bytes: u64,
-    ) -> Result<bool> {
-        Ok(false)
+    fn emit_memory(&mut self, operation: u32, _registers: &[u8]) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this design has no transfer engine, so opcode {operation} is the \
+             loads and stores a backend directs itself"
+        )
     }
 
     #[inline]

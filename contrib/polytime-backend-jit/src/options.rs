@@ -10,7 +10,7 @@ extern crate alloc;
 
 use alloc::string::{String, ToString};
 
-use crate::{analysis::ShapeOptions, consts::REFUSAL};
+use crate::analysis::ShapeOptions;
 
 /// The policy one compilation is asked for.
 #[derive(Clone, Debug, ::clap::Args)]
@@ -39,14 +39,6 @@ pub struct JitOptions {
         action = ::clap::ArgAction::Set
     )]
     pub open_entry_at_load: bool,
-
-    /// The refusal a site the check would not admit is directed as.
-    #[arg(
-        long = "polytime-jit-refusal",
-        env = "POLYTIME_JIT_REFUSAL",
-        default_value_t = REFUSAL
-    )]
-    pub refusal: u32,
 }
 
 impl Default for JitOptions {
@@ -56,7 +48,6 @@ impl Default for JitOptions {
             shape: ShapeOptions::default(),
             name: "lazy".to_string(),
             open_entry_at_load: false,
-            refusal: REFUSAL,
         }
     }
 }

@@ -60,12 +60,12 @@ impl Encoder {
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
         let source_count = u32::try_from(module.sources().len())
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
-        let header = Header::new(
-            module.memory_bytes(),
-            module.entry(),
+        let header = Header {
+            entry: module.entry(),
             function_count,
+            memory_bytes: module.memory_bytes(),
             source_count,
-        );
+        };
         Ok(encode_container(header, &payload.0, module.sections())?)
     }
 }
@@ -139,11 +139,11 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
     }
     for scope in function.always_scopes() {
         let start = writer.0.len();
-        writer.byte(scope.kind().to_byte());
+        writer.byte(scope.kind.to_byte());
         writer.bytes(&[0; 3]);
-        writer.u32(scope.block().unwrap_or(NO_SCOPE_SITE));
-        writer.u32(scope.instruction().unwrap_or(NO_SCOPE_SITE));
-        writer.u32(scope.capabilities());
+        writer.u32(scope.block.unwrap_or(NO_SCOPE_SITE));
+        writer.u32(scope.instruction.unwrap_or(NO_SCOPE_SITE));
+        writer.u32(scope.capabilities);
         if writer.0.len().checked_sub(start) != Some(ALWAYS_SCOPE_SIZE) {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
@@ -177,29 +177,29 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
         }
     }
     for variable in function.debug_variables() {
-        let name_len = u16::try_from(variable.name().len())
+        let name_len = u16::try_from(variable.name.len())
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
-        let projection_count = u16::try_from(variable.projections().len())
+        let projection_count = u16::try_from(variable.projections.len())
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
-        let range_count = u16::try_from(variable.ranges().len())
+        let range_count = u16::try_from(variable.ranges.len())
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
         let start = writer.0.len();
         writer.u16(name_len);
         writer.u16(projection_count);
         writer.u16(range_count);
-        writer.u16(variable.register().unwrap_or(NO_REGISTER));
-        writer.u32(variable.scope());
-        writer.u32(variable.local());
+        writer.u16(variable.register.unwrap_or(NO_REGISTER));
+        writer.u32(variable.scope);
+        writer.u32(variable.local);
         writer.u32(0);
         if writer.0.len().checked_sub(start) != Some(DEBUG_VARIABLE_HEADER_SIZE)
         {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
-        writer.bytes(variable.name().as_bytes());
-        for projection in variable.projections() {
+        writer.bytes(variable.name.as_bytes());
+        for projection in &variable.projections {
             encode_debug_projection(writer, projection)?;
         }
-        for range in variable.ranges() {
+        for range in &variable.ranges {
             let start = writer.0.len();
             writer.u32(range.start);
             writer.u32(range.end);

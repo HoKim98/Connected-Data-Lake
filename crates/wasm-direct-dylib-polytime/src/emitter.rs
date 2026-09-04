@@ -13,7 +13,10 @@
 
 use core::fmt;
 
-use ::polytime_core::plugin::{Guard, Refusal};
+use ::polytime_core::{
+    plugin::{Guard, Refusal},
+    portable::site::Site,
+};
 use ::wasm_direct_core::result::Result;
 
 use crate::consts::DEFAULT_EMITTER;
@@ -85,21 +88,18 @@ impl Emitter {
 /// One call site is left pending per directive at most, so this is also the
 /// exact bound on the pending table one record needs, and that table takes no
 /// budget of its own.
-fn widest_record(
-    bodies: &::polytime_backend_jit::analysis::Bodies,
-    options: &::polytime_backend_jit::JitOptions,
-) -> usize {
+fn widest_record(bodies: &::polytime_backend_jit::analysis::Bodies) -> usize {
     use ::wasm_direct_core::primitive::ShortPrimitive;
 
-    let mut counting = ::polytime_backend_jit::Counting::new(
-        ::polytime_core::capability::Capabilities::NATIVE,
-    );
+    let mut counting = ::polytime_backend_jit::Counting {
+        capabilities: ::polytime_core::capability::Capabilities::NATIVE,
+        ..::polytime_backend_jit::Counting::default()
+    };
     let mut scratch = ::alloc::vec::Vec::new();
     for body in bodies.bodies() {
         if ::polytime_backend_jit::walk::direct(
             bodies,
             body,
-            options,
             &(),
             &mut counting,
             &mut scratch,
@@ -111,7 +111,7 @@ fn widest_record(
             continue;
         }
     }
-    counting.widest().to_usize()
+    counting.widest.to_usize()
 }
 
 /// Every record's one reason for being refused.
@@ -158,11 +158,11 @@ impl Guard for Causes {
     /// nothing. A borrow that cannot be taken drops the refusal rather than
     /// trapping, and nothing re-enters this guard, so the borrow is free
     /// whenever it is asked for.
-    fn refuse(&self, record: u32, pc: u32, refusal: Refusal) -> Result<()> {
+    fn refuse(&self, site: Site, refusal: Refusal) -> Result<()> {
         if let Ok(mut seen) = self.seen.try_borrow_mut()
-            && !seen.iter().any(|(held, _, _)| *held == record)
+            && !seen.iter().any(|(held, _, _)| *held == site.function)
         {
-            seen.push((record, pc, refusal));
+            seen.push((site.function, site.pc, refusal));
         }
         Ok(())
     }
@@ -301,15 +301,19 @@ fn linked_program(bytes: &[u8]) -> ::wasm_direct_core::result::Result<Linked> {
 pub(crate) fn compile_shared_object(
     poly: &::std::path::Path,
     out: &::std::path::Path,
+    shape: &::polytime_backend_jit::analysis::ShapeOptions,
 ) -> ::wasm_direct_core::result::Result<()> {
     use ::alloc::{vec, vec::Vec};
 
-    use ::polytime_backend_aot::{AheadOfTime, Capabilities};
+    use ::polytime_backend_aot::{
+        AheadOfTime, Capabilities, JitBackend, options::AotBackendOptions,
+    };
     use ::polytime_backend_jit::analysis::{Metrics, shape_ir};
+    use ::polytime_backend_jit::options::JitOptions;
     use ::polytime_backend_jit::walk::direct;
     use ::polytime_machine_host::{
         NativeMachine,
-        encode::Entry,
+        arch::x86_64::Entry,
         native::{Pending, Placed},
         options::NativeMachineOptions,
     };
@@ -327,7 +331,16 @@ pub(crate) fn compile_shared_object(
         pointer_width,
         program,
     } = self::linked_program(&::std::fs::read(poly)?)?;
-    let backend = AheadOfTime::default();
+    let backend = AheadOfTime::new(
+        JitBackend {
+            options: JitOptions {
+                shape: *shape,
+                ..JitOptions::default()
+            },
+            ..JitBackend::default()
+        },
+        AotBackendOptions::default(),
+    );
     let options = backend.jit().options();
     let mut metrics = Metrics::default();
     let bodies = shape_ir(&program, &options.shape, &mut metrics)?;
@@ -335,7 +348,7 @@ pub(crate) fn compile_shared_object(
     let lent = records.max(1);
 
     let native = NativeMachineOptions::default();
-    let widest = self::widest_record(&bodies, options);
+    let widest = self::widest_record(&bodies);
     let mut trial_code =
         vec![0_u8; widest * MACHINE_HOST_CODE_BYTES_PER_DIRECTIVE];
     let mut trial_map =
@@ -367,12 +380,13 @@ pub(crate) fn compile_shared_object(
     let causes = Causes::default();
     let mut refused: Vec<(::alloc::string::String, usize)> = Vec::new();
     for body in bodies.bodies() {
-        let mut counting =
-            ::polytime_backend_jit::Counting::new(Capabilities::NATIVE);
+        let mut counting = ::polytime_backend_jit::Counting {
+            capabilities: Capabilities::NATIVE,
+            ..::polytime_backend_jit::Counting::default()
+        };
         let shaped = direct(
             &bodies,
             body,
-            options,
             &causes,
             &mut counting,
             &mut scratch,
@@ -392,7 +406,6 @@ pub(crate) fn compile_shared_object(
             Ok(_) => direct(
                 &bodies,
                 body,
-                options,
                 &causes,
                 &mut attempt,
                 &mut scratch,
@@ -441,16 +454,7 @@ pub(crate) fn compile_shared_object(
             }
             continue;
         }
-        direct(
-            &bodies,
-            body,
-            options,
-            &(),
-            &mut machine,
-            &mut scratch,
-            &[],
-            here,
-        )?;
+        direct(&bodies, body, &(), &mut machine, &mut scratch, &[], here)?;
         compiled += 1;
     }
     refused.sort_unstable_by(|left, right| right.1.cmp(&left.1));

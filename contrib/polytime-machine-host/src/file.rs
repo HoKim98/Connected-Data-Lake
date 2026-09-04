@@ -30,7 +30,8 @@ use crate::consts::{REGISTER_NAME_WIDTH, VECTOR_BYTES, WORD_BYTES};
 /// shifting anything at all, while a site that forms them out of this is
 /// shifting a register.
 ///
-/// The offer stands unaccepted. [`crate::encode`] still spells both halves as
+/// The offer stands unaccepted. [`crate::arch::x86_64`] still spells both
+/// halves as
 /// shifts and masks on bare integers, at twelve sites, and nothing outside
 /// this module's own assertions calls either method. So this is what the
 /// encoder should reach for and not yet what it reaches for, and saying that

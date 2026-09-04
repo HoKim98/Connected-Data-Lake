@@ -66,7 +66,7 @@ struct Capture(String);
 
 impl Visit for Capture {
     fn record_debug(&mut self, _: &Field, value: &dyn Debug) {
-        let _ = write!(self.0, "{value:?}");
+        let _recorded = write!(self.0, "{value:?}");
     }
 }
 
@@ -186,8 +186,9 @@ fn rustc_llvm_ir() -> Vec<u8> {
 /// outcome this refuses.
 #[test]
 fn real_compiler_output_lowers_or_says_why() {
-    let _ = ::tracing::subscriber::set_global_default(Listener);
-    let _ = taken();
+    let _already_installed =
+        ::tracing::subscriber::set_global_default(Listener);
+    let _drained = taken();
     let ir = rustc_llvm_ir();
     let frontend = LlvmFrontend::new(LlvmFrontendOptions::default());
     match frontend.translate(&ir) {
@@ -223,7 +224,8 @@ fn real_compiler_output_lowers_or_says_why() {
 /// the assertions are the ones above it.
 fn write_report(report: String) {
     let source = std::env::var("POLYTIME_LLVM_IR").unwrap_or_default();
-    let _ = ::tracing::subscriber::set_global_default(Listener);
+    let _already_installed =
+        ::tracing::subscriber::set_global_default(Listener);
     let mut answer = String::new();
     let filter = std::env::var("POLYTIME_POLY_FILTER").unwrap_or_default();
     for entry in std::env::var("POLYTIME_POLY")
@@ -233,36 +235,36 @@ fn write_report(report: String) {
     {
         let bytes = match fs::read(PathBuf::from(entry)) {
             Err(error) => {
-                let _ = writeln!(answer, "{entry}\tunreadable\t{error}");
+                let _recorded = writeln!(answer, "{entry}\tunreadable\t{error}");
                 continue;
             }
             Ok(bytes) => bytes,
         };
         let view = match ::polyasm_format::decode_container(&bytes) {
             Err(error) => {
-                let _ = writeln!(answer, "{entry}\tundecodable\t{error:?}");
+                let _recorded = writeln!(answer, "{entry}\tundecodable\t{error:?}");
                 continue;
             }
             Ok(view) => view,
         };
         let sections = match ::polyasm_format::decode_sections(view.payload()) {
             Err(error) => {
-                let _ = writeln!(answer, "{entry}\tno sections\t{error:?}");
+                let _recorded = writeln!(answer, "{entry}\tno sections\t{error:?}");
                 continue;
             }
             Ok(sections) => sections,
         };
         match link(&sections, view.header(), None) {
             Err(error) => {
-                let _ = writeln!(answer, "{entry}\tunlinkable\t{error:?}");
+                let _recorded = writeln!(answer, "{entry}\tunlinkable\t{error:?}");
             }
             Ok(linked) => {
                 let works = linked
                     .lifecycle
                     .as_ref()
-                    .map(|table| table.works().len())
+                    .map(|table| table.works.len())
                     .unwrap_or_default();
-                let _ = writeln!(
+                let _recorded = writeln!(
                     answer,
                     "{entry}\tlinked\tbytes={}\trecords={}\tworks={works}\timports={}\tdata={}",
                     bytes.len(),
@@ -272,10 +274,10 @@ fn write_report(report: String) {
                 );
                 match decode(&linked.functions) {
                     Err(error) => {
-                        let _ = writeln!(answer, "\tundecodable\t{error:?}");
+                        let _recorded = writeln!(answer, "\tundecodable\t{error:?}");
                     }
                     Ok(program) => {
-                        let _ = writeln!(
+                        let _recorded = writeln!(
                             answer,
                             "\tdecoded\tentry_record_present={}",
                             program.function_by_record(0).is_some()
@@ -307,10 +309,10 @@ fn write_report(report: String) {
                 if filter.is_empty() || !function.name().contains(&filter) {
                     continue;
                 }
-                let _ =
+                let _recorded =
                     writeln!(answer, "\t{}\t{}", function.name(), held.len());
             }
-            let _ = writeln!(answer, "\ttrapping_records\t{traps}");
+            let _recorded = writeln!(answer, "\ttrapping_records\t{traps}");
         }
     }
 
@@ -318,25 +320,27 @@ fn write_report(report: String) {
         let path = PathBuf::from(entry);
         let bytes = match fs::read(&path) {
             Err(error) => {
-                let _ = writeln!(answer, "{entry}\tunreadable\t{error}");
+                let _recorded = writeln!(answer, "{entry}\tunreadable\t{error}");
                 continue;
             }
             Ok(bytes) => bytes,
         };
         let frontend = LlvmFrontend::new(LlvmFrontendOptions::default());
-        let _ = taken();
+        let _drained = taken();
         match frontend.image(&bytes) {
             Err(error) => {
-                let _ =
+                let _recorded =
                     writeln!(answer, "{entry}\trefused\t{error}\t{}", taken());
             }
             Ok(image) => {
                 if let Ok(out) = std::env::var("POLYTIME_LLVM_POLY_OUT") {
-                    let _ = fs::write(out, &image);
+                    fs::write(out, &image).expect(
+                        "the image is written where POLYTIME_LLVM_POLY_OUT names",
+                    );
                 }
                 match shape(&image) {
                     Err(error) => {
-                        let _ = writeln!(
+                        let _recorded = writeln!(
                             answer,
                             "{entry}\tunreadable\t{error}\t{}",
                             taken()
@@ -353,18 +357,18 @@ fn write_report(report: String) {
                             .iter()
                             .filter(|record| record.instructions == 1)
                             .count();
-                        let _ = writeln!(
+                        let _recorded = writeln!(
                             answer,
                             "{entry}\tlowered\tbytes={}\trecords={}\tinstructions={total}\tone_instruction_records={stubs}\timports={}",
                             image.len(),
                             shape.records.len(),
                             shape.imports.len()
                         );
-                        let _ = taken();
+                        let _drained = taken();
                         PAIRS.with_borrow(|held| {
                             let mut counted: Vec<(String, usize)> = Vec::new();
                             for (record, cause) in held.iter() {
-                                let _ =
+                                let _recorded =
                                     writeln!(answer, "STUB\t{record}\t{cause}");
                                 match counted
                                     .iter_mut()
@@ -376,14 +380,14 @@ fn write_report(report: String) {
                             }
                             counted.sort_by(|left, right| right.1.cmp(&left.1));
                             for (cause, count) in counted {
-                                let _ = writeln!(
+                                let _recorded = writeln!(
                                     answer,
                                     "REASON\t{count}\t{cause}"
                                 );
                             }
                         });
                         for record in &shape.records {
-                            let _ = writeln!(
+                            let _recorded = writeln!(
                                 answer,
                                 "\t{}\t{}\tloads={}\tstores={}\tmoves={}\tconstants={}\tcalls={}\tframes={}\tstack={}",
                                 record.name,
@@ -402,5 +406,6 @@ fn write_report(report: String) {
             }
         }
     }
-    let _ = fs::write(report, answer);
+    fs::write(report, answer)
+        .expect("the report is written where POLYTIME_LLVM_REPORT names");
 }

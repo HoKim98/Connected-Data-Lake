@@ -89,6 +89,12 @@ inkwell = { version = "=0.8", default-features = false, features = [
 criterion = { workspace = true }
 polyasm = { workspace = true }
 polytime-backend-interpret = { workspace = true, features = ["std"] }
+# `both_readings` holds the bytes a machine takes against the bodies the
+# interpreter actually steps, and the second of those is not the program: the
+# interpreter shapes it through `analysis::shape_ir` and runs six passes over
+# the result before the first step. Reaching that shaping is the only way the
+# judge can say what the run walks rather than what the image carries.
+polytime-backend-jit = { workspace = true, features = ["std"] }
 # `rustc_ir` reads what a refusal says about itself out of the `tracing` events
 # the lowering raises, so the census of what this frontend cannot yet spell
 # only exists while a subscriber is collecting them. Declared here and never in

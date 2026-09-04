@@ -70,6 +70,14 @@ pub(crate) const ARGUMENT_REGISTERS: u8 =
 /// dominates unrolled arithmetic without starving general allocation.
 pub(crate) const CONSTANT_REGISTERS: u8 = 4;
 
+/// The prefix LLVM reserves for the operations it defines itself.
+///
+/// A name under it is an intrinsic: LLVM gives it no body, so it reaches a
+/// record only where this frontend or the loader supplies one. Written once
+/// because a refusal that says an intrinsic is missing and the test that
+/// decides whether one is have to mean the same names.
+pub(crate) const INTRINSIC_PREFIX: &str = "llvm.";
+
 /// The import module a host operation names when it names no other.
 ///
 /// This is the WebAssembly convention the producer compiled under, not
@@ -77,12 +85,270 @@ pub(crate) const CONSTANT_REGISTERS: u8 = 4;
 /// change.
 pub(crate) const DEFAULT_HOST_MODULE: &str = "env";
 
-/// The record an image is entered through when it names no other.
+/// The record a pair's unsigned division is answered by.
 ///
-/// An image with neither an entry nor a lifecycle table is refused by the
-/// loader, so a frontend that left the entry unset would emit a container
-/// nothing can load. The first record is the only choice that needs no name.
-pub(crate) const FIRST_RECORD: u32 = 0;
+/// PolyASM's divide names one register on each side, so a division of two
+/// halves is a body and never a step. The sysroot's `compiler_builtins` is
+/// compiled into every guest and already carries that body under the name
+/// every other target reaches it by, so this frontend enters it rather than
+/// writing a long division out again at each place a guest divides: the
+/// body is one record however many divisions the image holds, and it is a
+/// body upstream keeps correct rather than one this tree would have to.
+pub(crate) const DIVIDE_PAIR_UNSIGNED: &str = "__udivti3";
+
+/// The record a pair's signed division is answered by.
+///
+/// The signed body is its own record rather than a sign fix around the
+/// unsigned one, because the sign of a quotient is not the sign of either
+/// operand alone and the most negative pair has no positive to be taken to.
+pub(crate) const DIVIDE_PAIR_SIGNED: &str = "__divti3";
+
+/// The record a pair's unsigned remainder is answered by.
+pub(crate) const REMAINDER_PAIR_UNSIGNED: &str = "__umodti3";
+
+/// The record a pair's signed remainder is answered by.
+///
+/// A remainder takes the sign of the dividend, which is why it is a record
+/// of its own beside [`DIVIDE_PAIR_SIGNED`] and not that record's leftover.
+pub(crate) const REMAINDER_PAIR_SIGNED: &str = "__modti3";
+
+/// The record a half's sum is answered by.
+///
+/// A half has no PolyASM register and so no step adds two of them. What every
+/// other soft-float target does is enter the body `compiler_builtins` already
+/// compiles for the guest, under the name that library and every other
+/// compiler reach it by, and that is what this does. Rounding a half is one
+/// rounding and `a + b` at a wider format is two, so spelling it wider would
+/// answer a different number at every value whose sum falls between two
+/// halves; the record is not a shortcut, it is the only right answer.
+///
+/// This and the nine below are reached through one call, so a name the image
+/// happens not to carry is refused by that name rather than by a claim about
+/// what a half is. `__divhf3` is exactly such a name today.
+pub(crate) const HALF_SUM: &str = "__addhf3";
+
+/// The record a half's difference is answered by.
+pub(crate) const HALF_DIFFERENCE: &str = "__subhf3";
+
+/// The record a half's product is answered by.
+pub(crate) const HALF_PRODUCT: &str = "__mulhf3";
+
+/// The record a half's quotient is answered by.
+///
+/// Named beside the other three though no image in this tree carries it, so
+/// that dividing two halves is refused by the name it would be answered by
+/// and not by a claim that a half cannot be divided.
+///
+/// The three records beside it widen to single precision, operate there and
+/// narrow back, and a quotient could be opened the same way. What stood
+/// against it was that it rounds twice where the format rounds once, and that
+/// is no longer an argument: every pair of halves there is, four thousand two
+/// hundred and ninety-four million of them, has been walked with the quotient
+/// taken at single precision and at double precision and narrowed from each,
+/// and the two answer the same bits at every pair
+/// (`benchmarks/progressing/agent-llvm-half-divide-rounding.sh`). A double
+/// keeps fifty-three bits against a half's eleven, which is the width at
+/// which one rounding of a quotient and two are the same answer, so the
+/// double route is the correctly rounded quotient and the single route is it
+/// too. What is left is the spelling: three records entered around one step,
+/// with two answers standing across a call, which is a bank and not a
+/// scratch register.
+pub(crate) const HALF_QUOTIENT: &str = "__divhf3";
+
+/// The record widening a half to single precision is answered by.
+pub(crate) const HALF_INTO_SINGLE: &str = "__extendhfsf2";
+
+/// The record widening a half to double precision is answered by.
+pub(crate) const HALF_INTO_DOUBLE: &str = "__extendhfdf2";
+
+/// The record widening a half to quadruple precision is answered by.
+pub(crate) const HALF_INTO_QUAD: &str = "__extendhftf2";
+
+/// The record narrowing single precision to a half is answered by.
+pub(crate) const SINGLE_INTO_HALF: &str = "__truncsfhf2";
+
+/// The record narrowing double precision to a half is answered by.
+pub(crate) const DOUBLE_INTO_HALF: &str = "__truncdfhf2";
+
+/// The record narrowing quadruple precision to a half is answered by.
+pub(crate) const QUAD_INTO_HALF: &str = "__trunctfhf2";
+
+/// The record a quadruple float's sum is answered by.
+///
+/// The other end of [`HALF_SUM`]. A quadruple float has no PolyASM register
+/// either, and the reason it has none is the same reason a half has none: the
+/// floating file publishes single and double precision and nothing outside
+/// that pair. What a quadruple carries that a half does not is a width the
+/// integer file already holds as two halves, which is why its bodies take
+/// their operands there and answer there.
+///
+/// Spelling this as two doubles would be a different number and not a slower
+/// one: a quadruple's significand is wider than two doubles' put together
+/// have any agreed meaning as, and nothing in the format says a quadruple is
+/// a pair of anything. So this is a record or it is a refusal.
+pub(crate) const QUAD_SUM: &str = "__addtf3";
+
+/// The record a quadruple float's difference is answered by.
+pub(crate) const QUAD_DIFFERENCE: &str = "__subtf3";
+
+/// The record a quadruple float's product is answered by.
+pub(crate) const QUAD_PRODUCT: &str = "__multf3";
+
+/// The record a quadruple float's quotient is answered by.
+pub(crate) const QUAD_QUOTIENT: &str = "__divtf3";
+
+/// The record widening single precision to a quadruple is answered by.
+pub(crate) const SINGLE_INTO_QUAD: &str = "__extendsftf2";
+
+/// The record widening double precision to a quadruple is answered by.
+pub(crate) const DOUBLE_INTO_QUAD: &str = "__extenddftf2";
+
+/// The record narrowing a quadruple to single precision is answered by.
+pub(crate) const QUAD_INTO_SINGLE: &str = "__trunctfsf2";
+
+/// The record narrowing a quadruple to double precision is answered by.
+pub(crate) const QUAD_INTO_DOUBLE: &str = "__trunctfdf2";
+
+/// The record reading a signed word as a quadruple is answered by.
+///
+/// Every conversion between the integer file and a float with no register of
+/// its own is one of these, and the twelve names below are the whole of that
+/// table for a quadruple. Which of them a conversion reaches is decided by
+/// three things and never by two: which side is the float, how wide the
+/// integer is, and whether the integer is read with a sign. A table that
+/// dropped any one of the three would send a conversion to a record that
+/// answers a different number for exactly the values the dropped question
+/// separates.
+pub(crate) const NARROW_INTO_QUAD: &str = "__floatsitf";
+
+/// The record reading a signed register as a quadruple is answered by.
+pub(crate) const WORD_INTO_QUAD: &str = "__floatditf";
+
+/// The record reading a signed pair as a quadruple is answered by.
+pub(crate) const PAIR_INTO_QUAD: &str = "__floattitf";
+
+/// The record reading an unsigned word as a quadruple is answered by.
+pub(crate) const NARROW_UNSIGNED_INTO_QUAD: &str = "__floatunsitf";
+
+/// The record reading an unsigned register as a quadruple is answered by.
+pub(crate) const WORD_UNSIGNED_INTO_QUAD: &str = "__floatunditf";
+
+/// The record reading an unsigned pair as a quadruple is answered by.
+pub(crate) const PAIR_UNSIGNED_INTO_QUAD: &str = "__floatuntitf";
+
+/// The record reading a quadruple as a signed word is answered by.
+pub(crate) const QUAD_INTO_NARROW: &str = "__fixtfsi";
+
+/// The record reading a quadruple as a signed register is answered by.
+pub(crate) const QUAD_INTO_WORD: &str = "__fixtfdi";
+
+/// The record reading a quadruple as a signed pair is answered by.
+pub(crate) const QUAD_INTO_PAIR: &str = "__fixtfti";
+
+/// The record reading a quadruple as an unsigned word is answered by.
+pub(crate) const QUAD_INTO_NARROW_UNSIGNED: &str = "__fixunstfsi";
+
+/// The record reading a quadruple as an unsigned register is answered by.
+pub(crate) const QUAD_INTO_WORD_UNSIGNED: &str = "__fixunstfdi";
+
+/// The record reading a quadruple as an unsigned pair is answered by.
+pub(crate) const QUAD_INTO_PAIR_UNSIGNED: &str = "__fixunstfti";
+
+/// The record reading a signed pair as single precision is answered by.
+///
+/// A pair has no register either, and that is enough to put its conversions
+/// here beside the quadruple's even though the float on the other side of
+/// them is one PolyASM does spell. The step that reads an integer as a float
+/// names one register on the integer side, so a pair reaching it would hand
+/// it one of its two halves and answer a number built out of half the value.
+pub(crate) const PAIR_INTO_SINGLE: &str = "__floattisf";
+
+/// The record reading a signed pair as double precision is answered by.
+pub(crate) const PAIR_INTO_DOUBLE: &str = "__floattidf";
+
+/// The record reading an unsigned pair as single precision is answered by.
+pub(crate) const PAIR_UNSIGNED_INTO_SINGLE: &str = "__floatuntisf";
+
+/// The record reading an unsigned pair as double precision is answered by.
+pub(crate) const PAIR_UNSIGNED_INTO_DOUBLE: &str = "__floatuntidf";
+
+/// The record reading single precision as a signed pair is answered by.
+pub(crate) const SINGLE_INTO_PAIR: &str = "__fixsfti";
+
+/// The record reading double precision as a signed pair is answered by.
+pub(crate) const DOUBLE_INTO_PAIR: &str = "__fixdfti";
+
+/// The record reading single precision as an unsigned pair is answered by.
+pub(crate) const SINGLE_INTO_PAIR_UNSIGNED: &str = "__fixunssfti";
+
+/// The record reading double precision as an unsigned pair is answered by.
+pub(crate) const DOUBLE_INTO_PAIR_UNSIGNED: &str = "__fixunsdfti";
+
+/// The record telling whether two quadruples are equal.
+///
+/// The seven records below answer a comparison of quadruples the way the
+/// soft-float convention states it: a whole number whose sign and whose being
+/// zero say how the two stand, and never a bit. Six of them answer only about
+/// values that are numbers and read alike when either is not, which is why
+/// the seventh is separate: whether a pair is unordered at all is its own
+/// question and no ordering answers it.
+///
+/// Which of the seven a predicate reaches, and what the number it answers is
+/// then held against, is one table in the selection. Writing it as fourteen
+/// separate readings is how a predicate ends up reaching the negation of the
+/// record it meant.
+pub(crate) const QUAD_EQUAL: &str = "__eqtf2";
+
+/// The record telling whether two quadruples differ.
+pub(crate) const QUAD_UNEQUAL: &str = "__netf2";
+
+/// The record telling whether one quadruple stands below another.
+pub(crate) const QUAD_BELOW: &str = "__lttf2";
+
+/// The record telling whether one quadruple stands at or below another.
+pub(crate) const QUAD_AT_OR_BELOW: &str = "__letf2";
+
+/// The record telling whether one quadruple stands above another.
+pub(crate) const QUAD_ABOVE: &str = "__gttf2";
+
+/// The record telling whether one quadruple stands at or above another.
+pub(crate) const QUAD_AT_OR_ABOVE: &str = "__getf2";
+
+/// The record telling whether two quadruples are unordered.
+pub(crate) const QUAD_UNORDERED: &str = "__unordtf2";
+
+/// The record a floating remainder of two doubles is answered by.
+///
+/// PolyASM spells four floating operations and a remainder is none of them,
+/// and it is not the four put together either: what `frem` answers is the
+/// exact remainder of a truncating division, which is a rounding of its own
+/// and not a subtraction of a rounded product. So this is a record or it is a
+/// refusal. The name is `libm`'s, which is what `compiler_builtins` compiles
+/// the body under for a target with no system library.
+pub(crate) const DOUBLE_REMAINDER: &str = "fmod";
+
+/// The record a floating remainder of two singles is answered by.
+pub(crate) const SINGLE_REMAINDER: &str = "fmodf";
+
+/// The record a double's fused multiply and add is answered by.
+///
+/// A fused multiply and add is one rounding of `a * b + c` and not a rounding
+/// of the product followed by a rounding of the sum, so a lowering that
+/// spelled it as a multiplication and an addition answers a different number
+/// wherever the exact product needs more bits than the format keeps. There is
+/// no PolyASM step that rounds once, so this is a record or it is a refusal,
+/// and it is never the two steps.
+///
+/// The name is `libm`'s, which is what `compiler_builtins` compiles the body
+/// under for a target with no system library, and it is reached rather than
+/// declared: an image carrying no such body refuses by this name.
+pub(crate) const DOUBLE_FUSED: &str = "fma";
+
+/// The record a single-precision fused multiply and add is answered by.
+///
+/// The single-precision counterpart of [`DOUBLE_FUSED`], under the name the
+/// same library gives it.
+pub(crate) const SINGLE_FUSED: &str = "fmaf";
 
 /// Whether a constant operand is folded into the instruction reading it.
 ///
@@ -214,6 +480,17 @@ pub(crate) const REGISTER_LIMIT: u8 =
 /// funnel shift.
 pub(crate) const SCRATCH_REGISTERS: u8 = 6;
 
+/// Whether a narrowed attempt gives the frame what a register cannot give
+/// back.
+///
+/// On, because the values a turn of a loop carries through and the parameters
+/// a file cannot hold above its window are the two things no rung of the
+/// narrowing ladder ever reaches otherwise, and a body refused for them is
+/// answered by a trapping stub. It is named so the two arms can be measured
+/// against each other on one build, which is how a refusal that moves is told
+/// apart from an answer that moves.
+pub(crate) const NARROWED_FRAMES: bool = true;
+
 /// Whether straight-line code can be vectorized.
 ///
 /// Off for the same reason as [`LOOP_VECTORIZATION`].
@@ -288,6 +565,30 @@ pub(crate) const WIDE_HALF_BITS: u32 = 64;
 /// Two. A width needing more is one no signature carries: the convention
 /// names each half, so a third would be a register nothing promised.
 pub(crate) const WIDE_HALVES: u32 = 2;
+
+/// Halves one broad integer is carried in.
+///
+/// A broad integer is a pair of pairs, so it is counted as one: nothing here
+/// writes four down, and a spread width this frontend does not carry is one
+/// no arithmetic below reaches for.
+///
+/// Broad and never quad: every `QUAD_` name in this file is the hundred and
+/// twenty-eight bit *float*, which is a pair, and a word that named both
+/// would make a census of one read as a census of the other.
+///
+/// The second spread width and the last. Where it comes from is not a guest
+/// that wrote it — LLVM's own expansion of a pair divided by a constant into
+/// a multiplication by that constant's reciprocal names this width and
+/// nothing else in `core` does. So the shapes it has to answer are the four
+/// that expansion writes and not every operation an integer has.
+pub(crate) const BROAD_HALVES: u32 = WIDE_HALVES + WIDE_HALVES;
+
+/// The base LLVM states a constant's digits in.
+///
+/// Ten, and written once. A reading that undoes a printing has to agree with
+/// it about the base, and two places naming it are two places that can come
+/// to disagree.
+pub(crate) const PRINTED_BASE: u8 = 10;
 
 /// Bits one wide value holds.
 ///
@@ -428,6 +729,23 @@ pub(crate) const DOUBLE_FLOAT_SMALLEST_NORMAL: i64 =
 
 /// The double-precision counterpart of [`SINGLE_FLOAT_QUIET`].
 pub(crate) const DOUBLE_FLOAT_QUIET: i64 = 1 << (f64::MANTISSA_DIGITS - 2);
+
+/// The quadruple counterpart of [`SINGLE_FLOAT_MAGNITUDE`], as a whole.
+///
+/// Stated at the format's own width rather than as the two halves a register
+/// file holds it in, because a bound belongs to the format and the halving
+/// belongs to the machine. Where the halves are wanted the value is split at
+/// the point of use, by the same reading that splits any wide constant.
+pub(crate) const QUAD_FLOAT_MAGNITUDE: u128 = i128::MAX.cast_unsigned();
+
+/// The quadruple counterpart of [`SINGLE_FLOAT_INFINITE`].
+pub(crate) const QUAD_FLOAT_INFINITE: u128 = f128::INFINITY.to_bits();
+
+/// The quadruple counterpart of [`SINGLE_FLOAT_SMALLEST_NORMAL`].
+pub(crate) const QUAD_FLOAT_SMALLEST_NORMAL: u128 = f128::MIN_POSITIVE.to_bits();
+
+/// The quadruple counterpart of [`SINGLE_FLOAT_QUIET`].
+pub(crate) const QUAD_FLOAT_QUIET: u128 = 1 << (f128::MANTISSA_DIGITS - 2);
 
 /// Where the class a positive float is in sits in a class mask.
 ///

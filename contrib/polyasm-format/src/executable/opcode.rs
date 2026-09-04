@@ -19,9 +19,11 @@
 use crate::{
     access::{
         Access,
-        AddressFamily::{Guarded, Offset, Zero},
+        AddressFamily::{Guarded, Indexed, Offset, Zero},
         Direction::{Read, ReadModifyWrite, Write},
-        atomic, float, integer, vector,
+        Packing, Run,
+        Span::{Eight, Four, One, Sixteen, SixtyFour, ThirtyTwo, Two},
+        Touch, atomic, compares, copies, fills, float, integer, vector,
     },
     bank::{
         Bank::{Float, Integer, Vector},
@@ -29,7 +31,7 @@ use crate::{
     },
     executable::{AtomicOperation, ByteOrder},
     immediate::Immediate::{self, Signed, Unsigned},
-    packed::{Packed, lane, mask},
+    packed::Lane,
 };
 
 /// Operand schema attached to one named PolyASM instruction.
@@ -37,10 +39,14 @@ use crate::{
 #[doc(hidden)]
 pub enum OperandLayout {
     None,
+    Site,
     Target,
+    Record,
     RegistersTarget(u8),
     Register,
+    RegisterIndirect,
     RegisterTarget,
+    RegisterDisplacement,
     TwoRegistersTarget,
     RegisterImmediate8Target,
     RegisterImmediate32Target,
@@ -50,25 +56,36 @@ pub enum OperandLayout {
     RegisterI16,
     RegisterI32,
     RegisterI64,
+    RegisterF64,
     PackedRegisters,
     PackedU6,
     TwoRegistersU8,
     TwoRegistersI8,
     TwoRegistersU32,
-    FourRegisters,
-    AddressOffset,
-    AddressGuarded,
+    AccumulateRegisters,
+    SelectRegisters,
+    WideMultiply,
+    CountedCopy,
+    CountedFill,
+    CountedCompare,
+    AddressOffsetLoad,
+    AddressOffsetStore,
+    AddressGuardedLoad,
+    AddressGuardedStore,
+    AddressIndexedLoad,
+    AddressIndexedStore,
     U32,
-    Byte,
+    TwoU16,
+    SyscallId,
     RegisterU32,
     RegisterU128,
-    U32Register,
     ThreeRegisters,
     ThreeRegistersU8,
     ThreeRegistersU128,
     SixRegisters,
+    AtomicLoad,
+    AtomicStore,
     Atomic,
-    Unsupported,
 }
 
 macro_rules! define_opcodes {
@@ -133,15 +150,48 @@ macro_rules! define_opcodes {
             /// the family it meant to include, a family list that gained the
             /// registry's fourth guarded run only after ten opcodes is
             /// answering "touches nothing", and a completeness check built on
-            /// [`OperandLayout`], which cannot serve, because a guarded
-            /// floating-point load addresses memory while carrying
-            /// `RegisterU32`. Every one of those is a second statement of the
-            /// registry that drifted from it.
+            /// [`OperandLayout`], which could not serve while a guarded
+            /// floating-point load addressed memory carrying `RegisterU32`,
+            /// the constant schema. Every one of those is a second statement
+            /// of the registry that drifted from it, and the last of them was
+            /// also a schema wearing two roles.
             ///
             /// Threading the answer through this macro removes the second
             /// statement. An opcode added without one answers `None` because
             /// the row said so, not because a table failed to reach it.
             pub const fn access(self) -> Option<Access> {
+                match self.touch() {
+                    Some(Touch::Access(access)) => Some(access),
+                    Some(Touch::Run(_)) | None => None,
+                }
+            }
+
+            /// Answers the counted run of guest bytes this instruction moves,
+            /// or `None` where it moves none.
+            ///
+            /// The other reading of the same column [`Opcode::access`] reads,
+            /// and the reason that column carries a [`Touch`] rather than an
+            /// [`Access`]. Such a row names no width, no byte order and no
+            /// value kind, so it cannot be spelled as an access; giving it a
+            /// column of its own instead would have made "the row said
+            /// nothing about memory" stop meaning "the row touches none",
+            /// which is the single property the memory column exists to hold.
+            pub const fn run(self) -> Option<Run> {
+                match self.touch() {
+                    Some(Touch::Run(run)) => Some(run),
+                    Some(Touch::Access(_)) | None => None,
+                }
+            }
+
+            /// Answers what this instruction does to the guest's linear
+            /// memory, exactly as its row declares it.
+            ///
+            /// The whole memory column, before either reading of it. A
+            /// consumer asking "does this row touch memory at all" asks here
+            /// and gets one answer; the two calls beside it exist because
+            /// almost every consumer wants one of the two shapes and would
+            /// otherwise match a variant away at every site.
+            pub const fn touch(self) -> Option<Touch> {
                 match self {
                     $(Self::$name => define_opcodes!(@access $($access)?),)+
                 }
@@ -177,7 +227,7 @@ macro_rules! define_opcodes {
             /// schema, one field width and two readings of the same four
             /// bytes, and only the spelling of the name separates them.
             ///
-            /// Six schemas carry more than one answer, so no reading of the
+            /// Four schemas carry more than one answer, so no reading of the
             /// schema can serve. A consumer that wrote the separation down
             /// beside the registry wrote it short: the eBPF lowering's list
             /// of signed spellings held six of the eight and folded a
@@ -188,23 +238,20 @@ macro_rules! define_opcodes {
                 }
             }
 
-            /// Answers what this instruction says about its lanes and its
-            /// mask slot, or `None` where it says neither.
+            /// Answers the lane this instruction's immediate indexes, or
+            /// `None` where it indexes none.
             ///
             /// Declared beside the opcode and optional, the way
             /// [`Opcode::access`] is and for the same reason: a row that says
-            /// nothing here indexes no lane and carries no mask, which is the
-            /// ordinary case for every scalar step and for most packed ones.
+            /// nothing here indexes no lane, which is the ordinary case for
+            /// every scalar step and for most packed ones.
             ///
-            /// The two facts that live here are the two a machine cannot get
+            /// The facts that live here are the ones a machine cannot get
             /// anywhere else. `VInsertX8` and `VInsertX64` share a schema and
             /// a bank list and write different numbers of bytes into
-            /// different numbers of lanes; `XExtractV8x16` is one row where
-            /// `simd128` has a signed instruction and an unsigned one; and
-            /// `VBitselect128` names the vector file in all four slots, so
-            /// [`Opcode::banks`] cannot say which of its three sources is the
-            /// mask the way it says which of `Vselect`'s is the condition.
-            pub const fn packed(self) -> Option<Packed> {
+            /// different numbers of lanes, and `XExtractV8x16` is one row
+            /// where `simd128` has a signed instruction and an unsigned one.
+            pub const fn packed(self) -> Option<Lane> {
                 match self {
                     $(Self::$name => define_opcodes!(@packed $($packed)?),)+
                 }
@@ -225,19 +272,27 @@ macro_rules! define_opcodes {
     (@packed $packed:expr) => { Some($packed) };
 }
 
+/// Hands the whole row list to one macro of the caller's naming.
+///
+/// Exported because the rows are the one statement of what instructions
+/// exist, and a consumer that spelled its own list beside them would hold a
+/// second one that goes short the moment a row is added. `polytime-core`
+/// derives one emission method per row from this, so a machine that has not
+/// answered a row is named by the compiler rather than by a table.
+#[macro_export]
 macro_rules! opcode_registry {
     ($macro:ident) => {
         $macro! {
                 Nop = 4096 => None => nothing() => None;
                 Ret = 4097 => None => nothing() => None;
-                Call = 4098 => Target => nothing() => None;
+                Call = 4098 => Record => nothing() => None;
                 Call1 = 4099 => RegistersTarget(1) => integers(1) => None;
                 Call2 = 4100 => RegistersTarget(2) => integers(2) => None;
                 Call3 = 4101 => RegistersTarget(3) => integers(3) => None;
                 Call4 = 4102 => RegistersTarget(4) => integers(4) => None;
-                CallIndirect = 4103 => Register => integers(1) => None;
+                CallIndirect = 4103 => RegisterIndirect => integers(1)
+                    => None;
                 Jump = 4104 => Target => nothing() => None;
-                XJump = 4105 => Register => integers(1) => None;
                 BrIf = 4106 => RegisterTarget => integers(1) => None;
                 BrIfNot = 4107 => RegisterTarget => integers(1) => None;
                 BrIfXeq32 = 4108 => TwoRegistersTarget => integers(2) => None;
@@ -362,8 +417,8 @@ macro_rules! opcode_registry {
                     => Some(Unsigned);
                 Xadd64U32 = 4173 => TwoRegistersU32 => integers(2)
                     => Some(Unsigned);
-                Xmadd32 = 4174 => FourRegisters => integers(4) => None;
-                Xmadd64 = 4175 => FourRegisters => integers(4) => None;
+                Xmadd32 = 4174 => AccumulateRegisters => integers(4) => None;
+                Xmadd64 = 4175 => AccumulateRegisters => integers(4) => None;
                 Xsub32 = 4176 => PackedRegisters => integers(3) => None;
                 Xsub32U8 = 4177 => TwoRegistersU8 => integers(2)
                     => Some(Unsigned);
@@ -420,129 +475,162 @@ macro_rules! opcode_registry {
                 Xslteq32 = 4221 => PackedRegisters => integers(3) => None;
                 Xult32 = 4222 => PackedRegisters => integers(3) => None;
                 Xulteq32 = 4223 => PackedRegisters => integers(3) => None;
-                XLoad8U32O32 = 4224 => AddressOffset => integers(2)
+                XLoad8U32O32 = 4224 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 4, 1, false, ByteOrder::Little);
-                XLoad8S32O32 = 4225 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,4, One, false, ByteOrder::Little);
+                XLoad8S32O32 = 4225 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 4, 1, true, ByteOrder::Little);
-                XLoad16LeU32O32 = 4226 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,4, One, true, ByteOrder::Little);
+                XLoad16LeU32O32 = 4226 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 4, 2, false, ByteOrder::Little);
-                XLoad16LeS32O32 = 4227 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,4, Two, false, ByteOrder::Little);
+                XLoad16LeS32O32 = 4227 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 4, 2, true, ByteOrder::Little);
-                XLoad32LeO32 = 4228 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,4, Two, true, ByteOrder::Little);
+                XLoad32LeO32 = 4228 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 4, 4, false, ByteOrder::Little);
-                XLoad64LeO32 = 4229 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,4, Four, false, ByteOrder::Little);
+                XLoad64LeO32 = 4229 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 4, 8, false, ByteOrder::Little);
-                XStore8O32 = 4230 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,4, Eight, false, ByteOrder::Little);
+                XStore8O32 = 4230 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Offset, 4, 1, false, ByteOrder::Little);
-                XStore16LeO32 = 4231 => AddressOffset => integers(2)
+                    => integer(
+                        Write, Offset,4, One, false, ByteOrder::Little);
+                XStore16LeO32 = 4231 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Offset, 4, 2, false, ByteOrder::Little);
-                XStore32LeO32 = 4232 => AddressOffset => integers(2)
+                    => integer(
+                        Write, Offset,4, Two, false, ByteOrder::Little);
+                XStore32LeO32 = 4232 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Offset, 4, 4, false, ByteOrder::Little);
-                XStore64LeO32 = 4233 => AddressOffset => integers(2)
+                    => integer(
+                        Write, Offset,4, Four, false, ByteOrder::Little);
+                XStore64LeO32 = 4233 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Offset, 4, 8, false, ByteOrder::Little);
-                XLoad8U32Z = 4234 => AddressOffset => integers(2)
+                    => integer(
+                        Write, Offset,4, Eight, false, ByteOrder::Little);
+                XLoad8U32Z = 4234 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Zero, 4, 1, false, ByteOrder::Little);
-                XLoad8S32Z = 4235 => AddressOffset => integers(2)
+                    => integer(Read, Zero, 4, One, false, ByteOrder::Little);
+                XLoad8S32Z = 4235 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Zero, 4, 1, true, ByteOrder::Little);
-                XLoad16LeU32Z = 4236 => AddressOffset => integers(2)
+                    => integer(Read, Zero, 4, One, true, ByteOrder::Little);
+                XLoad16LeU32Z = 4236 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Zero, 4, 2, false, ByteOrder::Little);
-                XLoad16LeS32Z = 4237 => AddressOffset => integers(2)
+                    => integer(Read, Zero, 4, Two, false, ByteOrder::Little);
+                XLoad16LeS32Z = 4237 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Zero, 4, 2, true, ByteOrder::Little);
-                XLoad32LeZ = 4238 => AddressOffset => integers(2)
+                    => integer(Read, Zero, 4, Two, true, ByteOrder::Little);
+                XLoad32LeZ = 4238 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Zero, 4, 4, false, ByteOrder::Little);
-                XLoad64LeZ = 4239 => AddressOffset => integers(2)
+                    => integer(Read, Zero, 4, Four, false, ByteOrder::Little);
+                XLoad64LeZ = 4239 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Zero, 4, 8, false, ByteOrder::Little);
-                XStore8Z = 4240 => AddressOffset => integers(2) => Some(Signed)
-                    => integer(Write, Zero, 4, 1, false, ByteOrder::Little);
-                XStore16LeZ = 4241 => AddressOffset => integers(2)
+                    => integer(Read, Zero, 4, Eight, false, ByteOrder::Little);
+                XStore8Z = 4240 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Zero, 4, 2, false, ByteOrder::Little);
-                XStore32LeZ = 4242 => AddressOffset => integers(2)
+                    => integer(Write, Zero, 4, One, false, ByteOrder::Little);
+                XStore16LeZ = 4241 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Zero, 4, 4, false, ByteOrder::Little);
-                XStore64LeZ = 4243 => AddressOffset => integers(2)
+                    => integer(Write, Zero, 4, Two, false, ByteOrder::Little);
+                XStore32LeZ = 4242 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Zero, 4, 8, false, ByteOrder::Little);
-                XLoad8U32G32 = 4244 => AddressGuarded => integers(4)
+                    => integer(Write, Zero, 4, Four, false, ByteOrder::Little);
+                XStore64LeZ = 4243 => AddressOffsetStore => integers(2)
+                    => Some(Signed)
+                    => integer(Write, Zero, 4, Eight, false, ByteOrder::Little);
+                XLoad8U32G32 = 4244 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 4, 1, false, ByteOrder::Little);
-                XLoad8S32G32 = 4245 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,4, One, false, ByteOrder::Little);
+                XLoad8S32G32 = 4245 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 4, 1, true, ByteOrder::Little);
-                XLoad16LeU32G32 = 4246 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,4, One, true, ByteOrder::Little);
+                XLoad16LeU32G32 = 4246 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 4, 2, false, ByteOrder::Little);
-                XLoad16LeS32G32 = 4247 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,4, Two, false, ByteOrder::Little);
+                XLoad16LeS32G32 = 4247 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 4, 2, true, ByteOrder::Little);
-                XLoad32LeG32 = 4248 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,4, Two, true, ByteOrder::Little);
+                XLoad32LeG32 = 4248 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 4, 4, false, ByteOrder::Little);
-                XLoad64LeG32 = 4249 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,4, Four, false, ByteOrder::Little);
+                XLoad64LeG32 = 4249 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 4, 8, false, ByteOrder::Little);
-                XStore8G32 = 4250 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,4, Eight, false, ByteOrder::Little);
+                XStore8G32 = 4250 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(Write, Guarded, 4, 1, false, ByteOrder::Little);
-                XStore16LeG32 = 4251 => AddressGuarded => integers(4)
+                    => integer(
+                        Write, Guarded,4, One, false, ByteOrder::Little);
+                XStore16LeG32 = 4251 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(Write, Guarded, 4, 2, false, ByteOrder::Little);
-                XStore32LeG32 = 4252 => AddressGuarded => integers(4)
+                    => integer(
+                        Write, Guarded,4, Two, false, ByteOrder::Little);
+                XStore32LeG32 = 4252 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(Write, Guarded, 4, 4, false, ByteOrder::Little);
-                XStore64LeG32 = 4253 => AddressGuarded => integers(4)
+                    => integer(
+                        Write, Guarded,4, Four, false, ByteOrder::Little);
+                XStore64LeG32 = 4253 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(Write, Guarded, 4, 8, false, ByteOrder::Little);
-                XLoad8U32G32Bne = 4254 => AddressGuarded => integers(4)
+                    => integer(
+                        Write, Guarded,4, Eight, false, ByteOrder::Little);
+                XLoad8U32G32Bne = 4254 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 4, 1, false, ByteOrder::Little);
-                XLoad8S32G32Bne = 4255 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,4, One, false, ByteOrder::Little);
+                XLoad8S32G32Bne = 4255 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 4, 1, true, ByteOrder::Little);
-                XLoad16LeU32G32Bne = 4256 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,4, One, true, ByteOrder::Little);
+                XLoad16LeU32G32Bne = 4256 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 4, 2, false, ByteOrder::Little);
-                XLoad16LeS32G32Bne = 4257 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,4, Two, false, ByteOrder::Little);
+                XLoad16LeS32G32Bne = 4257 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 4, 2, true, ByteOrder::Little);
-                XLoad32LeG32Bne = 4258 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,4, Two, true, ByteOrder::Little);
+                XLoad32LeG32Bne = 4258 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 4, 4, false, ByteOrder::Little);
-                XLoad64LeG32Bne = 4259 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,4, Four, false, ByteOrder::Little);
+                XLoad64LeG32Bne = 4259 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 4, 8, false, ByteOrder::Little);
-                XStore8G32Bne = 4260 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,4, Eight, false, ByteOrder::Little);
+                XStore8G32Bne = 4260 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(Write, Guarded, 4, 1, false, ByteOrder::Little);
-                XStore16LeG32Bne = 4261 => AddressGuarded => integers(4)
+                    => integer(
+                        Write, Guarded,4, One, false, ByteOrder::Little);
+                XStore16LeG32Bne = 4261 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(Write, Guarded, 4, 2, false, ByteOrder::Little);
-                XStore32LeG32Bne = 4262 => AddressGuarded => integers(4)
+                    => integer(
+                        Write, Guarded,4, Two, false, ByteOrder::Little);
+                XStore32LeG32Bne = 4262 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(Write, Guarded, 4, 4, false, ByteOrder::Little);
-                XStore64LeG32Bne = 4263 => AddressGuarded => integers(4)
+                    => integer(
+                        Write, Guarded,4, Four, false, ByteOrder::Little);
+                XStore64LeG32Bne = 4263 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(Write, Guarded, 4, 8, false, ByteOrder::Little);
+                    => integer(
+                        Write, Guarded,4, Eight, false, ByteOrder::Little);
                 PushFrame = 4264 => None => nothing() => None;
                 PopFrame = 4265 => None => nothing() => None;
-                PushFrameSave = 4266 => U32 => nothing() => Some(Unsigned);
-                PopFrameRestore = 4267 => U32 => nothing() => Some(Unsigned);
+                PushFrameSave = 4266 => TwoU16 => nothing()
+                    => Some(Unsigned);
+                PopFrameRestore = 4267 => TwoU16 => nothing()
+                    => Some(Unsigned);
                 StackAlloc32 = 4268 => U32 => nothing() => Some(Unsigned);
                 StackFree32 = 4269 => U32 => nothing() => Some(Unsigned);
                 Zext8 = 4270 => TwoRegisters => integers(2) => None;
@@ -601,11 +689,12 @@ macro_rules! opcode_registry {
                 Xmin64S = 4311 => PackedRegisters => integers(3) => None;
                 Xmax64U = 4312 => PackedRegisters => integers(3) => None;
                 Xmax64S = 4313 => PackedRegisters => integers(3) => None;
-                XSelect32 = 4314 => FourRegisters => integers(4) => None;
-                XSelect64 = 4315 => FourRegisters => integers(4) => None;
-                Trap = 4316 => None => nothing() => None;
-                CallIndirectHost = 4317 => Byte => nothing() => Some(Unsigned);
-                Xpcadd = 4318 => RegisterTarget => integers(1) => None;
+                XSelect32 = 4314 => SelectRegisters => integers(4) => None;
+                XSelect64 = 4315 => SelectRegisters => integers(4) => None;
+                Trap = 4316 => Site => nothing() => None;
+                CallIndirectHost = 4317 => SyscallId => nothing()
+                    => Some(Unsigned);
+                Xpcadd = 4318 => RegisterDisplacement => integers(1) => None;
                 XmovFp = 4319 => Register => integers(1) => None;
                 XmovLr = 4320 => Register => integers(1) => None;
                 Bswap32 = 4321 => TwoRegisters => integers(2) => None;
@@ -618,99 +707,167 @@ macro_rules! opcode_registry {
                 XMulHi64U = 4326 => PackedRegisters => integers(3) => None;
                 Xbmask32 = 4327 => TwoRegisters => integers(2) => None;
                 Xbmask64 = 4328 => TwoRegisters => integers(2) => None;
-                XLoad16BeU32O32 = 4329 => AddressOffset => integers(2)
+                XLoad16BeU32O32 = 4329 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 4, 2, false, ByteOrder::Big);
-                XLoad16BeS32O32 = 4330 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,4, Two, false, ByteOrder::Big);
+                XLoad16BeS32O32 = 4330 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 4, 2, true, ByteOrder::Big);
-                XLoad32BeO32 = 4331 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,4, Two, true, ByteOrder::Big);
+                XLoad32BeO32 = 4331 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 4, 4, false, ByteOrder::Big);
-                XLoad64BeO32 = 4332 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,4, Four, false, ByteOrder::Big);
+                XLoad64BeO32 = 4332 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 4, 8, false, ByteOrder::Big);
-                XStore16BeO32 = 4333 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,4, Eight, false, ByteOrder::Big);
+                XStore16BeO32 = 4333 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Offset, 4, 2, false, ByteOrder::Big);
-                XStore32BeO32 = 4334 => AddressOffset => integers(2)
+                    => integer(
+                        Write, Offset,4, Two, false, ByteOrder::Big);
+                XStore32BeO32 = 4334 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Offset, 4, 4, false, ByteOrder::Big);
-                XStore64BeO32 = 4335 => AddressOffset => integers(2)
+                    => integer(
+                        Write, Offset,4, Four, false, ByteOrder::Big);
+                XStore64BeO32 = 4335 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Offset, 4, 8, false, ByteOrder::Big);
-                Fload32BeO32 = 4336 => AddressOffset => two(Float, Integer)
+                    => integer(
+                        Write, Offset,4, Eight, false, ByteOrder::Big);
+                Fload32BeO32 = 4336 => AddressOffsetLoad
+                    => two(Float, Integer)
                     => Some(Signed)
-                    => float(Read, Offset, 4, 4, ByteOrder::Big);
-                Fload64BeO32 = 4337 => AddressOffset => two(Float, Integer)
+                    => float(Read, Offset, 4, Four, ByteOrder::Big);
+                Fload64BeO32 = 4337 => AddressOffsetLoad
+                    => two(Float, Integer)
                     => Some(Signed)
-                    => float(Read, Offset, 4, 8, ByteOrder::Big);
-                Fstore32BeO32 = 4338 => AddressOffset => two(Float, Integer)
+                    => float(Read, Offset, 4, Eight, ByteOrder::Big);
+                Fstore32BeO32 = 4338 => AddressOffsetStore
+                    => two(Float, Integer)
                     => Some(Signed)
-                    => float(Write, Offset, 4, 4, ByteOrder::Big);
-                Fstore64BeO32 = 4339 => AddressOffset => two(Float, Integer)
+                    => float(Write, Offset, 4, Four, ByteOrder::Big);
+                Fstore64BeO32 = 4339 => AddressOffsetStore
+                    => two(Float, Integer)
                     => Some(Signed)
-                    => float(Write, Offset, 4, 8, ByteOrder::Big);
-                Fload32LeO32 = 4340 => AddressOffset => two(Float, Integer)
+                    => float(Write, Offset, 4, Eight, ByteOrder::Big);
+                Fload32LeO32 = 4340 => AddressOffsetLoad
+                    => two(Float, Integer)
                     => Some(Signed)
-                    => float(Read, Offset, 4, 4, ByteOrder::Little);
-                Fload64LeO32 = 4341 => AddressOffset => two(Float, Integer)
+                    => float(Read, Offset, 4, Four, ByteOrder::Little);
+                Fload64LeO32 = 4341 => AddressOffsetLoad
+                    => two(Float, Integer)
                     => Some(Signed)
-                    => float(Read, Offset, 4, 8, ByteOrder::Little);
-                Fstore32LeO32 = 4342 => AddressOffset => two(Float, Integer)
+                    => float(Read, Offset, 4, Eight, ByteOrder::Little);
+                Fstore32LeO32 = 4342 => AddressOffsetStore
+                    => two(Float, Integer)
                     => Some(Signed)
-                    => float(Write, Offset, 4, 4, ByteOrder::Little);
-                Fstore64LeO32 = 4343 => AddressOffset => two(Float, Integer)
+                    => float(Write, Offset, 4, Four, ByteOrder::Little);
+                Fstore64LeO32 = 4343 => AddressOffsetStore
+                    => two(Float, Integer)
                     => Some(Signed)
-                    => float(Write, Offset, 4, 8, ByteOrder::Little);
-                Fload32LeZ = 4344 => AddressOffset => two(Float, Integer)
+                    => float(Write, Offset, 4, Eight, ByteOrder::Little);
+                Fload32LeZ = 4344 => AddressOffsetLoad => two(Float, Integer)
                     => Some(Signed)
-                    => float(Read, Zero, 4, 4, ByteOrder::Little);
-                Fload64LeZ = 4345 => AddressOffset => two(Float, Integer)
+                    => float(Read, Zero, 4, Four, ByteOrder::Little);
+                Fload64LeZ = 4345 => AddressOffsetLoad => two(Float, Integer)
                     => Some(Signed)
-                    => float(Read, Zero, 4, 8, ByteOrder::Little);
-                Fstore32LeZ = 4346 => AddressOffset => two(Float, Integer)
+                    => float(Read, Zero, 4, Eight, ByteOrder::Little);
+                Fstore32LeZ = 4346 => AddressOffsetStore
+                    => two(Float, Integer)
                     => Some(Signed)
-                    => float(Write, Zero, 4, 4, ByteOrder::Little);
-                Fstore64LeZ = 4347 => AddressOffset => two(Float, Integer)
+                    => float(Write, Zero, 4, Four, ByteOrder::Little);
+                Fstore64LeZ = 4347 => AddressOffsetStore
+                    => two(Float, Integer)
                     => Some(Signed)
-                    => float(Write, Zero, 4, 8, ByteOrder::Little);
-                Fload32LeG32 = 4348 => RegisterU32
+                    => float(Write, Zero, 4, Eight, ByteOrder::Little);
+                Fload32LeG32 = 4348 => AddressGuardedLoad
                     => four(Float, Integer, Integer, Integer)
                     => Some(Unsigned)
-                    => float(Read, Guarded, 4, 4, ByteOrder::Little);
-                Fload64LeG32 = 4349 => RegisterU32
+                    => float(Read, Guarded, 4, Four, ByteOrder::Little);
+                Fload64LeG32 = 4349 => AddressGuardedLoad
                     => four(Float, Integer, Integer, Integer)
                     => Some(Unsigned)
-                    => float(Read, Guarded, 4, 8, ByteOrder::Little);
-                Fstore32LeG32 = 4350 => U32Register
+                    => float(Read, Guarded, 4, Eight, ByteOrder::Little);
+                Fstore32LeG32 = 4350 => AddressGuardedStore
                     => four(Float, Integer, Integer, Integer)
                     => Some(Unsigned)
-                    => float(Write, Guarded, 4, 4, ByteOrder::Little);
-                Fstore64LeG32 = 4351 => U32Register
+                    => float(Write, Guarded, 4, Four, ByteOrder::Little);
+                Fstore64LeG32 = 4351 => AddressGuardedStore
                     => four(Float, Integer, Integer, Integer)
                     => Some(Unsigned)
-                    => float(Write, Guarded, 4, 8, ByteOrder::Little);
-                VLoad128O32 = 4352 => AddressOffset => two(Vector, Integer)
+                    => float(Write, Guarded, 4, Eight, ByteOrder::Little);
+                VLoad128O32 = 4352 => AddressOffsetLoad
+                    => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Read, Offset, 4, 1, 1, 16, false);
-                Vstore128LeO32 = 4353 => AddressOffset => two(Vector, Integer)
+                    => vector(Packing {
+                        direction: Read,
+                        family: Offset,
+                        address_bytes: 4,
+                        width: Sixteen,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
+                Vstore128LeO32 = 4353 => AddressOffsetStore
+                    => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Write, Offset, 4, 1, 1, 16, false);
-                VLoad128Z = 4354 => AddressOffset => two(Vector, Integer)
+                    => vector(Packing {
+                        direction: Write,
+                        family: Offset,
+                        address_bytes: 4,
+                        width: Sixteen,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
+                VLoad128Z = 4354 => AddressOffsetLoad => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Read, Zero, 4, 1, 1, 16, false);
-                Vstore128LeZ = 4355 => AddressOffset => two(Vector, Integer)
+                    => vector(Packing {
+                        direction: Read,
+                        family: Zero,
+                        address_bytes: 4,
+                        width: Sixteen,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
+                Vstore128LeZ = 4355 => AddressOffsetStore
+                    => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Write, Zero, 4, 1, 1, 16, false);
-                VLoad128G32 = 4356 => AddressGuarded
+                    => vector(Packing {
+                        direction: Write,
+                        family: Zero,
+                        address_bytes: 4,
+                        width: Sixteen,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
+                VLoad128G32 = 4356 => AddressGuardedLoad
                     => four(Vector, Integer, Integer, Integer)
                     => Some(Unsigned)
-                    => vector(Read, Guarded, 4, 1, 1, 16, false);
-                Vstore128LeG32 = 4357 => AddressGuarded
+                    => vector(Packing {
+                        direction: Read,
+                        family: Guarded,
+                        address_bytes: 4,
+                        width: Sixteen,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
+                Vstore128LeG32 = 4357 => AddressGuardedStore
                     => four(Vector, Integer, Integer, Integer)
                     => Some(Unsigned)
-                    => vector(Write, Guarded, 4, 1, 1, 16, false);
+                    => vector(Packing {
+                        direction: Write,
+                        family: Guarded,
+                        address_bytes: 4,
+                        width: Sixteen,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
                 Fmov = 4358 => TwoRegisters => floats(2) => None;
                 Vmov = 4359 => TwoRegisters => vectors(2) => None;
                 BitcastIntFromFloat32 = 4360 => TwoRegisters
@@ -726,7 +883,7 @@ macro_rules! opcode_registry {
                     => two(Float, Integer)
                     => None;
                 FConst32 = 4364 => RegisterU32 => floats(1) => Some(Unsigned);
-                FConst64 = 4365 => RegisterI64 => floats(1) => Some(Unsigned);
+                FConst64 = 4365 => RegisterF64 => floats(1) => Some(Unsigned);
                 Feq32 = 4366 => ThreeRegisters => three(Integer, Float, Float)
                     => None;
                 Fneq32 = 4367 => ThreeRegisters => three(Integer, Float, Float)
@@ -743,10 +900,10 @@ macro_rules! opcode_registry {
                     => None;
                 Flteq64 = 4373 => ThreeRegisters => three(Integer, Float, Float)
                     => None;
-                FSelect32 = 4374 => FourRegisters
+                FSelect32 = 4374 => SelectRegisters
                     => four(Float, Integer, Float, Float)
                     => None;
-                FSelect64 = 4375 => FourRegisters
+                FSelect64 = 4375 => SelectRegisters
                     => four(Float, Integer, Float, Float)
                     => None;
                 F32FromF64 = 4376 => TwoRegisters => floats(2) => None;
@@ -803,336 +960,195 @@ macro_rules! opcode_registry {
                 FCopySign64 = 4403 => PackedRegisters => floats(3) => None;
                 Fadd32 = 4404 => PackedRegisters => floats(3) => None;
                 Fsub32 = 4405 => PackedRegisters => floats(3) => None;
-                Vsubf32x4 = 4406 => Unsupported => vectors(3) => None;
                 Fmul32 = 4407 => PackedRegisters => floats(3) => None;
-                Vmulf32x4 = 4408 => Unsupported => vectors(3) => None;
                 Fdiv32 = 4409 => PackedRegisters => floats(3) => None;
-                Vdivf32x4 = 4410 => Unsupported => vectors(3) => None;
                 Fmaximum32 = 4411 => PackedRegisters => floats(3) => None;
                 Fminimum32 = 4412 => PackedRegisters => floats(3) => None;
                 Ftrunc32 = 4413 => TwoRegisters => floats(2) => None;
-                Vtrunc32x4 = 4414 => Unsupported => vectors(2) => None;
-                Vtrunc64x2 = 4415 => Unsupported => vectors(2) => None;
                 Ffloor32 = 4416 => TwoRegisters => floats(2) => None;
-                Vfloor32x4 = 4417 => Unsupported => vectors(2) => None;
-                Vfloor64x2 = 4418 => Unsupported => vectors(2) => None;
                 Fceil32 = 4419 => TwoRegisters => floats(2) => None;
-                Vceil32x4 = 4420 => Unsupported => vectors(2) => None;
-                Vceil64x2 = 4421 => Unsupported => vectors(2) => None;
                 Fnearest32 = 4422 => TwoRegisters => floats(2) => None;
                 Fsqrt32 = 4423 => TwoRegisters => floats(2) => None;
-                Vsqrt32x4 = 4424 => Unsupported => vectors(2) => None;
-                Vsqrt64x2 = 4425 => Unsupported => vectors(2) => None;
                 Fneg32 = 4426 => TwoRegisters => floats(2) => None;
-                Vnegf32x4 = 4427 => Unsupported => vectors(2) => None;
                 Fabs32 = 4428 => TwoRegisters => floats(2) => None;
                 Fadd64 = 4429 => PackedRegisters => floats(3) => None;
                 Fsub64 = 4430 => PackedRegisters => floats(3) => None;
                 Fmul64 = 4431 => PackedRegisters => floats(3) => None;
                 Fdiv64 = 4432 => PackedRegisters => floats(3) => None;
-                VDivF64x2 = 4433 => Unsupported => vectors(3) => None;
                 Fmaximum64 = 4434 => PackedRegisters => floats(3) => None;
                 Fminimum64 = 4435 => PackedRegisters => floats(3) => None;
                 Ftrunc64 = 4436 => TwoRegisters => floats(2) => None;
                 Ffloor64 = 4437 => TwoRegisters => floats(2) => None;
                 Fceil64 = 4438 => TwoRegisters => floats(2) => None;
                 Fnearest64 = 4439 => TwoRegisters => floats(2) => None;
-                Vnearest32x4 = 4440 => Unsupported => vectors(2) => None;
-                Vnearest64x2 = 4441 => Unsupported => vectors(2) => None;
                 Fsqrt64 = 4442 => TwoRegisters => floats(2) => None;
                 Fneg64 = 4443 => TwoRegisters => floats(2) => None;
                 Fabs64 = 4444 => TwoRegisters => floats(2) => None;
                 Vconst128 = 4445 => RegisterU128 => vectors(1)
                     => Some(Unsigned);
-                VAddI8x16 = 4446 => Unsupported => vectors(3) => None;
-                VAddI16x8 = 4447 => Unsupported => vectors(3) => None;
-                VAddI32x4 = 4448 => Unsupported => vectors(3) => None;
-                VAddI64x2 = 4449 => Unsupported => vectors(3) => None;
-                VAddF32x4 = 4450 => Unsupported => vectors(3) => None;
-                VAddF64x2 = 4451 => Unsupported => vectors(3) => None;
-                VAddI8x16Sat = 4452 => Unsupported => vectors(3) => None;
-                VAddU8x16Sat = 4453 => Unsupported => vectors(3) => None;
-                VAddI16x8Sat = 4454 => Unsupported => vectors(3) => None;
-                VAddU16x8Sat = 4455 => Unsupported => vectors(3) => None;
-                VAddpairwiseI16x8S = 4456 => Unsupported => vectors(3) => None;
-                VAddpairwiseI32x4S = 4457 => Unsupported => vectors(3) => None;
-                VShlI8x16 = 4458 => Unsupported
-                    => three(Vector, Vector, Integer)
-                    => None;
-                VShlI16x8 = 4459 => Unsupported
-                    => three(Vector, Vector, Integer)
-                    => None;
-                VShlI32x4 = 4460 => Unsupported
-                    => three(Vector, Vector, Integer)
-                    => None;
-                VShlI64x2 = 4461 => Unsupported
-                    => three(Vector, Vector, Integer)
-                    => None;
-                VShrI8x16S = 4462 => Unsupported
-                    => three(Vector, Vector, Integer)
-                    => None;
-                VShrI16x8S = 4463 => Unsupported
-                    => three(Vector, Vector, Integer)
-                    => None;
-                VShrI32x4S = 4464 => Unsupported
-                    => three(Vector, Vector, Integer)
-                    => None;
-                VShrI64x2S = 4465 => Unsupported
-                    => three(Vector, Vector, Integer)
-                    => None;
-                VShrI8x16U = 4466 => Unsupported
-                    => three(Vector, Vector, Integer)
-                    => None;
-                VShrI16x8U = 4467 => Unsupported
-                    => three(Vector, Vector, Integer)
-                    => None;
-                VShrI32x4U = 4468 => Unsupported
-                    => three(Vector, Vector, Integer)
-                    => None;
-                VShrI64x2U = 4469 => Unsupported
-                    => three(Vector, Vector, Integer)
-                    => None;
-                VSplatX8 = 4470 => Unsupported => two(Vector, Integer) => None;
-                VSplatX16 = 4471 => Unsupported => two(Vector, Integer) => None;
-                VSplatX32 = 4472 => Unsupported => two(Vector, Integer) => None;
-                VSplatX64 = 4473 => Unsupported => two(Vector, Integer) => None;
-                VSplatF32 = 4474 => Unsupported => two(Vector, Float) => None;
-                VSplatF64 = 4475 => Unsupported => two(Vector, Float) => None;
-                VLoad8x8SZ = 4476 => AddressOffset => two(Vector, Integer)
+                VLoad8x8SZ = 4476 => AddressOffsetLoad => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Read, Zero, 4, 1, 2, 8, true);
-                VLoad8x8UZ = 4477 => AddressOffset => two(Vector, Integer)
+                    => vector(Packing {
+                        direction: Read,
+                        family: Zero,
+                        address_bytes: 4,
+                        width: Eight,
+                        lane: One,
+                        lane_register_bytes: 2,
+                        signed: true,
+                    });
+                VLoad8x8UZ = 4477 => AddressOffsetLoad => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Read, Zero, 4, 1, 2, 8, false);
-                VLoad16x4LeSZ = 4478 => AddressOffset => two(Vector, Integer)
+                    => vector(Packing {
+                        direction: Read,
+                        family: Zero,
+                        address_bytes: 4,
+                        width: Eight,
+                        lane: One,
+                        lane_register_bytes: 2,
+                        signed: false,
+                    });
+                VLoad16x4LeSZ = 4478 => AddressOffsetLoad
+                    => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Read, Zero, 4, 2, 4, 4, true);
-                VLoad16x4LeUZ = 4479 => AddressOffset => two(Vector, Integer)
+                    => vector(Packing {
+                        direction: Read,
+                        family: Zero,
+                        address_bytes: 4,
+                        width: Eight,
+                        lane: Two,
+                        lane_register_bytes: 4,
+                        signed: true,
+                    });
+                VLoad16x4LeUZ = 4479 => AddressOffsetLoad
+                    => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Read, Zero, 4, 2, 4, 4, false);
-                VLoad32x2LeSZ = 4480 => AddressOffset => two(Vector, Integer)
+                    => vector(Packing {
+                        direction: Read,
+                        family: Zero,
+                        address_bytes: 4,
+                        width: Eight,
+                        lane: Two,
+                        lane_register_bytes: 4,
+                        signed: false,
+                    });
+                VLoad32x2LeSZ = 4480 => AddressOffsetLoad
+                    => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Read, Zero, 4, 4, 8, 2, true);
-                VLoad32x2LeUZ = 4481 => AddressOffset => two(Vector, Integer)
+                    => vector(Packing {
+                        direction: Read,
+                        family: Zero,
+                        address_bytes: 4,
+                        width: Eight,
+                        lane: Four,
+                        lane_register_bytes: 8,
+                        signed: true,
+                    });
+                VLoad32x2LeUZ = 4481 => AddressOffsetLoad
+                    => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Read, Zero, 4, 4, 8, 2, false);
-                VBand128 = 4482 => Unsupported => vectors(3) => None;
-                VBor128 = 4483 => Unsupported => vectors(3) => None;
-                VBxor128 = 4484 => Unsupported => vectors(3) => None;
-                VBnot128 = 4485 => Unsupported => vectors(2) => None;
-                VBitselect128 = 4486 => Unsupported => vectors(4) => None,
-                    mask(1);
-                Vbitmask8x16 = 4487 => Unsupported => two(Integer, Vector)
-                    => None;
-                Vbitmask16x8 = 4488 => Unsupported => two(Integer, Vector)
-                    => None;
-                Vbitmask32x4 = 4489 => Unsupported => two(Integer, Vector)
-                    => None;
-                Vbitmask64x2 = 4490 => Unsupported => two(Integer, Vector)
-                    => None;
-                Valltrue8x16 = 4491 => Unsupported => two(Integer, Vector)
-                    => None;
-                Valltrue16x8 = 4492 => Unsupported => two(Integer, Vector)
-                    => None;
-                Valltrue32x4 = 4493 => Unsupported => two(Integer, Vector)
-                    => None;
-                Valltrue64x2 = 4494 => Unsupported => two(Integer, Vector)
-                    => None;
-                Vanytrue8x16 = 4495 => Unsupported => two(Integer, Vector)
-                    => None;
-                Vanytrue16x8 = 4496 => Unsupported => two(Integer, Vector)
-                    => None;
-                Vanytrue32x4 = 4497 => Unsupported => two(Integer, Vector)
-                    => None;
-                Vanytrue64x2 = 4498 => Unsupported => two(Integer, Vector)
-                    => None;
-                VF32x4FromI32x4S = 4499 => Unsupported => vectors(2) => None;
-                VF32x4FromI32x4U = 4500 => Unsupported => vectors(2) => None;
-                VF64x2FromI64x2S = 4501 => Unsupported => vectors(2) => None;
-                VF64x2FromI64x2U = 4502 => Unsupported => vectors(2) => None;
-                VI32x4FromF32x4S = 4503 => Unsupported => vectors(2) => None;
-                VI32x4FromF32x4U = 4504 => Unsupported => vectors(2) => None;
-                VI64x2FromF64x2S = 4505 => Unsupported => vectors(2) => None;
-                VI64x2FromF64x2U = 4506 => Unsupported => vectors(2) => None;
-                VWidenLow8x16S = 4507 => Unsupported => vectors(2) => None;
-                VWidenLow8x16U = 4508 => Unsupported => vectors(2) => None;
-                VWidenLow16x8S = 4509 => Unsupported => vectors(2) => None;
-                VWidenLow16x8U = 4510 => Unsupported => vectors(2) => None;
-                VWidenLow32x4S = 4511 => Unsupported => vectors(2) => None;
-                VWidenLow32x4U = 4512 => Unsupported => vectors(2) => None;
-                VWidenHigh8x16S = 4513 => Unsupported => vectors(2) => None;
-                VWidenHigh8x16U = 4514 => Unsupported => vectors(2) => None;
-                VWidenHigh16x8S = 4515 => Unsupported => vectors(2) => None;
-                VWidenHigh16x8U = 4516 => Unsupported => vectors(2) => None;
-                VWidenHigh32x4S = 4517 => Unsupported => vectors(2) => None;
-                VWidenHigh32x4U = 4518 => Unsupported => vectors(2) => None;
-                Vnarrow16x8S = 4519 => Unsupported => vectors(3) => None;
-                Vnarrow16x8U = 4520 => Unsupported => vectors(3) => None;
-                Vnarrow32x4S = 4521 => Unsupported => vectors(3) => None;
-                Vnarrow32x4U = 4522 => Unsupported => vectors(3) => None;
-                Vnarrow64x2S = 4523 => Unsupported => vectors(3) => None;
-                Vnarrow64x2U = 4524 => Unsupported => vectors(3) => None;
-                Vunarrow64x2U = 4525 => Unsupported => vectors(3) => None;
-                VFpromoteLow = 4526 => Unsupported => vectors(2) => None;
-                VFdemote = 4527 => Unsupported => vectors(2) => None;
-                VSubI8x16 = 4528 => Unsupported => vectors(3) => None;
-                VSubI16x8 = 4529 => Unsupported => vectors(3) => None;
-                VSubI32x4 = 4530 => Unsupported => vectors(3) => None;
-                VSubI64x2 = 4531 => Unsupported => vectors(3) => None;
-                VSubF64x2 = 4532 => Unsupported => vectors(3) => None;
-                VSubI8x16Sat = 4533 => Unsupported => vectors(3) => None;
-                VSubU8x16Sat = 4534 => Unsupported => vectors(3) => None;
-                VSubI16x8Sat = 4535 => Unsupported => vectors(3) => None;
-                VSubU16x8Sat = 4536 => Unsupported => vectors(3) => None;
-                VMulI8x16 = 4537 => Unsupported => vectors(3) => None;
-                VMulI16x8 = 4538 => Unsupported => vectors(3) => None;
-                VMulI32x4 = 4539 => Unsupported => vectors(3) => None;
-                VMulI64x2 = 4540 => Unsupported => vectors(3) => None;
-                VMulF64x2 = 4541 => Unsupported => vectors(3) => None;
-                VQmulrsI16x8 = 4542 => Unsupported => vectors(3) => None;
-                VPopcnt8x16 = 4543 => Unsupported => vectors(2) => None;
+                    => vector(Packing {
+                        direction: Read,
+                        family: Zero,
+                        address_bytes: 4,
+                        width: Eight,
+                        lane: Four,
+                        lane_register_bytes: 8,
+                        signed: false,
+                    });
                 XExtractV8x16 = 4544 => TwoRegistersU8 => two(Integer, Vector)
-                    => Some(Unsigned), lane(16, 1, Some(false));
+                    => Some(Unsigned),
+                    Lane { lanes: 16, bytes: 1, signed: Some(false) };
                 XExtractV16x8 = 4545 => TwoRegistersU8 => two(Integer, Vector)
-                    => Some(Unsigned), lane(8, 2, Some(false));
+                    => Some(Unsigned),
+                    Lane { lanes: 8, bytes: 2, signed: Some(false) };
                 XExtractV32x4 = 4546 => TwoRegistersU8 => two(Integer, Vector)
-                    => Some(Unsigned), lane(4, 4, None);
+                    => Some(Unsigned),
+                    Lane { lanes: 4, bytes: 4, signed: None };
                 XExtractV64x2 = 4547 => TwoRegistersU8 => two(Integer, Vector)
-                    => Some(Unsigned), lane(2, 8, None);
+                    => Some(Unsigned),
+                    Lane { lanes: 2, bytes: 8, signed: None };
                 FExtractV32x4 = 4548 => TwoRegistersU8 => two(Float, Vector)
-                    => Some(Unsigned), lane(4, 4, None);
+                    => Some(Unsigned),
+                    Lane { lanes: 4, bytes: 4, signed: None };
                 FExtractV64x2 = 4549 => TwoRegistersU8 => two(Float, Vector)
-                    => Some(Unsigned), lane(2, 8, None);
+                    => Some(Unsigned),
+                    Lane { lanes: 2, bytes: 8, signed: None };
                 VInsertX8 = 4550 => ThreeRegistersU8
                     => three(Vector, Vector, Integer)
-                    => Some(Unsigned), lane(16, 1, None);
+                    => Some(Unsigned),
+                    Lane { lanes: 16, bytes: 1, signed: None };
                 VInsertX16 = 4551 => ThreeRegistersU8
                     => three(Vector, Vector, Integer)
-                    => Some(Unsigned), lane(8, 2, None);
+                    => Some(Unsigned),
+                    Lane { lanes: 8, bytes: 2, signed: None };
                 VInsertX32 = 4552 => ThreeRegistersU8
                     => three(Vector, Vector, Integer)
-                    => Some(Unsigned), lane(4, 4, None);
+                    => Some(Unsigned),
+                    Lane { lanes: 4, bytes: 4, signed: None };
                 VInsertX64 = 4553 => ThreeRegistersU8
                     => three(Vector, Vector, Integer)
-                    => Some(Unsigned), lane(2, 8, None);
+                    => Some(Unsigned),
+                    Lane { lanes: 2, bytes: 8, signed: None };
                 VInsertF32 = 4554 => ThreeRegistersU8
                     => three(Vector, Vector, Float)
-                    => Some(Unsigned), lane(4, 4, None);
+                    => Some(Unsigned),
+                    Lane { lanes: 4, bytes: 4, signed: None };
                 VInsertF64 = 4555 => ThreeRegistersU8
                     => three(Vector, Vector, Float)
-                    => Some(Unsigned), lane(2, 8, None);
-                Veq8x16 = 4556 => Unsupported => vectors(3) => None;
-                Vneq8x16 = 4557 => Unsupported => vectors(3) => None;
-                Vslt8x16 = 4558 => Unsupported => vectors(3) => None;
-                Vslteq8x16 = 4559 => Unsupported => vectors(3) => None;
-                Vult8x16 = 4560 => Unsupported => vectors(3) => None;
-                Vulteq8x16 = 4561 => Unsupported => vectors(3) => None;
-                Veq16x8 = 4562 => Unsupported => vectors(3) => None;
-                Vneq16x8 = 4563 => Unsupported => vectors(3) => None;
-                Vslt16x8 = 4564 => Unsupported => vectors(3) => None;
-                Vslteq16x8 = 4565 => Unsupported => vectors(3) => None;
-                Vult16x8 = 4566 => Unsupported => vectors(3) => None;
-                Vulteq16x8 = 4567 => Unsupported => vectors(3) => None;
-                Veq32x4 = 4568 => Unsupported => vectors(3) => None;
-                Vneq32x4 = 4569 => Unsupported => vectors(3) => None;
-                Vslt32x4 = 4570 => Unsupported => vectors(3) => None;
-                Vslteq32x4 = 4571 => Unsupported => vectors(3) => None;
-                Vult32x4 = 4572 => Unsupported => vectors(3) => None;
-                Vulteq32x4 = 4573 => Unsupported => vectors(3) => None;
-                Veq64x2 = 4574 => Unsupported => vectors(3) => None;
-                Vneq64x2 = 4575 => Unsupported => vectors(3) => None;
-                Vslt64x2 = 4576 => Unsupported => vectors(3) => None;
-                Vslteq64x2 = 4577 => Unsupported => vectors(3) => None;
-                Vult64x2 = 4578 => Unsupported => vectors(3) => None;
-                Vulteq64x2 = 4579 => Unsupported => vectors(3) => None;
-                Vneg8x16 = 4580 => Unsupported => vectors(2) => None;
-                Vneg16x8 = 4581 => Unsupported => vectors(2) => None;
-                Vneg32x4 = 4582 => Unsupported => vectors(2) => None;
-                Vneg64x2 = 4583 => Unsupported => vectors(2) => None;
-                VnegF64x2 = 4584 => Unsupported => vectors(2) => None;
-                Vmin8x16S = 4585 => Unsupported => vectors(3) => None;
-                Vmin8x16U = 4586 => Unsupported => vectors(3) => None;
-                Vmin16x8S = 4587 => Unsupported => vectors(3) => None;
-                Vmin16x8U = 4588 => Unsupported => vectors(3) => None;
-                Vmax8x16S = 4589 => Unsupported => vectors(3) => None;
-                Vmax8x16U = 4590 => Unsupported => vectors(3) => None;
-                Vmax16x8S = 4591 => Unsupported => vectors(3) => None;
-                Vmax16x8U = 4592 => Unsupported => vectors(3) => None;
-                Vmin32x4S = 4593 => Unsupported => vectors(3) => None;
-                Vmin32x4U = 4594 => Unsupported => vectors(3) => None;
-                Vmax32x4S = 4595 => Unsupported => vectors(3) => None;
-                Vmax32x4U = 4596 => Unsupported => vectors(3) => None;
-                Vabs8x16 = 4597 => Unsupported => vectors(2) => None;
-                Vabs16x8 = 4598 => Unsupported => vectors(2) => None;
-                Vabs32x4 = 4599 => Unsupported => vectors(2) => None;
-                Vabs64x2 = 4600 => Unsupported => vectors(2) => None;
-                Vabsf32x4 = 4601 => Unsupported => vectors(2) => None;
-                Vabsf64x2 = 4602 => Unsupported => vectors(2) => None;
-                Vmaximumf32x4 = 4603 => Unsupported => vectors(3) => None;
-                Vmaximumf64x2 = 4604 => Unsupported => vectors(3) => None;
-                Vminimumf32x4 = 4605 => Unsupported => vectors(3) => None;
-                Vminimumf64x2 = 4606 => Unsupported => vectors(3) => None;
+                    => Some(Unsigned),
+                    Lane { lanes: 2, bytes: 8, signed: None };
                 VShuffle = 4607 => ThreeRegistersU128 => vectors(3)
                     => Some(Unsigned);
-                Vswizzlei8x16 = 4608 => Unsupported => vectors(3) => None;
-                Vavground8x16 = 4609 => Unsupported => vectors(3) => None;
-                Vavground16x8 = 4610 => Unsupported => vectors(3) => None;
-                VeqF32x4 = 4611 => Unsupported => vectors(3) => None;
-                VneqF32x4 = 4612 => Unsupported => vectors(3) => None;
-                VltF32x4 = 4613 => Unsupported => vectors(3) => None;
-                VlteqF32x4 = 4614 => Unsupported => vectors(3) => None;
-                VeqF64x2 = 4615 => Unsupported => vectors(3) => None;
-                VneqF64x2 = 4616 => Unsupported => vectors(3) => None;
-                VltF64x2 = 4617 => Unsupported => vectors(3) => None;
-                VlteqF64x2 = 4618 => Unsupported => vectors(3) => None;
-                Vfma32x4 = 4619 => Unsupported => vectors(4) => None;
-                Vfma64x2 = 4620 => Unsupported => vectors(4) => None;
-                Vselect = 4621 => Unsupported
-                    => four(Vector, Integer, Vector, Vector)
-                    => None;
                 Xadd128 = 4622 => SixRegisters => integers(6) => None;
                 Xsub128 = 4623 => SixRegisters => integers(6) => None;
-                Xwidemul64S = 4624 => FourRegisters => integers(4) => None;
-                Xwidemul64U = 4625 => FourRegisters => integers(4) => None;
-                AtomicLoadI8 = 4626 => Atomic => integers(2) => Some(Signed)
+                Xwidemul64S = 4624 => WideMultiply => integers(4) => None;
+                Xwidemul64U = 4625 => WideMultiply => integers(4) => None;
+                AtomicLoadI8 = 4626 => AtomicLoad => integers(2) => Some(Signed)
                     => atomic(
                         AtomicOperation::Load,
                         Read,
-                        1,
+                        One,
                         ByteOrder::Little,
                     );
-                AtomicLoadI16Little = 4627 => Atomic => integers(2)
+                AtomicLoadI16Little = 4627 => AtomicLoad => integers(2)
                     => Some(Signed)
                     => atomic(
                         AtomicOperation::Load,
                         Read,
-                        2,
+                        Two,
                         ByteOrder::Little,
                     );
-                AtomicLoadI16Big = 4628 => Atomic => integers(2) => Some(Signed)
-                    => atomic(AtomicOperation::Load, Read, 2, ByteOrder::Big);
-                AtomicLoadI32Little = 4629 => Atomic => integers(2)
+                AtomicLoadI16Big = 4628 => AtomicLoad => integers(2)
+                    => Some(Signed)
+                    => atomic(
+                        AtomicOperation::Load, Read,Two, ByteOrder::Big);
+                AtomicLoadI32Little = 4629 => AtomicLoad => integers(2)
                     => Some(Signed)
                     => atomic(
                         AtomicOperation::Load,
                         Read,
-                        4,
+                        Four,
                         ByteOrder::Little,
                     );
-                AtomicLoadI32Big = 4630 => Atomic => integers(2) => Some(Signed)
-                    => atomic(AtomicOperation::Load, Read, 4, ByteOrder::Big);
-                AtomicLoadI64Little = 4631 => Atomic => integers(2)
+                AtomicLoadI32Big = 4630 => AtomicLoad => integers(2)
+                    => Some(Signed)
+                    => atomic(
+                        AtomicOperation::Load, Read,Four, ByteOrder::Big);
+                AtomicLoadI64Little = 4631 => AtomicLoad => integers(2)
                     => Some(Signed)
                     => atomic(
                         AtomicOperation::Load,
                         Read,
-                        8,
+                        Eight,
                         ByteOrder::Little,
                     );
-                AtomicLoadI64Big = 4632 => Atomic => integers(2) => Some(Signed)
-                    => atomic(AtomicOperation::Load, Read, 8, ByteOrder::Big);
-                AtomicStoreI8 = 4633 => Atomic
-                    => Banks::new([
+                AtomicLoadI64Big = 4632 => AtomicLoad => integers(2)
+                    => Some(Signed)
+                    => atomic(
+                        AtomicOperation::Load, Read,Eight, ByteOrder::Big);
+                AtomicStoreI8 = 4633 => AtomicStore
+                    => Banks([
                         None,
                         Some(Integer),
                         Some(Integer),
@@ -1144,11 +1160,11 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Store,
                         Write,
-                        1,
+                        One,
                         ByteOrder::Little,
                     );
-                AtomicStoreI16Little = 4634 => Atomic
-                    => Banks::new([
+                AtomicStoreI16Little = 4634 => AtomicStore
+                    => Banks([
                         None,
                         Some(Integer),
                         Some(Integer),
@@ -1160,11 +1176,11 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Store,
                         Write,
-                        2,
+                        Two,
                         ByteOrder::Little,
                     );
-                AtomicStoreI16Big = 4635 => Atomic
-                    => Banks::new([
+                AtomicStoreI16Big = 4635 => AtomicStore
+                    => Banks([
                         None,
                         Some(Integer),
                         Some(Integer),
@@ -1173,9 +1189,10 @@ macro_rules! opcode_registry {
                         None,
                     ])
                     => Some(Signed)
-                    => atomic(AtomicOperation::Store, Write, 2, ByteOrder::Big);
-                AtomicStoreI32Little = 4636 => Atomic
-                    => Banks::new([
+                    => atomic(
+                        AtomicOperation::Store, Write,Two, ByteOrder::Big);
+                AtomicStoreI32Little = 4636 => AtomicStore
+                    => Banks([
                         None,
                         Some(Integer),
                         Some(Integer),
@@ -1187,11 +1204,11 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Store,
                         Write,
-                        4,
+                        Four,
                         ByteOrder::Little,
                     );
-                AtomicStoreI32Big = 4637 => Atomic
-                    => Banks::new([
+                AtomicStoreI32Big = 4637 => AtomicStore
+                    => Banks([
                         None,
                         Some(Integer),
                         Some(Integer),
@@ -1200,9 +1217,10 @@ macro_rules! opcode_registry {
                         None,
                     ])
                     => Some(Signed)
-                    => atomic(AtomicOperation::Store, Write, 4, ByteOrder::Big);
-                AtomicStoreI64Little = 4638 => Atomic
-                    => Banks::new([
+                    => atomic(
+                        AtomicOperation::Store, Write,Four, ByteOrder::Big);
+                AtomicStoreI64Little = 4638 => AtomicStore
+                    => Banks([
                         None,
                         Some(Integer),
                         Some(Integer),
@@ -1214,11 +1232,11 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Store,
                         Write,
-                        8,
+                        Eight,
                         ByteOrder::Little,
                     );
-                AtomicStoreI64Big = 4639 => Atomic
-                    => Banks::new([
+                AtomicStoreI64Big = 4639 => AtomicStore
+                    => Banks([
                         None,
                         Some(Integer),
                         Some(Integer),
@@ -1227,13 +1245,14 @@ macro_rules! opcode_registry {
                         None,
                     ])
                     => Some(Signed)
-                    => atomic(AtomicOperation::Store, Write, 8, ByteOrder::Big);
+                    => atomic(
+                        AtomicOperation::Store, Write,Eight, ByteOrder::Big);
                 AtomicCompareAndSwapI8 = 4640 => Atomic => integers(3)
                     => Some(Signed)
                     => atomic(
                         AtomicOperation::CompareAndSwap,
                         ReadModifyWrite,
-                        1,
+                        One,
                         ByteOrder::Little,
                     );
                 AtomicCompareAndSwapI16Little = 4641 => Atomic => integers(3)
@@ -1241,7 +1260,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::CompareAndSwap,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Little,
                     );
                 AtomicCompareAndSwapI16Big = 4642 => Atomic => integers(3)
@@ -1249,7 +1268,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::CompareAndSwap,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Big,
                     );
                 AtomicCompareAndSwapI32Little = 4643 => Atomic => integers(3)
@@ -1257,7 +1276,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::CompareAndSwap,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Little,
                     );
                 AtomicCompareAndSwapI32Big = 4644 => Atomic => integers(3)
@@ -1265,7 +1284,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::CompareAndSwap,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Big,
                     );
                 AtomicCompareAndSwapI64Little = 4645 => Atomic => integers(3)
@@ -1273,7 +1292,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::CompareAndSwap,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Little,
                     );
                 AtomicCompareAndSwapI64Big = 4646 => Atomic => integers(3)
@@ -1281,14 +1300,14 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::CompareAndSwap,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Big,
                     );
                 AtomicAddI8 = 4647 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Add,
                         ReadModifyWrite,
-                        1,
+                        One,
                         ByteOrder::Little,
                     );
                 AtomicAddI16Little = 4648 => Atomic => integers(3)
@@ -1296,14 +1315,14 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Add,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Little,
                     );
                 AtomicAddI16Big = 4649 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Add,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Big,
                     );
                 AtomicAddI32Little = 4650 => Atomic => integers(3)
@@ -1311,14 +1330,14 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Add,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Little,
                     );
                 AtomicAddI32Big = 4651 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Add,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Big,
                     );
                 AtomicAddI64Little = 4652 => Atomic => integers(3)
@@ -1326,21 +1345,21 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Add,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Little,
                     );
                 AtomicAddI64Big = 4653 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Add,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Big,
                     );
                 AtomicSubI8 = 4654 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Sub,
                         ReadModifyWrite,
-                        1,
+                        One,
                         ByteOrder::Little,
                     );
                 AtomicSubI16Little = 4655 => Atomic => integers(3)
@@ -1348,14 +1367,14 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Sub,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Little,
                     );
                 AtomicSubI16Big = 4656 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Sub,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Big,
                     );
                 AtomicSubI32Little = 4657 => Atomic => integers(3)
@@ -1363,14 +1382,14 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Sub,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Little,
                     );
                 AtomicSubI32Big = 4658 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Sub,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Big,
                     );
                 AtomicSubI64Little = 4659 => Atomic => integers(3)
@@ -1378,21 +1397,21 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Sub,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Little,
                     );
                 AtomicSubI64Big = 4660 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Sub,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Big,
                     );
                 AtomicAndI8 = 4661 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::And,
                         ReadModifyWrite,
-                        1,
+                        One,
                         ByteOrder::Little,
                     );
                 AtomicAndI16Little = 4662 => Atomic => integers(3)
@@ -1400,14 +1419,14 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::And,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Little,
                     );
                 AtomicAndI16Big = 4663 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::And,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Big,
                     );
                 AtomicAndI32Little = 4664 => Atomic => integers(3)
@@ -1415,14 +1434,14 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::And,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Little,
                     );
                 AtomicAndI32Big = 4665 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::And,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Big,
                     );
                 AtomicAndI64Little = 4666 => Atomic => integers(3)
@@ -1430,21 +1449,21 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::And,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Little,
                     );
                 AtomicAndI64Big = 4667 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::And,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Big,
                     );
                 AtomicNandI8 = 4668 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Nand,
                         ReadModifyWrite,
-                        1,
+                        One,
                         ByteOrder::Little,
                     );
                 AtomicNandI16Little = 4669 => Atomic => integers(3)
@@ -1452,14 +1471,14 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Nand,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Little,
                     );
                 AtomicNandI16Big = 4670 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Nand,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Big,
                     );
                 AtomicNandI32Little = 4671 => Atomic => integers(3)
@@ -1467,14 +1486,14 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Nand,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Little,
                     );
                 AtomicNandI32Big = 4672 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Nand,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Big,
                     );
                 AtomicNandI64Little = 4673 => Atomic => integers(3)
@@ -1482,21 +1501,21 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Nand,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Little,
                     );
                 AtomicNandI64Big = 4674 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Nand,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Big,
                     );
                 AtomicOrI8 = 4675 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Or,
                         ReadModifyWrite,
-                        1,
+                        One,
                         ByteOrder::Little,
                     );
                 AtomicOrI16Little = 4676 => Atomic => integers(3)
@@ -1504,14 +1523,14 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Or,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Little,
                     );
                 AtomicOrI16Big = 4677 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Or,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Big,
                     );
                 AtomicOrI32Little = 4678 => Atomic => integers(3)
@@ -1519,14 +1538,14 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Or,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Little,
                     );
                 AtomicOrI32Big = 4679 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Or,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Big,
                     );
                 AtomicOrI64Little = 4680 => Atomic => integers(3)
@@ -1534,21 +1553,21 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Or,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Little,
                     );
                 AtomicOrI64Big = 4681 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Or,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Big,
                     );
                 AtomicXorI8 = 4682 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Xor,
                         ReadModifyWrite,
-                        1,
+                        One,
                         ByteOrder::Little,
                     );
                 AtomicXorI16Little = 4683 => Atomic => integers(3)
@@ -1556,14 +1575,14 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Xor,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Little,
                     );
                 AtomicXorI16Big = 4684 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Xor,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Big,
                     );
                 AtomicXorI32Little = 4685 => Atomic => integers(3)
@@ -1571,14 +1590,14 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Xor,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Little,
                     );
                 AtomicXorI32Big = 4686 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Xor,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Big,
                     );
                 AtomicXorI64Little = 4687 => Atomic => integers(3)
@@ -1586,21 +1605,21 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Xor,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Little,
                     );
                 AtomicXorI64Big = 4688 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Xor,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Big,
                     );
                 AtomicExchangeI8 = 4689 => Atomic => integers(3) => Some(Signed)
                     => atomic(
                         AtomicOperation::Exchange,
                         ReadModifyWrite,
-                        1,
+                        One,
                         ByteOrder::Little,
                     );
                 AtomicExchangeI16Little = 4690 => Atomic => integers(3)
@@ -1608,7 +1627,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Exchange,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Little,
                     );
                 AtomicExchangeI16Big = 4691 => Atomic => integers(3)
@@ -1616,7 +1635,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Exchange,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Big,
                     );
                 AtomicExchangeI32Little = 4692 => Atomic => integers(3)
@@ -1624,7 +1643,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Exchange,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Little,
                     );
                 AtomicExchangeI32Big = 4693 => Atomic => integers(3)
@@ -1632,7 +1651,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Exchange,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Big,
                     );
                 AtomicExchangeI64Little = 4694 => Atomic => integers(3)
@@ -1640,7 +1659,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Exchange,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Little,
                     );
                 AtomicExchangeI64Big = 4695 => Atomic => integers(3)
@@ -1648,7 +1667,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::Exchange,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Big,
                     );
                 AtomicSignedMinI8 = 4696 => Atomic => integers(3)
@@ -1656,7 +1675,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::SignedMin,
                         ReadModifyWrite,
-                        1,
+                        One,
                         ByteOrder::Little,
                     );
                 AtomicSignedMinI16Little = 4697 => Atomic => integers(3)
@@ -1664,7 +1683,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::SignedMin,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Little,
                     );
                 AtomicSignedMinI16Big = 4698 => Atomic => integers(3)
@@ -1672,7 +1691,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::SignedMin,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Big,
                     );
                 AtomicSignedMinI32Little = 4699 => Atomic => integers(3)
@@ -1680,7 +1699,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::SignedMin,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Little,
                     );
                 AtomicSignedMinI32Big = 4700 => Atomic => integers(3)
@@ -1688,7 +1707,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::SignedMin,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Big,
                     );
                 AtomicSignedMinI64Little = 4701 => Atomic => integers(3)
@@ -1696,7 +1715,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::SignedMin,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Little,
                     );
                 AtomicSignedMinI64Big = 4702 => Atomic => integers(3)
@@ -1704,7 +1723,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::SignedMin,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Big,
                     );
                 AtomicSignedMaxI8 = 4703 => Atomic => integers(3)
@@ -1712,7 +1731,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::SignedMax,
                         ReadModifyWrite,
-                        1,
+                        One,
                         ByteOrder::Little,
                     );
                 AtomicSignedMaxI16Little = 4704 => Atomic => integers(3)
@@ -1720,7 +1739,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::SignedMax,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Little,
                     );
                 AtomicSignedMaxI16Big = 4705 => Atomic => integers(3)
@@ -1728,7 +1747,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::SignedMax,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Big,
                     );
                 AtomicSignedMaxI32Little = 4706 => Atomic => integers(3)
@@ -1736,7 +1755,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::SignedMax,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Little,
                     );
                 AtomicSignedMaxI32Big = 4707 => Atomic => integers(3)
@@ -1744,7 +1763,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::SignedMax,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Big,
                     );
                 AtomicSignedMaxI64Little = 4708 => Atomic => integers(3)
@@ -1752,7 +1771,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::SignedMax,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Little,
                     );
                 AtomicSignedMaxI64Big = 4709 => Atomic => integers(3)
@@ -1760,7 +1779,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::SignedMax,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Big,
                     );
                 AtomicUnsignedMinI8 = 4710 => Atomic => integers(3)
@@ -1768,7 +1787,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::UnsignedMin,
                         ReadModifyWrite,
-                        1,
+                        One,
                         ByteOrder::Little,
                     );
                 AtomicUnsignedMinI16Little = 4711 => Atomic => integers(3)
@@ -1776,7 +1795,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::UnsignedMin,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Little,
                     );
                 AtomicUnsignedMinI16Big = 4712 => Atomic => integers(3)
@@ -1784,7 +1803,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::UnsignedMin,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Big,
                     );
                 AtomicUnsignedMinI32Little = 4713 => Atomic => integers(3)
@@ -1792,7 +1811,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::UnsignedMin,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Little,
                     );
                 AtomicUnsignedMinI32Big = 4714 => Atomic => integers(3)
@@ -1800,7 +1819,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::UnsignedMin,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Big,
                     );
                 AtomicUnsignedMinI64Little = 4715 => Atomic => integers(3)
@@ -1808,7 +1827,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::UnsignedMin,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Little,
                     );
                 AtomicUnsignedMinI64Big = 4716 => Atomic => integers(3)
@@ -1816,7 +1835,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::UnsignedMin,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Big,
                     );
                 AtomicUnsignedMaxI8 = 4717 => Atomic => integers(3)
@@ -1824,7 +1843,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::UnsignedMax,
                         ReadModifyWrite,
-                        1,
+                        One,
                         ByteOrder::Little,
                     );
                 AtomicUnsignedMaxI16Little = 4718 => Atomic => integers(3)
@@ -1832,7 +1851,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::UnsignedMax,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Little,
                     );
                 AtomicUnsignedMaxI16Big = 4719 => Atomic => integers(3)
@@ -1840,7 +1859,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::UnsignedMax,
                         ReadModifyWrite,
-                        2,
+                        Two,
                         ByteOrder::Big,
                     );
                 AtomicUnsignedMaxI32Little = 4720 => Atomic => integers(3)
@@ -1848,7 +1867,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::UnsignedMax,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Little,
                     );
                 AtomicUnsignedMaxI32Big = 4721 => Atomic => integers(3)
@@ -1856,7 +1875,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::UnsignedMax,
                         ReadModifyWrite,
-                        4,
+                        Four,
                         ByteOrder::Big,
                     );
                 AtomicUnsignedMaxI64Little = 4722 => Atomic => integers(3)
@@ -1864,7 +1883,7 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::UnsignedMax,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Little,
                     );
                 AtomicUnsignedMaxI64Big = 4723 => Atomic => integers(3)
@@ -1872,18 +1891,36 @@ macro_rules! opcode_registry {
                     => atomic(
                         AtomicOperation::UnsignedMax,
                         ReadModifyWrite,
-                        8,
+                        Eight,
                         ByteOrder::Big,
                     );
-                AtomicFence = 4724 => Atomic => nothing() => None;
+                AtomicFence = 4724 => None => nothing() => None;
                 VectorSplat8X128 = 4800 => TwoRegisters => two(Vector, Integer)
                     => None;
-                VectorLoadX128 = 4801 => AddressOffset => two(Vector, Integer)
+                VectorLoadX128 = 4801 => AddressOffsetLoad
+                    => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Read, Offset, 4, 1, 1, 16, false);
-                VectorStoreX128 = 4802 => AddressOffset => two(Vector, Integer)
+                    => vector(Packing {
+                        direction: Read,
+                        family: Offset,
+                        address_bytes: 4,
+                        width: Sixteen,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
+                VectorStoreX128 = 4802 => AddressOffsetStore
+                    => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Write, Offset, 4, 1, 1, 16, false);
+                    => vector(Packing {
+                        direction: Write,
+                        family: Offset,
+                        address_bytes: 4,
+                        width: Sixteen,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
                 VectorCompareEq8X128 = 4803 => ThreeRegisters => vectors(3)
                     => None;
                 VectorAndX128 = 4804 => ThreeRegisters => vectors(3) => None;
@@ -1904,14 +1941,40 @@ macro_rules! opcode_registry {
                     => None;
                 VectorShuffle8X128 = 4811 => ThreeRegistersU128 => vectors(3)
                     => Some(Unsigned);
+                VectorCompareSlt8X128 = 4812 => ThreeRegisters => vectors(3)
+                    => None;
+                VectorCompareSlteq8X128 = 4813 => ThreeRegisters => vectors(3)
+                    => None;
+                VectorCompareUlt8X128 = 4814 => ThreeRegisters => vectors(3)
+                    => None;
+                VectorCompareUlteq8X128 = 4815 => ThreeRegisters => vectors(3)
+                    => None;
                 VectorSplat8X256 = 4816 => TwoRegisters => two(Vector, Integer)
                     => None;
-                VectorLoadX256 = 4817 => AddressOffset => two(Vector, Integer)
+                VectorLoadX256 = 4817 => AddressOffsetLoad
+                    => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Read, Offset, 4, 1, 1, 32, false);
-                VectorStoreX256 = 4818 => AddressOffset => two(Vector, Integer)
+                    => vector(Packing {
+                        direction: Read,
+                        family: Offset,
+                        address_bytes: 4,
+                        width: ThirtyTwo,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
+                VectorStoreX256 = 4818 => AddressOffsetStore
+                    => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Write, Offset, 4, 1, 1, 32, false);
+                    => vector(Packing {
+                        direction: Write,
+                        family: Offset,
+                        address_bytes: 4,
+                        width: ThirtyTwo,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
                 VectorCompareEq8X256 = 4819 => ThreeRegisters => vectors(3)
                     => None;
                 VectorAndX256 = 4820 => ThreeRegisters => vectors(3) => None;
@@ -1934,12 +1997,30 @@ macro_rules! opcode_registry {
                     => Some(Unsigned);
                 VectorSplat8X512 = 4832 => TwoRegisters => two(Vector, Integer)
                     => None;
-                VectorLoadX512 = 4833 => AddressOffset => two(Vector, Integer)
+                VectorLoadX512 = 4833 => AddressOffsetLoad
+                    => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Read, Offset, 4, 1, 1, 64, false);
-                VectorStoreX512 = 4834 => AddressOffset => two(Vector, Integer)
+                    => vector(Packing {
+                        direction: Read,
+                        family: Offset,
+                        address_bytes: 4,
+                        width: SixtyFour,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
+                VectorStoreX512 = 4834 => AddressOffsetStore
+                    => two(Vector, Integer)
                     => Some(Signed)
-                    => vector(Write, Offset, 4, 1, 1, 64, false);
+                    => vector(Packing {
+                        direction: Write,
+                        family: Offset,
+                        address_bytes: 4,
+                        width: SixtyFour,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
                 VectorCompareEq8X512 = 4835 => ThreeRegisters => vectors(3)
                     => None;
                 VectorAndX512 = 4836 => ThreeRegisters => vectors(3) => None;
@@ -1960,66 +2041,211 @@ macro_rules! opcode_registry {
                     => None;
                 VectorShuffle8X512 = 4843 => ThreeRegistersU128 => vectors(3)
                     => Some(Unsigned);
-                XLoad8U32O64 = 4844 => AddressOffset => integers(2)
+                XLoad8U32O64 = 4844 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 8, 1, false, ByteOrder::Little);
-                XLoad8S32O64 = 4845 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,8, One, false, ByteOrder::Little);
+                XLoad8S32O64 = 4845 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 8, 1, true, ByteOrder::Little);
-                XLoad16LeU32O64 = 4846 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,8, One, true, ByteOrder::Little);
+                XLoad16LeU32O64 = 4846 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 8, 2, false, ByteOrder::Little);
-                XLoad16LeS32O64 = 4847 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,8, Two, false, ByteOrder::Little);
+                XLoad16LeS32O64 = 4847 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 8, 2, true, ByteOrder::Little);
-                XLoad32LeO64 = 4848 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,8, Two, true, ByteOrder::Little);
+                XLoad32LeO64 = 4848 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 8, 4, false, ByteOrder::Little);
-                XLoad64LeO64 = 4849 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,8, Four, false, ByteOrder::Little);
+                XLoad64LeO64 = 4849 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Offset, 8, 8, false, ByteOrder::Little);
-                XStore8O64 = 4850 => AddressOffset => integers(2)
+                    => integer(
+                        Read, Offset,8, Eight, false, ByteOrder::Little);
+                XStore8O64 = 4850 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Offset, 8, 1, false, ByteOrder::Little);
-                XStore16LeO64 = 4851 => AddressOffset => integers(2)
+                    => integer(
+                        Write, Offset,8, One, false, ByteOrder::Little);
+                XStore16LeO64 = 4851 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Offset, 8, 2, false, ByteOrder::Little);
-                XStore32LeO64 = 4852 => AddressOffset => integers(2)
+                    => integer(
+                        Write, Offset,8, Two, false, ByteOrder::Little);
+                XStore32LeO64 = 4852 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Offset, 8, 4, false, ByteOrder::Little);
-                XStore64LeO64 = 4853 => AddressOffset => integers(2)
+                    => integer(
+                        Write, Offset,8, Four, false, ByteOrder::Little);
+                XStore64LeO64 = 4853 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Offset, 8, 8, false, ByteOrder::Little);
-                XLoad8U32G64 = 4854 => AddressGuarded => integers(4)
+                    => integer(
+                        Write, Offset,8, Eight, false, ByteOrder::Little);
+                XLoad8U32G64 = 4854 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 8, 1, false, ByteOrder::Little);
-                XLoad8S32G64 = 4855 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,8, One, false, ByteOrder::Little);
+                XLoad8S32G64 = 4855 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 8, 1, true, ByteOrder::Little);
-                XLoad16LeU32G64 = 4856 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,8, One, true, ByteOrder::Little);
+                XLoad16LeU32G64 = 4856 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 8, 2, false, ByteOrder::Little);
-                XLoad16LeS32G64 = 4857 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,8, Two, false, ByteOrder::Little);
+                XLoad16LeS32G64 = 4857 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 8, 2, true, ByteOrder::Little);
-                XLoad32LeG64 = 4858 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,8, Two, true, ByteOrder::Little);
+                XLoad32LeG64 = 4858 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 8, 4, false, ByteOrder::Little);
-                XLoad64LeG64 = 4859 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,8, Four, false, ByteOrder::Little);
+                XLoad64LeG64 = 4859 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(Read, Guarded, 8, 8, false, ByteOrder::Little);
-                XStore8G64 = 4860 => AddressGuarded => integers(4)
+                    => integer(
+                        Read, Guarded,8, Eight, false, ByteOrder::Little);
+                XStore8G64 = 4860 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(Write, Guarded, 8, 1, false, ByteOrder::Little);
-                XStore16LeG64 = 4861 => AddressGuarded => integers(4)
+                    => integer(
+                        Write, Guarded,8, One, false, ByteOrder::Little);
+                XStore16LeG64 = 4861 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(Write, Guarded, 8, 2, false, ByteOrder::Little);
-                XStore32LeG64 = 4862 => AddressGuarded => integers(4)
+                    => integer(
+                        Write, Guarded,8, Two, false, ByteOrder::Little);
+                XStore32LeG64 = 4862 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(Write, Guarded, 8, 4, false, ByteOrder::Little);
-                XStore64LeG64 = 4863 => AddressGuarded => integers(4)
+                    => integer(
+                        Write, Guarded,8, Four, false, ByteOrder::Little);
+                XStore64LeG64 = 4863 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(Write, Guarded, 8, 8, false, ByteOrder::Little);
+                    => integer(
+                        Write, Guarded,8, Eight, false, ByteOrder::Little);
+                XLoad32LeS64O32 = 4864 => AddressOffsetLoad => integers(2)
+                    => Some(Signed)
+                    => integer(
+                        Read, Offset,4, Four, true, ByteOrder::Little);
+                XLoad32LeS64Z = 4865 => AddressOffsetLoad => integers(2)
+                    => Some(Signed)
+                    => integer(Read, Zero, 4, Four, true, ByteOrder::Little);
+                XLoad32LeS64G32 = 4866 => AddressGuardedLoad => integers(4)
+                    => Some(Unsigned)
+                    => integer(
+                        Read, Guarded,4, Four, true, ByteOrder::Little);
+                XLoad32LeS64G32Bne = 4867 => AddressGuardedLoad
+                    => integers(4)
+                    => Some(Unsigned)
+                    => integer(
+                        Read, Guarded,4, Four, true, ByteOrder::Little);
+                XLoad32LeS64O64 = 4868 => AddressOffsetLoad => integers(2)
+                    => Some(Signed)
+                    => integer(
+                        Read, Offset,8, Four, true, ByteOrder::Little);
+                XLoad32LeS64G64 = 4869 => AddressGuardedLoad => integers(4)
+                    => Some(Unsigned)
+                    => integer(
+                        Read, Guarded,8, Four, true, ByteOrder::Little);
+                XLoad32BeS64O32 = 4870 => AddressOffsetLoad => integers(2)
+                    => Some(Signed)
+                    => integer(
+                        Read, Offset,4, Four, true, ByteOrder::Big);
+                VectorXorX128 = 4880 => ThreeRegisters => vectors(3) => None;
+                XLoad8U32X32 = 4896 => AddressIndexedLoad => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Read, Indexed, 4, One, false, ByteOrder::Little);
+                XLoad8S32X32 = 4897 => AddressIndexedLoad => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Read, Indexed, 4, One, true, ByteOrder::Little);
+                XLoad16LeU32X32 = 4898 => AddressIndexedLoad => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Read, Indexed, 4, Two, false, ByteOrder::Little);
+                XLoad16LeS32X32 = 4899 => AddressIndexedLoad => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Read, Indexed, 4, Two, true, ByteOrder::Little);
+                XLoad32LeX32 = 4900 => AddressIndexedLoad => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Read, Indexed, 4, Four, false, ByteOrder::Little);
+                XLoad64LeX32 = 4901 => AddressIndexedLoad => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Read, Indexed, 4, Eight, false, ByteOrder::Little);
+                XLoad32LeS64X32 = 4902 => AddressIndexedLoad => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Read, Indexed, 4, Four, true, ByteOrder::Little);
+                XStore8X32 = 4903 => AddressIndexedStore => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Write, Indexed, 4, One, false, ByteOrder::Little);
+                XStore16LeX32 = 4904 => AddressIndexedStore => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Write, Indexed, 4, Two, false, ByteOrder::Little);
+                XStore32LeX32 = 4905 => AddressIndexedStore => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Write, Indexed, 4, Four, false, ByteOrder::Little);
+                XStore64LeX32 = 4906 => AddressIndexedStore => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Write, Indexed, 4, Eight, false, ByteOrder::Little);
+                XLoad8U32X64 = 4907 => AddressIndexedLoad => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Read, Indexed, 8, One, false, ByteOrder::Little);
+                XLoad8S32X64 = 4908 => AddressIndexedLoad => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Read, Indexed, 8, One, true, ByteOrder::Little);
+                XLoad16LeU32X64 = 4909 => AddressIndexedLoad => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Read, Indexed, 8, Two, false, ByteOrder::Little);
+                XLoad16LeS32X64 = 4910 => AddressIndexedLoad => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Read, Indexed, 8, Two, true, ByteOrder::Little);
+                XLoad32LeX64 = 4911 => AddressIndexedLoad => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Read, Indexed, 8, Four, false, ByteOrder::Little);
+                XLoad64LeX64 = 4912 => AddressIndexedLoad => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Read, Indexed, 8, Eight, false, ByteOrder::Little);
+                XLoad32LeS64X64 = 4913 => AddressIndexedLoad => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Read, Indexed, 8, Four, true, ByteOrder::Little);
+                XStore8X64 = 4914 => AddressIndexedStore => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Write, Indexed, 8, One, false, ByteOrder::Little);
+                XStore16LeX64 = 4915 => AddressIndexedStore => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Write, Indexed, 8, Two, false, ByteOrder::Little);
+                XStore32LeX64 = 4916 => AddressIndexedStore => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Write, Indexed, 8, Four, false, ByteOrder::Little);
+                XStore64LeX64 = 4917 => AddressIndexedStore => integers(3)
+                    => Some(Signed)
+                    => integer(
+                        Write, Indexed, 8, Eight, false, ByteOrder::Little);
+                MemoryCopy = 5120 => CountedCopy => integers(3) => None
+                    => copies(true);
+                MemoryMove = 5121 => CountedCopy => integers(3) => None
+                    => copies(false);
+                MemorySet = 5122 => CountedFill => integers(3) => None
+                    => fills(One);
+                MemoryCompare = 5123 => CountedCompare => integers(4) => None
+                    => compares();
         }
     };
 }

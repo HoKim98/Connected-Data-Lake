@@ -542,8 +542,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         if let Some(shape) = Self::floating(operation)? {
             float::admits(register, self.floating_registers()?)?;
             let slots: [u8; FLOAT_SLOTS] = [register, 0, 0, 0];
-            return self
-                .write(|sink, _| emit::floating(sink, shape, slots, held));
+            return self.write(|sink, _| {
+                emit::floating(sink, shape, slots, Some(held))
+            });
         }
         emit::admits(Self::held_registers(), register)?;
         self.write(|sink, _| emit::constant(sink, register, held))
@@ -556,7 +557,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 float::admits(register, self.floating_registers()?)?;
             }
             let slots: [u8; FLOAT_SLOTS] = [into, from, 0, 0];
-            return self.write(|sink, _| emit::floating(sink, shape, slots, 0));
+            return self
+                .write(|sink, _| emit::floating(sink, shape, slots, None));
         }
         emit::admits(Self::held_registers(), into)?;
         emit::admits(Self::held_registers(), from)?;
@@ -584,7 +586,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         }
         emit::admits(Self::held_registers(), condition)?;
         let slots: [u8; FLOAT_SLOTS] = [into, condition, when_true, when_false];
-        self.write(|sink, _| emit::floating(sink, shape, slots, 0))
+        self.write(|sink, _| emit::floating(sink, shape, slots, None))
     }
 
     #[inline]
@@ -597,7 +599,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     ) -> Result<()> {
         if let Some(shape) = Self::floating(operation)? {
             let slots: [u8; FLOAT_SLOTS] = [into, left, right, 0];
-            return self.write(|sink, _| emit::floating(sink, shape, slots, 0));
+            return self
+                .write(|sink, _| emit::floating(sink, shape, slots, None));
         }
         for register in [into, left, right] {
             emit::admits(Self::held_registers(), register)?;
@@ -788,43 +791,12 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         if let Some(shape) = Self::floating(operation)? {
             let slots: [u8; FLOAT_SLOTS] = [into, from, 0, 0];
-            return self.write(|sink, _| emit::floating(sink, shape, slots, 0));
+            return self
+                .write(|sink, _| emit::floating(sink, shape, slots, None));
         }
         emit::admits(Self::held_registers(), into)?;
         emit::admits(Self::held_registers(), from)?;
         self.write(|sink, _| emit::unary(sink, operation, into, from))
-    }
-
-    /// Refuses the bulk step, having no instruction that moves a run.
-    ///
-    /// The device does have an engine that moves runs, and reaching it is a
-    /// descriptor the driver writes, which is the same boundary
-    /// [`Machine::enter`] runs into, met from the other side.
-    #[inline]
-    fn emit_memory(
-        &mut self,
-        _helper: u32,
-        _destination: u8,
-        _source: u8,
-        _count: u8,
-    ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "this unit moves a run by posting a descriptor to its transfer \
-             engine, which is not something a directive becomes"
-        )
-    }
-
-    /// Declines the constant form, for the same reason.
-    #[inline]
-    fn emit_memory_constant(
-        &mut self,
-        _helper: u32,
-        _destination: u8,
-        _source: u8,
-        _bytes: u64,
-    ) -> Result<bool> {
-        Ok(false)
     }
 
     /// Writes one NEON instruction over the packed bank.

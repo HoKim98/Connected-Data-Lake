@@ -26,9 +26,10 @@ extern crate alloc;
 use ::alloc::vec::Vec;
 use ::polyasm_format::work::Role;
 use ::polytime_machine_host::{
-    encode::{
-        Condition, FILE, GUEST_STACK_POINTER, INDIRECT_ARGUMENT, MEMORY,
-        SCRATCH, WORD_BYTES,
+    arch::x86_64::Condition,
+    consts::{
+        FILE, GUEST_STACK_POINTER, INDIRECT_ARGUMENT, MEMORY, SCRATCH,
+        WORD_BYTES,
     },
     options::NativeMachineOptions,
 };

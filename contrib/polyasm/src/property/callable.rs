@@ -1,6 +1,7 @@
 use core::{
     cmp::Ordering,
     marker::{Destruct, PhantomData},
+    num::NonZeroU64,
 };
 
 use crate::{
@@ -16,32 +17,14 @@ use crate::{
 /// A runtime observation of `ticks / clock_hz` seconds.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TickSample {
-    clock_hz: u64,
-    ticks: u64,
-}
+    /// The observed clock rate.
+    ///
+    /// Non-zero in the type: a sample taken against a stopped clock measures
+    /// no elapsed time, so it is not a sample.
+    pub clock_hz: NonZeroU64,
 
-impl TickSample {
-    /// Creates a runtime tick sample for a non-zero clock rate.
-    #[inline]
-    pub const fn new(ticks: u64, clock_hz: u64) -> Option<Self> {
-        if clock_hz == 0 {
-            None
-        } else {
-            Some(Self { clock_hz, ticks })
-        }
-    }
-
-    /// Returns the observed clock rate.
-    #[inline]
-    pub const fn clock_hz(&self) -> u64 {
-        self.clock_hz
-    }
-
-    /// Returns the observed tick count.
-    #[inline]
-    pub const fn ticks(&self) -> u64 {
-        self.ticks
-    }
+    /// The observed tick count.
+    pub ticks: u64,
 }
 
 /// A function or closure paired with a runtime tick observation.
@@ -105,8 +88,11 @@ where
     /// names it rather than reaching a caller who could not repair it.
     pub(super) fn from_compiler(function: F) -> Self {
         let schedule = const {
-            match ClockSchedule::new(CYCLES, Arch::CLOCK_HZ) {
-                Some(schedule) => schedule,
+            match NonZeroU64::new(Arch::CLOCK_HZ) {
+                Some(clock_hz) => ClockSchedule {
+                    clock_hz,
+                    cycles: CYCLES,
+                },
                 None => panic!(
                     "compiler evidence never permits a zero-frequency static clock"
                 ),
@@ -242,7 +228,10 @@ where
 ///     bind_static_clock_unchecked,
 /// };
 
-/// let schedule = ClockSchedule::new(3, 300_000_000).unwrap();
+/// let schedule = ClockSchedule {
+///     clock_hz: core::num::NonZeroU64::new(300_000_000).unwrap(),
+///     cycles: 3,
+/// };
 
 /// let property = unsafe {
 ///     Proof::<StaticClock, arch::IntelAgilexAt300Mhz>::new_unchecked()
@@ -269,7 +258,7 @@ where
     F: [const] Destruct,
 {
     let schedule = proof.schedule();
-    if schedule.cycles() != CYCLES || schedule.clock_hz() != Arch::CLOCK_HZ {
+    if schedule.cycles != CYCLES || schedule.clock_hz.get() != Arch::CLOCK_HZ {
         return None;
     }
     Some(StaticCallable {
@@ -337,19 +326,23 @@ where
     RhsArch: StaticClockArchitecture,
 {
     let lhs_is_faster = const {
-        let Some(lhs_schedule) =
-            ClockSchedule::new(LHS_CYCLES, LhsArch::CLOCK_HZ)
-        else {
+        let Some(lhs_clock_hz) = NonZeroU64::new(LhsArch::CLOCK_HZ) else {
             panic!(
                 "StaticCallable cannot carry a zero-frequency clock schedule"
             )
         };
-        let Some(rhs_schedule) =
-            ClockSchedule::new(RHS_CYCLES, RhsArch::CLOCK_HZ)
-        else {
+        let lhs_schedule = ClockSchedule {
+            clock_hz: lhs_clock_hz,
+            cycles: LHS_CYCLES,
+        };
+        let Some(rhs_clock_hz) = NonZeroU64::new(RhsArch::CLOCK_HZ) else {
             panic!(
                 "StaticCallable cannot carry a zero-frequency clock schedule"
             )
+        };
+        let rhs_schedule = ClockSchedule {
+            clock_hz: rhs_clock_hz,
+            cycles: RHS_CYCLES,
         };
         let Some((ordering, _)) = compare_schedules(lhs_schedule, rhs_schedule)
         else {
@@ -399,15 +392,19 @@ where
     RhsArch: StaticClockArchitecture,
 {
     let lhs_is_faster = const {
-        let Some(lhs_schedule) =
-            ClockSchedule::new(LHS_CYCLES, LhsArch::CLOCK_HZ)
-        else {
+        let Some(lhs_clock_hz) = NonZeroU64::new(LhsArch::CLOCK_HZ) else {
             panic!("compiler evidence cannot carry a zero-frequency clock")
         };
-        let Some(rhs_schedule) =
-            ClockSchedule::new(RHS_CYCLES, RhsArch::CLOCK_HZ)
-        else {
+        let lhs_schedule = ClockSchedule {
+            clock_hz: lhs_clock_hz,
+            cycles: LHS_CYCLES,
+        };
+        let Some(rhs_clock_hz) = NonZeroU64::new(RhsArch::CLOCK_HZ) else {
             panic!("compiler evidence cannot carry a zero-frequency clock")
+        };
+        let rhs_schedule = ClockSchedule {
+            clock_hz: rhs_clock_hz,
+            cycles: RHS_CYCLES,
         };
         let Some((ordering, _)) = compare_schedules(lhs_schedule, rhs_schedule)
         else {
@@ -469,13 +466,13 @@ pub const fn runtime_tick_cmp(
     lhs: TickSample,
     rhs: TickSample,
 ) -> Option<Ordering> {
-    let lhs = match ClockSchedule::new(lhs.ticks, lhs.clock_hz) {
-        Some(schedule) => schedule,
-        None => return None,
+    let lhs = ClockSchedule {
+        clock_hz: lhs.clock_hz,
+        cycles: lhs.ticks,
     };
-    let rhs = match ClockSchedule::new(rhs.ticks, rhs.clock_hz) {
-        Some(schedule) => schedule,
-        None => return None,
+    let rhs = ClockSchedule {
+        clock_hz: rhs.clock_hz,
+        cycles: rhs.ticks,
     };
     match compare_schedules(lhs, rhs) {
         Some((ordering, _)) => Some(ordering),
@@ -500,12 +497,18 @@ pub const fn static_tick_cmp<
     const RHS_CYCLES: u64,
     const RHS_CLOCK_HZ: u64,
 >() -> Option<Ordering> {
-    let lhs = match ClockSchedule::new(LHS_CYCLES, LHS_CLOCK_HZ) {
-        Some(schedule) => schedule,
+    let lhs = match NonZeroU64::new(LHS_CLOCK_HZ) {
+        Some(clock_hz) => ClockSchedule {
+            clock_hz,
+            cycles: LHS_CYCLES,
+        },
         None => return None,
     };
-    let rhs = match ClockSchedule::new(RHS_CYCLES, RHS_CLOCK_HZ) {
-        Some(schedule) => schedule,
+    let rhs = match NonZeroU64::new(RHS_CLOCK_HZ) {
+        Some(clock_hz) => ClockSchedule {
+            clock_hz,
+            cycles: RHS_CYCLES,
+        },
         None => return None,
     };
     match compare_schedules(lhs, rhs) {
@@ -536,19 +539,26 @@ mod tests {
     use super::*;
     use crate::property::{Architecture, Proof, StaticClock, arch};
 
-    /// Builds a schedule proof from literal cycles and hertz, for tests only.
+    /// The clock rate the 300 MHz fixtures below run at.
+    const MHZ_300: NonZeroU64 = NonZeroU64::new(300_000_000).unwrap();
+
+    /// The clock rate the 200 MHz fixtures below run at.
+    const MHZ_200: NonZeroU64 = NonZeroU64::new(200_000_000).unwrap();
+
+    /// The clock rate the 100 MHz fixtures below run at.
+    const MHZ_100: NonZeroU64 = NonZeroU64::new(100_000_000).unwrap();
+
+    /// The clock rate the runtime-sample fixtures below are observed against.
+    const HZ_100: NonZeroU64 = NonZeroU64::new(100).unwrap();
+
+    /// Builds a schedule proof from a literal schedule, for tests only.
     ///
-    /// `const` so the callables below can be built at compile time. It panics
-    /// on an invalid clock, with no `None` to answer: a fixture with an invalid
-    /// clock should fail to compile rather than become a proof nobody checked.
+    /// `const` so the callables below can be built at compile time. The
+    /// schedule is written by the caller as a named literal, so the cycle
+    /// count and the clock rate cannot arrive in each other's place.
     const fn proof<Arch: Architecture>(
-        cycles: u64,
-        clock_hz: u64,
+        schedule: ClockSchedule,
     ) -> StaticClockProof<Arch> {
-        let schedule = match ClockSchedule::new(cycles, clock_hz) {
-            Some(schedule) => schedule,
-            None => panic!("invalid test schedule"),
-        };
         // SAFETY: Test evidence represents the literal schedule above.
         let proof = unsafe { Proof::<StaticClock, Arch>::new_unchecked() };
         // SAFETY: Both values describe the same literal test schedule.
@@ -585,7 +595,10 @@ mod tests {
         3,
     > = StaticCallable {
         function: fast_value as fn() -> u32,
-        proof: proof(3, 300_000_000),
+        proof: proof(ClockSchedule {
+            clock_hz: MHZ_300,
+            cycles: 3,
+        }),
         architecture: PhantomData,
     };
 
@@ -597,7 +610,10 @@ mod tests {
         3,
     > = StaticCallable {
         function: slow_value as fn() -> u32,
-        proof: proof(3, 100_000_000),
+        proof: proof(ClockSchedule {
+            clock_hz: MHZ_100,
+            cycles: 3,
+        }),
         architecture: PhantomData,
     };
 
@@ -626,8 +642,14 @@ mod tests {
             static_tick_eq::<3, 300_000_000, 1, 100_000_000>(),
             Some(true)
         );
-        let lhs = TickSample::new(3, 300_000_000).unwrap();
-        let rhs = TickSample::new(3, 200_000_000).unwrap();
+        let lhs = TickSample {
+            clock_hz: MHZ_300,
+            ticks: 3,
+        };
+        let rhs = TickSample {
+            clock_hz: MHZ_200,
+            ticks: 3,
+        };
         assert_eq!(runtime_tick_cmp(lhs, rhs), Some(Ordering::Less));
         assert_eq!(runtime_tick_eq(lhs, rhs), Some(false));
     }
@@ -658,7 +680,10 @@ mod tests {
                     fast_calls.set(fast_calls.get() + 1);
                     42
                 },
-                proof(3, 300_000_000),
+                proof(ClockSchedule {
+                    clock_hz: MHZ_300,
+                    cycles: 3,
+                }),
             )
         }
         .unwrap();
@@ -669,7 +694,10 @@ mod tests {
                     slow_calls.set(slow_calls.get() + 1);
                     7
                 },
-                proof(3, 100_000_000),
+                proof(ClockSchedule {
+                    clock_hz: MHZ_100,
+                    cycles: 3,
+                }),
             )
         }
         .unwrap();
@@ -714,7 +742,10 @@ mod tests {
                     left_calls.set(left_calls.get() + 1);
                     7
                 },
-                proof(u64::MAX, 300_000_000),
+                proof(ClockSchedule {
+                    clock_hz: MHZ_300,
+                    cycles: u64::MAX,
+                }),
             )
         }
         .unwrap();
@@ -729,7 +760,10 @@ mod tests {
                     right_calls.set(right_calls.get() + 1);
                     42
                 },
-                proof(u64::MAX - 1, 300_000_000),
+                proof(ClockSchedule {
+                    clock_hz: MHZ_300,
+                    cycles: u64::MAX - 1,
+                }),
             )
         }
         .unwrap();
@@ -750,14 +784,20 @@ mod tests {
                 left_calls.set(left_calls.get() + 1);
                 7
             },
-            TickSample::new(8, 100).unwrap(),
+            TickSample {
+                clock_hz: HZ_100,
+                ticks: 8,
+            },
         );
         let right = RuntimeCallable::new(
             || {
                 right_calls.set(right_calls.get() + 1);
                 42
             },
-            TickSample::new(3, 100).unwrap(),
+            TickSample {
+                clock_hz: HZ_100,
+                ticks: 3,
+            },
         );
         assert_eq!(invoke_runtime_faster(left, right), Some(42));
         assert_eq!(left_calls.get(), 0);
@@ -780,7 +820,10 @@ mod tests {
                 // deliberately forged type-level schedule is under test.
                 bind_static_clock_unchecked::<_, arch::IntelAgilexAt300Mhz, 2>(
                     || 42,
-                    proof(3, 300_000_000),
+                    proof(ClockSchedule {
+                    clock_hz: MHZ_300,
+                    cycles: 3,
+                }),
                 )
             }
             .is_none()

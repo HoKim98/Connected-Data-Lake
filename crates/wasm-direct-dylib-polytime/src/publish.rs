@@ -130,3 +130,66 @@ pub fn unresolved_imports(
     }
     Ok(missing)
 }
+
+/// Answers whether one library reaches guest linear memory.
+///
+/// The question a caller has to settle before it decides that a library
+/// standing without a `.poly` beside it is the native guest which addresses no
+/// guest memory. Those are two different libraries and a caller that reads the
+/// absence of the file as the answer cannot tell them apart: an emitted image
+/// whose container was moved, renamed or never copied looks exactly like a
+/// guest that never had one.
+///
+/// [`crate::consts::LINEAR_MEMORY_BASE_SYMBOL`] is what parts them, and it
+/// parts them by construction rather than by convention. An emitted body
+/// reaches every one of its accesses through that symbol because the address
+/// is the host's to choose, so an image that addresses memory at all imports
+/// it and no other library in this tree names it. Reading it off the object is
+/// therefore asking the image what it needs instead of asking the filesystem
+/// what happens to be lying next to it.
+///
+/// Undefined and not weak, for the reason the linker arguments state: the
+/// symbol is strongly imported so the loader refuses an image the host does
+/// not publish a base for. A weak one would be a library that had baked an
+/// address in, which is the disagreement the import exists to make unspellable.
+///
+/// The read is named rather than propagated. This is asked before the loader
+/// is, so a path naming no file reaches here first and the bare status it
+/// would otherwise answer with carries no file at all: a caller told only
+/// `entity not found` cannot tell a mistyped path from a guest that failed,
+/// which is the reading this question exists to stop.
+#[cfg(feature = "std")]
+pub fn addresses_guest_memory(
+    path: &::std::path::Path,
+) -> ::wasm_direct_core::result::Result<bool> {
+    use ::object::{Object, ObjectSymbol};
+
+    let bytes = ::std::fs::read(path).map_err(|error| {
+        refused!(
+            NotFound,
+            "this host reads no library at {} to ask what it addresses: \
+             {error}",
+            path.display()
+        )
+    })?;
+    let Ok(file) = ::object::read::File::parse(bytes.as_slice()) else {
+        refuse!(
+            InvalidData,
+            "the library states no readable object: {}",
+            path.display()
+        )
+    };
+    let sought = crate::consts::LINEAR_MEMORY_BASE_SYMBOL;
+    for symbol in file.dynamic_symbols() {
+        if !symbol.is_undefined() {
+            continue;
+        }
+        let Ok(name) = symbol.name() else {
+            continue;
+        };
+        if name == sought {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}

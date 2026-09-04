@@ -131,6 +131,24 @@ pub struct LlvmFrontendOptions {
     )]
     pub scratch_registers: u8,
 
+    /// Whether a narrowed attempt gives the frame what a register cannot give
+    /// back.
+    ///
+    /// A value a turn of a loop carries through and a parameter the file
+    /// cannot hold above its window are both seats no eviction can ever take
+    /// back, so narrowing the plan around them changes nothing and the body
+    /// is refused at the same place on every rung. With this on, the second
+    /// attempt and every attempt after it gives those values frame slots at
+    /// their definition instead. Turning it off is how the cost of that is
+    /// read, since a load per reading is what it buys the body with.
+    #[arg(
+        long = "llvm-narrowed-frames",
+        env = "POLYTIME_LLVM_NARROWED_FRAMES",
+        action = ArgAction::Set,
+        default_value_t = crate::consts::NARROWED_FRAMES
+    )]
+    pub narrowed_frames: bool,
+
     /// Registers one body may spend holding constants it uses more than once.
     ///
     /// A constant is immutable, so a register holding one is live everywhere

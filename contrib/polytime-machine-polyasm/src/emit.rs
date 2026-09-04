@@ -33,28 +33,32 @@
 //! # What the directive stream cannot carry back
 //!
 //! This machine is the identity case, and it needs naming where the
-//! identity is not exact. Four directives arrive with less than the
+//! identity is not exact. Three directives arrive with less than the
 //! instruction they came from carried: [`Machine::emit_trap`] loses its kind
-//! and its program counter, because PolyASM's `Trap` has no operands;
-//! [`Machine::emit_memory`] names a helper the instruction set has no opcode
-//! for at all; a guarded access carries its displacement in an operand the
-//! load and store directives do not carry; and no directive carries a
-//! record's name. So a walk and a re-encode is semantically the same program
+//! and its program counter, because PolyASM's `Trap` has no operands; a
+//! guarded access carries its displacement in an operand the load and store
+//! directives do not carry; and no directive carries a record's name. So a
+//! walk and a re-encode is semantically the same program
 //! and not the same bytes, which is the whole argument for
 //! [`crate::identity`] existing beside this.
 
 use ::polyasm_format::{
+    access::GuardedRegisters,
     executable::{
-        Opcode, OperandLayout, PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
+        Opcode, PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
+        PACKED_SHIFT_AMOUNT_MASK,
     },
-    ir::{Program, Step},
-    register::numbers,
+    ir::Program,
+    operands::OpCode,
+    register::Register,
+    saved::carried,
 };
 use ::polytime_core::{
     Result,
     capability::{Capabilities, Instructions},
     environment::Environment,
-    machine::{Emitter, Machine},
+    machine::{Emitter, Machine, Trapped},
+    placement::Placed,
 };
 use ::wasm_direct_core::{
     error::{bail, error},
@@ -62,7 +66,8 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
-    consts::{OPCODE_TAG_BYTES, SCRATCH},
+    consts::{DISPLACEMENT_BYTES, NOTHING_RESERVED, OPCODE_TAG_BYTES, SCRATCH},
+    rows::emitted_rows,
     select::{self, Selected},
 };
 
@@ -137,7 +142,13 @@ impl Fixup {
 /// this.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Called {
-    /// Where the four target bytes sit in the arena.
+    /// Where this call's operand bytes begin in the arena.
+    ///
+    /// The first operand and not the four a linker fills, because a call that
+    /// passes registers names them first and this is what identifies the
+    /// instruction the note belongs to. Where inside those operands the
+    /// distance sits is the row's own operand schema, and
+    /// [`crate::image::envelope`] reads it there.
     pub at: u32,
     /// The program counter the distance is measured from.
     pub origin: u32,
@@ -338,42 +349,47 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         OPCODE_TAG_BYTES
     }
 
-    /// Answers the opcode this machine spells one step's operation with.
+    /// Answers the opcode this machine spells one instruction's operation
+    /// with.
     ///
     /// The selection decision, and the only place this machine departs from
-    /// the step it is handed. A constant has several spellings of equal
+    /// the instruction it is handed. A constant has several spellings of equal
     /// meaning and unequal length, and which one is written is this machine's
     /// to choose; everything else is spelled as it arrived.
-    fn chosen(&self, step: Step) -> Result<Opcode> {
+    ///
+    /// The two arguments are an opcode and a signed immediate and cannot be
+    /// handed over the wrong way round, so they stand as they are rather than
+    /// as a struct written for one call.
+    fn chosen(&self, spelled: Opcode, immediate: i64) -> Result<Opcode> {
         if !matches!(
-            step.opcode,
+            spelled,
             Opcode::Xconst8
                 | Opcode::Xconst16
                 | Opcode::Xconst32
                 | Opcode::Xconst64
         ) {
-            return Ok(step.opcode);
+            return Ok(spelled);
         }
         if self.options.special_constants {
-            if step.immediate == 0 {
+            if immediate == 0 {
                 return Ok(Opcode::Xzero);
             }
-            if step.immediate == 1 {
+            if immediate == 1 {
                 return Ok(Opcode::Xone);
             }
         }
         if self.options.narrow_constants {
-            if i8::try_from(step.immediate).is_ok() {
+            if i8::try_from(immediate).is_ok() {
                 return Ok(Opcode::Xconst8);
             }
-            if i16::try_from(step.immediate).is_ok() {
+            if i16::try_from(immediate).is_ok() {
                 return Ok(Opcode::Xconst16);
             }
-            if i32::try_from(step.immediate).is_ok() {
+            if i32::try_from(immediate).is_ok() {
                 return Ok(Opcode::Xconst32);
             }
         }
-        Ok(step.opcode)
+        Ok(spelled)
     }
 
     /// Answers where one instruction of a selection begins, in bytes.
@@ -428,18 +444,50 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         Ok(distance)
     }
 
+    #[inline]
     fn write(&mut self, opcode: Opcode, operands: &[u8]) -> Result<usize> {
+        self.write_runs(opcode, &[operands], NOTHING_RESERVED)
+    }
+
+    /// Writes one instruction's operands as the runs its schema names.
+    ///
+    /// The runs rather than one slice, because most schemas wider than a byte
+    /// per operand are a head of registers and a tail of one little-endian
+    /// number, and one of them (a jump table) is wider than any fixed buffer
+    /// a machine with no heap could hold. Assembling them here rather than in
+    /// a scratch array is what lets a table of any length be written by a
+    /// machine that allocates nothing.
+    ///
+    /// `reserved` is how many bytes past the runs are left zero for a
+    /// distance nothing knows yet. They are part of the instruction's own
+    /// operands, which is why they are written here and not left to a
+    /// caller: an instruction whose length depended on when a distance
+    /// arrived would give the instructions after it two program counters.
+    fn write_runs(
+        &mut self,
+        opcode: Opcode,
+        runs: &[&[u8]],
+        reserved: usize,
+    ) -> Result<usize> {
         if self.open.is_none() {
             bail!(InvalidInput, "a directive arrived with no record open")
         }
         let start = self.written;
-        let end = start.saturating_add(operands.len());
-        let Some(room) = self.code.get_mut(start..end) else {
+        let mut at = start;
+        for run in runs {
+            let end = at.saturating_add(run.len());
+            let Some(room) = self.code.get_mut(at..end) else {
+                bail!(OutOfMemory, "this machine holds no further operand byte")
+            };
+            room.copy_from_slice(run);
+            at = end;
+        }
+        let end = at.saturating_add(reserved);
+        let Some(room) = self.code.get_mut(at..end) else {
             bail!(OutOfMemory, "this machine holds no further operand byte")
         };
-        room.copy_from_slice(operands);
-        let Some(advance) = u16::try_from(operands.len())
-            .ok()
+        room.fill(0);
+        let Some(advance) = u16::try_from_usize(end.saturating_sub(start))
             .and_then(|written| written.checked_add(Self::operand_offset()))
         else {
             bail!(OutOfMemory, "an instruction outgrew what an advance names")
@@ -530,62 +578,765 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         Ok(packed)
     }
 
-    fn displacement(&self, offset: i64) -> Result<i32> {
-        let Ok(displacement) = i32::try_from(offset) else {
+    /// Writes three registers into the packed halfword a shift reads.
+    ///
+    /// Two register fields and one shift amount, and the amount's field is
+    /// wider than a register's: `PACKED_SHIFT_AMOUNT_MASK` leaves six bits
+    /// where `PACKED_REGISTER_MASK` leaves five, because a shift of a
+    /// sixty-four bit word names sixty-four positions and the file names
+    /// thirty-two registers. Masking the amount as a register would have
+    /// written every shift past thirty-one as some other shift.
+    fn packed_shift(&self, registers: [u8; 2], by: u8) -> Result<u16> {
+        let packed = u16::from(registers[0])
+            | (u16::from(registers[1]) << PACKED_REGISTER_BITS)
+            | (u16::from(by) << (2 * PACKED_REGISTER_BITS));
+        let read = [
+            unpacked_register(packed, 0)?,
+            unpacked_register(packed, PACKED_REGISTER_BITS)?,
+        ];
+        let amount = unpacked_field(
+            packed,
+            PACKED_REGISTER_BITS * 2,
+            PACKED_SHIFT_AMOUNT_MASK,
+        )?;
+        if read != registers || amount != by {
             bail!(
                 InvalidInput,
-                "an access is displaced further than PolyASM spells"
+                "a shift names a register or an amount the halfword cannot \
+                 hold"
             )
-        };
-        Ok(displacement)
+        }
+        Ok(packed)
     }
 
-    fn named(&self, operation: u32) -> Result<Opcode> {
-        let Ok(tag) = u16::try_from(operation) else {
-            bail!(InvalidInput, "a directive names no PolyASM opcode")
+    /// Writes one row whose operands are already the bytes the wire takes.
+    fn row(&mut self, opcode: Opcode, operands: &[u8]) -> Result<()> {
+        self.write(opcode, operands)?;
+        self.stepped()
+    }
+
+    /// Writes one row as a run of register bytes and one wide number.
+    fn row_wide(
+        &mut self,
+        opcode: Opcode,
+        head: &[u8],
+        tail: &[u8],
+    ) -> Result<()> {
+        self.write_runs(opcode, &[head, tail], NOTHING_RESERVED)?;
+        self.stepped()
+    }
+
+    /// Writes one row whose three registers share a halfword.
+    fn row_packed(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        let packed = self.packed([first, second, third])?;
+        self.write(opcode, &packed.to_le_bytes())?;
+        self.stepped()
+    }
+
+    /// Writes one row whose two registers and shift amount share a halfword.
+    fn row_packed_shift(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+        by: u8,
+    ) -> Result<()> {
+        let packed = self.packed_shift([first, second], by)?;
+        self.write(opcode, &packed.to_le_bytes())?;
+        self.stepped()
+    }
+
+    /// Writes one row that carries no operand at all.
+    #[inline]
+    fn row_nothing(&mut self, opcode: Opcode) -> Result<()> {
+        self.row(opcode, &[])
+    }
+
+    /// Writes the refusal row, whose site the instruction does not carry.
+    ///
+    /// PolyASM's `Trap` has no operands: which refusal it is and where it
+    /// stood are the image's to record, not the instruction's, and inventing
+    /// operands for them would be spelling an instruction the ISA has not
+    /// got. The site arrives because the registry says the row's one operand
+    /// is the guest program counter, and it is dropped here because there is
+    /// nowhere on the wire to put it.
+    #[inline]
+    fn row_site(&mut self, opcode: Opcode, _site: u32) -> Result<()> {
+        self.row(opcode, &[])
+    }
+
+    /// Writes one row whose only operand is a register.
+    #[inline]
+    fn row_register(&mut self, opcode: Opcode, first: u8) -> Result<()> {
+        self.row(opcode, &[first])
+    }
+
+    /// Writes one row whose operands are two register bytes.
+    #[inline]
+    fn row_two_registers(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+    ) -> Result<()> {
+        self.row(opcode, &[first, second])
+    }
+
+    /// Writes one row whose operands are three register bytes.
+    #[inline]
+    fn row_three_registers(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.row(opcode, &[first, second, third])
+    }
+
+    /// Writes one row whose operands are four register bytes.
+    #[inline]
+    fn row_four_registers(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+        third: u8,
+        fourth: u8,
+    ) -> Result<()> {
+        self.row(opcode, &[first, second, third, fourth])
+    }
+
+    /// Writes one row whose operands are six register bytes.
+    #[inline]
+    fn row_six_registers(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+        third: u8,
+        fourth: u8,
+        fifth: u8,
+        sixth: u8,
+    ) -> Result<()> {
+        self.row(opcode, &[first, second, third, fourth, fifth, sixth])
+    }
+
+    /// Writes one row that is a register and a signed immediate.
+    ///
+    /// How many bytes the immediate takes is the width of the type the
+    /// signature names it at, so the four spellings of this schema are one
+    /// writer rather than four that differ by a number. The value came from
+    /// that type, so the bytes past its width are the sign it already carries
+    /// and dropping them loses nothing.
+    fn row_register_signed<T>(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        immediate: T,
+    ) -> Result<()>
+    where
+        T: Copy + Into<i64>,
+    {
+        let widened: i64 = immediate.into();
+        let bytes = widened.to_le_bytes();
+        let Some(carried) = bytes.get(..size_of::<T>()) else {
+            bail!(
+                InvalidData,
+                "{opcode:?} spells an immediate wider than the eight bytes a \
+                 step carries"
+            )
         };
-        let Some(opcode) = Opcode::from_tag(tag) else {
+        self.row_wide(opcode, &[first], carried)
+    }
+
+    /// Writes one row that is a register and an unsigned word.
+    #[inline]
+    fn row_register_word(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        value: u32,
+    ) -> Result<()> {
+        self.row_wide(opcode, &[into], &value.to_le_bytes())
+    }
+
+    /// Writes one row that is a register and a hundred and twenty-eight bits.
+    #[inline]
+    fn row_register_wide(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        value: u128,
+    ) -> Result<()> {
+        self.row_wide(opcode, &[first], &value.to_le_bytes())
+    }
+
+    /// Writes one row that is two registers and one byte.
+    #[inline]
+    fn row_two_registers_byte(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.row(opcode, &[first, second, immediate])
+    }
+
+    /// Writes one row that is two registers and one signed byte.
+    #[inline]
+    fn row_two_registers_signed(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+        immediate: i8,
+    ) -> Result<()> {
+        self.row(opcode, &[first, second, immediate.cast_unsigned()])
+    }
+
+    /// Writes one row that is two registers and one unsigned word.
+    #[inline]
+    fn row_two_registers_word(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+        immediate: u32,
+    ) -> Result<()> {
+        self.row_wide(opcode, &[first, second], &immediate.to_le_bytes())
+    }
+
+    /// Writes one row that is three registers and one byte.
+    #[inline]
+    fn row_three_registers_byte(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+        third: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.row(opcode, &[first, second, third, immediate])
+    }
+
+    /// Writes one row that is three registers and a lane order.
+    #[inline]
+    fn row_three_registers_wide(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+        third: u8,
+        mask: u128,
+    ) -> Result<()> {
+        self.row_wide(opcode, &[first, second, third], &mask.to_le_bytes())
+    }
+
+    /// Writes one row whose only operand is an ordinal byte.
+    #[inline]
+    fn row_ordinal(&mut self, opcode: Opcode, ordinal: u8) -> Result<()> {
+        self.row(opcode, &[ordinal])
+    }
+
+    /// Writes one frame-save row as the word its two halves pack into.
+    ///
+    /// The extent and the bank are two numbers and the wire carries one, and
+    /// which half is which is `polyasm-format`'s answer rather than this
+    /// machine's: [`::polyasm_format::saved::carried`] packs them and refuses
+    /// a bank a body may not preserve or an extent the half cannot hold.
+    fn row_frame_saved(
+        &mut self,
+        opcode: Opcode,
+        extent: u32,
+        preserved: u32,
+    ) -> Result<()> {
+        let Some(word) = carried(extent, preserved) else {
             bail!(
                 InvalidInput,
-                "a directive names opcode {tag}, which PolyASM does not carry"
+                "{opcode:?} carries an extent of {extent} beside the bank \
+                 {preserved:#x}, and its word holds neither"
             )
         };
-        Ok(opcode)
+        self.row(opcode, &word.to_le_bytes())
     }
 
-    /// Writes one constant in the narrowest instruction that holds it.
-    fn constant(&mut self, register: u8, value: u64) -> Result<()> {
-        let signed = value.cast_signed();
-        if self.options.special_constants && value == 0 {
-            self.write(Opcode::Xzero, &[register])?;
-            return Ok(());
+    /// Writes one constant row in whichever spelling this machine's policy
+    /// asks for.
+    ///
+    /// The one place this machine departs from the row it is directed: a
+    /// value of zero or one has an instruction of its own and a value that
+    /// fits in fewer bytes has a narrower spelling, and both are the same
+    /// value written shorter. Which one is written is
+    /// [`crate::options::PolyasmMachineOptions`]'s answer, so a caller
+    /// comparing two emissions can turn the choice off and see the spelling
+    /// it directed.
+    ///
+    /// It only ever narrows. The row directed is what is written where no
+    /// choice applies, so a machine asked for `Xconst8` writes one byte of
+    /// immediate whatever the policy says: widening a directed row would be
+    /// this machine answering a row with a different row of the same family,
+    /// which is the one thing the identity case may not do.
+    fn row_constant<T>(
+        &mut self,
+        opcode: Opcode,
+        register: u8,
+        value: T,
+    ) -> Result<()>
+    where
+        T: Copy + Into<i64>,
+    {
+        let widened: i64 = value.into();
+        if self.options.special_constants {
+            if widened == 0 {
+                return self.row_register(Opcode::Xzero, register);
+            }
+            if widened == 1 {
+                return self.row_register(Opcode::Xone, register);
+            }
         }
-        if self.options.special_constants && value == 1 {
-            self.write(Opcode::Xone, &[register])?;
-            return Ok(());
-        }
-        let mut scratch = [0_u8; SCRATCH];
-        scratch[0] = register;
         if self.options.narrow_constants {
-            if let Ok(narrow) = i8::try_from(signed) {
-                scratch[1] = narrow.cast_unsigned();
-                self.write(Opcode::Xconst8, &scratch[..2])?;
-                return Ok(());
+            if let Ok(narrow) = i8::try_from(widened) {
+                return self.row_register_signed(
+                    Opcode::Xconst8,
+                    register,
+                    narrow,
+                );
             }
-            if let Ok(narrow) = i16::try_from(signed) {
-                scratch[1..3].copy_from_slice(&narrow.to_le_bytes());
-                self.write(Opcode::Xconst16, &scratch[..3])?;
-                return Ok(());
+            if let Ok(narrow) = i16::try_from(widened) {
+                return self.row_register_signed(
+                    Opcode::Xconst16,
+                    register,
+                    narrow,
+                );
             }
-            if let Ok(narrow) = i32::try_from(signed) {
-                scratch[1..5].copy_from_slice(&narrow.to_le_bytes());
-                self.write(Opcode::Xconst32, &scratch[..5])?;
-                return Ok(());
+            if let Ok(narrow) = i32::try_from(widened) {
+                return self.row_register_signed(
+                    Opcode::Xconst32,
+                    register,
+                    narrow,
+                );
             }
         }
-        scratch[1..9].copy_from_slice(&signed.to_le_bytes());
-        self.write(Opcode::Xconst64, &scratch[..9])?;
-        Ok(())
+        self.row_register_signed(opcode, register, value)
+    }
+
+    /// Writes one stack reservation, or none where it moves nothing.
+    ///
+    /// Every row that declares one unsigned word and reads it as one number
+    /// moves the stack by that many bytes; the two that read the word as two
+    /// halves are named apart and reach [`Self::row_frame_saved`] instead. A
+    /// reservation of zero bytes is a fetch with no effect, and whether one
+    /// is written is
+    /// [`crate::options::PolyasmMachineOptions::elide_empty_reservations`].
+    /// The step is still counted either way: it is a step the backend
+    /// directed, and a landing that names it names the counter the next
+    /// instruction is fetched at.
+    fn row_reservation(&mut self, opcode: Opcode, bytes: u32) -> Result<()> {
+        if bytes != 0 || !self.options.elide_empty_reservations {
+            self.write(opcode, &bytes.to_le_bytes())?;
+        }
+        self.stepped()
+    }
+
+    /// Writes one row whose tail is a distance to a directed step.
+    ///
+    /// The four bytes are left zero and noted, because the step named may not
+    /// be directed yet; [`Emitter::close`] walks the notes once every landing
+    /// in the record is known.
+    fn row_transfer(
+        &mut self,
+        opcode: Opcode,
+        head: &[u8],
+        middle: &[u8],
+        step: u32,
+    ) -> Result<()> {
+        let named = head.len().saturating_add(middle.len());
+        let origin = self.pc;
+        let at =
+            self.write_runs(opcode, &[head, middle], DISPLACEMENT_BYTES)?;
+        self.note(at.saturating_add(named), origin, step)?;
+        self.stepped()
+    }
+
+    /// Writes one row whose tail is a distance a linker owes.
+    ///
+    /// A record cannot place another record, so the four bytes are left zero
+    /// and a [`Called`] records who owes them.
+    fn row_relocated(
+        &mut self,
+        opcode: Opcode,
+        registers: &[u8],
+        record: u32,
+    ) -> Result<()> {
+        let origin = self.pc;
+        let at = self.write_runs(opcode, &[registers], DISPLACEMENT_BYTES)?;
+        self.relocate(at, origin, record)?;
+        self.stepped()
+    }
+
+    /// Writes one transfer whose whole operand is the distance it reaches.
+    #[inline]
+    fn row_target(&mut self, opcode: Opcode, target: u32) -> Result<()> {
+        self.row_transfer(opcode, &[], &[], target)
+    }
+
+    /// Writes one direct call that passes nothing in its operands.
+    #[inline]
+    fn row_called(&mut self, opcode: Opcode, record: u32) -> Result<()> {
+        self.row_relocated(opcode, &[], record)
+    }
+
+    /// Writes one direct call that names one argument register.
+    #[inline]
+    fn row_called_one(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        record: u32,
+    ) -> Result<()> {
+        self.row_relocated(opcode, &[first], record)
+    }
+
+    /// Writes one direct call that names two argument registers.
+    #[inline]
+    fn row_called_two(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+        record: u32,
+    ) -> Result<()> {
+        self.row_relocated(opcode, &[first, second], record)
+    }
+
+    /// Writes one direct call that names three argument registers.
+    #[inline]
+    fn row_called_three(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+        third: u8,
+        record: u32,
+    ) -> Result<()> {
+        self.row_relocated(opcode, &[first, second, third], record)
+    }
+
+    /// Writes one direct call that names four argument registers.
+    #[inline]
+    fn row_called_four(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+        third: u8,
+        fourth: u8,
+        record: u32,
+    ) -> Result<()> {
+        self.row_relocated(opcode, &[first, second, third, fourth], record)
+    }
+
+    /// Writes one transfer that reads one register.
+    #[inline]
+    fn row_register_target(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.row_transfer(opcode, &[first], &[], target)
+    }
+
+    /// Writes one transfer that compares two registers.
+    #[inline]
+    fn row_two_registers_target(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.row_transfer(opcode, &[first, second], &[], target)
+    }
+
+    /// Writes one transfer that compares a register against one byte.
+    #[inline]
+    fn row_byte_target(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.row_transfer(opcode, &[first, immediate], &[], target)
+    }
+
+    /// Writes one transfer that compares a register against one word.
+    #[inline]
+    fn row_word_target(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.row_transfer(opcode, &[first], &immediate.to_le_bytes(), target)
+    }
+
+    /// Writes one arm-indexed transfer as the table PolyASM spells.
+    ///
+    /// The register, the arm count and one distance per arm, each measured
+    /// from its own four bytes rather than from the instruction, which is
+    /// where the decoder reads each of them from.
+    fn row_jump_table(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        arms: &[Option<u32>],
+    ) -> Result<()> {
+        let Some(count) = u32::try_from_usize(arms.len()) else {
+            bail!(InvalidInput, "{opcode:?} names more arms than it counts")
+        };
+        if arms.is_empty() {
+            bail!(InvalidInput, "{opcode:?} names no arm at all")
+        }
+        let counted = count.to_le_bytes();
+        let header = size_of::<u8>().saturating_add(counted.len());
+        let Some(header_pc) = u32::try_from_usize(header) else {
+            bail!(InvalidData, "{opcode:?} spells a header no counter holds")
+        };
+        let origin = self.pc;
+        let at = self.write_runs(
+            opcode,
+            &[&[first], &counted],
+            DISPLACEMENT_BYTES.saturating_mul(arms.len()),
+        )?;
+        let arm_origin = origin
+            .saturating_add(u32::from(Self::operand_offset()))
+            .saturating_add(header_pc);
+        for (index, arm) in arms.iter().enumerate() {
+            let Some(step) = arm else {
+                bail!(
+                    InvalidData,
+                    "{opcode:?} names arm {index} with no landing"
+                )
+            };
+            let taken = DISPLACEMENT_BYTES.saturating_mul(index);
+            let Some(reached) = u32::try_from_usize(taken) else {
+                bail!(InvalidData, "{opcode:?} names more arms than it holds")
+            };
+            self.note(
+                at.saturating_add(header).saturating_add(taken),
+                arm_origin.saturating_add(reached),
+                *step,
+            )?;
+        }
+        self.stepped()
+    }
+
+    /// Writes one displaced access in the order its direction names.
+    ///
+    /// A load names the register it defines before the address it reads and a
+    /// store names it last, so which order is written is read off
+    /// [`::polyasm_format::access::access`] rather than from a list this
+    /// crate would have to keep agreeing with the registry.
+    /// Writes one displaced load, whose value register leads the word.
+    fn row_address_offset_load(
+        &mut self,
+        opcode: Opcode,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.write_runs(
+            opcode,
+            &[&[value], &[base], &displacement.to_le_bytes()],
+            NOTHING_RESERVED,
+        )?;
+        self.stepped()
+    }
+
+    /// Writes one displaced store, whose value register trails the word.
+    fn row_address_offset_store(
+        &mut self,
+        opcode: Opcode,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.write_runs(
+            opcode,
+            &[&[base], &displacement.to_le_bytes(), &[value]],
+            NOTHING_RESERVED,
+        )?;
+        self.stepped()
+    }
+
+    /// Writes one indexed load, whose value register leads the address.
+    ///
+    /// The order is the decoder's: three registers, the scale byte, then the
+    /// signed word. A load names the register it defines first, which is the
+    /// one thing that separates this from the store beside it.
+    fn row_address_indexed_load(
+        &mut self,
+        opcode: Opcode,
+        value: u8,
+        base: u8,
+        index: u8,
+        scale: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.write_runs(
+            opcode,
+            &[
+                &[value],
+                &[base],
+                &[index],
+                &[scale],
+                &displacement.to_le_bytes(),
+            ],
+            NOTHING_RESERVED,
+        )?;
+        self.stepped()
+    }
+
+    /// Writes one indexed store, whose value register trails the address.
+    fn row_address_indexed_store(
+        &mut self,
+        opcode: Opcode,
+        value: u8,
+        base: u8,
+        index: u8,
+        scale: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.write_runs(
+            opcode,
+            &[
+                &[base],
+                &[index],
+                &[scale],
+                &displacement.to_le_bytes(),
+                &[value],
+            ],
+            NOTHING_RESERVED,
+        )?;
+        self.stepped()
+    }
+
+    /// Packs the three registers a guarded access rides inside its word.
+    ///
+    /// The packing is `polyasm-format`'s, so this hands the three to
+    /// [`::polyasm_format::access::GuardedRegisters::into_word`] and answers
+    /// with what comes back.
+    fn guarded_word(
+        opcode: Opcode,
+        memory: u8,
+        bound: u8,
+        address: u8,
+        displacement: u32,
+    ) -> Result<[u8; 4]> {
+        let Ok(immediate) = u16::try_from(displacement) else {
+            bail!(
+                InvalidInput,
+                "{opcode:?} carries sixteen bits beside its registers and is \
+                 given {displacement}"
+            )
+        };
+        let named = GuardedRegisters {
+            address: Register::new(address),
+            base: Register::new(memory),
+            bound: Register::new(bound),
+        };
+        let Some(word) = named.into_word(immediate) else {
+            bail!(
+                InvalidInput,
+                "{opcode:?} names a register the guarded word cannot hold"
+            )
+        };
+        Ok(word.to_le_bytes())
+    }
+
+    /// Writes one guarded load, whose value register leads the packed word.
+    fn row_address_guarded_load(
+        &mut self,
+        opcode: Opcode,
+        value: u8,
+        memory: u8,
+        bound: u8,
+        address: u8,
+        displacement: u32,
+    ) -> Result<()> {
+        let word = Self::guarded_word(opcode, memory, bound, address, displacement)?;
+        self.write_runs(opcode, &[&[value], &word], NOTHING_RESERVED)?;
+        self.stepped()
+    }
+
+    /// Writes one guarded store, whose value register trails the packed word.
+    fn row_address_guarded_store(
+        &mut self,
+        opcode: Opcode,
+        value: u8,
+        memory: u8,
+        bound: u8,
+        address: u8,
+        displacement: u32,
+    ) -> Result<()> {
+        let word = Self::guarded_word(opcode, memory, bound, address, displacement)?;
+        self.write_runs(opcode, &[&word, &[value]], NOTHING_RESERVED)?;
+        self.stepped()
+    }
+
+    /// Writes one indivisible load, which names no source.
+    fn row_atomic_load(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.row_wide(opcode, &[into, base], &displacement.to_le_bytes())
+    }
+
+    /// Writes one indivisible store, which names no destination.
+    fn row_atomic_store(
+        &mut self,
+        opcode: Opcode,
+        base: u8,
+        displacement: i32,
+        operand: u8,
+    ) -> Result<()> {
+        self.write_runs(
+            opcode,
+            &[&[base], &displacement.to_le_bytes(), &[operand]],
+            NOTHING_RESERVED,
+        )?;
+        self.stepped()
+    }
+
+    /// Writes one indivisible read-modify-write, which names both.
+    fn row_atomic_modify(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        base: u8,
+        displacement: i32,
+        operand: u8,
+    ) -> Result<()> {
+        self.write_runs(
+            opcode,
+            &[&[into, base], &displacement.to_le_bytes(), &[operand]],
+            NOTHING_RESERVED,
+        )?;
+        self.stepped()
     }
 }
 
@@ -594,20 +1345,27 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Environment
 {
     /// Answers what PolyASM can be spelled, not what a host can do.
     ///
-    /// Three answers differ from [`Capabilities::POLYASM64`] and all three
-    /// are spelling facts rather than preferences. There is no bulk memory
-    /// instruction in the opcode registry, so a bulk step here is a call to
-    /// the helper record the guest already carries. A bytecode target expands
-    /// no copy in place, so every constant-length copy is declined. And every
+    /// Two answers differ from [`Capabilities::POLYASM64`] and both are
+    /// spelling facts rather than preferences. A bytecode target expands no
+    /// copy in place, so every constant-length copy is declined. And every
     /// arithmetic family the ISA names has an immediate form beside its
     /// register form, so an immediate is folded rather than materialised.
+    ///
+    /// A third answer stood here and no longer does. One capability bit
+    /// claimed the counted runs for all four rows at once, and this machine
+    /// cleared it on the ground that the registry named none of them. The
+    /// registry names `MemoryCopy`, `MemoryMove`, `MemorySet` and
+    /// `MemoryCompare`, and this machine answers each of the four with a
+    /// method of its own, so there is nothing left for one bit to claim on
+    /// their behalf: a machine that spells three of them and not the fourth
+    /// says exactly that, at the three methods it wrote and the one it
+    /// refused.
     #[inline]
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             inline_copy_bytes: 0,
             instructions: Capabilities::POLYASM64
                 .instructions
-                .difference(Instructions::BULK_MEMORY)
                 .union(Instructions::FOLD_IMMEDIATE),
             ..Capabilities::POLYASM64
         }
@@ -670,6 +1428,8 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     /// and cannot drift apart.
     const REGISTERS: usize = REGISTERS;
 
+    ::polyasm_format::opcode_registry!(emitted_rows);
+
     /// Selects the instruction one step becomes.
     ///
     /// The identity, except where this machine has a cheaper spelling for the
@@ -683,29 +1443,27 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     /// is [`Machine::finish`]'s question, because that is where the encoding
     /// happens.
     ///
-    /// A step names no lane order, so neither does this: the wide half stands
-    /// beside the step in the program and [`Machine::region`] is where it is
-    /// read. Everything a step does not carry keeps [`Selected`]'s empty
-    /// value, which is what the update syntax below says out loud.
-    fn select(&self, step: Step, into: &mut [Self::Emit]) -> Result<usize> {
-        let opcode = self.chosen(step)?;
+    /// A lane order travels in the row that names one, so a shuffle reaches
+    /// this carrying its own order and nothing beside the instruction has to
+    /// be consulted for it. Everything a row does not name keeps
+    /// [`Selected`]'s empty value.
+    fn select(
+        &self,
+        opcode: &OpCode<'_>,
+        into: &mut [Self::Emit],
+    ) -> Result<usize> {
+        let mut selected = select::flattened(opcode);
+        let spelled = self.chosen(opcode.opcode(), selected.immediate)?;
+        selected.operation = u32::from(spelled.tag());
         let Some(slot) = into.first_mut() else {
             bail!(
                 OutOfMemory,
                 "a selection is lent no room for the instruction the step \
                  at {} becomes",
-                step.pc
+                selected.pc
             )
         };
-        *slot = Selected {
-            operation: u32::from(opcode.tag()),
-            registers: numbers(step.registers),
-            immediate: step.immediate,
-            auxiliary: step.auxiliary,
-            target: step.target,
-            pc: step.pc,
-            ..Selected::default()
-        };
+        *slot = selected;
         Ok(1)
     }
 
@@ -847,287 +1605,6 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         Ok(bytes)
     }
 
-    /// Writes the constant the tag names, which decides the register file.
-    ///
-    /// `FConst32` and `FConst64` place the same bits as `Xconst64` but in
-    /// the floating file, so narrowing them the way an integer constant
-    /// narrows would place a shorter integer spelling and leave the emitted
-    /// bytes looking well formed. `Vconst128` names more bits than this
-    /// directive carries and is refused here rather than truncated.
-    #[inline]
-    fn emit_const(
-        &mut self,
-        operation: u32,
-        register: u8,
-        value: u128,
-    ) -> Result<()> {
-        let tag =
-            <u32 as Primitive>::try_to_u16(operation).ok_or_else(|| {
-                error!(Unsupported, "no PolyASM opcode names this constant")
-            })?;
-        let opcode = Opcode::from_tag(tag).ok_or_else(|| {
-            error!(Unsupported, "no PolyASM opcode names this constant")
-        })?;
-        match opcode {
-            Opcode::FConst32 | Opcode::FConst64 => {
-                let narrow = u64::try_from(value).map_err(|_| {
-                    error!(
-                        Unsupported,
-                        "no PolyASM float constant is that wide"
-                    )
-                })?;
-                let mut scratch = [0_u8; SCRATCH];
-                scratch[0] = register;
-                scratch[1..9].copy_from_slice(&narrow.to_le_bytes());
-                self.write(opcode, &scratch[..9])?;
-            }
-            _ => {
-                let narrow = u64::try_from(value).map_err(|_| {
-                    error!(Unsupported, "no PolyASM constant is that wide")
-                })?;
-                self.constant(register, narrow)?;
-            }
-        }
-        self.stepped()
-    }
-
-    /// Writes the move the tag names, which decides the register file.
-    ///
-    /// `Fmov` and `Vmov` move the same two registers as `Xmov` but in the
-    /// floating and vector files, so answering `Xmov` for all three would
-    /// move the wrong eight bytes and leave the emitted bytes looking well
-    /// formed. The tag is the only thing that separates them.
-    #[inline]
-    fn emit_move(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
-        let tag =
-            <u32 as Primitive>::try_to_u16(operation).ok_or_else(|| {
-                error!(Unsupported, "no PolyASM opcode names this move")
-            })?;
-        let opcode = Opcode::from_tag(tag).ok_or_else(|| {
-            error!(Unsupported, "no PolyASM opcode names this move")
-        })?;
-        self.write(opcode, &[into, from])?;
-        self.stepped()
-    }
-
-    /// Writes a two-operand step in whichever schema its opcode names.
-    ///
-    /// PolyASM packs the commonest three-register form into one halfword and
-    /// spells the vector families as three plain bytes, so which of the two
-    /// is written is the opcode's decision and not a preference.
-    fn emit_binary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-    ) -> Result<()> {
-        let opcode = self.named(operation)?;
-        match opcode.operand_layout() {
-            OperandLayout::PackedRegisters | OperandLayout::PackedU6 => {
-                let packed = self.packed([into, left, right])?;
-                self.write(opcode, &packed.to_le_bytes())?;
-            }
-            OperandLayout::ThreeRegisters => {
-                self.write(opcode, &[into, left, right])?;
-            }
-            _ => bail!(
-                Unsupported,
-                "{opcode:?} is not a two-operand step this machine writes"
-            ),
-        }
-        self.stepped()
-    }
-
-    /// Folds an immediate into the instruction that carries one.
-    ///
-    /// PolyASM spells a narrow immediate and a wide one as different
-    /// instructions, so which is written is the opcode's decision and this only
-    /// fills the schema the opcode names. Nothing is declined here
-    /// ([`Machine::capabilities`] already said this machine folds), so an
-    /// opcode carrying no immediate, or one carrying an immediate too narrow
-    /// for the value, is a directive that cannot be spelled and is refused.
-    fn emit_binary_constant(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        immediate: i64,
-    ) -> Result<()> {
-        let opcode = self.named(operation)?;
-        let mut scratch = [0_u8; SCRATCH];
-        scratch[0] = into;
-        scratch[1] = left;
-        let len = match opcode.operand_layout() {
-            OperandLayout::TwoRegistersU8 => {
-                let Ok(narrow) = u8::try_from(immediate) else {
-                    bail!(
-                        InvalidInput,
-                        "{opcode:?} carries one unsigned byte and is given \
-                         {immediate}"
-                    )
-                };
-                scratch[2] = narrow;
-                3
-            }
-            OperandLayout::TwoRegistersI8 => {
-                let Ok(narrow) = i8::try_from(immediate) else {
-                    bail!(
-                        InvalidInput,
-                        "{opcode:?} carries one signed byte and is given \
-                         {immediate}"
-                    )
-                };
-                scratch[2] = narrow.cast_unsigned();
-                3
-            }
-            OperandLayout::TwoRegistersU32 => {
-                let Ok(narrow) = u32::try_from(immediate) else {
-                    bail!(
-                        InvalidInput,
-                        "{opcode:?} carries four bytes and is given \
-                         {immediate}"
-                    )
-                };
-                scratch[2..6].copy_from_slice(&narrow.to_le_bytes());
-                6
-            }
-            _ => bail!(
-                Unsupported,
-                "{opcode:?} carries no immediate this machine can fold"
-            ),
-        };
-        let Some(operands) = scratch.get(..len) else {
-            bail!(InvalidData, "an immediate wrote past its own operands")
-        };
-        self.write(opcode, operands)?;
-        self.stepped()
-    }
-
-    /// Writes a load as its opcode's address schema: data, base, displacement.
-    fn emit_load(
-        &mut self,
-        operation: u32,
-        into: u8,
-        base: u8,
-        offset: i64,
-    ) -> Result<()> {
-        let opcode = self.named(operation)?;
-        if !matches!(opcode.operand_layout(), OperandLayout::AddressOffset) {
-            bail!(
-                Unsupported,
-                "{opcode:?} is not a displaced load this machine writes"
-            )
-        }
-        let displacement = self.displacement(offset)?;
-        let mut scratch = [0_u8; SCRATCH];
-        scratch[0] = into;
-        scratch[1] = base;
-        scratch[2..6].copy_from_slice(&displacement.to_le_bytes());
-        self.write(opcode, &scratch[..6])?;
-        self.stepped()
-    }
-
-    /// Writes a store as its opcode's address schema.
-    ///
-    /// A store names its base and displacement before the register it reads,
-    /// which is the order the decoder takes them in and the reason this is
-    /// not the load's schema with two operands swapped.
-    fn emit_store(
-        &mut self,
-        operation: u32,
-        from: u8,
-        base: u8,
-        offset: i64,
-    ) -> Result<()> {
-        let opcode = self.named(operation)?;
-        if !matches!(opcode.operand_layout(), OperandLayout::AddressOffset) {
-            bail!(
-                Unsupported,
-                "{opcode:?} is not a displaced store this machine writes"
-            )
-        }
-        let displacement = self.displacement(offset)?;
-        let mut scratch = [0_u8; SCRATCH];
-        scratch[0] = base;
-        scratch[1..5].copy_from_slice(&displacement.to_le_bytes());
-        scratch[5] = from;
-        self.write(opcode, &scratch[..6])?;
-        self.stepped()
-    }
-
-    #[inline]
-    fn emit_jump(&mut self, target: u32) -> Result<()> {
-        let origin = self.pc;
-        let at = self.write(Opcode::Jump, &[0; 4])?;
-        self.note(at, origin, target)?;
-        self.stepped()
-    }
-
-    /// Writes a branch in whichever comparison schema its opcode names.
-    ///
-    /// The tag carries the comparison, so the compare is never materialised
-    /// into a register first: which operands are read is what the schema
-    /// says, and an immediate form reads `immediate` where a register form
-    /// reads `right`.
-    fn emit_branch(
-        &mut self,
-        operation: u32,
-        left: u8,
-        right: u8,
-        immediate: i64,
-        target: u32,
-    ) -> Result<()> {
-        let opcode = self.named(operation)?;
-        let origin = self.pc;
-        let mut scratch = [0_u8; SCRATCH];
-        let len = match opcode.operand_layout() {
-            OperandLayout::RegisterTarget => {
-                scratch[0] = left;
-                5
-            }
-            OperandLayout::TwoRegistersTarget => {
-                scratch[0] = left;
-                scratch[1] = right;
-                6
-            }
-            OperandLayout::RegisterImmediate8Target => {
-                let Ok(narrow) = i8::try_from(immediate) else {
-                    bail!(
-                        InvalidInput,
-                        "{opcode:?} compares against one byte and is given \
-                         {immediate}"
-                    )
-                };
-                scratch[0] = left;
-                scratch[1] = narrow.cast_unsigned();
-                6
-            }
-            OperandLayout::RegisterImmediate32Target => {
-                let Ok(narrow) = i32::try_from(immediate) else {
-                    bail!(
-                        InvalidInput,
-                        "{opcode:?} compares against four bytes and is \
-                         given {immediate}"
-                    )
-                };
-                scratch[0] = left;
-                scratch[1..5].copy_from_slice(&narrow.to_le_bytes());
-                9
-            }
-            _ => bail!(
-                Unsupported,
-                "{opcode:?} is not a branch this machine writes"
-            ),
-        };
-        let Some(operands) = scratch.get(..len) else {
-            bail!(InvalidData, "a transfer wrote past its own operands")
-        };
-        let at = self.write(opcode, operands)?;
-        self.note(at + len - 4, origin, target)?;
-        self.stepped()
-    }
-
     /// Marks where the step a transfer names will be fetched.
     ///
     /// A label is not a step, so it advances no program counter and takes no
@@ -1155,230 +1632,24 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         Ok(())
     }
 
-    #[inline]
-    fn emit_frame_pointer(&mut self, into: u8) -> Result<()> {
-        self.write(Opcode::XmovFp, &[into])?;
-        self.stepped()
-    }
-
-    /// Writes a call and leaves its distance to a linker.
-    #[inline]
-    fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()> {
-        let spelling = match arguments.len() {
-            0 => Opcode::Call,
-            1 => Opcode::Call1,
-            2 => Opcode::Call2,
-            3 => Opcode::Call3,
-            4 => Opcode::Call4,
-            named => bail!(
-                Unsupported,
-                "PolyASM spells no call carrying {named} arguments"
-            ),
-        };
-        let mut scratch = [0_u8; SCRATCH];
-        let Some(room) = scratch.get_mut(..arguments.len()) else {
-            bail!(OutOfMemory, "a call outran this machine's scratch")
-        };
-        room.copy_from_slice(arguments);
-        let Some(operands) =
-            scratch.get_mut(arguments.len()..arguments.len() + 4)
-        else {
-            bail!(OutOfMemory, "a call outran this machine's scratch")
-        };
-        operands.copy_from_slice(&[0; 4]);
-        let Some(written) = scratch.get(..arguments.len() + 4) else {
-            bail!(OutOfMemory, "a call outran this machine's scratch")
-        };
-        let origin = self.pc;
-        let at = self.write(spelling, written)?;
-        self.relocate(at, origin, record)?;
-        self.stepped()
-    }
-
-    #[inline]
-    fn emit_call_indirect(&mut self, register: u8) -> Result<()> {
-        self.write(Opcode::CallIndirect, &[register])?;
-        self.stepped()
-    }
-
-    fn emit_host_call(&mut self, ordinal: u32) -> Result<()> {
-        let Ok(ordinal) = u8::try_from(ordinal) else {
-            bail!(
-                InvalidInput,
-                "PolyASM names a host call in one byte and is given \
-                 {ordinal}"
-            )
-        };
-        self.write(Opcode::CallIndirectHost, &[ordinal])?;
-        self.stepped()
-    }
-
-    /// Writes the opening of a frame as the pair PolyASM spells it in.
+    /// Refuses a call of a record this container does not hold.
     ///
-    /// `PushFrameSave` would fuse the two, and this machine does not write
-    /// it: its four operand bytes are read back as two halfwords rather than
-    /// as one count, so what the second halfword means is not something the
-    /// opcode registry states. A machine writes what it can read back and
-    /// nothing it has to guess at.
-    #[inline]
-    fn emit_frame_open(&mut self, bytes: u32, _saved: u32) -> Result<()> {
-        self.write(Opcode::PushFrame, &[])?;
-        if bytes != 0 || !self.options.elide_empty_reservations {
-            self.write(Opcode::StackAlloc32, &bytes.to_le_bytes())?;
-        }
-        self.stepped()
-    }
-
-    /// Writes the closing of a frame, mirroring what opened it.
-    #[inline]
-    fn emit_frame_close(&mut self, bytes: u32, _saved: u32) -> Result<()> {
-        if bytes != 0 || !self.options.elide_empty_reservations {
-            self.write(Opcode::StackFree32, &bytes.to_le_bytes())?;
-        }
-        self.write(Opcode::PopFrame, &[])?;
-        self.stepped()
-    }
-
-    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
-        let opcode = self.named(operation)?;
-        if !matches!(opcode.operand_layout(), OperandLayout::TwoRegisters) {
-            bail!(
-                Unsupported,
-                "{opcode:?} is not a one-operand step this machine writes"
-            )
-        }
-        self.write(opcode, &[into, from])?;
-        self.stepped()
-    }
-
-    /// Refuses a bulk step, because PolyASM names no instruction for one.
-    ///
-    /// The opcode registry carries no copy, move, set or compare, so the
-    /// guest's helper records are what a bulk step becomes and a call is what
-    /// reaches them. This machine says so through
-    /// [`Machine::capabilities`], and a backend that directed one anyway is
-    /// told here rather than handed a wrong instruction.
-    #[inline]
-    fn emit_memory(
+    /// One `.poly` container is one image, and every call this machine writes
+    /// leaves a relocation against a record defined in it. A record placed on
+    /// another machine is defined nowhere in what this writes, so writing the
+    /// same `Call` would leave a distance the linker resolves against the
+    /// wrong body, and PolyASM spells no handshake to write instead.
+    fn emit_call_foreign(
         &mut self,
-        helper: u32,
-        _destination: u8,
-        _source: u8,
-        _count: u8,
+        record: u32,
+        machine: Placed,
     ) -> Result<()> {
         bail!(
             Unsupported,
-            "PolyASM spells no bulk step, so helper {helper} is a call"
+            "this machine writes one container, and record {record} is \
+             placed on {:?}",
+            machine
         )
-    }
-
-    /// Declines every constant-length copy.
-    ///
-    /// Expanding one in place is a trade a machine makes when its own
-    /// instructions are cheaper than a call. Bytecode has no such trade to
-    /// make: every expanded step is another fetch for whatever steps it.
-    #[inline]
-    fn emit_memory_constant(
-        &mut self,
-        _helper: u32,
-        _destination: u8,
-        _source: u8,
-        _bytes: u64,
-    ) -> Result<bool> {
-        Ok(false)
-    }
-
-    /// Writes a vector step in whichever schema its opcode names.
-    fn emit_vector(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-    ) -> Result<()> {
-        let opcode = self.named(operation)?;
-        match opcode.operand_layout() {
-            OperandLayout::ThreeRegisters => {
-                self.write(opcode, &[into, left, right])?;
-            }
-            OperandLayout::TwoRegisters => {
-                self.write(opcode, &[into, left])?;
-            }
-            _ => bail!(
-                Unsupported,
-                "{opcode:?} is not a vector step this machine writes"
-            ),
-        }
-        self.stepped()
-    }
-
-    /// Writes an atomic step in the schema its operation names.
-    ///
-    /// Which operands an atomic carries is the operation's own answer (a fence
-    /// names none, a load names no source, a store names no destination), so it
-    /// is read off [`::polyasm_format::executable::AtomicOperation`] rather
-    /// than assumed.
-    ///
-    /// The displacement is written where the encoding puts it, between the
-    /// base register and the source. A zero stood here while the directive
-    /// carried no displacement to write, which re-spelled every atomic of a
-    /// guest as one addressing its base, so a re-emitted image named a
-    /// different location than the one it was read from.
-    fn emit_atomic(
-        &mut self,
-        operation: u32,
-        into: u8,
-        base: u8,
-        offset: i64,
-        operand: u8,
-    ) -> Result<()> {
-        let opcode = self.named(operation)?;
-        if !matches!(opcode.operand_layout(), OperandLayout::Atomic) {
-            bail!(
-                Unsupported,
-                "{opcode:?} is not an atomic step this machine writes"
-            )
-        }
-        if opcode == Opcode::AtomicFence {
-            self.write(opcode, &[])?;
-            return self.stepped();
-        }
-        let Some(atomic) =
-            ::polyasm_format::executable::AtomicOperation::from_opcode(opcode)
-        else {
-            bail!(Unsupported, "{opcode:?} names no atomic operation")
-        };
-        let Ok(displacement) = i32::try_from(offset) else {
-            bail!(
-                InvalidInput,
-                "an atomic carries a thirty-two bit displacement and is given                  {offset}"
-            )
-        };
-        let mut scratch = [0_u8; SCRATCH];
-        let mut len = 0;
-        let spelled = atomic
-            .names_destination()
-            .then_some(into)
-            .into_iter()
-            .chain(::core::iter::once(base))
-            .chain(displacement.to_le_bytes())
-            .chain(atomic.names_source().then_some(operand));
-        for byte in spelled {
-            let Some(slot) = scratch.get_mut(len) else {
-                bail!(
-                    OutOfMemory,
-                    "an atomic step names more operand bytes than this \
-                     machine holds scratch for"
-                )
-            };
-            *slot = byte;
-            len += 1;
-        }
-        let Some(written) = scratch.get(..len) else {
-            bail!(OutOfMemory, "an atomic step outran this machine's scratch")
-        };
-        self.write(opcode, written)?;
-        self.stepped()
     }
 
     /// Writes a refusal.
@@ -1388,15 +1659,8 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     /// operands for them would be spelling an instruction the ISA has not
     /// got.
     #[inline]
-    fn emit_trap(&mut self, _kind: u32, _pc: u32) -> Result<()> {
-        self.write(Opcode::Trap, &[])?;
-        self.stepped()
-    }
-
-    #[inline]
-    fn emit_return(&mut self) -> Result<()> {
-        self.write(Opcode::Ret, &[])?;
-        self.stepped()
+    fn emit_trap(&mut self, _trapped: Trapped) -> Result<()> {
+        self.row(Opcode::Trap, &[])
     }
 }
 
@@ -1409,63 +1673,6 @@ impl<
     const STEPS: usize,
 > Machine<P> for PolyasmMachine<REGISTERS, CODE, STEPS>
 {
-    /// Selects one whole record, carrying each lane order across with it.
-    ///
-    /// The default walks the record's steps and calls
-    /// [`Emitter::select`] on each, which is what this does too. What the
-    /// default cannot do is the reason this is written out: a lane order is
-    /// wider than a [`Step`] carries, so the format keeps it out of the step
-    /// and answers it through [`Program::mask`], and a machine that only ever
-    /// sees a step never learns it. A shuffle selected through the default
-    /// would encode three registers and sixteen zero bytes, which is a lane
-    /// order and never an absent one: every output lane takes the first
-    /// source's first lane and nothing says so.
-    ///
-    /// Which emits are given the order is read from the emits themselves and
-    /// not from the count, so a step this machine ever expands into several
-    /// instructions gives the order to the one whose own schema names one.
-    fn region(
-        &self,
-        program: &P,
-        record: u32,
-        into: &mut [Self::Emit],
-    ) -> Result<usize> {
-        let steps = program.steps(record);
-        let mut written = 0_usize;
-        for index in 0..steps {
-            let Some(step) = program.step(record, index) else {
-                bail!(
-                    InvalidData,
-                    "record {record} names {steps} steps and has no step \
-                     {index}"
-                )
-            };
-            let Some(rest) = into.get_mut(written..) else {
-                bail!(
-                    InvalidInput,
-                    "a record is lent room for {written} emits and needs more"
-                )
-            };
-            let count = Emitter::select(self, step, rest)?;
-            let Some(selected) = rest.get_mut(..count) else {
-                bail!(
-                    InvalidData,
-                    "a step answered {count} instructions and wrote fewer"
-                )
-            };
-            for emit in selected {
-                if matches!(
-                    emit.opcode()?.operand_layout(),
-                    OperandLayout::ThreeRegistersU128
-                ) {
-                    emit.mask = program.mask(record, index);
-                }
-            }
-            written = written.saturating_add(count);
-        }
-        Ok(written)
-    }
-
     /// One instruction per step, because this machine spells PolyASM.
     ///
     /// Exact rather than generous: every selection below answers one
@@ -1474,7 +1681,7 @@ impl<
     /// several would answer the widest expansion here instead.
     #[inline]
     fn upper_bound(&self, program: &P, record: u32) -> usize {
-        program.steps(record).to_usize()
+        program.length(record).to_usize()
     }
 }
 
@@ -1498,11 +1705,20 @@ fn operand_position(at: usize) -> Result<u32> {
 /// cannot name.
 #[inline]
 fn unpacked_register(packed: u16, shift: u16) -> Result<u8> {
-    u8::try_from((packed >> shift) & PACKED_REGISTER_MASK).map_err(|_| {
+    unpacked_field(packed, shift, PACKED_REGISTER_MASK)
+}
+
+/// Answers one masked field out of a packed halfword.
+///
+/// The mask is the field's own and never a register's by default: a shift
+/// amount's field is six bits where a register's is five, and reading one
+/// with the other's mask reads a different number without saying so.
+#[inline]
+fn unpacked_field(packed: u16, shift: u16, mask: u16) -> Result<u8> {
+    u8::try_from((packed >> shift) & mask).map_err(|_| {
         error!(
             InvalidInput,
-            "a packed step names a register the halfword \
-               cannot hold"
+            "a packed step names a field the halfword cannot hold"
         )
     })
 }

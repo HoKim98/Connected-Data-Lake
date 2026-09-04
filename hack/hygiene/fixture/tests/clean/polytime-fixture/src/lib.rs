@@ -77,4 +77,61 @@ mod tests {
     fn should_panic_is_the_judgment() {
         quiet_helper();
     }
+
+    /// Judges after a one line raw byte string, unchanged from the planted
+    /// tree.
+    #[test]
+    fn a_one_line_raw_string_does_not_hide_what_follows() {
+        let document = br#"{"a":"assert_eq!","b":"unwrap"}"#;
+        assert_eq!(document.len(), 31);
+    }
+
+    /// Judges after a raw byte string held open across lines, unchanged from
+    /// the planted tree.
+    #[test]
+    fn a_multiline_raw_string_does_not_hide_what_follows() {
+        let document = br#"{
+          "quoted": "\"",
+          "word": "assert_eq!"
+        }"#;
+        assert!(document.len() > 1);
+    }
+
+    /// Judges after a character literal holding a quote, unchanged from the
+    /// planted tree.
+    #[test]
+    fn a_quote_character_does_not_hide_what_follows() {
+        let quote = '"';
+        assert_eq!(quote, '"');
+    }
+
+    /// The repair of the fifth: the raw string is still text the program
+    /// prints, and the judgment beside it is a real one.
+    #[test]
+    fn only_a_raw_string_names_a_judgment() {
+        let printed = r#"assert_eq! unwrap expect("#;
+        assert_eq!(quiet_helper(), 1);
+        drop(printed);
+    }
+
+    /// Judges after a string continued across lines, unchanged from the
+    /// planted tree.
+    #[test]
+    fn a_continued_string_does_not_hide_what_follows() {
+        let source = "fn f() {\n\
+            assert_eq!(1, 1);\n\
+        ";
+        assert_eq!(source.len(), 31);
+    }
+
+    /// The repair of the sixth: the continued string is still text the program
+    /// prints, and the judgment beside it is a real one.
+    #[test]
+    fn only_a_continued_string_names_a_judgment() {
+        let printed = "assert_eq! {\n\
+            unwrap expect(\n\
+        ";
+        assert_eq!(quiet_helper(), 1);
+        drop(printed);
+    }
 }

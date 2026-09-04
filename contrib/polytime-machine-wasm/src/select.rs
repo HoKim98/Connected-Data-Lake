@@ -23,12 +23,14 @@
 //! [`Opcode::operand_layout`].
 
 use ::polyasm_format::{
-    access::{Direction, access},
+    access::{Direction, access, run},
     bank::Bank,
     executable::{Opcode, OperandLayout},
+    frame::frames_by_schema,
     immediate::Immediate,
     ir::STEP_REGISTERS,
     place::{Placement, moves, placement, places_constant},
+    saved,
     transfer::{branches, calls_direct},
 };
 use ::polytime_core::Result;
@@ -84,7 +86,7 @@ pub struct Selected {
     /// `i8x16.shuffle` for as long as the proposal stands.
     ///
     /// Spelled the way the directive road spells it, so the two roads into
-    /// this machine hand [`crate::emit::Assembler::emit_shuffle`] the same
+    /// this machine hand [`crate::emit::Assembler::write_shuffle`] the same
     /// value under the same name.
     pub mask: u128,
 
@@ -145,21 +147,21 @@ impl Selected {
 /// # Every entry point asks, and none of them delegates the question
 ///
 /// Two roads reach this machine's lowering. [`crate::lower`] is the selection
-/// road and asks here at its head; the directive road hands
-/// [`crate::emit::WasmMachine`]'s `emit_const`, `emit_binary` and their
-/// neighbours straight to [`crate::emit::Assembler`] without passing through
-/// a selection, so each of those entry points asks here too, before any table
-/// of this crate's is consulted.
+/// road and asks here at its head; the directive road hands each registry
+/// row's own method on [`crate::emit::WasmMachine`] straight to
+/// [`crate::emit::Assembler`] without passing through a selection, so every
+/// one of the `write_*` entry points asks here too, before any table of this
+/// crate's is consulted.
 ///
 /// [`crate::emit::Assembler::global`] refusing to name a `v128` global is a
 /// cover and not a check, so it stands beside this question and never in
 /// place of it: it reads as true only for a lowering that touches a vector
 /// global, and twenty-one rows touch none. `Vbitmask8x16`, `Valltrue32x4`,
 /// `XExtractV8x16` and the eighteen beside them name the vector file in a
-/// *source* slot and the integer file in their destination, so `emit_const`
-/// handed one of them writes `i64.const` into an integer global and answers a
-/// module with no vector file in it. The module validates, an engine runs it,
-/// and the answer is the immediate the directive carried.
+/// *source* slot and the integer file in their destination, so a constant
+/// written for one of them lands in an integer global and answers a module
+/// with no vector file in it. The module validates, an engine runs it, and
+/// the answer is the immediate the directive carried.
 ///
 /// The check narrows and never widens: a step naming no vector slot reaches
 /// exactly the lowering it reaches without this, and under a module that
@@ -320,20 +322,41 @@ fn compared(selected: &Selected, opcode: Opcode) -> i64 {
 
 /// The frame width one frame step reserves or releases.
 ///
-/// `PushFrameSave` and `PopFrameRestore` pack their one word operand as two
-/// halves, the width below and the callee-saved bank above; every other frame
-/// opcode carries its width where the schema says. A guest register here is a
-/// module global that no call disturbs, so there is no bank to save and only
-/// the width is read.
+/// The word is not halved here. Which rows pack a callee-saved bank into
+/// their one operand and where the extent sits inside it are the registry's
+/// answers, [`::polyasm_format::saved::halves`] and
+/// [`::polyasm_format::saved::extent`]; four machines each halved it
+/// themselves and a fifth reader halved it the other way round, which is five
+/// statements of the packing one function performs. A row whose schema
+/// carries no word at all reserves nothing, and
+/// [`::polyasm_format::frame::frames_by_schema`] is what separates those.
+///
+/// A guest register here is a module global that no call disturbs, so there
+/// is no bank to save and only the width is read.
 fn framed(selected: &Selected, opcode: Opcode) -> u32 {
-    match opcode {
-        Opcode::PushFrame | Opcode::PopFrame => 0,
-        Opcode::PushFrameSave | Opcode::PopFrameRestore => {
-            let [low, high, ..] = selected.auxiliary.to_le_bytes();
-            u32::from(u16::from_le_bytes([low, high]))
-        }
-        _ => selected.auxiliary,
+    if !frames_by_schema(opcode) {
+        return 0;
     }
+    if saved::halves(opcode) {
+        return saved::extent(selected.auxiliary);
+    }
+    selected.auxiliary
+}
+
+/// Answers whether one lane row fills a lane rather than empties one.
+///
+/// Read off the registry's own bank declaration for the row's destination
+/// slot, because that is the whole difference between the two shapes: a row
+/// answering the vector file writes one lane of it out of a scalar register
+/// and names that register, and a row answering a scalar file reads one lane
+/// down and names no third register at all. A machine that read the row's
+/// name for it would have to keep a list of fourteen spellings beside the
+/// declaration that already separates them.
+pub fn filling(opcode: Opcode) -> bool {
+    matches!(
+        opcode.banks().slots().first().copied().flatten(),
+        Some(Bank::Vector)
+    )
 }
 
 /// Answers whether some transfer in the selection lands on one index.
@@ -368,7 +391,6 @@ pub fn landed(emits: &[Selected], index: u32) -> bool {
 /// second classification this crate would have to keep agreeing with it.
 pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
     let opcode = selected.opcode()?;
-    let operation = selected.operation;
     banked(opcode, assembler.simd())?;
     reached(opcode)?;
     let held = selected.registers;
@@ -395,24 +417,42 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
     };
     if let Some(shape) = access(opcode) {
         return match shape.direction {
-            Direction::Read => assembler.emit_load(
-                operation,
+            Direction::Read => assembler.write_load(
+                opcode,
                 *first,
                 *second,
                 selected.immediate,
             ),
-            Direction::Write => assembler.emit_store(
-                operation,
+            Direction::Write => assembler.write_store(
+                opcode,
                 *first,
                 *second,
                 selected.immediate,
             ),
-            Direction::ReadModifyWrite => assembler.emit_atomic(
-                operation,
-                *first,
-                *second,
-                selected.immediate,
-                *third,
+            Direction::ReadModifyWrite => bail!(
+                Unsupported,
+                "{opcode:?} reads and writes the same bytes indivisibly, and \
+                 this machine writes no threads-proposal instruction"
+            ),
+        };
+    }
+    if let Some(shape) = run(opcode) {
+        return match (opcode.operand_layout(), shape.disjoint) {
+            (OperandLayout::ThreeRegisters, None) => {
+                assembler.write_memory_set(*first, *second, *third)
+            }
+            (OperandLayout::ThreeRegisters, Some(_)) => {
+                assembler.write_memory_copy(*first, *second, *third)
+            }
+            (OperandLayout::FourRegisters, _) => bail!(
+                Unsupported,
+                "{opcode:?} compares two runs, and WebAssembly copies and \
+                 fills memory in one instruction and compares it in none"
+            ),
+            (layout, _) => bail!(
+                InvalidData,
+                "{opcode:?} moves a counted run and carries a {layout:?} \
+                 operand, which names neither a fill nor a copy"
             ),
         };
     }
@@ -424,40 +464,38 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
                 selected.pc
             )
         };
-        return assembler.emit_branch(
-            operation,
+        return assembler.write_branch(
+            opcode,
             *first,
-            *second,
-            compared(selected, opcode),
+            Some(*second),
+            Some(compared(selected, opcode)),
             target,
         );
     }
     if let Some(reads) = vector_reads(opcode) {
         return match reads {
-            VectorReads::One => {
-                assembler.emit_unary(operation, *first, *second)
-            }
+            VectorReads::One => assembler.write_unary(opcode, *first, *second),
             VectorReads::Two => {
-                assembler.emit_binary(operation, *first, *second, *third)
+                assembler.write_binary(opcode, *first, *second, *third)
             }
         };
     }
     if lane_of(opcode).is_some() {
-        return assembler.emit_lane(
-            operation,
+        return assembler.write_lane(
+            opcode,
             *first,
             *second,
-            *third,
+            filling(opcode).then_some(*third),
             selected.auxiliary,
         );
     }
     if mask_slot_of(opcode).is_some() {
         return assembler
-            .emit_select(operation, *first, *second, *third, *fourth);
+            .write_select(opcode, *first, *second, *third, *fourth);
     }
     if shuffling(opcode) {
-        return assembler.emit_shuffle(
-            operation,
+        return assembler.write_shuffle(
+            opcode,
             *first,
             *second,
             *third,
@@ -466,9 +504,9 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
     }
     match opcode {
         Opcode::Nop => Ok(()),
-        Opcode::CallIndirect => assembler.emit_call_indirect(*first),
+        Opcode::CallIndirect => assembler.write_call_indirect(*first),
         Opcode::CallIndirectHost => {
-            assembler.emit_host_call(selected.auxiliary)
+            assembler.write_host_call(selected.auxiliary)
         }
         Opcode::Jump => {
             let Some(target) = selected.target else {
@@ -478,62 +516,58 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
                     selected.pc
                 )
             };
-            assembler.emit_jump(target)
+            assembler.write_jump(target)
         }
-        Opcode::Ret => assembler.emit_return(),
-        Opcode::Trap => assembler.emit_trap(REFUSED_KIND, selected.pc),
-        Opcode::XmovFp => assembler.emit_frame_pointer(*first),
-        _ if moves(opcode) => assembler.emit_move(operation, *first, *second),
-        _ if places_constant(opcode) => assembler.emit_const(
-            operation,
+        Opcode::Ret => assembler.write_return(),
+        Opcode::Trap => assembler.write_trap(REFUSED_KIND, selected.pc),
+        Opcode::XmovFp => assembler.write_frame_pointer(*first),
+        _ if moves(opcode) => assembler.write_move(opcode, *first, *second),
+        _ if places_constant(opcode) => assembler.write_constant(
+            opcode,
             *first,
             constant_of(selected, opcode)?,
         ),
-        Opcode::Vselect => {
-            assembler.emit_select(operation, *first, *second, *third, *fourth)
-        }
         Opcode::PushFrame | Opcode::PushFrameSave | Opcode::StackAlloc32 => {
-            assembler.emit_frame_open(framed(selected, opcode), SAVES_NOTHING)
+            assembler.write_frame_open(framed(selected, opcode), SAVES_NOTHING)
         }
         Opcode::PopFrame | Opcode::PopFrameRestore | Opcode::StackFree32 => {
-            assembler.emit_frame_close(framed(selected, opcode), SAVES_NOTHING)
+            assembler.write_frame_close(framed(selected, opcode), SAVES_NOTHING)
         }
         _ => match opcode.operand_layout() {
             OperandLayout::TwoRegisters => {
-                assembler.emit_unary(operation, *first, *second)
+                assembler.write_unary(opcode, *first, *second)
             }
             OperandLayout::PackedRegisters | OperandLayout::ThreeRegisters => {
-                assembler.emit_binary(operation, *first, *second, *third)
+                assembler.write_binary(opcode, *first, *second, *third)
             }
-            OperandLayout::Atomic => assembler.emit_atomic(
-                operation,
-                *first,
-                *second,
-                selected.immediate,
-                *third,
+            OperandLayout::Atomic => bail!(
+                Unsupported,
+                "{opcode:?} orders one access against the ones beside it, and \
+                 this module orders everything singly"
             ),
             OperandLayout::PackedU6
             | OperandLayout::TwoRegistersI8
             | OperandLayout::TwoRegistersU8
-            | OperandLayout::TwoRegistersU32 => assembler.emit_binary_constant(
-                operation,
-                *first,
-                *second,
-                folded(selected, opcode)?,
-            ),
+            | OperandLayout::TwoRegistersU32 => assembler
+                .write_binary_constant(
+                    opcode,
+                    *first,
+                    *second,
+                    folded(selected, opcode)?,
+                ),
             OperandLayout::FourRegisters => match opcode {
                 Opcode::XSelect32
                 | Opcode::XSelect64
                 | Opcode::FSelect32
                 | Opcode::FSelect64 => assembler
-                    .emit_select(operation, *first, *second, *third, *fourth),
+                    .write_select(opcode, *first, *second, *third, *fourth),
                 Opcode::Xmadd32 | Opcode::Xmadd64 => assembler
-                    .emit_multiply_add(
-                        operation, *first, *second, *third, *fourth,
+                    .write_multiply_add(
+                        opcode, *first, *second, *third, *fourth,
                     ),
                 Opcode::Xwidemul64S | Opcode::Xwidemul64U => assembler
-                    .emit_multiply_wide(
-                        operation, *first, *second, *third, *fourth,
+                    .write_multiply_wide(
+                        opcode, *first, *second, *third, *fourth,
                     ),
                 _ => bail!(
                     Unsupported,
@@ -541,8 +575,8 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
                      four-register steps this machine spells"
                 ),
             },
-            OperandLayout::SixRegisters => assembler.emit_add_wide(
-                operation, *first, *second, *third, *fourth, *fifth, *sixth,
+            OperandLayout::SixRegisters => assembler.write_add_wide(
+                opcode, *first, *second, *third, *fourth, *fifth, *sixth,
             ),
             OperandLayout::ThreeRegistersU128 => bail!(
                 Unsupported,

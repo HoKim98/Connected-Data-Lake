@@ -105,6 +105,7 @@ impl Program for Ordered {
             steps: u32::try_from(self.steps.len()).ok()?,
             pc: 0,
             code_size: 0,
+            answers: None,
         })
     }
 

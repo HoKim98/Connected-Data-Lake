@@ -433,7 +433,12 @@ mod tests {
             ],
         );
         function.set_source(Some(source));
-        function.push_location(crate::DebugLocation::new(0, source, 1, 22));
+        function.push_location(crate::DebugLocation {
+            column: 22,
+            line: 1,
+            pc: 0,
+            source,
+        });
         let index = module
             .push_function(function)
             .expect("a fresh module has room for one function");

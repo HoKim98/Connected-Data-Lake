@@ -86,6 +86,10 @@ crate::stable_enum! {
     ::num_enum::IntoPrimitive,
     ::num_enum::TryFromPrimitive,
 )]
+#[cfg_attr(
+    feature = "serde",
+    derive(::serde::Serialize, ::serde::Deserialize)
+)]
 #[repr(u8)]
 pub enum PointerWidth {
     /// Thirty-two-bit addresses, as `polyasm32-unknown-unknown` and
@@ -243,23 +247,40 @@ pub fn by_id(id: u8) -> Option<&'static Descriptor> {
     DESCRIPTORS.iter().find(|descriptor| descriptor.id == id)
 }
 
+/// One executable signature held up against the syscall the table declares.
+///
+/// [`Offered::params`] and [`Offered::returns`] are both `&[AbiParam]` and
+/// were adjacent parameters, which accepts them in each other's places in
+/// silence: a body whose arguments are the syscall's results and whose
+/// results are its arguments would match a descriptor it does not implement,
+/// and the refusal this check exists to make would never happen.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Offered<'a> {
+    /// The execution-authoritative numeric ID the body claims.
+    pub id: u8,
+
+    /// The arguments the body takes.
+    pub params: &'a [AbiParam],
+
+    /// The results the body answers.
+    pub returns: &'a [AbiParam],
+
+    /// The pointer width the image is read at.
+    pub width: PointerWidth,
+}
+
 /// Answers whether one call's signature is exactly the one the table declares.
 ///
 /// The check a verifier runs before it grants a body the syscall's number:
 /// the numeric id names the contract and this is what holds a caller to it,
 /// so a body that spelled the right id with the wrong arguments is refused
 /// here, well before the host boundary.
-pub fn matches_executable(
-    id: u8,
-    params: &[AbiParam],
-    returns: &[AbiParam],
-    width: PointerWidth,
-) -> bool {
-    let Some(descriptor) = by_id(id) else {
+pub fn matches_executable(offered: Offered<'_>) -> bool {
+    let Some(descriptor) = by_id(offered.id) else {
         return false;
     };
-    slots_match(descriptor.params(), params, width)
-        && slots_match(descriptor.returns(), returns, width)
+    slots_match(descriptor.params(), offered.params, offered.width)
+        && slots_match(descriptor.returns(), offered.returns, offered.width)
 }
 
 /// Answers whether one emitted list fills the slots the table declares.
@@ -337,6 +358,25 @@ mod tests {
                         && previous.name != descriptor.name)
             );
         }
+    }
+
+    /// The width really is carried by a serialiser under the gate.
+    ///
+    /// A `cfg_attr` naming a feature nothing spells compiles and derives
+    /// nothing, and a build with the gate on would then look exactly like a
+    /// build with it off. The bound is what tells the two apart: this asks
+    /// the compiler for the two impls by name, so a gate spelled wrong stops
+    /// the build here instead of leaving `polytime-core` back on its adapter.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_pointer_width_is_carried_by_a_serialiser() {
+        fn carried<T>()
+        where
+            T: ::serde::Serialize + ::serde::de::DeserializeOwned,
+        {
+        }
+
+        carried::<PointerWidth>();
     }
 
     #[test]

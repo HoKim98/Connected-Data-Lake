@@ -50,12 +50,59 @@ pub const ATOMIC_FETCH: i32 = 0x01;
 /// carries the fetch bit.
 pub const ATOMIC_XCHG: i32 = 0xe1;
 
+/// Whether the unconditional byte-swap word can be spelled at all.
+///
+/// False, for the reason [`SIGNED_DIVISION`] is false: `bswap` is
+/// [`ALU64`] with [`OP_END`] and [`SOURCE_IMMEDIATE`], and it arrived in the
+/// fourth instruction set revision, so a machine writing for whichever kernel
+/// a caller has cannot claim it.
+///
+/// # What the two spellings are, and why this is not only a length
+///
+/// The gate [`SIGN_EXTENDING_LOADS`] opens buys instructions and changes no
+/// answer. This one is not that. `be` and `le` name the order the bytes are
+/// to be **left in**, so each is a reversal on the host that reads numbers
+/// the other way and the register unchanged on the host that already reads
+/// them that way; `bswap` names the reversal itself and reverses on every
+/// host. PolyASM's `Bswap32` and `Bswap64` are the reversal, so only the
+/// third word says exactly what they mean.
+///
+/// With this gate down the emitter writes the conversion that is a reversal
+/// on the kernel it is writing for, read off that target's own byte order
+/// rather than assumed, which is right wherever it is loaded and needs no
+/// revision beyond the first.
+pub const BYTE_SWAP: bool = false;
+
 /// The source nibble a call carries when it enters another record.
 ///
 /// `BPF_PSEUDO_CALL`. It is what tells the verifier that the immediate is a
 /// relative instruction displacement to a body in the same program rather
 /// than a kernel helper number.
 pub const CALL_PSEUDO: u8 = 0x01;
+
+/// Whether the kernel this machine writes for reads numbers little-endian.
+///
+/// Asked of the target this crate is built for rather than written down. The
+/// words a caller emits are handed to the `bpf()` call of the machine they
+/// were emitted on, so the target's own byte order is the loading kernel's,
+/// and it is the one thing that decides which of `be` and `le` reverses.
+pub const LITTLE_ENDIAN_TARGET: bool = cfg!(target_endian = "little");
+
+/// The first eBPF register a called body leaves as it found it.
+///
+/// Six. The calling convention is `r0` for the answer, `r1` through `r5` for
+/// the arguments, and `r6` through `r9` preserved across a call, with
+/// [`FRAME_POINTER`] above them. So the preserved registers are this one up
+/// to the frame pointer, and the range is stated as its two ends rather than
+/// as a first and a count: the top end is already named, and a count beside
+/// it would be a third statement of where the file divides.
+///
+/// It is here and not in the runtime beside this crate because it is the
+/// instruction set's convention and not one runtime's policy. That runtime
+/// preserved nothing across a call, and upstream's `call_local` is the case
+/// that says so: its callee clears these four and its caller reads one of
+/// them back afterwards.
+pub const FIRST_PRESERVED: u8 = 6;
 
 /// The eBPF register that holds the frame pointer.
 ///

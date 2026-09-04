@@ -29,7 +29,8 @@ fn emission(criterion: &mut Criterion) {
 
     let mut group = criterion.benchmark_group("gpu-emit");
     group.bench_function("one-directive", |bencher| {
-        let _ = Emitter::open(&mut machine, 0);
+        Emitter::open(&mut machine, 0)
+            .expect("the record the loop below emits into is opened");
         bencher.iter(|| {
             black_box(Emitter::emit_binary(
                 &mut machine,
@@ -39,10 +40,12 @@ fn emission(criterion: &mut Criterion) {
                 3,
             ))
         });
-        let _ = Emitter::close(&mut machine);
+        Emitter::close(&mut machine)
+            .expect("the record the loop above emitted into is closed");
     });
     group.bench_function("one-branch", |bencher| {
-        let _ = Emitter::open(&mut machine, 0);
+        Emitter::open(&mut machine, 0)
+            .expect("the record the loop below emits into is opened");
         bencher.iter(|| {
             black_box(Emitter::emit_branch(
                 &mut machine,
@@ -53,13 +56,14 @@ fn emission(criterion: &mut Criterion) {
                 0,
             ))
         });
-        let _ = Emitter::close(&mut machine);
+        Emitter::close(&mut machine)
+            .expect("the record the loop above emitted into is closed");
     });
     group.bench_function("one-record", |bencher| {
         bencher.iter(|| {
-            let _ = black_box(Emitter::open(&mut machine, 0));
+            let _measured = black_box(Emitter::open(&mut machine, 0));
             for step in 0..DIRECTIVES {
-                let _ = black_box(Emitter::emit_const(
+                let _measured = black_box(Emitter::emit_const(
                     &mut machine,
                     u32::from(Opcode::Xconst64.tag()),
                     1,

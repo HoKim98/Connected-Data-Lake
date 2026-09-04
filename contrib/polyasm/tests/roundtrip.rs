@@ -26,27 +26,42 @@ fn module() -> Module {
         ],
     );
     function.set_source(Some(source));
-    function.push_always_scope(AlwaysScope::root(
-        AlwaysScopeKind::Function,
-        0x01ff,
-    ));
-    function.push_always_scope(AlwaysScope::new(
-        AlwaysScopeKind::Statement,
-        0,
-        0,
-        0x00ff,
-    ));
-    function.push_always_scope(AlwaysScope::statement_range(0, 1, 0x00ff));
-    function.push_hint(Hint::new(HintKind::Machine, 0, 1, 1));
-    function.push_location(DebugLocation::new(0, source, 1, 42));
+    function.push_always_scope(AlwaysScope {
+        block: None,
+        capabilities: 0x01ff,
+        instruction: None,
+        kind: AlwaysScopeKind::Function,
+    });
+    function.push_always_scope(AlwaysScope {
+        block: Some(0),
+        capabilities: 0x00ff,
+        instruction: Some(0),
+        kind: AlwaysScopeKind::Statement,
+    });
+    function.push_always_scope(AlwaysScope {
+        block: Some(0),
+        capabilities: 0x00ff,
+        instruction: Some(1),
+        kind: AlwaysScopeKind::StatementRange,
+    });
+    function.push_hint(Hint {
+        end: 1,
+        kind: HintKind::Machine,
+        start: 0,
+        value: 1,
+    });
+    function.push_location(DebugLocation {
+        column: 42,
+        line: 1,
+        pc: 0,
+        source,
+    });
     function.push_debug_scope(DebugScope::new(None));
     function.push_debug_scope(DebugScope::new(Some(0)));
-    function.push_debug_variable(DebugVariable::new(
-        "value",
-        0,
-        2,
-        Some(2),
-        vec![
+    function.push_debug_variable(DebugVariable {
+        local: 2,
+        name: String::from("value"),
+        projections: vec![
             DebugProjection::Deref,
             DebugProjection::Field(1),
             DebugProjection::Index(3),
@@ -64,17 +79,22 @@ fn module() -> Module {
             DebugProjection::OpaqueCast,
             DebugProjection::UnwrapUnsafeBinder,
         ],
-        vec![DebugRange::new(0, 1), DebugRange::new(1, 2)],
-    ));
-    function.push_debug_variable(DebugVariable::new(
-        "value",
-        1,
-        0,
-        Some(0),
-        vec![],
-        vec![DebugRange::new(1, 2)],
-    ));
-    let _ = module.push_function(function);
+        ranges: vec![
+            DebugRange { end: 1, start: 0 },
+            DebugRange { end: 2, start: 1 },
+        ],
+        register: Some(2),
+        scope: 0,
+    });
+    function.push_debug_variable(DebugVariable {
+        local: 0,
+        name: String::from("value"),
+        projections: vec![],
+        ranges: vec![DebugRange { end: 2, start: 1 }],
+        register: Some(0),
+        scope: 1,
+    });
+    let _index = module.push_function(function);
     module
 }
 
@@ -137,18 +157,18 @@ fn typed_debug_shadowing_and_places_roundtrip() {
         function.debug_variables(),
         module.functions()[0].debug_variables()
     );
-    assert_eq!(function.debug_variables()[0].name(), "value");
-    assert_eq!(function.debug_variables()[1].name(), "value");
+    assert_eq!(function.debug_variables()[0].name, "value");
+    assert_eq!(function.debug_variables()[1].name, "value");
     assert_ne!(
-        function.debug_variables()[0].scope(),
-        function.debug_variables()[1].scope()
+        function.debug_variables()[0].scope,
+        function.debug_variables()[1].scope
     );
 }
 
 #[test]
 fn explicit_byte_order_roundtrips() {
     let mut module = Module::new(1);
-    let _ = module.push_function(Function::new(
+    let _index = module.push_function(Function::new(
         "ordered_memory",
         vec![ValueType::U32, ValueType::U32],
         Some(ValueType::U32),
@@ -156,22 +176,22 @@ fn explicit_byte_order_roundtrips() {
         vec![
             Instruction::store(ByteOrder::Little, ValueType::U32, 0, 1, 0),
             Instruction::load(ByteOrder::Big, ValueType::U32, 2, 0, 4),
-            Instruction::new(
-                Opcode::AtomicXorLittle,
-                ValueType::U32,
-                2,
-                0,
-                1,
-                8,
-            ),
-            Instruction::new(
-                Opcode::AtomicExchangeBig,
-                ValueType::U32,
-                2,
-                0,
-                1,
-                12,
-            ),
+            Instruction {
+                opcode: Opcode::AtomicXorLittle,
+                ty: ValueType::U32,
+                dst: 2,
+                src0: 0,
+                src1: 1,
+                immediate: 8,
+            },
+            Instruction {
+                opcode: Opcode::AtomicExchangeBig,
+                ty: ValueType::U32,
+                dst: 2,
+                src0: 0,
+                src1: 1,
+                immediate: 12,
+            },
             Instruction::atomic_load(
                 ByteOrder::Little,
                 ValueType::U32,
@@ -228,7 +248,7 @@ fn explicit_byte_order_roundtrips() {
 #[test]
 fn typed_reinterpret_roundtrips_and_rejects_invalid_pairs() {
     let mut module = Module::new(1);
-    let _ = module.push_function(Function::new(
+    let _index = module.push_function(Function::new(
         "reinterpret",
         vec![ValueType::F32, ValueType::U64],
         Some(ValueType::F64),
@@ -259,7 +279,7 @@ fn typed_reinterpret_roundtrips_and_rejects_invalid_pairs() {
 #[test]
 fn bytecode_container_is_wasm_little_endian() {
     let mut module = Module::new(1);
-    let _ = module.push_function(Function::new(
+    let _index = module.push_function(Function::new(
         "bits",
         vec![],
         Some(ValueType::U64),
@@ -317,24 +337,36 @@ fn verifier_rejects_a_duplicate_always_statement() {
 #[test]
 fn verifier_rejects_an_out_of_range_always_statement() {
     let mut module = module();
-    module.functions_mut()[0].always_scopes_mut()[1] =
-        AlwaysScope::new(AlwaysScopeKind::Statement, 1, 0, 0);
+    module.functions_mut()[0].always_scopes_mut()[1] = AlwaysScope {
+        block: Some(1),
+        capabilities: 0,
+        instruction: Some(0),
+        kind: AlwaysScopeKind::Statement,
+    };
     assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidProof);
 }
 
 #[test]
 fn verifier_rejects_an_out_of_range_statement_proof() {
     let mut module = module();
-    module.functions_mut()[0].always_scopes_mut()[2] =
-        AlwaysScope::statement_range(0, 3, 1);
+    module.functions_mut()[0].always_scopes_mut()[2] = AlwaysScope {
+        block: Some(0),
+        capabilities: 1,
+        instruction: Some(3),
+        kind: AlwaysScopeKind::StatementRange,
+    };
     assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidProof);
 }
 
 #[test]
 fn verifier_rejects_a_reversed_statement_proof() {
     let mut module = module();
-    module.functions_mut()[0].always_scopes_mut()[2] =
-        AlwaysScope::statement_range(1, 0, 1);
+    module.functions_mut()[0].always_scopes_mut()[2] = AlwaysScope {
+        block: Some(1),
+        capabilities: 1,
+        instruction: Some(0),
+        kind: AlwaysScopeKind::StatementRange,
+    };
     assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidProof);
 }
 
@@ -349,20 +381,24 @@ fn verifier_rejects_a_duplicate_statement_proof() {
 #[test]
 fn verifier_rejects_an_empty_statement_proof() {
     let mut module = module();
-    module.functions_mut()[0]
-        .push_always_scope(AlwaysScope::statement_range(0, 0, 1));
+    module.functions_mut()[0].push_always_scope(AlwaysScope {
+        block: Some(0),
+        capabilities: 1,
+        instruction: Some(0),
+        kind: AlwaysScopeKind::StatementRange,
+    });
     assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidProof);
 }
 
 #[test]
 fn verifier_rejects_an_unknown_always_capability() {
     let mut module = module();
-    module.functions_mut()[0].always_scopes_mut()[1] = AlwaysScope::new(
-        AlwaysScopeKind::Statement,
-        0,
-        0,
-        ::polyasm::ALWAYS_CAPABILITY_MASK + 1,
-    );
+    module.functions_mut()[0].always_scopes_mut()[1] = AlwaysScope {
+        block: Some(0),
+        capabilities: ::polyasm::ALWAYS_CAPABILITY_MASK + 1,
+        instruction: Some(0),
+        kind: AlwaysScopeKind::Statement,
+    };
     assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidProof);
 }
 
@@ -386,28 +422,31 @@ fn verifier_rejects_a_second_debug_root() {
 #[test]
 fn verifier_rejects_empty_and_unsorted_debug_ranges() {
     let mut empty_module = module();
-    empty_module.functions_mut()[0].push_debug_variable(DebugVariable::new(
-        "empty",
-        0,
-        0,
-        None,
-        vec![],
-        vec![],
-    ));
+    empty_module.functions_mut()[0].push_debug_variable(DebugVariable {
+        local: 0,
+        name: String::from("empty"),
+        projections: vec![],
+        ranges: vec![],
+        register: None,
+        scope: 0,
+    });
     assert_eq!(
         verify(&empty_module).unwrap_err().kind(),
         ErrorKind::InvalidDebugInfo
     );
 
     let mut module = module();
-    module.functions_mut()[0].push_debug_variable(DebugVariable::new(
-        "overlap",
-        0,
-        0,
-        None,
-        vec![],
-        vec![DebugRange::new(1, 2), DebugRange::new(0, 1)],
-    ));
+    module.functions_mut()[0].push_debug_variable(DebugVariable {
+        local: 0,
+        name: String::from("overlap"),
+        projections: vec![],
+        ranges: vec![
+            DebugRange { end: 2, start: 1 },
+            DebugRange { end: 1, start: 0 },
+        ],
+        register: None,
+        scope: 0,
+    });
     assert_eq!(
         verify(&module).unwrap_err().kind(),
         ErrorKind::InvalidDebugInfo
@@ -417,14 +456,14 @@ fn verifier_rejects_empty_and_unsorted_debug_ranges() {
 #[test]
 fn verifier_rejects_out_of_range_debug_references() {
     let mut module = module();
-    module.functions_mut()[0].push_debug_variable(DebugVariable::new(
-        "register",
-        0,
-        0,
-        Some(10),
-        vec![],
-        vec![DebugRange::new(0, 1)],
-    ));
+    module.functions_mut()[0].push_debug_variable(DebugVariable {
+        local: 0,
+        name: String::from("register"),
+        projections: vec![],
+        ranges: vec![DebugRange { end: 1, start: 0 }],
+        register: Some(10),
+        scope: 0,
+    });
     assert_eq!(
         verify(&module).unwrap_err().kind(),
         ErrorKind::InvalidDebugInfo
@@ -442,7 +481,7 @@ fn verifier_rejects_out_of_range_debug_references() {
 #[test]
 fn only_the_encoder_answers_what_a_length_field_can_spell() {
     let mut module = module();
-    let _ = module.push_source(Source::new(
+    let _index = module.push_source(Source::new(
         SourceLanguage::Rust,
         "x".repeat(usize::from(u16::MAX) + 1),
         Vec::new(),
@@ -457,7 +496,7 @@ fn only_the_encoder_answers_what_a_length_field_can_spell() {
 #[test]
 fn syscall_abi_is_exactly_typed() {
     let mut module = Module::new(1);
-    let _ = module.push_function(Function::new(
+    let _index = module.push_function(Function::new(
         "read",
         vec![ValueType::U64; 4],
         Some(ValueType::U64),

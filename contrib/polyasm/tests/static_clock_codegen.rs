@@ -74,8 +74,12 @@ pub fn polyasm_static_slow_closure_body() -> u64 {
     unsafe { ::core::ptr::read_volatile(&raw const SLOW_CLOSURE_VALUE) }
 }
 
-const fn proof<Arch: Architecture>(cycles: u64, clock_hz: u64) -> StaticClockProof<Arch> {
-    let schedule = ClockSchedule::new(cycles, clock_hz).unwrap();
+const MHZ_300: ::core::num::NonZeroU64 =
+    ::core::num::NonZeroU64::new(300_000_000).unwrap();
+const MHZ_250: ::core::num::NonZeroU64 =
+    ::core::num::NonZeroU64::new(250_000_000).unwrap();
+
+const fn proof<Arch: Architecture>(schedule: ClockSchedule) -> StaticClockProof<Arch> {
     let property = unsafe { Proof::<StaticClock, Arch>::new_unchecked() };
     unsafe { StaticClockProof::new_unchecked(property, schedule) }
 }
@@ -86,7 +90,7 @@ pub fn choose() -> u64 {
         unsafe {
             bind_static_clock_unchecked::<_, arch::IntelAgilexAt300Mhz, 3>(
                 polyasm_static_fast_function,
-                proof(3, 300_000_000),
+                proof(ClockSchedule { clock_hz: MHZ_300, cycles: 3 }),
             )
         }.unwrap()
     };
@@ -94,7 +98,7 @@ pub fn choose() -> u64 {
         unsafe {
             bind_static_clock_unchecked::<_, arch::XilinxAlveoU250At250Mhz, 3>(
                 polyasm_static_slow_function,
-                proof(3, 250_000_000),
+                proof(ClockSchedule { clock_hz: MHZ_250, cycles: 3 }),
             )
         }.unwrap()
     };
@@ -107,7 +111,7 @@ pub fn choose_closure() -> u64 {
         unsafe {
             bind_static_clock_unchecked::<_, arch::IntelAgilexAt300Mhz, 3>(
                 || polyasm_static_fast_closure_body(),
-                proof(3, 300_000_000),
+                proof(ClockSchedule { clock_hz: MHZ_300, cycles: 3 }),
             )
         }.unwrap()
     };
@@ -115,7 +119,7 @@ pub fn choose_closure() -> u64 {
         unsafe {
             bind_static_clock_unchecked::<_, arch::XilinxAlveoU250At250Mhz, 3>(
                 || polyasm_static_slow_closure_body(),
-                proof(3, 250_000_000),
+                proof(ClockSchedule { clock_hz: MHZ_250, cycles: 3 }),
             )
         }.unwrap()
     };
@@ -168,7 +172,10 @@ use polyasm::property::{
 };
 
 fn rejected() {
-    let schedule = ClockSchedule::new(3, 300_000_000).unwrap();
+    let schedule = ClockSchedule {
+        clock_hz: ::core::num::NonZeroU64::new(300_000_000).unwrap(),
+        cycles: 3,
+    };
     let property = unsafe {
         Proof::<StaticClock, arch::IntelAgilexAt300Mhz>::new_unchecked()
     };
@@ -206,6 +213,13 @@ fn dependencies() -> PathBuf {
         .to_path_buf()
 }
 
+/// Finds the built PolyASM rlib these fixtures compile against.
+///
+/// The candidates are tried newest first. They used to be tried in name
+/// order, which is hash order and says nothing about age, and a stale rlib
+/// from an earlier build compiles the marker below just as well — so the
+/// fixtures were judged against source this crate no longer holds, and the
+/// test stayed green while the library it named had moved.
 fn polyasm_library(dependencies: &Path) -> PathBuf {
     let mut libraries = fs::read_dir(dependencies)
         .unwrap()
@@ -220,7 +234,11 @@ fn polyasm_library(dependencies: &Path) -> PathBuf {
                     .is_some_and(|name| name.starts_with("libpolyasm-"))
         })
         .collect::<Vec<_>>();
-    libraries.sort();
+    libraries.sort_by_key(|path| {
+        ::std::cmp::Reverse(
+            fs::metadata(path).and_then(|metadata| metadata.modified()).ok(),
+        )
+    });
     let mut attempts = String::new();
     for library in libraries {
         let output = artifact("rlib");

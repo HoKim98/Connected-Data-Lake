@@ -29,42 +29,48 @@ stable_enum! {
 }
 
 /// Five execution-authoritative function indexes for one guest work.
+///
+/// **The fields are public and there is no constructor.** Six of them were
+/// consecutive `u32` parameters of a `Work::new`, so every permutation of
+/// them compiled: a table built with `start` and `poll` the wrong way round
+/// produces an image that links, loads, and runs the wrong function at every
+/// step of the lifecycle, and the wire record it writes is well-formed either
+/// way.
+///
+/// Wrapping the six in a struct and keeping the constructor would have gone
+/// half the distance. **A `new` hides the field names by construction** — it
+/// is a positional call with one argument today and two the moment anything
+/// is added beside it. A caller writes `Work { id: .., alloc: .., .. }` and
+/// the compiler reads every name.
+///
+/// [`Role`] already named the five, which is what made the old shape worse
+/// than merely risky: the closed name existed and the constructor asked for
+/// positions anyway.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Work {
-    alloc: u32,
-    dealloc: u32,
-    drop: u32,
-    id: u32,
-    manifest: Vec<u8>,
-    poll: u32,
-    start: u32,
+    /// The function record that reserves the work's memory.
+    pub alloc: u32,
+
+    /// The function record that releases the work's memory.
+    pub dealloc: u32,
+
+    /// The function record that tears the work down.
+    pub drop: u32,
+
+    /// The number this work is known by.
+    pub id: u32,
+
+    /// The manifest bytes the work carries.
+    pub manifest: Vec<u8>,
+
+    /// The function record that advances the work.
+    pub poll: u32,
+
+    /// The function record that begins the work.
+    pub start: u32,
 }
 
 impl Work {
-    /// Creates one numerically identified guest-work lifecycle.
-    ///
-    /// Every field a wire record carries is named here, because a constructor
-    /// that took fewer would leave one of them to be set later.
-    pub fn new(
-        id: u32,
-        alloc: u32,
-        start: u32,
-        poll: u32,
-        drop: u32,
-        dealloc: u32,
-        manifest: Vec<u8>,
-    ) -> Self {
-        Self {
-            alloc,
-            dealloc,
-            drop,
-            id,
-            manifest,
-            poll,
-            start,
-        }
-    }
-
     /// Returns the function-record index for `role`.
     #[inline]
     pub const fn roles() -> [Role; 5] {
@@ -99,74 +105,52 @@ impl Work {
         }
     }
 
-    /// Returns the execution-authoritative numeric work identity.
-    #[inline]
-    pub const fn id(&self) -> u32 {
-        self.id
-    }
-
-    /// Returns the optional NUL-terminated manifest bytes.
-    #[inline]
-    pub fn manifest(&self) -> &[u8] {
-        &self.manifest
-    }
 }
 
 /// Module allocator authority and its sorted work lifecycle table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
-    heap_alloc: u32,
-    heap_dealloc: u32,
-    works: Vec<Work>,
+    /// The guest heap-allocation function-record index.
+    pub heap_alloc: u32,
+
+    /// The guest heap-deallocation function-record index.
+    pub heap_dealloc: u32,
+
+    /// Every work record, in canonical numeric identity order.
+    pub works: Vec<Work>,
 }
 
 impl Table {
-    /// Creates an empty table with numeric guest-heap function indexes.
-    #[inline]
-    pub const fn new(heap_alloc: u32, heap_dealloc: u32) -> Self {
-        Self {
-            heap_alloc,
-            heap_dealloc,
-            works: Vec::new(),
-        }
-    }
-
-    /// Returns the guest heap-allocation function-record index.
-    #[inline]
-    pub const fn heap_alloc(&self) -> u32 {
-        self.heap_alloc
-    }
-
-    /// Returns the guest heap-deallocation function-record index.
-    #[inline]
-    pub const fn heap_dealloc(&self) -> u32 {
-        self.heap_dealloc
-    }
-
     /// Finds a lifecycle exclusively by numeric work identity.
     #[inline]
     pub fn get(&self, id: u32) -> Option<&Work> {
         self.works
-            .binary_search_by_key(&id, Work::id)
+            .binary_search_by_key(&id, |work| work.id)
             .ok()
             .and_then(|index| self.works.get(index))
     }
 
-    /// Appends one work in strictly increasing numeric identity order.
-    #[inline]
-    pub fn push(&mut self, work: Work) {
-        self.works.push(work)
-    }
-
-    /// Returns all work records in canonical numeric identity order.
-    #[inline]
-    pub fn works(&self) -> &[Work] {
-        &self.works
-    }
 }
 
-/// Encodes one canonical numeric work-lifecycle section.
-pub fn compiler_id(namespace: &str, name: &str) -> u32 {
+/// The two halves of one compiler-visible symbol.
+///
+/// **They were two adjacent `&str` parameters.** A call with them the wrong
+/// way round hashes `name::namespace`, which is a perfectly good number and
+/// is not the number anything else in the image computed, so the work it
+/// identifies is simply never found and nothing anywhere says why. The
+/// compiler has nothing to check the order against; the field names are the
+/// only thing that can.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Symbol<'a> {
+    /// What the symbol is spelled inside.
+    pub namespace: &'a str,
+
+    /// What the symbol is spelled.
+    pub name: &'a str,
+}
+
+/// Answers the numeric identity one compiler-visible symbol carries.
+pub fn compiler_id(symbol: Symbol<'_>) -> u32 {
     let mut state = 0x811c_9dc5_u32;
     let mut mix = |bytes: &[u8]| {
         for byte in bytes {
@@ -174,9 +158,9 @@ pub fn compiler_id(namespace: &str, name: &str) -> u32 {
             state = state.wrapping_mul(0x0100_0193);
         }
     };
-    mix(namespace.as_bytes());
+    mix(symbol.namespace.as_bytes());
     mix(b"::");
-    mix(name.as_bytes());
+    mix(symbol.name.as_bytes());
     state
 }
 
@@ -236,11 +220,15 @@ pub fn decode(section: &Section) -> Result<Table> {
     if section.standardized_kind() != SectionKind::WorkLifecycle {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
     }
-    let mut cursor = Cursor::new(section.contents(), 0);
+    let mut cursor = Cursor {
+        base: 0,
+        bytes: section.contents(),
+        position: 0,
+    };
     let heap_alloc = cursor.u32()?;
     let heap_dealloc = cursor.u32()?;
     let work_count = cursor.count(WORK_HEADER_SIZE)?;
-    let mut table = Table::new(heap_alloc, heap_dealloc);
+    let mut table = Table { heap_alloc, heap_dealloc, works: Vec::new() };
     table
         .works
         .try_reserve_exact(work_count)
@@ -254,7 +242,15 @@ pub fn decode(section: &Section) -> Result<Table> {
         let dealloc = cursor.u32()?;
         let manifest_len = cursor.len()?;
         let manifest = cursor.take(manifest_len)?.to_vec();
-        table.push(Work::new(id, alloc, start, poll, drop, dealloc, manifest));
+        table.works.push(Work {
+            id,
+            alloc,
+            start,
+            poll,
+            drop,
+            dealloc,
+            manifest,
+        });
     }
     if cursor.remaining() != 0 {
         return Err(cursor.error(ErrorKind::TrailingData));
@@ -395,12 +391,24 @@ mod tests {
     use super::*;
 
     fn work(id: u32) -> Work {
-        Work::new(id, 9, 10, 11, 12, 13, b"{\"path\":\"/\"}\0".to_vec())
+        Work {
+            id,
+            alloc: 9,
+            start: 10,
+            poll: 11,
+            drop: 12,
+            dealloc: 13,
+            manifest: b"{\"path\":\"/\"}\0".to_vec(),
+        }
     }
 
     fn table() -> Table {
-        let mut table = Table::new(7, 8);
-        table.push(work(WORK_ID));
+        let mut table = Table {
+            heap_alloc: 7,
+            heap_dealloc: 8,
+            works: Vec::new(),
+        };
+        table.works.push(work(WORK_ID));
         table
     }
 
@@ -411,8 +419,8 @@ mod tests {
 
         assert_eq!(section.kind(), SectionKind::WorkLifecycle.to_number());
         assert_eq!(decode(&section).unwrap(), table);
-        assert_eq!(table.heap_alloc(), 7);
-        assert_eq!(table.heap_dealloc(), 8);
+        assert_eq!(table.heap_alloc, 7);
+        assert_eq!(table.heap_dealloc, 8);
         assert_eq!(table.get(WORK_ID).unwrap().function(Role::Poll), 11);
     }
 
@@ -458,31 +466,35 @@ mod tests {
     fn arbitrary_works_round_trip_and_select_independently() {
         let mut ids = vec![0x0000_0001, 0x0000_0002, 0x0000_0003, 0x8000_0001];
         ids.sort_unstable();
-        let mut table = Table::new(0, 1);
+        let mut table = Table {
+            heap_alloc: 0,
+            heap_dealloc: 1,
+            works: Vec::new(),
+        };
         for (index, id) in ids.iter().copied().enumerate() {
             let function = u32::try_from(index).unwrap() + 2;
-            table.push(Work::new(
+            table.works.push(Work {
                 id,
-                function,
-                function,
-                function,
-                function,
-                function,
-                Vec::new(),
-            ));
+                alloc: function,
+                start: function,
+                poll: function,
+                drop: function,
+                dealloc: function,
+                manifest: Vec::new(),
+            });
         }
         let decoded = decode(&encode(&table).unwrap()).unwrap();
 
-        assert_eq!(decoded.works().len(), ids.len());
+        assert_eq!(decoded.works.len(), ids.len());
         for id in ids {
-            assert_eq!(decoded.get(id).unwrap().id(), id);
+            assert_eq!(decoded.get(id).unwrap().id, id);
         }
     }
 
     #[test]
     fn duplicate_identity_fails_closed() {
         let mut duplicate = table();
-        duplicate.push(work(WORK_ID));
+        duplicate.works.push(work(WORK_ID));
         assert_eq!(
             encode(&duplicate).unwrap_err().kind(),
             ErrorKind::InvalidSection
@@ -491,9 +503,13 @@ mod tests {
 
     #[test]
     fn unsorted_identity_fails_closed() {
-        let mut unsorted = Table::new(0, 1);
-        unsorted.push(work(2));
-        unsorted.push(work(1));
+        let mut unsorted = Table {
+            heap_alloc: 0,
+            heap_dealloc: 1,
+            works: Vec::new(),
+        };
+        unsorted.works.push(work(2));
+        unsorted.works.push(work(1));
         assert_eq!(
             encode(&unsorted).unwrap_err().kind(),
             ErrorKind::InvalidSection
@@ -502,8 +518,20 @@ mod tests {
 
     #[test]
     fn missing_terminal_nul_fails_closed() {
-        let mut bad_manifest = Table::new(0, 1);
-        bad_manifest.push(Work::new(1, 2, 3, 4, 5, 6, vec![1]));
+        let mut bad_manifest = Table {
+            heap_alloc: 0,
+            heap_dealloc: 1,
+            works: Vec::new(),
+        };
+        bad_manifest.works.push(Work {
+            id: 1,
+            alloc: 2,
+            start: 3,
+            poll: 4,
+            drop: 5,
+            dealloc: 6,
+            manifest: vec![1],
+        });
         assert_eq!(
             encode(&bad_manifest).unwrap_err().kind(),
             ErrorKind::InvalidSection
@@ -520,8 +548,12 @@ mod tests {
 
     #[test]
     fn invalid_heap_authority_fails_closed() {
-        let mut sentinel = Table::new(NO_FUNCTION, 1);
-        sentinel.push(work(1));
+        let mut sentinel = Table {
+            heap_alloc: NO_FUNCTION,
+            heap_dealloc: 1,
+            works: Vec::new(),
+        };
+        sentinel.works.push(work(1));
         assert_eq!(
             encode(&sentinel).unwrap_err().kind(),
             ErrorKind::InvalidEntry

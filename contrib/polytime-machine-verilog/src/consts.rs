@@ -136,18 +136,6 @@ pub(crate) const MEMORY_CYCLES: u64 = 1;
 /// Verilog does not collide with it.
 pub(crate) const MODULE_PREFIX: &str = "polytime";
 
-/// How many bits one register number takes in a packed operand.
-///
-/// Five, which names the thirty-two registers PolyASM's file has, so three of
-/// them fit one sixteen-bit operand with a bit to spare.
-pub(crate) const PACKED_REGISTER_BITS: u32 = 5;
-
-/// The mask that isolates one register out of a packed operand.
-///
-/// Derived from [`PACKED_REGISTER_BITS`] rather than written out, so widening
-/// the register file changes one number and not two.
-pub(crate) const PACKED_REGISTER_MASK: u16 = (1 << PACKED_REGISTER_BITS) - 1;
-
 /// The port list every emitted record module declares, in header order.
 ///
 /// Raw Verilog lines, because they are written verbatim into the module

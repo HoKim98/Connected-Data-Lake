@@ -26,7 +26,10 @@
 
 #![feature(const_trait_impl)]
 
-use ::core::num::NonZeroUsize;
+use ::core::{
+    num::NonZeroUsize,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use ::polyasm_format::{
     decode_container, decode_sections,
@@ -62,6 +65,10 @@ const REVERSED_WIDE: &str = include_str!("fixtures/vector-reversed-wide.ll");
 
 /// A whole register of lanes that are not bytes.
 const HALF_LANES: &str = include_str!("fixtures/vector-half-lanes.ll");
+
+/// The same lanes under a row that reads them one at a time.
+const HALF_LANE_SHIFT: &str =
+    include_str!("fixtures/vector-half-lane-shift.ll");
 
 /// Two lanes read back out of a register, one named by a constant and one by
 /// a register.
@@ -129,6 +136,18 @@ const BITMASK: &str = include_str!("fixtures/vector-bitmask.ll");
 /// over a broadcast needle, which is the shape a byte search is written as.
 const BITMASK_EQUAL: &str = include_str!("fixtures/vector-bitmask-equal.ll");
 
+/// A bitmask taken of a lane-wise inequality, at the three widths, once
+/// against a zeroed register and once read as the place of the lowest lane
+/// that differs.
+///
+/// The equality's gather with every lane flipped, which is the half of a byte
+/// search that asks where two runs part rather than where they meet. The last
+/// record answers a place and not a mask, so a flip that reached a bit above
+/// the lanes answers a place inside the register where nothing differs at
+/// all, and a mask alone would not tell the two apart.
+const BITMASK_UNEQUAL: &str =
+    include_str!("fixtures/vector-bitmask-unequal.ll");
+
 /// A bitmask taken of an ordering comparison, which the vector registry
 /// carries no row for at all.
 const BITMASK_ORDERING: &str =
@@ -181,6 +200,24 @@ const CONSTANT_LANES: &str = include_str!("fixtures/vector-constant-lanes.ll");
 /// here writes.
 const CONSTANT_LANES_DIFFER: &str =
     include_str!("fixtures/vector-constant-lanes-differ.ll");
+
+/// A constant register most of whose lanes LLVM left poisoned.
+///
+/// What a byte search's own shift constants are written as: three lanes named
+/// and thirteen left standing for anything at all. A poisoned lane is
+/// satisfied by whatever the splat writes, so the register the named lanes
+/// agree on is one the constant stands for, and the whole of what a judge may
+/// claim is what happens at the lanes that were named.
+const POISONED_LANES: &str =
+    include_str!("fixtures/vector-poisoned-lanes.ll");
+
+/// A constant register whose named lanes disagree, with poison beside them.
+///
+/// Poison excuses the lanes it stands at and no others: two named lanes
+/// carrying two bytes are two bytes whatever is poisoned around them, and no
+/// step here writes such a register.
+const POISONED_LANES_DIFFER: &str =
+    include_str!("fixtures/vector-poisoned-lanes-differ.ll");
 
 /// Four windows of one buffer compared against one broadcast needle and
 /// combined, which is the shape a rare-byte prefilter's wide stride is
@@ -336,7 +373,7 @@ impl Environment for Lent {
 
     /// Answers the third register file, which is what this judge lends for.
     fn vectors(&mut self) -> Option<Vectors<'_>> {
-        Vectors::new(&mut self.vectors, self.width)
+        Vectors::try_whole_registers(&mut self.vectors, self.width)
     }
 
     /// Enters every record where it stands, ordering no relocation.
@@ -428,7 +465,189 @@ fn ran(
     backend
         .perform::<Lent>(&program, Reach::Loaded, &mut lent)
         .expect("the run stands");
-    lent.linear.to_vec()
+    let memory = lent.linear.to_vec();
+    if let Some(theirs) = lli_buffers(source, entry, leading, placed) {
+        for (index, held) in theirs.iter().enumerate() {
+            let at = u64::try_from(index).unwrap_or(0);
+            let ours = read(&memory, at, held.len());
+            assert_eq!(
+                ours,
+                *held,
+                "{entry} leaves {ours:02x?} in its buffer {index} where \
+                 {EVALUATOR} leaves {held:02x?}"
+            );
+        }
+    }
+    memory
+}
+
+/// What decides what a module means, where a claim is asked of it.
+const EVALUATOR: &str = "lli";
+
+/// How many driven modules this judge has written.
+///
+/// The count names the file each one is written to. Naming it after the
+/// record and its arguments instead was tried and it is what the two bitmask
+/// claims are: two tests drive one record over two different registers, the
+/// name is the same for both, and the harness runs them at once — so one test
+/// reads the module the other was halfway through writing, and the evaluator
+/// answers a parse error about a line that was never finished. A counter is
+/// unique by what it is rather than by what nobody happened to repeat.
+static DRIVEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Answers the argument types one record's signature names, in order.
+///
+/// Read off the module text rather than declared beside every call, because
+/// the text is what both evaluators are handed and a declaration beside the
+/// call is a second opinion about the same signature. A fixture whose
+/// arguments this cannot find is a fixture nothing here can drive, and it
+/// says so where it looks.
+fn signature<'a>(source: &'a str, entry: &str) -> Vec<&'a str> {
+    let named = format!(" @{entry}(");
+    let Some(at) = source.find(&named) else {
+        panic!("{entry} is not defined in the module this judge was handed");
+    };
+    let open = at + named.len();
+    let Some(close) = source[open..].find(')') else {
+        panic!("{entry} names an argument list nothing closes");
+    };
+    source[open..open + close]
+        .split(',')
+        .filter(|held| !held.trim().is_empty())
+        .map(|held| held.trim().split_whitespace().next().unwrap_or_default())
+        .collect()
+}
+
+/// Answers what `lli` leaves in the same buffers, or nothing where the module
+/// excuses the question.
+///
+/// # Why this judge needed a second evaluator at all
+///
+/// Every claim in this file was a count written by hand beside the fixture,
+/// which settles what the fixture *should* leave in memory and settles it
+/// twice over: once when the fixture was written and once when the count was.
+/// A lane order read backwards, a mask applied to the wrong side or a splat
+/// of the wrong byte is a wrong answer in the lowering and a wrong count
+/// beside it, and the two agree. So the ninety-odd bodies here were judged
+/// against nobody: `tests/against_lli.rs` carries the only evaluator that
+/// decides what a module means and its subject answers through a register,
+/// which no vector body does.
+///
+/// This is that evaluator, asked the way a vector body answers: the same
+/// buffers are allocated, filled with the same bytes and handed to the same
+/// record, and what LLVM's own evaluator leaves in them is read back one byte
+/// at a time. A lowering and a hand-written count that are wrong together
+/// answer differently from this.
+///
+/// # What is excused, and why the excuse is the module's own word
+///
+/// A module naming `poison` or `undef` is not asked. A poisoned lane is
+/// satisfied by whatever bytes stand at it, so two evaluators owe each other
+/// no agreement there and a byte comparison would report a disagreement about
+/// a lane neither of them is wrong about. The excuse is keyed on the module
+/// text and never on the call site, because it is a property of what the
+/// fixture spells: a fixture that stops naming poison starts being asked, and
+/// nothing has to remember to ask it.
+fn lli_buffers(
+    source: &str,
+    entry: &str,
+    leading: &[u64],
+    placed: &[&[u8]],
+) -> Option<Vec<Vec<u8>>> {
+    if source.contains("poison") || source.contains("undef") {
+        return None;
+    }
+    let types = signature(source, entry);
+    assert_eq!(
+        types.len(),
+        leading.len() + placed.len(),
+        "{entry} is driven at an arity its signature does not name"
+    );
+    let mut driver = String::from(source);
+    driver.push_str(
+        "\n@polytime_lane_format = private unnamed_addr constant [6 x i8] \
+         c\"%llu\\0A\\00\"\ndeclare i32 @printf(ptr, ...)\ndefine i32 \
+         @main() {\nentry:\n",
+    );
+    for (index, bytes) in placed.iter().enumerate() {
+        let held = bytes.len().max(1);
+        driver.push_str(&format!(
+            "  %b{index} = alloca [{held} x i8], align 64\n"
+        ));
+    }
+    for (index, bytes) in placed.iter().enumerate() {
+        for (at, byte) in bytes.iter().enumerate() {
+            driver.push_str(&format!(
+                "  %w{index}_{at} = getelementptr i8, ptr %b{index}, i64 \
+                 {at}\n  store i8 {byte}, ptr %w{index}_{at}\n"
+            ));
+        }
+    }
+    let mut spelled = Vec::new();
+    for (index, held) in leading.iter().enumerate() {
+        let spelling = types.get(index).copied().unwrap_or("i64");
+        spelled.push(format!("{spelling} {held}"));
+    }
+    for index in 0..placed.len() {
+        spelled.push(format!("ptr %b{index}"));
+    }
+    driver.push_str(&format!(
+        "  call void @{entry}({})\n",
+        spelled.join(", ")
+    ));
+    for (index, bytes) in placed.iter().enumerate() {
+        for at in 0..bytes.len() {
+            driver.push_str(&format!(
+                "  %r{index}_{at} = getelementptr i8, ptr %b{index}, i64 \
+                 {at}\n  %v{index}_{at} = load i8, ptr %r{index}_{at}\n  \
+                 %z{index}_{at} = zext i8 %v{index}_{at} to i64\n  call i32 \
+                 (ptr, ...) @printf(ptr @polytime_lane_format, i64 \
+                 %z{index}_{at})\n"
+            ));
+        }
+    }
+    driver.push_str("  ret i32 0\n}\n");
+
+    let driven = DRIVEN.fetch_add(1, Ordering::Relaxed);
+    let at = ::std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("polytime-lane-{entry}-{driven}.ll"));
+    ::std::fs::write(&at, driver).expect("the driven module reaches a file");
+    let read = ::std::process::Command::new(EVALUATOR)
+        .arg(&at)
+        .output()
+        .unwrap_or_else(|error| {
+            panic!(
+                "this judge needs {EVALUATOR} and it is not on this machine \
+                 ({error}); what a module means cannot be settled without it"
+            )
+        });
+    assert!(
+        read.status.success(),
+        "{EVALUATOR} would not run {entry}: {}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    let printed = String::from_utf8_lossy(&read.stdout);
+    let mut bytes = printed.split_whitespace().map(|held| {
+        held.parse::<u8>()
+            .unwrap_or_else(|_| panic!("{EVALUATOR} printed {held:?}"))
+    });
+    let mut answered = Vec::new();
+    for held in placed {
+        let mut buffer = Vec::new();
+        for _ in 0..held.len() {
+            match bytes.next() {
+                Some(byte) => buffer.push(byte),
+                None => panic!("{EVALUATOR} printed fewer bytes than {entry} \
+                                was handed"),
+            }
+        }
+        answered.push(buffer);
+    }
+    assert!(
+        bytes.next().is_none(),
+        "{EVALUATOR} printed more bytes than {entry} was handed"
+    );
+    Some(answered)
 }
 
 /// Answers the `index`th buffer's first `width` bytes after a run.
@@ -731,19 +950,62 @@ fn a_broadcast_of_a_lane_above_the_lowest_is_refused() {
     );
 }
 
+/// A broadcast of a register that arrived whole is spelled as the order it
+/// is.
+///
+/// The splat reads a byte out of an integer register, so it answers a
+/// broadcast only where the body held the lane as a scalar first. A register
+/// loaded from memory never did, and this shape stood refused for that
+/// reason: the step that would have read the lane had no register to read it
+/// from.
+///
+/// It needs no scalar, because a broadcast's order names the lowest lane once
+/// per lane and that is a constant lane order. So it reaches the order rather
+/// than the splat, with the one register standing as both sources, and the
+/// right source is named and never read. `through_memory.rs` holds what it
+/// answers against `lli` at four blocks of lanes; here is where the shape of
+/// the answer is stated.
 #[test]
-fn a_broadcast_of_a_lane_no_insertion_wrote_is_refused() {
+fn a_broadcast_of_a_register_that_arrived_whole_reaches_the_order() {
+    let held = frames(LANE_ELSEWHERE, "broadcast_from_a_load");
     assert!(
-        !lowers(LANE_ELSEWHERE),
+        held.contains(&Opcode::VectorShuffle8X128),
+        "a broadcast of a loaded register spells its order as the order it is"
+    );
+    assert!(
+        !held.contains(&Opcode::VectorSplat8X128),
         "a splat reads an integer register and never a vector's own lane"
     );
 }
 
+/// A row that reads no lanes takes a register whose lanes are not bytes.
+///
+/// Every settled vector step that reads lanes names byte lanes, and a wider
+/// lane reaching one of them would be an answer to a question the source
+/// asked differently. A conjunction reads no lanes: it combines every bit of
+/// a register at once, and eight sixteen-bit lanes and sixteen bytes are the
+/// same hundred and twenty-eight bits to it, to the load that brought them
+/// and to the store that takes them away.
+///
+/// So the width this body was refused for is a width it never asked about.
+/// `through_memory.rs` holds what it answers against `lli` at two pairs of
+/// blocks; here is where the shape of the answer is stated, and the shift
+/// beside it is the row that does read lanes and still asks for bytes.
 #[test]
-fn a_lane_that_is_not_a_byte_is_refused() {
+fn a_lane_that_is_not_a_byte_reaches_the_rows_that_read_no_lanes() {
+    let held = frames(HALF_LANES, "half_lanes");
     assert!(
-        !lowers(HALF_LANES),
-        "every settled vector step names byte lanes"
+        held.contains(&Opcode::VectorAndX128),
+        "a conjunction over wider lanes is a conjunction over the register"
+    );
+    assert!(
+        held.contains(&Opcode::VectorLoadX128)
+            && held.contains(&Opcode::VectorStoreX128),
+        "the register it combines arrives and leaves whole"
+    );
+    assert!(
+        !lowers(HALF_LANE_SHIFT),
+        "a shift states one count per lane and this tree's lanes are bytes"
     );
 }
 
@@ -1104,6 +1366,179 @@ fn a_bitmask_of_an_equality_against_a_broadcast_finds_the_byte_it_spreads() {
 }
 
 #[test]
+fn a_bitmask_of_an_inequality_names_the_lanes_that_differ_and_no_others() {
+    for (entry, bytes) in [
+        ("bitmask_unequal_bytes", 16_usize),
+        ("bitmask_unequal_thirty_two", 32),
+        ("bitmask_unequal_sixty_four", 64),
+    ] {
+        let left = spanning(bytes, 17, 3);
+        let right = partly_agreeing(&left);
+        let differing: Vec<u8> = left
+            .iter()
+            .zip(&right)
+            .map(|(first, second)| if first == second { 0x00 } else { 0xff })
+            .collect();
+        let expected = gathered(&differing);
+        assert_ne!(expected, 0, "{entry} is asked lanes that differ");
+        assert_ne!(
+            expected,
+            gathered(&agreeing(&left, &right)),
+            "{entry} tells the inequality apart from the equality it flips"
+        );
+
+        let memory = ran(
+            BITMASK_UNEQUAL,
+            entry,
+            bytes,
+            &[],
+            &[&left, &right, &[0u8; 8]],
+        );
+
+        assert_eq!(word(&memory, 2), expected, "{entry}");
+    }
+}
+
+#[test]
+fn a_bitmask_of_an_inequality_is_the_equality_gathered_and_flipped() {
+    for (entry, equality, bitmask) in [
+        (
+            "bitmask_unequal_bytes",
+            Opcode::VectorCompareEq8X128,
+            Opcode::VectorBitmask8X128,
+        ),
+        (
+            "bitmask_unequal_thirty_two",
+            Opcode::VectorCompareEq8X256,
+            Opcode::VectorBitmask8X256,
+        ),
+        (
+            "bitmask_unequal_sixty_four",
+            Opcode::VectorCompareEq8X512,
+            Opcode::VectorBitmask8X512,
+        ),
+    ] {
+        let held = frames(BITMASK_UNEQUAL, entry);
+
+        assert!(held.contains(&equality), "{entry} emitted {held:?}");
+        assert!(held.contains(&bitmask), "{entry} emitted {held:?}");
+        assert!(
+            held.iter().any(|opcode| {
+                matches!(
+                    opcode,
+                    Opcode::Xbxor32S8
+                        | Opcode::Xbxor32S32
+                        | Opcode::Xbxor64S8
+                        | Opcode::Xbxor64S32
+                )
+            }),
+            "{entry} flips the gather inside the instruction that reads it \
+             and never through a register of its own: {held:?}"
+        );
+    }
+}
+
+#[test]
+fn a_bitmask_of_an_inequality_against_zero_names_every_lane_holding_a_byte() {
+    let mut held = spanning(16, 17, 3);
+    for lane in [0_usize, 5, 15] {
+        match held.get_mut(lane) {
+            Some(byte) => *byte = 0,
+            None => panic!("the fixture holds sixteen lanes"),
+        }
+    }
+    let differing: Vec<u8> = held
+        .iter()
+        .map(|byte| if *byte == 0 { 0x00 } else { 0xff })
+        .collect();
+    let expected = gathered(&differing);
+
+    let memory =
+        ran(BITMASK_UNEQUAL, "bitmask_unequal_zero", 16, &[], &[
+            &held,
+            &[0u8; 8],
+        ]);
+
+    assert_eq!(word(&memory, 1), expected);
+}
+
+#[test]
+fn a_gather_of_an_inequality_that_is_empty_is_told_apart_from_a_place() {
+    let left = spanning(16, 17, 3);
+    let differing = partly_agreeing(&left);
+    let lowest = left
+        .iter()
+        .zip(&differing)
+        .position(|(first, second)| first != second)
+        .and_then(|lane| u64::try_from(lane).ok())
+        .expect("the fixture's two runs part somewhere");
+
+    let parted = ran(BITMASK_UNEQUAL, "bitmask_unequal_lowest", 16, &[], &[
+        &left,
+        &differing,
+        &[0u8; 8],
+    ]);
+    let alike = ran(BITMASK_UNEQUAL, "bitmask_unequal_lowest", 16, &[], &[
+        &left,
+        &left,
+        &[0u8; 8],
+    ]);
+
+    assert_eq!(
+        word(&parted, 2),
+        lowest,
+        "the lowest lane that differs is the place a byte search answers"
+    );
+    assert_eq!(
+        word(&alike, 2),
+        u64::from(u64::BITS),
+        "two runs alike in every lane leave the gather empty, which is the \
+         one answer a search reads as no match at all"
+    );
+}
+
+/// A flip reaching a bit no lane spoke for, seen where nothing masks it away.
+///
+/// The sixteen and thirty-two lane records above are read through a zero
+/// extension, and this frontend spells that as a step that clears everything
+/// above the width: a gather carrying a bit the lanes did not set answers the
+/// same word either way, and the two evaluators agree because LLVM's `i16`
+/// has no such bit either. So neither of them judges the flip's reach.
+///
+/// The sixty-four lane record reads the gather as the whole register with no
+/// extension between, so every bit it carries is the answer. Two runs alike
+/// in every lane must leave it empty and two that part in every lane must
+/// fill it, and a flip counting one lane too many or too few answers neither.
+#[test]
+fn a_gather_of_an_inequality_over_a_whole_register_flips_the_lanes_and_no_more()
+{
+    let left = spanning(64, 17, 3);
+    let apart: Vec<u8> = left.iter().map(|byte| byte.wrapping_add(1)).collect();
+
+    let alike = ran(BITMASK_UNEQUAL, "bitmask_unequal_sixty_four", 64, &[], &[
+        &left,
+        &left,
+        &[0xffu8; 8],
+    ]);
+    let parted = ran(BITMASK_UNEQUAL, "bitmask_unequal_sixty_four", 64, &[], &[
+        &left,
+        &apart,
+        &[0u8; 8],
+    ]);
+
+    assert_eq!(
+        word(&alike, 2),
+        0,
+        "no lane differs, and the buffer held ones before the run"
+    );
+    assert_eq!(
+        word(&parted, 2),
+        u64::MAX,
+        "every lane differs, so every bit of the gather is the flip's"
+    );
+}
+
+#[test]
 fn a_bitmask_of_an_ordering_comparison_is_refused() {
     assert!(
         !lowers(BITMASK_ORDERING),
@@ -1428,10 +1863,14 @@ fn the_widths_this_frontend_reaches_are_the_ones_the_registry_settles() {
         Opcode::VectorShuffle8X256,
         Opcode::VectorShuffle8X512,
     ] {
+        assert!(
+            !::polyasm_format::bank::banks(opcode).slots().is_empty(),
+            "{opcode:?} declares the registers its schema names"
+        );
         assert_ne!(
-            opcode.operand_layout(),
-            ::polyasm_format::executable::OperandLayout::Unsupported,
-            "{opcode:?} carries a settled operand schema"
+            ::polyasm_format::bank::banks(opcode).named(),
+            0,
+            "{opcode:?} names at least one register bank"
         );
     }
 }
@@ -2279,5 +2718,59 @@ fn a_constant_register_whose_lanes_differ_is_refused() {
     assert!(
         !lowers(CONSTANT_LANES_DIFFER),
         "the splat writes one byte everywhere and no step writes sixteen"
+    );
+}
+
+#[test]
+fn a_constant_register_of_poison_and_one_byte_is_that_byte_everywhere() {
+    let held = spanning(16, 17, 3);
+    let named = [13_usize, 14, 15];
+
+    let memory = ran(POISONED_LANES, "masked_by_named_lanes", 16, &[], &[
+        &held,
+        &[0u8; 16],
+    ]);
+    let answered = read(&memory, 1, 16);
+
+    for lane in named {
+        assert_eq!(
+            answered.get(lane).copied(),
+            held.get(lane).copied(),
+            "lane {lane} is named as all ones and a conjunction with ones \
+             keeps the byte that was there"
+        );
+    }
+}
+
+#[test]
+fn a_poisoned_lane_beside_named_ones_takes_the_byte_the_named_lanes_hold() {
+    let held = spanning(16, 17, 3);
+    let poisoned = 3_usize;
+
+    let memory = ran(POISONED_LANES, "cleared_by_named_lanes", 16, &[], &[
+        &held,
+        &::std::vec![0xffu8; 16],
+    ]);
+    let answered = read(&memory, 1, 16);
+
+    for lane in 0..16_usize {
+        if lane == poisoned {
+            continue;
+        }
+        assert_eq!(
+            answered.get(lane).copied(),
+            Some(0),
+            "lane {lane} is named as zero and a conjunction with zero keeps \
+             nothing, whatever the buffer held before the run"
+        );
+    }
+}
+
+#[test]
+fn a_constant_register_whose_named_lanes_differ_is_refused_past_the_poison() {
+    assert!(
+        !lowers(POISONED_LANES_DIFFER),
+        "poison excuses the lanes it stands at, and two named lanes carrying \
+         two bytes are still two bytes"
     );
 }

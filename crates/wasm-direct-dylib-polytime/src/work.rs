@@ -35,8 +35,35 @@ pub struct PolytimeWorkModule {
 ///
 /// Which lane a guest retires on is the combination `polytime` is
 /// named with, so an engine that is refused its lane at build time never
-/// reaches here and nothing is re-selected per module. That is why no
-/// engine is taken here: there is nothing about a module for one to decide.
+/// reaches here and nothing is re-selected per module.
+///
+/// What the shape passes decide is the one thing about a module a caller does
+/// decide, and it is taken here rather than defaulted deeper down: the module
+/// carries the backend every one of its works is entered through, so a policy
+/// that arrived after the decode would arrive after the body it was about.
+#[cfg(feature = "runtime-interpreter")]
+#[inline]
+pub(super) fn load(
+    bytes: &[u8],
+    shape: ::polytime_backend_jit::analysis::ShapeOptions,
+) -> Result<PolytimeWorkModule> {
+    let module = map_result(RawWorkModule::decode_shaped(bytes, shape))?;
+
+    #[cfg(feature = "tracing")]
+    ::tracing::debug!(
+        "Decoded a Polytime module: {} bytes, works={:?}, imports={:?}",
+        bytes.len(),
+        super::collect(module.ids()),
+        module.imports(),
+    );
+    Ok(PolytimeWorkModule { module })
+}
+
+/// Creates a new [`PolytimeWorkModule`] from exact loaded bytes.
+///
+/// The build with no switch loop, which shapes no body on this path: what a
+/// pass would decide is decided by nothing here, so nothing is taken.
+#[cfg(not(feature = "runtime-interpreter"))]
 #[inline]
 pub(super) fn load(bytes: &[u8]) -> Result<PolytimeWorkModule> {
     let module = map_result(RawWorkModule::decode(bytes))?;

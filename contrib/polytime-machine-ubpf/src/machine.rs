@@ -26,7 +26,8 @@ use ::polytime_core::{
     machine::{Emitter, Machine},
 };
 use ::polytime_machine_ebpf::{
-    BpfMachine, Insn, Opened, Selected, consts::FRAME_POINTER,
+    BpfMachine, Insn, Opened, Selected,
+    consts::{FIRST_PRESERVED, FRAME_POINTER},
 };
 use ::wasm_direct_core::{
     error::{bail, error},
@@ -34,18 +35,18 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
-    consts::{HOST_CALL_WIDTH, MACHINE_REGISTERS, STATUS},
+    consts::{HOST_CALL_WIDTH, MACHINE_REGISTERS, PRESERVED_REGISTERS, STATUS},
     options::UbpfMachineOptions,
     run::{
-        Atomic, Shape, atomic, narrowed, operate, shape, swapped, taken,
-        widened,
+        Atomic, Shape, atomic, extended, narrowed, operate, shape, swapped,
+        taken, widened,
     },
 };
 
 /// One suspended caller.
 ///
-/// Two numbers, because that is all a return is here: the slot to come back
-/// to and the frame pointer to come back with.
+/// The slot to come back to, the frame pointer to come back with, and what
+/// the registers a call preserves held while the caller was running.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Return {
     /// The frame pointer the caller is running with.
@@ -53,6 +54,22 @@ pub struct Return {
 
     /// The slot the caller resumes at.
     pub slot: u32,
+
+    /// What the caller's preserved registers held when it called.
+    ///
+    /// eBPF's calling convention divides the file: `r0` answers, `r1` through
+    /// `r5` are the arguments a callee may spend, and
+    /// [`::polytime_machine_ebpf::consts::FIRST_PRESERVED`] up to the frame
+    /// pointer are the caller's to get back. The kernel's own interpreter
+    /// gives a called body a register file of its own and its compilers spill
+    /// these four into the callee's frame; either way the caller reads them
+    /// back unchanged, and this machine gave the callee the caller's file and
+    /// kept nothing.
+    ///
+    /// Upstream's `call_local` is the case that says so: its callee clears
+    /// these four before answering and its caller reads one of them back
+    /// afterwards. This runtime answered `-1` where the kernel answers `1`.
+    pub preserved: [u64; PRESERVED_REGISTERS],
 }
 
 /// The machine userspace BPF is.
@@ -94,6 +111,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             returns: [Return {
                 pointer: 0,
                 slot: 0,
+                preserved: [0; PRESERVED_REGISTERS],
             }; DEPTH],
         }
     }
@@ -108,6 +126,24 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     #[inline]
     pub fn opened(&self) -> &[Opened] {
         self.bpf.opened()
+    }
+
+    /// Takes instruction words this machine did not write, as one record.
+    ///
+    /// Delegated, because the arena is the emitting machine's and the words
+    /// are the same words. It stands here because this is the machine that
+    /// *runs* an arena: an outside program reaches a run through this door
+    /// and through no other, and the reason a machine has such a door at all
+    /// is written on [`BpfMachine::adopt`].
+    ///
+    /// A record taken in this way is entered exactly as an emitted one is.
+    /// [`Machine::enter`] finds it the same way, because it reads
+    /// [`Self::opened`] and not how a record came to be there.
+    ///
+    /// [`Machine::enter`]: ::polytime_core::machine::Machine::enter
+    #[inline]
+    pub fn adopt(&mut self, record: u32, words: &[Insn]) -> Result<()> {
+        self.bpf.adopt(record, words)
     }
 
     /// Answers the policy this machine spells and runs by.
@@ -279,60 +315,44 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             .ok_or_else(|| error!(NotFound, "no record {record} is emitted"))
     }
 
-    /// Answers the record one call at `slot` enters.
-    fn called(&self, slot: u32) -> Result<u32> {
-        self.bpf
+    /// Answers the slot one local call at `slot` enters.
+    ///
+    /// Two channels name it and the relocation table is read first, because
+    /// that is the one the emitter beside this runtime fills: it writes a call
+    /// with an empty immediate and a relocation naming the record, since the
+    /// displacement between the two records is not known when the word is
+    /// written. A word carrying both would otherwise be read the other way,
+    /// and an empty immediate is a legal displacement — it names the very next
+    /// instruction — so the two readings collide at exactly the word this
+    /// emitter writes.
+    ///
+    /// The word's own immediate is the second answer and it is the whole of
+    /// what a program from anywhere else carries: eBPF names a local call's
+    /// target as a count of instruction slots from the word after the call.
+    /// This machine read the relocation table alone and answered "names no
+    /// record" for every call in a program it did not write, which is what
+    /// upstream's corpus said on the first run it ever had. A `call` is not a
+    /// word this runtime lacks — it is a word it ran only for itself.
+    fn landing(&self, slot: u32, immediate: i32) -> Result<u32> {
+        if let Some(relocation) = self
+            .bpf
             .relocations()
             .iter()
             .find(|relocation| relocation.at == slot)
-            .map(|relocation| relocation.record)
-            .ok_or_else(|| {
-                error!(InvalidData, "a call at slot {slot} names no record")
-            })
-    }
-
-    /// Serves one helper call, reading its arguments the way eBPF passes
-    /// them.
-    fn helper(&mut self, ordinal: i32) -> Result<()> {
-        let id = u8::try_from(ordinal)
-            .ok()
-            .and_then(syscall::by_id)
-            .ok_or_else(|| error!(Unsupported, "no host call {ordinal}"))?;
-        let mut arguments = [0; HOST_CALL_WIDTH];
-        let taken = id.params().len();
-        for index in 0..taken {
-            let name = u8::try_from(index)
-                .ok()
-                .and_then(|index| index.checked_add(1))
-                .ok_or_else(|| {
-                    error!(Unsupported, "a helper takes more than a register")
-                })?;
-            let value = self.read(name)?;
-            let slot = arguments.get_mut(index).ok_or_else(|| {
-                error!(Unsupported, "a helper takes more than this holds")
-            })?;
-            *slot = value;
+        {
+            return self.entry(relocation.record);
         }
-        let mut answers = [0; HOST_CALL_WIDTH];
-        let given = id.returns().len();
-        let (Some(given_arguments), Some(room)) =
-            (arguments.get(..taken), answers.get_mut(..given))
-        else {
-            bail!(Unsupported, "a helper is wider than this machine holds")
-        };
-        let answered = Environment::call(
-            self,
-            u32::from(id.id().to_byte()),
-            given_arguments,
-            room,
-        )?;
-        if answered != 0 {
-            let answer = answers.first().copied().ok_or_else(|| {
-                error!(InvalidData, "a helper answered past what it holds")
-            })?;
-            self.write(STATUS, answer)?;
-        }
-        Ok(())
+        let landed = i64::from(slot)
+            .checked_add(i64::from(immediate))
+            .and_then(|landed| landed.checked_add(i64::ONE))
+            .and_then(|landed| u32::try_from(landed).ok());
+        landed.ok_or_else(|| {
+            error!(
+                InvalidData,
+                "a call at slot {slot} names {immediate} slots away, which is \
+                 no slot a program holds"
+            )
+        })
     }
 }
 
@@ -481,7 +501,13 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                             "a run reached a slot no program can name"
                         )
                     };
-                    let entered = self.called(here)?;
+                    let entered = self.landing(here, insn.immediate)?;
+                    let mut preserved = [0; PRESERVED_REGISTERS];
+                    for (slot, name) in
+                        preserved.iter_mut().zip(FIRST_PRESERVED..FRAME_POINTER)
+                    {
+                        *slot = self.read(name)?;
+                    }
                     let frame =
                         self.returns.get_mut(depth).ok_or_else(|| {
                             error!(StorageFull, "a run called past its frames")
@@ -489,6 +515,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     *frame = Return {
                         pointer: self.pointer,
                         slot: here.saturating_add(u32::ONE),
+                        preserved,
                     };
                     depth += 1;
                     self.pointer = self
@@ -497,16 +524,13 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         .ok_or_else(|| {
                             error!(OutOfMemory, "the guest stack ran out")
                         })?;
-                    slot = self.entry(entered)?.to_usize();
+                    slot = entered.to_usize();
                     continue;
                 }
                 Shape::Continuation => bail!(
                     InvalidData,
                     "a run reached the upper half of a wide constant"
                 ),
-                Shape::HostCall => {
-                    self.helper(insn.immediate)?;
-                }
                 Shape::Leave => {
                     if depth == 0 {
                         return Ok(low(self.read(STATUS)?));
@@ -517,6 +541,13 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                             error!(StorageFull, "a run left a frame it has not")
                         })?;
                     self.pointer = frame.pointer;
+                    for (held, name) in frame
+                        .preserved
+                        .iter()
+                        .zip(FIRST_PRESERVED..FRAME_POINTER)
+                    {
+                        self.write(name, *held)?;
+                    }
                     slot = frame.slot.to_usize();
                     continue;
                 }
@@ -527,6 +558,11 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     } else {
                         value
                     };
+                    self.write(destination, value)?;
+                }
+                Shape::Extend { bits, wide } => {
+                    let value = self.read(source)?;
+                    let value = extended(value, bits, wide)?;
                     self.write(destination, value)?;
                 }
                 Shape::Operate {
@@ -551,9 +587,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 Shape::StoreImmediate { width } => {
                     self.poke(destination, insn.offset, width, immediate)?;
                 }
-                Shape::Swap { bits, big } => {
+                Shape::Swap { bits, order } => {
                     let value = self.read(destination)?;
-                    let value = swapped(value, bits, big)?;
+                    let value = swapped(value, bits, order)?;
                     self.write(destination, value)?;
                 }
                 Shape::Transfer {
@@ -900,27 +936,52 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.bpf.emit_unary(operation, into, from)
     }
 
+    /// Forwards to the eBPF machine this wraps, so the refusal a bulk row
+    /// earns is that machine's sentence and not the trait's silence.
+    ///
+    /// The trait refuses by default, so a wrapper that left this alone would
+    /// answer for a target it does not speak for: the two refusals carry the
+    /// same kind and the same opcode, and the one that says why would never
+    /// be reached.
     #[inline]
-    fn emit_memory(
+    fn emit_memory_copy(
         &mut self,
-        helper: u32,
         destination: u8,
         source: u8,
         count: u8,
     ) -> Result<()> {
-        self.bpf.emit_memory(helper, destination, source, count)
+        self.bpf.emit_memory_copy(destination, source, count)
     }
 
     #[inline]
-    fn emit_memory_constant(
+    fn emit_memory_move(
         &mut self,
-        helper: u32,
         destination: u8,
         source: u8,
-        bytes: u64,
-    ) -> Result<bool> {
-        self.bpf
-            .emit_memory_constant(helper, destination, source, bytes)
+        count: u8,
+    ) -> Result<()> {
+        self.bpf.emit_memory_move(destination, source, count)
+    }
+
+    #[inline]
+    fn emit_memory_set(
+        &mut self,
+        destination: u8,
+        fill: u8,
+        count: u8,
+    ) -> Result<()> {
+        self.bpf.emit_memory_set(destination, fill, count)
+    }
+
+    #[inline]
+    fn emit_memory_compare(
+        &mut self,
+        into: u8,
+        left: u8,
+        right: u8,
+        count: u8,
+    ) -> Result<()> {
+        self.bpf.emit_memory_compare(into, left, right, count)
     }
 
     #[inline]

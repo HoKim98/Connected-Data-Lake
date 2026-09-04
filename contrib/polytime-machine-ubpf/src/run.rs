@@ -13,6 +13,8 @@
 //! carried its own copy of them would be a second specification waiting to
 //! disagree with the first.
 
+use ::core::num::NonZeroU32;
+
 use ::polytime_core::Result;
 use ::polytime_machine_ebpf::{
     Insn,
@@ -35,6 +37,36 @@ use crate::consts::{
     CLASS, DOUBLE_WORD_BITS, HALF_WORD_BITS, MODE, OPERATION, SIZE, SOURCE,
     WORD_BITS,
 };
+
+/// What one byte-order conversion leaves the bytes it converts in.
+///
+/// Three answers and not a flag saying "big". `be` and `le` name the order
+/// the bytes are to be left in, so each of them is no conversion at all on a
+/// host that already reads a number that way, and `bswap` names the reversal
+/// itself, which is a reversal on every host.
+///
+/// This runtime carried the flag and spelled `bswap` as the little-endian
+/// conversion, which on this host is the register unchanged. Twelve of
+/// upstream's cases answered the number they were handed, and nothing in this
+/// tree could see it: the emitter beside this runtime writes `be` for
+/// PolyASM's byte-swap rows, so the fixture that runs our own words asked the
+/// runtime about the conversion it spelled right and never about this one.
+/// The authoritative corpus is what said so, on the first run it ever had.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Order {
+    /// The bytes are left in the order a big-endian reader takes them in.
+    Big,
+
+    /// The bytes are left in the order a little-endian reader takes them in.
+    Little,
+
+    /// The bytes are reversed, whichever order this host holds them in.
+    ///
+    /// The one of the three that is not a byte order at all: it names what is
+    /// done and not what the answer is to be read as, which is why the three
+    /// cannot be two.
+    Reversed,
+}
 
 /// What one instruction word asks the runtime to do.
 ///
@@ -66,6 +98,23 @@ pub enum Shape {
     /// The upper half of a wide constant, which carries nothing of its own.
     Continuation,
 
+    /// A move that reads the low `bits` of its source and fills the register
+    /// above them from their own top bit.
+    ///
+    /// A shape of its own and not [`Shape::Operate`] carrying a flag, because
+    /// what it reads is not what the move beside it reads: a plain move takes
+    /// the whole operand and this one takes a stated part of it. The runtime
+    /// answered every one of upstream's six `movsx` cases with the source
+    /// unchanged while this was the plain move with a field nothing looked
+    /// at.
+    Extend {
+        /// How many of the source's low bits the answer is read out of.
+        bits: u32,
+
+        /// Whether the step writes the whole register.
+        wide: bool,
+    },
+
     /// A read of memory of `width` bytes into the destination register.
     Load {
         /// Whether the bytes read fill the register by their own top bit.
@@ -86,9 +135,6 @@ pub enum Shape {
         /// How many bytes the access moves.
         width: u32,
     },
-
-    /// A call of the host by the helper number in the immediate.
-    HostCall,
 
     /// An answer, and the end of this frame.
     Leave,
@@ -127,8 +173,8 @@ pub enum Shape {
     Swap {
         /// How many bits are converted.
         bits: u32,
-        /// Whether the answer is big-endian rather than little-endian.
-        big: bool,
+        /// What the conversion leaves the bytes in.
+        order: Order,
     },
 
     /// A transfer, taken when the comparison holds.
@@ -197,12 +243,13 @@ pub fn shape(insn: Insn) -> Result<Shape> {
         },
         ALU32 if operation == OP_END => Shape::Swap {
             bits: insn.immediate.to_unsigned(),
-            big: register,
+            order: if register { Order::Big } else { Order::Little },
         },
         ALU64 if operation == OP_END && !register => Shape::Swap {
             bits: insn.immediate.to_unsigned(),
-            big: false,
+            order: Order::Reversed,
         },
+        ALU32 | ALU64 if operation == OP_MOV => moved(insn, register, wide)?,
         ALU32 | ALU64 if operation == OP_NEG && register => bail!(
             InvalidData,
             "eBPF negates one register in place and reads no second one, so \
@@ -231,8 +278,15 @@ pub fn shape(insn: Insn) -> Result<Shape> {
         }
         JMP | JMP32 => match operation {
             OP_EXIT => Shape::Leave,
+            OP_CALL if register && insn.source() == CALL_PSEUDO => bail!(
+                InvalidData,
+                "{:#04x} reads its helper number out of a register and its \
+                 source names a displacement call, and eBPF spells one call \
+                 each way",
+                insn.opcode
+            ),
             OP_CALL if insn.source() == CALL_PSEUDO => Shape::Call,
-            OP_CALL => Shape::HostCall,
+            OP_CALL => Shape::HostCall { register },
             _ => Shape::Transfer {
                 operation,
                 register,
@@ -246,6 +300,89 @@ pub fn shape(insn: Insn) -> Result<Shape> {
         ),
     };
     Ok(answer)
+}
+
+/// Answers what one move asks for.
+///
+/// eBPF has two moves and nothing in the opcode byte separates them. The
+/// plain one takes the whole of its operand; the other reads the low bits of
+/// its source and fills the register above them from their own top bit, and
+/// it is spelled by a bit count in the offset field — the way a signed divide
+/// is spelled by [`SIGNED`] there. So a runtime reading the class and the
+/// operation alone answers the plain move for both, which is what this one
+/// answered for all six of upstream's `movsx` cases.
+///
+/// # Why an empty offset is the plain move and any other count is refused
+///
+/// The field is in every word, and a move that extends nothing carries no
+/// count in it. That is the set's own spelling, so the absence is the field's
+/// and not a zero this runtime chose to read as one.
+///
+/// A count that is not one of the three widths below the register being
+/// written is neither move, and it is refused rather than run as the plain
+/// one: the kernel rejects such a word, and answering the source unchanged
+/// for it would be this runtime running a program no other eBPF runs.
+fn moved(insn: Insn, register: bool, wide: bool) -> Result<Shape> {
+    let holds = if wide { DOUBLE_WORD_BITS } else { WORD_BITS };
+    let Some(count) = u32::try_from(insn.offset).ok().and_then(NonZeroU32::new)
+    else {
+        return Ok(Shape::Operate {
+            operation: OP_MOV,
+            register,
+            signed: false,
+            wide,
+        });
+    };
+    let bits = count.get();
+    if !extends(bits, holds) {
+        bail!(
+            InvalidData,
+            "eBPF fills a register from the top bit of the low eight, \
+             sixteen or thirty-two bits of a move's source, and this word \
+             names {bits} of them into a register of {holds}"
+        )
+    }
+    if !register {
+        bail!(
+            InvalidData,
+            "eBPF reads the bits an extending move takes out of a second \
+             register, and {:#04x} names its own immediate",
+            insn.opcode
+        )
+    }
+    Ok(Shape::Extend { bits, wide })
+}
+
+/// Answers whether one bit count is a width a move extends from, into a
+/// register of `holds` bits.
+///
+/// The three counts are the three [`widened`] reaches and are named the same
+/// way, because they are the same question asked of a register rather than of
+/// memory. A count that fills the register leaves nothing above it for a top
+/// bit to repeat into, so a thirty-two-bit move extending thirty-two bits is
+/// not an instruction the set holds and neither is a whole-register one
+/// extending sixty-four.
+const fn extends(bits: u32, holds: u32) -> bool {
+    matches!(bits, u8::BITS | HALF_WORD_BITS | WORD_BITS) && bits < holds
+}
+
+/// Answers what one sign-extending move leaves in its destination.
+///
+/// The low `bits` of the source read as a signed number, filling the whole
+/// register a wide step writes and the low half of a narrow one — which is
+/// then cleared above, because that is what every thirty-two-bit step answers
+/// and an extending move is no exception to it.
+pub fn extended(value: u64, bits: u32, wide: bool) -> Result<u64> {
+    let holds = if wide { DOUBLE_WORD_BITS } else { WORD_BITS };
+    if !extends(bits, holds) {
+        bail!(
+            InvalidData,
+            "eBPF extends eight, sixteen or thirty-two bits of a move's \
+             source, and this step names {bits} of them into a register of \
+             {holds}"
+        )
+    }
+    Ok(narrow(extend(value, bits).to_unsigned(), holds))
 }
 
 /// Answers what one arithmetic step leaves in its destination.
@@ -322,14 +459,30 @@ pub fn taken(operation: u8, wide: bool, left: u64, right: u64) -> Result<bool> {
 }
 
 /// Answers what one byte-order conversion leaves in its register.
-pub fn swapped(value: u64, bits: u32, big: bool) -> Result<u64> {
-    let answer = match (bits, big) {
-        (HALF_WORD_BITS, true) => u64::from(lowest_half_word(value).to_be()),
-        (HALF_WORD_BITS, false) => u64::from(lowest_half_word(value).to_le()),
-        (WORD_BITS, true) => u64::from(low(value).to_be()),
-        (WORD_BITS, false) => u64::from(low(value).to_le()),
-        (DOUBLE_WORD_BITS, true) => value.to_be(),
-        (DOUBLE_WORD_BITS, false) => value.to_le(),
+///
+/// The two orders are answered through `to_be` and `to_le`, which are the
+/// host's own reading of what a big-endian and a little-endian number are, so
+/// a conversion into the order this host already holds is the value
+/// unchanged. The reversal is answered through `swap_bytes`, which is a
+/// reversal on either host — and that is the whole difference [`Order`]
+/// exists to carry.
+pub fn swapped(value: u64, bits: u32, order: Order) -> Result<u64> {
+    let answer = match (bits, order) {
+        (HALF_WORD_BITS, Order::Big) => {
+            u64::from(lowest_half_word(value).to_be())
+        }
+        (HALF_WORD_BITS, Order::Little) => {
+            u64::from(lowest_half_word(value).to_le())
+        }
+        (HALF_WORD_BITS, Order::Reversed) => {
+            u64::from(lowest_half_word(value).swap_bytes())
+        }
+        (WORD_BITS, Order::Big) => u64::from(low(value).to_be()),
+        (WORD_BITS, Order::Little) => u64::from(low(value).to_le()),
+        (WORD_BITS, Order::Reversed) => u64::from(low(value).swap_bytes()),
+        (DOUBLE_WORD_BITS, Order::Big) => value.to_be(),
+        (DOUBLE_WORD_BITS, Order::Little) => value.to_le(),
+        (DOUBLE_WORD_BITS, Order::Reversed) => value.swap_bytes(),
         (bits, _) => bail!(
             InvalidData,
             "eBPF converts sixteen, thirty-two or sixty-four bits, not {bits}"

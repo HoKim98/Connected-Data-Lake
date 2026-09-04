@@ -187,7 +187,7 @@ pub const fn shape(opcode: Opcode) -> Option<Shape> {
         Opcode::Vmov => unary("mov", "16b"),
         Opcode::VBand128 | Opcode::VectorAndX128 => binary("and", "16b"),
         Opcode::VBor128 | Opcode::VectorOrX128 => binary("orr", "16b"),
-        Opcode::VBxor128 => binary("eor", "16b"),
+        Opcode::VBxor128 | Opcode::VectorXorX128 => binary("eor", "16b"),
         Opcode::VBnot128 => unary("not", "16b"),
 
         Opcode::VAddI8x16 => binary("add", "16b"),
@@ -244,19 +244,27 @@ pub const fn shape(opcode: Opcode) -> Option<Shape> {
         Opcode::Veq16x8 => binary("cmeq", "8h"),
         Opcode::Veq32x4 => binary("cmeq", "4s"),
         Opcode::Veq64x2 => binary("cmeq", "2d"),
-        Opcode::Vslt8x16 => swapped("cmgt", "16b"),
+        Opcode::Vslt8x16 | Opcode::VectorCompareSlt8X128 => {
+            swapped("cmgt", "16b")
+        }
         Opcode::Vslt16x8 => swapped("cmgt", "8h"),
         Opcode::Vslt32x4 => swapped("cmgt", "4s"),
         Opcode::Vslt64x2 => swapped("cmgt", "2d"),
-        Opcode::Vslteq8x16 => swapped("cmge", "16b"),
+        Opcode::Vslteq8x16 | Opcode::VectorCompareSlteq8X128 => {
+            swapped("cmge", "16b")
+        }
         Opcode::Vslteq16x8 => swapped("cmge", "8h"),
         Opcode::Vslteq32x4 => swapped("cmge", "4s"),
         Opcode::Vslteq64x2 => swapped("cmge", "2d"),
-        Opcode::Vult8x16 => swapped("cmhi", "16b"),
+        Opcode::Vult8x16 | Opcode::VectorCompareUlt8X128 => {
+            swapped("cmhi", "16b")
+        }
         Opcode::Vult16x8 => swapped("cmhi", "8h"),
         Opcode::Vult32x4 => swapped("cmhi", "4s"),
         Opcode::Vult64x2 => swapped("cmhi", "2d"),
-        Opcode::Vulteq8x16 => swapped("cmhs", "16b"),
+        Opcode::Vulteq8x16 | Opcode::VectorCompareUlteq8X128 => {
+            swapped("cmhs", "16b")
+        }
         Opcode::Vulteq16x8 => swapped("cmhs", "8h"),
         Opcode::Vulteq32x4 => swapped("cmhs", "4s"),
         Opcode::Vulteq64x2 => swapped("cmhs", "2d"),

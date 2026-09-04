@@ -29,6 +29,27 @@ pub struct BpfMachineOptions {
     )]
     pub signed_division: bool,
 
+    /// Whether a byte swap is the one word that reverses on every kernel.
+    ///
+    /// `bswap` reverses the bytes it is handed whatever order the kernel
+    /// reads numbers in, which is what PolyASM's `Bswap32` and `Bswap64`
+    /// mean. It arrived in the fourth instruction set revision, so leaving
+    /// this off spells the byte-order conversion that is a reversal on the
+    /// target this machine writes for — `be` where that target reads numbers
+    /// little-endian and `le` where it reads them big-endian — which every
+    /// revision runs and which answers the same sixty-four bits.
+    ///
+    /// The choice is the same shape as [`Self::signed_division`]: which
+    /// revision the kernel implements, answered by the caller because this
+    /// crate cannot see it.
+    #[arg(
+        long = "machine-ebpf-byte-swap",
+        env = "POLYTIME_MACHINE_EBPF_BYTE_SWAP",
+        default_value_t = crate::consts::BYTE_SWAP,
+        action = ::clap::ArgAction::Set
+    )]
+    pub byte_swap: bool,
+
     /// Whether a signed narrow load is the one word that widens it.
     ///
     /// `BPF_MEMSX` reads one, two or four bytes and fills the register above
@@ -107,6 +128,7 @@ impl BpfMachineOptions {
     #[inline]
     pub const fn literal() -> Self {
         Self {
+            byte_swap: crate::consts::BYTE_SWAP,
             sign_extending_loads: crate::consts::SIGN_EXTENDING_LOADS,
             signed_division: crate::consts::SIGNED_DIVISION,
             stack_bytes: crate::consts::MAX_STACK_BYTES,

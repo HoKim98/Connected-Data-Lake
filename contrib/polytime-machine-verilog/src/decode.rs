@@ -10,15 +10,14 @@ use ::polyasm_format::{
     access::{AddressFamily, Direction, Value},
     executable::{
         ByteOrder, Instruction, Instructions, Opcode, OperandLayout,
+        PACKED_REGISTER_BITS, PACKED_REGISTER_MASK, PACKED_SHIFT_AMOUNT_MASK,
         instructions,
     },
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::{bail, error};
 
-use crate::consts::{
-    DRIVEN_ADDRESS_BYTES, PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
-};
+use crate::consts::DRIVEN_ADDRESS_BYTES;
 
 /// The operands one instruction carries, as the wires the datapath reads.
 #[derive(Copy, Clone, Debug, Default)]
@@ -28,7 +27,12 @@ pub struct Fields {
     /// The signed immediate an opcode carries beside its registers.
     pub immediate: i64,
     /// The registers the opcode named, in the order its layout names them.
-    pub regs: [u8; 3],
+    ///
+    /// Four, because `FourRegisters` is a layout the registry carries and a
+    /// three-slot array cannot hold one: a conditional move names a
+    /// destination, a condition and two arms. Every layout narrower than that
+    /// leaves the slots it does not name standing at zero.
+    pub regs: [u8; 4],
     /// The program counter a control transfer resolved to.
     pub target: u32,
 }
@@ -164,6 +168,14 @@ impl<'a> Operands<'a> {
     }
 
     #[inline]
+    fn i16(&mut self) -> Result<i16> {
+        let bytes = self.take(size_of::<i16>())?;
+        Ok(i16::from_le_bytes(bytes.try_into().map_err(|_| {
+            error!(InvalidData, "operand is not two bytes wide")
+        })?))
+    }
+
+    #[inline]
     fn i32(&mut self) -> Result<i32> {
         let bytes = self.take(size_of::<i32>())?;
         Ok(i32::from_le_bytes(bytes.try_into().map_err(|_| {
@@ -202,6 +214,14 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
             fields.regs[0] = operands.register()?;
             fields.regs[1] = operands.register()?;
         }
+        OperandLayout::RegisterI8 => {
+            fields.regs[0] = operands.register()?;
+            fields.immediate = i64::from(operands.byte()?.cast_signed());
+        }
+        OperandLayout::RegisterI16 => {
+            fields.regs[0] = operands.register()?;
+            fields.immediate = i64::from(operands.i16()?);
+        }
         OperandLayout::RegisterI32 => {
             fields.regs[0] = operands.register()?;
             fields.immediate = i64::from(operands.i32()?);
@@ -210,10 +230,26 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
             fields.regs[0] = operands.register()?;
             fields.immediate = operands.i64()?;
         }
+        OperandLayout::TwoRegistersI8 => {
+            fields.regs[0] = operands.register()?;
+            fields.regs[1] = operands.register()?;
+            fields.immediate = i64::from(operands.byte()?.cast_signed());
+        }
+        OperandLayout::TwoRegistersU8 => {
+            fields.regs[0] = operands.register()?;
+            fields.regs[1] = operands.register()?;
+            fields.aux = u32::from(operands.byte()?);
+        }
         OperandLayout::TwoRegistersU32 => {
             fields.regs[0] = operands.register()?;
             fields.regs[1] = operands.register()?;
             fields.aux = operands.u32()?;
+        }
+        OperandLayout::FourRegisters => {
+            fields.regs[0] = operands.register()?;
+            fields.regs[1] = operands.register()?;
+            fields.regs[2] = operands.register()?;
+            fields.regs[3] = operands.register()?;
         }
         OperandLayout::PackedRegisters => {
             let bits = operands.u16()?;
@@ -221,6 +257,16 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
                 packed_register(bits, 0)?,
                 packed_register(bits, PACKED_REGISTER_BITS)?,
                 packed_register(bits, PACKED_REGISTER_BITS * 2)?,
+                0,
+            ];
+        }
+        OperandLayout::PackedU6 => {
+            let bits = operands.u16()?;
+            fields.regs = [
+                packed_register(bits, 0)?,
+                packed_register(bits, PACKED_REGISTER_BITS)?,
+                packed_amount(bits, PACKED_REGISTER_BITS * 2)?,
+                0,
             ];
         }
         OperandLayout::Target => fields.target = target(&mut operands)?,
@@ -410,27 +456,6 @@ pub fn comparison(opcode: Opcode) -> Option<Comparison> {
     })
 }
 
-/// How many registers one opcode's layout names.
-pub fn named_registers(opcode: Opcode) -> usize {
-    match opcode.operand_layout() {
-        OperandLayout::None
-        | OperandLayout::Target
-        | OperandLayout::U32
-        | OperandLayout::Byte => 0,
-        OperandLayout::Register
-        | OperandLayout::RegisterImmediate8Target
-        | OperandLayout::RegisterImmediate32Target
-        | OperandLayout::RegisterTarget
-        | OperandLayout::RegisterI32
-        | OperandLayout::RegisterI64 => 1,
-        OperandLayout::TwoRegisters
-        | OperandLayout::TwoRegistersU32
-        | OperandLayout::TwoRegistersTarget
-        | OperandLayout::AddressOffset => 2,
-        _ => 3,
-    }
-}
-
 /// Reads the framed instructions of one body.
 pub fn frames(body: &[u8], code_size: u32) -> Result<Instructions<'_>> {
     instructions(body, code_size)
@@ -466,9 +491,28 @@ pub fn seek(
 /// the narrowing cannot lose anything, and it refuses rather than truncating
 /// because a field wider than a register number means the operand is not the
 /// one this layout describes.
-fn packed_register(bits: u16, shift: u32) -> Result<u8> {
+fn packed_register(bits: u16, shift: u16) -> Result<u8> {
     let field = (bits >> shift) & PACKED_REGISTER_MASK;
     u8::try_from(field).map_err(|_| {
         error!(InvalidData, "a packed register operand names no register")
+    })
+}
+
+/// Reads one packed shift amount out of a `PackedU6` operand word.
+///
+/// Six bits and not five, which is the whole of what separates this schema
+/// from [`OperandLayout::PackedRegisters`]: a shift names a distance of up to
+/// sixty-three and a register number stops one bit below that. The width is
+/// `polyasm-format`'s [`PACKED_SHIFT_AMOUNT_MASK`], read rather than written
+/// out again, because a design that masked one bit narrower would answer a
+/// shift by thirty-three as a shift by one and nothing would say so.
+///
+/// The amount lands in the third slot, where the format's own decoder puts
+/// it, so the two roads through this crate read the same place: the emitter
+/// takes it out of a step's register array and this takes it off the wire.
+fn packed_amount(bits: u16, shift: u16) -> Result<u8> {
+    let field = (bits >> shift) & PACKED_SHIFT_AMOUNT_MASK;
+    u8::try_from(field).map_err(|_| {
+        error!(InvalidData, "a packed shift amount is wider than a byte")
     })
 }

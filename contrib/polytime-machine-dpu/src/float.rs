@@ -53,6 +53,7 @@
 use ::polyasm_format::{
     access::{Value, access},
     executable::Opcode,
+    width::{Width as Tested, condition, precision},
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
@@ -77,6 +78,24 @@ pub enum Width {
 }
 
 impl Width {
+    /// Answers which view one row writes its answer through, and nothing
+    /// where the row writes no floating register.
+    ///
+    /// [`::polyasm_format::width::precision`] is the floating bank's own
+    /// table and this is the one place that reading crosses into this
+    /// machine's two views. A row that named [`Width::Single`] or
+    /// [`Width::Double`] out of its own reading of the opcode's name was
+    /// writing the format's answer down a second time, which is how five
+    /// machines came to leave five different values in the half above a
+    /// `FSelect32`'s answer.
+    #[inline]
+    pub fn answering(opcode: Opcode) -> Option<Self> {
+        Some(match precision(opcode)? {
+            Tested::Low => Self::Single,
+            Tested::Whole => Self::Double,
+        })
+    }
+
     /// Answers whether a bit pattern of this width crosses through a whole
     /// general register rather than its low half.
     ///
@@ -208,6 +227,13 @@ pub enum Shape {
     Select {
         /// The view the destination and both sources are spelled at.
         width: Width,
+
+        /// How much of the general register the condition is, which
+        /// [`::polyasm_format::width::condition`] answers and this machine
+        /// does not decide. A separate field from `width` because it is a
+        /// separate fact: `width` is the precision of the three floating
+        /// slots and says nothing about the general one between them.
+        tested: Tested,
     },
 
     /// One floating register into one general register, saturating.
@@ -298,11 +324,9 @@ pub fn shape(opcode: Opcode) -> Option<Shape> {
             width: Width::Double,
         }),
         Opcode::Fmov => Some(Shape::Move),
-        Opcode::FSelect32 => Some(Shape::Select {
-            width: Width::Single,
-        }),
-        Opcode::FSelect64 => Some(Shape::Select {
-            width: Width::Double,
+        Opcode::FSelect32 | Opcode::FSelect64 => Some(Shape::Select {
+            width: Width::answering(opcode)?,
+            tested: condition(opcode)?,
         }),
         Opcode::F32FromF64 => Some(Shape::Convert {
             into: Width::Single,
@@ -432,11 +456,15 @@ pub const FLOAT_REGISTERS: u8 = 32;
 /// name the floating file is the shape's answer rather than a position this
 /// function assumes: a comparison writes the general file from its first slot
 /// and a select reads the general file from its second.
+/// `constant` is absent for every shape but [`Shape::Constant`], because
+/// every other shape reads none. It was a bare number, which meant the caller
+/// had to have one for a row that places nothing, and what it had was the
+/// step's immediate field read for a row that carries no immediate.
 pub fn lower(
     sink: &mut Sink<'_>,
     shape: Shape,
     registers: [u8; FLOAT_SLOTS],
-    constant: u64,
+    constant: Option<u64>,
 ) -> Result<()> {
     let [first, second, third, fourth] = registers;
     match shape {
@@ -508,10 +536,13 @@ pub fn lower(
             sink.text(ordered.mnemonic())?;
             sink.newline()
         }
-        Shape::Select { width } => {
+        Shape::Select { width, tested } => {
             sink.indent(BODY)?;
             sink.text("cmp ")?;
-            sink.narrow(second)?;
+            match tested {
+                Tested::Low => sink.narrow(second)?,
+                Tested::Whole => sink.wide(second)?,
+            }
             sink.text(", #0")?;
             sink.newline()?;
             sink.indent(BODY)?;
@@ -525,7 +556,13 @@ pub fn lower(
             sink.newline()
         }
         Shape::Constant { width } => {
-            crate::emit::constant(sink, SCRATCH, constant)?;
+            let Some(placed) = constant else {
+                bail!(
+                    InvalidData,
+                    "a float constant is directed with no value to place"
+                )
+            };
+            crate::emit::constant(sink, SCRATCH, placed)?;
             sink.indent(BODY)?;
             sink.text("fmov ")?;
             floating(sink, width, first)?;

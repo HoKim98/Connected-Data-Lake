@@ -149,11 +149,11 @@ impl<J> AotBackend<J> {
                 )
             };
             for relocation in function.relocations() {
-                let callee = match relocation.target() {
+                let callee = match relocation.target {
                     RelocationTarget::Function
                         if self.options.bind_direct_calls =>
                     {
-                        Some(relocation.target_index())
+                        Some(relocation.target_index)
                     }
                     RelocationTarget::Function | RelocationTarget::Syscall => {
                         None
@@ -164,7 +164,7 @@ impl<J> AotBackend<J> {
                 edges.push(Edge {
                     caller,
                     callee,
-                    site: relocation.place_offset(),
+                    site: relocation.place_offset,
                 });
             }
         }

@@ -13,6 +13,27 @@
 //! wide it is, so the answer is here, beside the frame directives that carry
 //! the word, and is asked for rather than restated.
 //!
+//! # Who collects the promise
+//!
+//! The body that carries the word is not the body the word is for. A caller
+//! seats a value in the bank because a call stands between the seating and
+//! the reading; the callee's word is what makes that seat hold. So whether a
+//! body makes a call of its own decides nothing about what it owes: the
+//! register file is one region every body of the image reads and writes, and
+//! a bank register a body wrote is a bank register its caller lost unless the
+//! word names it.
+//!
+//! A body that calls nothing is still somebody's callee. Reading the bank as
+//! volatile there — on the ground that nothing can destroy a register such a
+//! body holds — answers the wrong question: nothing destroys it *for that
+//! body*, and that body is what destroys it for the one above. A leaf wide
+//! enough to reach the bank owes exactly what a body that calls owes, and
+//! [`naming`] answers for both without being asked which it is.
+//!
+//! The only body that owes nothing is the body that wrote no bank register at
+//! all, and that is a fact about which registers it wrote and never a fact
+//! about which bodies it entered.
+//!
 //! # Why the bank is the upper half
 //!
 //! The low registers are where a call places its arguments
@@ -170,6 +191,20 @@ pub const fn carried(bytes: u32, mask: u32) -> Option<u32> {
 
 /// Answers the frame extent one frame-save row's word carries.
 ///
+/// # The question this module no longer answers
+///
+/// `halves` stood beside this and answered whether one row reads its unsigned
+/// word as two. Four rows declared a bare unsigned word, two of them an
+/// extent alone and two an extent with a bank packed by [`carried`], and the
+/// schema said nothing either way — so it named the pair, and every reader
+/// asked it before touching the word.
+///
+/// Naming a pair is the defect it was written to remove one copy of. The
+/// registry states two schemas now, `U32` for the whole extent and `TwoU16`
+/// for the halved word, and a reader that holds a step already knows which it
+/// has: `TwoU16` **is** the answer, and this and [`preserved`] are what to do
+/// with it.
+///
 /// The reading half of [`carried`], and the reason it is here. Six readers of
 /// that word were written before this existed and each halved it itself: four
 /// machines took the low sixteen bits of the step's unsigned immediate, the
@@ -251,7 +286,12 @@ pub const fn counted(mask: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    extern crate alloc;
+
+    use alloc::vec::Vec;
+
     use super::*;
+    use crate::executable::{Opcode, OperandLayout};
 
     /// What the writer packs the readers take back out.
     ///
@@ -303,6 +343,43 @@ mod tests {
             "the bank half names a different count of registers than the \
              bank it was written from",
         );
+    }
+
+    /// The rows that halve their word are the rows a bank is packed into.
+    ///
+    /// Held over the whole registry rather than named twice: a row that
+    /// halves its word and carries no frame is a row a machine would subtract
+    /// a register mask from a stack pointer for, and a frame row whose word
+    /// holds a bank and is read whole is the same fault from the other side.
+    ///
+    /// The halving is read off the schema and no longer off a pair of names,
+    /// so the set this walks is the registry's own answer and not a second
+    /// spelling of it.
+    #[test]
+    fn the_rows_that_halve_their_word_are_frame_rows_carrying_a_bank() {
+        let halved: Vec<Opcode> = (u16::MIN..=u16::MAX)
+            .filter_map(Opcode::from_tag)
+            .filter(|opcode| {
+                matches!(opcode.operand_layout(), OperandLayout::TwoU16)
+            })
+            .collect();
+
+        assert_eq!(
+            halved,
+            [Opcode::PushFrameSave, Opcode::PopFrameRestore],
+            "the rows that read their word as two halves are not the pair \
+             the packing is written for",
+        );
+        for opcode in halved {
+            assert!(
+                crate::frame::frame(opcode).is_some(),
+                "{opcode:?} halves its word and moves no frame",
+            );
+            assert!(
+                crate::frame::frames_by_schema(opcode),
+                "{opcode:?} halves a word its schema does not carry",
+            );
+        }
     }
 
     /// The slots descend, one stack stride apart, and none of them is the

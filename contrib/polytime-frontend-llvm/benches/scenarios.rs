@@ -62,7 +62,7 @@ fn scenarios(criterion: &mut Criterion) {
     for (name, source) in SCENARIOS {
         group.bench_function(*name, |bencher| {
             bencher.iter(|| {
-                let _ = frontend.translate(source.as_bytes());
+                let _measured = frontend.translate(source.as_bytes());
             })
         });
     }

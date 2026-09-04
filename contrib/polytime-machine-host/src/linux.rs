@@ -251,7 +251,7 @@ impl Descriptor {
 impl Drop for Descriptor {
     fn drop(&mut self) {
         // SAFETY: `raw` is owned by this descriptor and is closed once here.
-        let _ =
+        let _closed =
             unsafe { syscall::call(syscall::CLOSE, [self.raw, 0, 0, 0, 0, 0]) };
     }
 }

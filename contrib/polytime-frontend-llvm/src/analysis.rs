@@ -51,10 +51,24 @@ pub struct RecordShape {
 }
 
 impl RecordShape {
-    /// Answers whether this record left the stack pointer alone.
+    /// Answers whether this record reserved no stack of its own.
+    ///
+    /// It read `frame_pushes == 0 && stack_allocations == 0` and was called
+    /// "left the stack pointer alone", which no record answers any more:
+    /// every body of the image now hands the bank registers back to its
+    /// caller, so every body writes the one frame row that carries the
+    /// promise, an empty body included. That row is a debt to a caller and
+    /// never a working frame, and reading the two together made a body that
+    /// asked the frame for nothing indistinguishable from one that laid a
+    /// frame out to work in.
+    ///
+    /// So this asks the half that still separates them. A record answering
+    /// true here computes in registers from entry to return: it borrowed no
+    /// slot, spilled nothing and evicted nothing, whatever it owes the caller
+    /// above it.
     #[inline]
-    pub const fn is_leaf_frame(&self) -> bool {
-        self.frame_pushes == 0 && self.stack_allocations == 0
+    pub const fn reserves_no_stack(&self) -> bool {
+        self.stack_allocations == 0 && self.stack_bytes == 0
     }
 
     /// Answers whether this record repeats rather than repeating its text.
@@ -117,7 +131,7 @@ pub fn shape(image: &[u8]) -> Result<ImageShape> {
         Ok(decoded) => decoded,
     };
     let mut answer = ImageShape {
-        entry: header.entry(),
+        entry: header.entry,
         ..ImageShape::default()
     };
     for section in &sections {
@@ -176,7 +190,7 @@ fn record_shape(function: &Function) -> Result<RecordShape> {
     };
     shape.loop_body = loop_body;
     for relocation in function.relocations() {
-        match relocation.target() {
+        match relocation.target {
             RelocationTarget::Function => shape.bound_calls += 1,
             RelocationTarget::Syscall => {}
             RelocationTarget::Data | RelocationTarget::FunctionOffset => {}

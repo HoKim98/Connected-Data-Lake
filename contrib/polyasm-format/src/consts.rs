@@ -175,6 +175,54 @@ pub const HEAP_BASE_SYMBOL: &str = crate::heap_symbol!(base);
 /// is given, so the two are stated together or neither is.
 pub const HEAP_END_SYMBOL: &str = crate::heap_symbol!(end);
 
+/// One end of the guest heap, as the linker places it.
+///
+/// A closed name for what [`HEAP_BASE_SYMBOL`] and [`HEAP_END_SYMBOL`] spell.
+/// Those two are `&str`, which is the widest type there is: a linker matching
+/// a symbol against them writes two string comparisons and a third arm for
+/// every other name, and that third arm is the one the compiler cannot help
+/// with. Nothing tells such a match that the set has two members, so nothing
+/// notices when a third boundary is spelled and the match keeps answering
+/// "some ordinary symbol" for it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Boundary {
+    /// The first byte of the guest heap.
+    Base,
+
+    /// The byte past the guest heap.
+    End,
+}
+
+impl Boundary {
+    /// Answers the symbol the linker places this boundary on.
+    ///
+    /// The inverse of [`boundary`], and the reason neither is a table: both
+    /// read the same two constants, so a renamed symbol moves both answers at
+    /// once.
+    #[inline]
+    #[must_use]
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            Self::Base => HEAP_BASE_SYMBOL,
+            Self::End => HEAP_END_SYMBOL,
+        }
+    }
+}
+
+/// Answers which end of the guest heap one symbol names, or `None` for a
+/// symbol that names neither.
+///
+/// The spec symbol names are this crate's, so the reading of them is too. A
+/// linker asking this gets an [`Option`] of a closed name and matches it
+/// exhaustively; a linker comparing strings gets a `bool` per comparison and
+/// no compiler help at all when a third boundary arrives.
+#[must_use]
+pub fn boundary(name: &str) -> Option<Boundary> {
+    [Boundary::Base, Boundary::End]
+        .into_iter()
+        .find(|end| end.symbol() == name)
+}
+
 /// First PolyASM-owned atomic instruction.
 ///
 /// The run this opens is **operation-major and spelling-minor**: all seven
@@ -508,6 +556,22 @@ pub const PACKED_REGISTER_BITS: u16 = 5;
 /// neighbouring register's high bit.
 pub const PACKED_REGISTER_MASK: u16 = 0x1f;
 
+/// The mask that recovers one shift amount from a packed operand.
+///
+/// Six bits, so 0x3f, and it is a different number from
+/// [`PACKED_REGISTER_MASK`] on purpose: `OperandLayout::PackedU6` spells two
+/// register numbers and one shift amount in the same `u16`, and a shift names
+/// a distance of up to sixty-three where a register number stops one bit
+/// below that. A reader masking the third field five bits wide answers a
+/// shift by thirty-three as a shift by one, and nothing downstream says so.
+///
+/// It stands here because it is the encoding of an operand layout this crate
+/// declares, and a spec number written down anywhere else is a second
+/// statement of it. It was `polytime-core`'s once, which meant the format's
+/// own decoder and the machine that reads the same field off a wire were
+/// reading a number neither of them declared.
+pub const PACKED_SHIFT_AMOUNT_MASK: u16 = 0x3f;
+
 /// The four bytes a `.poly` container file begins with.
 ///
 /// `POLY`, so a reader can reject a file that is not one before it trusts any
@@ -599,7 +663,7 @@ pub const STACK_SLOT_BYTES: usize = 8;
 /// more. Fixing it here, once for every reader, is what lets a decoded
 /// instruction be a `Copy` value of known size, which is what a stage that
 /// may not allocate needs in order to read one out and write one back.
-pub const STEP_REGISTERS: usize = 6;
+pub const SCHEMA_SLOTS: usize = 6;
 
 /// How many bytes one transfer's relative distance takes.
 ///
@@ -1051,3 +1115,53 @@ const _: () = assert!(
     LAST_ATOMIC_OPCODE.tag() - FIRST_ATOMIC_OPCODE.tag()
         == ATOMIC_OPERATIONS * ATOMIC_SPELLINGS
 );
+
+/// Holds the byte-vector rows to one span of tags per register width.
+///
+/// The three widths of the byte-vector family are laid out as three equal
+/// spans, one after another, and the span is read off the distance between
+/// two of them rather than written here: a number of its own would be a
+/// second statement of the registry's numbering, which is the shape every
+/// declaration in this crate exists to remove.
+///
+/// The span for the narrow width now names a row at every tag it holds. That
+/// is the whole reason this assertion exists. A row added to the family
+/// cannot go beside its siblings any more, and the failure a silent
+/// continuation would produce is not a compile error but a decode: the tag
+/// after the narrow span's last is the first of the next width's, so a
+/// seventeenth narrow row would be numbered as that width's splat and every
+/// image carrying it would run the wrong instruction at the wrong register
+/// size.
+///
+/// [`Opcode::VectorXorX128`] is the row that overflowed. It stands at a tag
+/// aligned to the span and past the last of the three, so it opens a span of
+/// its own rather than squatting inside a span some other family numbers, and
+/// nothing else is numbered in it. That is what the last walk below says: the
+/// one tag its span names is the row itself.
+const _: () = {
+    let narrow = Opcode::VectorSplat8X128.tag();
+    let middle = Opcode::VectorSplat8X256.tag();
+    let wide = Opcode::VectorSplat8X512.tag();
+    let span = middle - narrow;
+    assert!(wide - middle == span);
+    assert!(Opcode::VectorCompareUlteq8X128.tag() == narrow + span - 1);
+
+    let mut tag = narrow;
+    while tag < middle {
+        assert!(Opcode::from_tag(tag).is_some());
+        tag += 1;
+    }
+
+    let overflow = Opcode::VectorXorX128.tag();
+    assert!(overflow % span == 0);
+    assert!(overflow >= wide + span);
+    let mut tag = overflow;
+    while tag < overflow + span {
+        if tag == overflow {
+            assert!(Opcode::from_tag(tag).is_some());
+        } else {
+            assert!(Opcode::from_tag(tag).is_none());
+        }
+        tag += 1;
+    }
+};

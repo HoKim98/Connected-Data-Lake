@@ -327,6 +327,75 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
         &self.options
     }
 
+    /// Takes instruction words this machine did not write, as one record.
+    ///
+    /// # Why a machine accepts words it did not write
+    ///
+    /// Everything else here writes into the arena from a directive, so every
+    /// word the arena holds is a word this tree chose. A judge reading them
+    /// back is this tree checking its own arithmetic against its own
+    /// spelling, and the one defect class it cannot see is the two agreeing
+    /// with each other and with nothing outside.
+    ///
+    /// The authoritative eBPF conformance corpus is exactly the outside
+    /// answer: instruction words a different project assembled, beside the
+    /// number the kernel leaves in `r0` for each of them. Neither half is
+    /// reachable through a directive — the words are not this machine's
+    /// spelling of anything, and that is the point of them — so without this
+    /// there is no way for such a program to be run at all, and the corpus
+    /// sat unattached for exactly that reason.
+    ///
+    /// # What it does not do
+    ///
+    /// Nothing is validated and nothing is relocated. A word that names no
+    /// instruction is a word the runtime reading the arena refuses when it
+    /// reaches it, which is where that refusal belongs: this is the arena's
+    /// door and not a verifier, and a check written here would be a second
+    /// statement of the decoding that the runtime already is.
+    ///
+    /// The record reserves no frame. The words carry their own stack use in
+    /// whatever they do to the frame pointer, and a frame this machine
+    /// declared on their behalf would be a number no directive asked for.
+    pub fn adopt(&mut self, record: u32, words: &[Insn]) -> Result<()> {
+        if self.open.is_some() {
+            bail!(
+                InvalidInput,
+                "words are taken in while a record stands open"
+            )
+        }
+        let first = self.written;
+        let Some(slots) = self
+            .code
+            .get_mut(first..)
+            .and_then(|rest| rest.get_mut(..words.len()))
+        else {
+            bail!(
+                OutOfMemory,
+                "this machine holds {} further slots and is given {}",
+                STEPS.saturating_sub(first),
+                words.len()
+            )
+        };
+        slots.copy_from_slice(words);
+        let (Some(count), Some(at)) =
+            (u32::try_from_usize(words.len()), u32::try_from_usize(first))
+        else {
+            bail!(OutOfMemory, "this machine holds more slots than one counts")
+        };
+        let Some(slot) = self.opened.get_mut(self.opened_count) else {
+            bail!(OutOfMemory, "this machine holds no further record")
+        };
+        *slot = Opened {
+            record,
+            first: at,
+            count,
+            frame_bytes: NO_FRAME_BYTES,
+        };
+        self.opened_count += 1;
+        self.written = first.saturating_add(words.len());
+        Ok(())
+    }
+
     /// Forgets everything written, keeping the policy it is built with.
     pub fn forget(&mut self) {
         self.written = 0;
@@ -1123,40 +1192,6 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
     fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         self.assemble(|assembler| assembler.unary(operation, into, from))?;
         self.stepped()
-    }
-
-    /// Refuses a bulk step, because eBPF names no instruction for one.
-    ///
-    /// There is no copy, fill or compare in the instruction set. A program that
-    /// moves a run of bytes either writes the loop (which the verifier then has
-    /// to prove terminates), or calls a kernel helper, and which of those is
-    /// right is a decision about the hook the program attaches to rather than
-    /// about the instruction set.
-    #[inline]
-    fn emit_memory(
-        &mut self,
-        helper: u32,
-        _destination: u8,
-        _source: u8,
-        _count: u8,
-    ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "eBPF spells no bulk step, so helper {helper} is a loop or a \
-             kernel helper and neither is this machine's to choose"
-        )
-    }
-
-    /// Declines every constant-length copy, having no copy to expand.
-    #[inline]
-    fn emit_memory_constant(
-        &mut self,
-        _helper: u32,
-        _destination: u8,
-        _source: u8,
-        _bytes: u64,
-    ) -> Result<bool> {
-        Ok(false)
     }
 
     /// Refuses a vector step, because eBPF has no vector unit.

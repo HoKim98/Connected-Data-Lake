@@ -31,7 +31,8 @@ use ::polyasm_format::{
     Header, decode_container, decode_sections, encode_container,
     executable::{
         AbiParam, CallingConvention, Function, Image, InstructionRecord,
-        InstructionStream, Linkage, Opcode, ScalarType, decode, encode,
+        InstructionStream, Linkage, Opcode, OperandLayout,
+        PACKED_REGISTER_BITS, ScalarType, decode, encode,
     },
     syscall::Id,
 };
@@ -239,6 +240,46 @@ impl Body {
         self.built.push(Built::Plain(Opcode::PopFrame, Vec::new()));
     }
 
+    /// Opens a frame that reserves `bytes` and promises the bank `mask` names.
+    ///
+    /// The word is [`::polyasm_format::saved::carried`]'s and not one written
+    /// here, so a fixture cannot pack an extent and a bank in a way no
+    /// frontend would, and the mask it hands over is refused before a step is
+    /// built where the format answers nothing for it.
+    pub fn push_frame_save(&mut self, bytes: u32, mask: u32) -> Option<()> {
+        let word = ::polyasm_format::saved::carried(bytes, mask)?;
+        self.built.push(Built::Plain(
+            Opcode::PushFrameSave,
+            word.to_le_bytes().to_vec(),
+        ));
+        Some(())
+    }
+
+    /// Closes the frame [`Self::push_frame_save`] opened, restoring the bank.
+    pub fn pop_frame_restore(&mut self, bytes: u32, mask: u32) -> Option<()> {
+        let word = ::polyasm_format::saved::carried(bytes, mask)?;
+        self.built.push(Built::Plain(
+            Opcode::PopFrameRestore,
+            word.to_le_bytes().to_vec(),
+        ));
+        Some(())
+    }
+
+    /// Opens a frame whose word is written here rather than packed.
+    ///
+    /// What no frontend may produce and every machine must refuse: a bank
+    /// naming a register a body may not keep a value in across a call.
+    /// [`Self::push_frame_save`] cannot express it, because
+    /// [`::polyasm_format::saved::carried`] answers nothing for such a mask,
+    /// which is the refusal being tested one layer down.
+    pub fn push_frame_promising(&mut self, bytes: u32, mask: u32) {
+        let word = bytes | mask.wrapping_shl(u32::BITS.wrapping_div(2));
+        self.built.push(Built::Plain(
+            Opcode::PushFrameSave,
+            word.to_le_bytes().to_vec(),
+        ));
+    }
+
     /// Reserves slack inside the open frame.
     pub fn stack_alloc(&mut self, bytes: u32) {
         self.built.push(Built::Plain(
@@ -257,7 +298,18 @@ impl Body {
 
     /// Reads the frame pointer into a register.
     pub fn read_frame(&mut self, into: u8) {
-        self.built.push(Built::Plain(Opcode::XmovFp, vec![into]));
+        self.one_register(Opcode::XmovFp, into);
+    }
+
+    /// Names one step whose whole operand list is a single register.
+    ///
+    /// The opcode comes from the caller for the reason [`Body::two_registers`]
+    /// takes one: which register the slot names is the row's own answer, and a
+    /// helper per row would be this module restating the registry. The wire
+    /// order is the schema's own, which for a single-register row is the one
+    /// byte and nothing after it.
+    pub fn one_register(&mut self, opcode: Opcode, register: u8) {
+        self.built.push(Built::Plain(opcode, vec![register]));
     }
 
     /// Names one step that reads a register and writes another.
@@ -282,6 +334,47 @@ impl Body {
             .push(Built::Plain(opcode, vec![into, left, right]));
     }
 
+    /// Names one step that reads three registers and writes a fourth.
+    ///
+    /// The wire order is the four-register schemas' own: the written register
+    /// first, then the three read in the order the registry gives them. Which
+    /// of the three is a condition and which are values is the row's own
+    /// answer and never this builder's — and it is the *schema* that answers
+    /// it now, since the registry split the one four-register shape into
+    /// `SelectRegisters`, `AccumulateRegisters` and `CountedCompare`.
+    pub fn four_registers(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) {
+        self.built
+            .push(Built::Plain(opcode, vec![into, first, second, third]));
+    }
+
+    /// Names one step whose three register names ride in one packed word.
+    ///
+    /// The word is what the `PackedRegisters` schema reads: three names of
+    /// [`PACKED_REGISTER_BITS`] bits each, written register
+    /// first, little end first on the wire. The shift comes from the format
+    /// rather than from a number here, so a registry that widened a name
+    /// widens this with it.
+    pub fn packed_registers(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        left: u8,
+        right: u8,
+    ) {
+        let packed = u16::from(into)
+            | (u16::from(left) << PACKED_REGISTER_BITS)
+            | (u16::from(right) << (PACKED_REGISTER_BITS * 2));
+        self.built
+            .push(Built::Plain(opcode, packed.to_le_bytes().to_vec()));
+    }
+
     /// Names one step that reads two registers and a lane order.
     ///
     /// The order rides behind the three register bytes as sixteen bytes,
@@ -304,6 +397,30 @@ impl Body {
     pub fn guarded(&mut self, opcode: Opcode, register: u8, word: u32) {
         let mut operands = vec![register];
         operands.extend_from_slice(&word.to_le_bytes());
+        self.built.push(Built::Plain(opcode, operands));
+    }
+
+    /// Names one step that writes a register out of a four-byte immediate.
+    ///
+    /// The value rides behind the one register byte, little end first, which
+    /// is what the `RegisterU32` schema reads. Apart from [`Body::guarded`],
+    /// which reads the same bytes off the wire and means something else by
+    /// them: there the word packs three register names and a displacement,
+    /// and here it is a value.
+    pub fn register_word(&mut self, opcode: Opcode, into: u8, value: u32) {
+        let mut operands = vec![into];
+        operands.extend_from_slice(&value.to_le_bytes());
+        self.built.push(Built::Plain(opcode, operands));
+    }
+
+    /// Names one step that writes a register out of an eight-byte immediate.
+    ///
+    /// The value rides behind the one register byte, little end first, which
+    /// is what the `RegisterI64` schema reads. Apart from [`Body::constant`],
+    /// which names one opcode and this takes the opcode from its caller.
+    pub fn register_long(&mut self, opcode: Opcode, into: u8, value: i64) {
+        let mut operands = vec![into];
+        operands.extend_from_slice(&value.to_le_bytes());
         self.built.push(Built::Plain(opcode, operands));
     }
 
@@ -369,6 +486,57 @@ impl Body {
         let mut operands = displaced(vec![base], offset);
         operands.push(from);
         self.built.push(Built::Plain(opcode, operands));
+    }
+
+    /// Names one step of the atomic family.
+    ///
+    /// The wire order is the one the decoder reads: the destination where the
+    /// operation names one, then the base, then the four-byte displacement,
+    /// then the source where the operation names one. Which of the two ends a
+    /// row carries is **the row's own schema** and never a list kept here, so
+    /// a fixture spelling a load writes six operand bytes and one spelling an
+    /// add writes seven, and neither writes a byte the next frame's tag would
+    /// be read out of.
+    ///
+    /// It was the *operation* that answered this, through two calls that no
+    /// longer exist: the format split `Atomic` into `AtomicLoad`,
+    /// `AtomicStore` and `Atomic`, which is the whole of what those two calls
+    /// said, and says it where a decoder already has to look.
+    ///
+    /// Answers nothing for the fence, which names no address at all and is
+    /// spelled by [`Body::fence`], and for any row that is not of the family.
+    pub fn atomic(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        base: u8,
+        offset: i32,
+        source: u8,
+    ) -> Option<()> {
+        let (names_destination, names_source) = match opcode.operand_layout()
+        {
+            OperandLayout::AtomicLoad => (true, false),
+            OperandLayout::AtomicStore => (false, true),
+            OperandLayout::Atomic => (true, true),
+            _ => return None,
+        };
+        let mut operands = Vec::new();
+        if names_destination {
+            operands.push(into);
+        }
+        operands.push(base);
+        operands.extend_from_slice(&offset.to_le_bytes());
+        if names_source {
+            operands.push(source);
+        }
+        self.built.push(Built::Plain(opcode, operands));
+        Some(())
+    }
+
+    /// Orders the accesses around it, and carries no operand.
+    pub fn fence(&mut self) {
+        self.built
+            .push(Built::Plain(Opcode::AtomicFence, Vec::new()));
     }
 
     /// Refuses, where the guest itself placed the refusal.

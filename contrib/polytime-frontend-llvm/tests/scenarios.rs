@@ -57,8 +57,7 @@ const POISON_PHI: &str = include_str!("fixtures/poison-phi.ll");
 
 /// The same edge at the two float widths, where the value LLVM names carries
 /// no number for a register to be given.
-const POISON_FLOAT_PHI: &str =
-    include_str!("fixtures/poison-float-phi.ll");
+const POISON_FLOAT_PHI: &str = include_str!("fixtures/poison-float-phi.ll");
 
 const IMMEDIATES: &str = include_str!("fixtures/immediates.ll");
 
@@ -186,15 +185,39 @@ fn the_frontend_names_the_language_it_accepts() {
 }
 
 #[test]
-fn a_body_that_does_nothing_never_touches_the_stack_pointer() {
+/// A body that does nothing reserves nothing and still pays its promise.
+///
+/// This held that such a body never touches the stack pointer, which was a
+/// claim about two things at once and only one of them survives. Every body
+/// of the image now gives the bank registers back to its caller, so every
+/// body writes the one frame row that carries the promise and an empty body
+/// writes it too. What that bought is in `Registers::reserve`: a body that
+/// calls nothing used to be handed only the volatile half of the file, which
+/// starved it and aimed it at exactly the seats its caller had put values in,
+/// and `tests/against_lli.rs` stood red at forty arguments over four bodies
+/// for the first and eleven over one for the second.
+///
+/// The frame row is a debt to a caller and never a working frame, so what is
+/// held here is the half that still separates the two: the body asks the
+/// frame for no bytes, reads nothing and writes nothing, and its whole text
+/// is the promise and the return.
+#[test]
+fn a_body_that_does_nothing_reserves_nothing_and_gives_the_bank_back() {
     let image = lowered(EMPTY_BODY);
     let empty_body = record(&image, "empty_body");
 
     assert!(
-        empty_body.is_leaf_frame(),
-        "{empty_body:?} left the frame alone"
+        empty_body.reserves_no_stack(),
+        "{empty_body:?} borrowed no slot"
     );
-    assert_eq!(empty_body.instructions, 1, "{empty_body:?} is one return");
+    assert_eq!(
+        empty_body.frame_pushes, 1,
+        "{empty_body:?} carries one promise and no second frame"
+    );
+    assert_eq!(
+        empty_body.instructions, 3,
+        "{empty_body:?} is the promise and the return"
+    );
     assert_eq!(empty_body.loads, 0);
     assert_eq!(empty_body.stores, 0);
     assert_eq!(empty_body.stack_bytes, 0);
@@ -219,7 +242,7 @@ fn an_eight_byte_copy_is_one_load_and_one_store_without_a_loop() {
     assert_eq!(copy.loads, 1, "{copy:?}");
     assert_eq!(copy.stores, 1, "{copy:?}");
     assert_eq!(copy.loops, 0, "{copy:?} kept no loop");
-    assert!(copy.is_leaf_frame(), "{copy:?} needs no frame");
+    assert!(copy.reserves_no_stack(), "{copy:?} borrowed no slot");
 }
 
 #[test]
@@ -230,7 +253,7 @@ fn a_sixty_four_byte_copy_is_unrolled_into_eight_pairs() {
     assert_eq!(copy.loops, 0, "{copy:?} is flattened");
     assert_eq!(copy.stores, 8, "{copy:?} wrote eight words");
     assert!(copy.loads >= 8, "{copy:?} read at least as many");
-    assert!(copy.is_leaf_frame(), "{copy:?} needs no frame");
+    assert!(copy.reserves_no_stack(), "{copy:?} borrowed no slot");
 }
 
 #[test]
@@ -314,7 +337,7 @@ fn a_short_scan_is_flattened_and_a_long_one_is_not() {
     assert_eq!(short.loops, 0, "{short:?} is flattened");
     assert!(short.loads != 0, "{short:?} reads");
     assert_eq!(short.stores, 0, "{short:?} writes nothing");
-    assert!(short.is_leaf_frame(), "{short:?} needs no frame");
+    assert!(short.reserves_no_stack(), "{short:?} borrowed no slot");
     assert!(long.is_rolled(), "{long:?} stayed a loop");
     assert!(
         long.loads < short.loads * 8,
@@ -371,7 +394,7 @@ fn an_emitted_image_links_and_decodes_the_way_a_loader_reads_it() {
     let program = decode(&linked.functions).expect("the image decodes");
 
     assert_eq!(
-        view.header().entry(),
+        view.header().entry,
         Some(0),
         "the named record is the entry"
     );
@@ -525,8 +548,8 @@ fn object(image: &[u8], name: &str) -> Vec<u8> {
             continue;
         };
         for data in decoded.data() {
-            if data.name() == name {
-                return data.bytes().to_vec();
+            if data.name == name {
+                return data.bytes.clone();
             }
         }
     }
@@ -645,25 +668,30 @@ fn a_constant_operand_is_spelled_inside_the_instruction_reading_it() {
 
 #[test]
 fn an_exported_work_becomes_a_lifecycle_the_runtime_can_drive() {
-    use ::polyasm_format::work::{Role, compiler_id, decode_for_module};
+    use ::polyasm_format::work::{
+        Role, Symbol, compiler_id, decode_for_module,
+    };
 
     let image = emitted_at(LIFECYCLE, "", 0);
     let view = decode_container(&image).expect("the container decodes");
     let sections = decode_sections(view.payload()).expect("the table decodes");
-    let count = view.header().function_count();
+    let count = view.header().function_count;
     let table = decode_for_module(&sections, count)
         .expect("the lifecycle decodes")
         .expect("the image carries a lifecycle");
 
-    assert_eq!(table.works().len(), 1, "one export is one work");
-    let work = &table.works()[0];
+    assert_eq!(table.works.len(), 1, "one export is one work");
+    let work = &table.works[0];
     assert_eq!(
-        work.id(),
-        compiler_id("yield", "empty_body"),
+        work.id,
+        compiler_id(Symbol {
+            namespace: "yield",
+            name: "empty_body",
+        }),
         "a work is identified by its namespace and its name"
     );
     assert_eq!(
-        work.manifest(),
+        work.manifest.as_slice(),
         b"yield::empty_body\0",
         "the manifest is the label the wire form terminates"
     );
@@ -692,41 +720,12 @@ fn an_exported_work_becomes_a_lifecycle_the_runtime_can_drive() {
             "the {suffix} role names the record the guest exported for it"
         );
     }
-    assert_eq!(named(table.heap_alloc()), "wasm-direct::alloc::alloc");
-    assert_eq!(named(table.heap_dealloc()), "wasm-direct::alloc::dealloc");
+    assert_eq!(named(table.heap_alloc), "wasm-direct::alloc::alloc");
+    assert_eq!(named(table.heap_dealloc), "wasm-direct::alloc::dealloc");
 
     let linked = link(&sections, view.header(), None).expect("the image links");
     assert!(
         linked.lifecycle.is_some(),
         "a linked image keeps the lifecycle the loader drives it through"
-    );
-}
-
-#[test]
-fn the_memory_helpers_are_named_what_the_loader_looks_for() {
-    use ::polyasm_format::work::Work;
-    use ::polytime_core::portable::decode::MemoryHelper;
-    use ::polytime_frontend_llvm::helper::Helper;
-
-    for helper in Helper::all() {
-        assert!(
-            MemoryHelper::named(helper.symbol()).is_some(),
-            "the loader recognizes {} as one of its own",
-            helper.symbol()
-        );
-        assert_eq!(
-            Helper::named(helper.symbol()),
-            Some(helper),
-            "{} reads back as the helper it names",
-            helper.symbol()
-        );
-    }
-
-    let named: Vec<&str> =
-        Work::roles().iter().map(|role| Work::kind(*role)).collect();
-    assert_eq!(
-        named,
-        vec!["alloc", "start", "poll", "drop", "dealloc"],
-        "the lifecycle roles are the five the format names, in its order"
     );
 }

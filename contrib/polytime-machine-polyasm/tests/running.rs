@@ -32,7 +32,6 @@
 
 use ::wasm_direct_core::primitive::BigPrimitive;
 
-use ::polyasm_format::executable::Opcode;
 use ::polytime_backend_interpret::{
     Environment, InterpretBackend, InterpretOptions, Reach,
 };
@@ -214,45 +213,15 @@ const RIGHT: u64 = 7;
 fn a_body_of_arithmetic_leaves_the_numbers_its_directives_mean() {
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_const(
-        &mut machine,
-        u32::from(Opcode::Xconst64.tag()),
-        1,
-        u128::from(LEFT),
-    )
-    .expect("a constant is placed");
-    Emitter::emit_const(
-        &mut machine,
-        u32::from(Opcode::Xconst64.tag()),
-        2,
-        u128::from(RIGHT),
-    )
-    .expect("a constant is placed");
-    Emitter::emit_binary(
-        &mut machine,
-        u32::from(Opcode::Xadd64.tag()),
-        3,
-        1,
-        2,
-    )
-    .expect("a sum is written");
-    Emitter::emit_binary(
-        &mut machine,
-        u32::from(Opcode::Xsub64.tag()),
-        4,
-        1,
-        2,
-    )
-    .expect("a difference is written");
-    Emitter::emit_binary(
-        &mut machine,
-        u32::from(Opcode::XMul64.tag()),
-        5,
-        1,
-        2,
-    )
-    .expect("a product is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Xconst64(&mut machine, 1, placed(LEFT))
+        .expect("a constant is placed");
+    Emitter::emit_Xconst64(&mut machine, 2, placed(RIGHT))
+        .expect("a constant is placed");
+    Emitter::emit_Xadd64(&mut machine, 3, 1, 2).expect("a sum is written");
+    Emitter::emit_Xsub64(&mut machine, 4, 1, 2)
+        .expect("a difference is written");
+    Emitter::emit_XMul64(&mut machine, 5, 1, 2).expect("a product is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let lent = ran(&machine, "arithmetic");
@@ -268,7 +237,16 @@ fn a_body_of_arithmetic_leaves_the_numbers_its_directives_mean() {
 ///
 /// Neither zero nor one: zero is what a step whose operand was lost computes
 /// with, and one leaves a product and a sum a reader could confuse.
-const NARROW: i64 = 5;
+const NARROW: u8 = 5;
+
+/// Answers one constant at the width the row that places it carries.
+///
+/// These fixtures name their values as the unsigned numbers a register holds
+/// and `Xconst64` carries a signed one. The two are the same bits, and saying
+/// so is what a conversion is for.
+fn placed(value: u64) -> i64 {
+    value.cast_signed()
+}
 
 /// A body of narrow arithmetic reaches its operand and does not read zero.
 ///
@@ -288,46 +266,17 @@ const NARROW: i64 = 5;
 fn a_body_of_narrow_arithmetic_reaches_the_byte_its_opcode_carries() {
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_const(
-        &mut machine,
-        u32::from(Opcode::Xconst64.tag()),
-        1,
-        u128::from(LEFT),
-    )
-    .expect("a constant is placed");
-    Emitter::emit_binary_constant(
-        &mut machine,
-        u32::from(Opcode::Xsub64U8.tag()),
-        2,
-        1,
-        NARROW,
-    )
-    .expect("a narrow difference is written");
-    Emitter::emit_binary_constant(
-        &mut machine,
-        u32::from(Opcode::Xadd64U8.tag()),
-        3,
-        1,
-        NARROW,
-    )
-    .expect("a narrow sum is written");
-    Emitter::emit_binary_constant(
-        &mut machine,
-        u32::from(Opcode::Xmul64S8.tag()),
-        4,
-        1,
-        NARROW,
-    )
-    .expect("a narrow product is written");
-    Emitter::emit_binary_constant(
-        &mut machine,
-        u32::from(Opcode::Xadd64U32.tag()),
-        5,
-        1,
-        NARROW,
-    )
-    .expect("a wide-field sum is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Xconst64(&mut machine, 1, placed(LEFT))
+        .expect("a constant is placed");
+    Emitter::emit_Xsub64U8(&mut machine, 2, 1, NARROW)
+        .expect("a narrow difference is written");
+    Emitter::emit_Xadd64U8(&mut machine, 3, 1, NARROW)
+        .expect("a narrow sum is written");
+    Emitter::emit_Xmul64S8(&mut machine, 4, 1, NARROW.cast_signed())
+        .expect("a narrow product is written");
+    Emitter::emit_Xadd64U32(&mut machine, 5, 1, u32::from(NARROW))
+        .expect("a wide-field sum is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let lent = ran(&machine, "narrow-arithmetic");
@@ -362,37 +311,15 @@ fn a_body_of_narrow_arithmetic_reaches_the_byte_its_opcode_carries() {
 fn a_store_puts_the_value_at_the_address_and_a_load_reads_it_back() {
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_const(
-        &mut machine,
-        u32::from(Opcode::Xconst64.tag()),
-        1,
-        u128::from(LEFT),
-    )
-    .expect("a value is placed");
-    Emitter::emit_const(
-        &mut machine,
-        u32::from(Opcode::Xconst64.tag()),
-        2,
-        u128::try_from(SITE).expect("the site is a number"),
-    )
-    .expect("an address is placed");
-    Emitter::emit_store(
-        &mut machine,
-        u32::from(Opcode::XStore64LeO32.tag()),
-        1,
-        2,
-        0,
-    )
-    .expect("a store is written");
-    Emitter::emit_load(
-        &mut machine,
-        u32::from(Opcode::XLoad64LeO32.tag()),
-        3,
-        2,
-        0,
-    )
-    .expect("a load is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Xconst64(&mut machine, 1, placed(LEFT))
+        .expect("a value is placed");
+    Emitter::emit_Xconst64(&mut machine, 2, SITE)
+        .expect("an address is placed");
+    Emitter::emit_XStore64LeO32(&mut machine, 1, 2, 0)
+        .expect("a store is written");
+    Emitter::emit_XLoad64LeO32(&mut machine, 3, 2, 0)
+        .expect("a load is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let lent = ran(&machine, "memory");
@@ -431,44 +358,19 @@ const LANDING: u32 = 3;
 fn a_backward_branch_goes_round_the_number_of_times_its_counter_says() {
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_const(
-        &mut machine,
-        u32::from(Opcode::Xconst64.tag()),
-        1,
-        u128::from(TRIPS),
-    )
-    .expect("a counter is placed");
-    Emitter::emit_const(&mut machine, u32::from(Opcode::Xconst64.tag()), 2, 0)
+    Emitter::emit_Xconst64(&mut machine, 1, placed(TRIPS))
+        .expect("a counter is placed");
+    Emitter::emit_Xconst64(&mut machine, 2, 0)
         .expect("an accumulator is placed");
-    Emitter::emit_const(&mut machine, u32::from(Opcode::Xconst64.tag()), 3, 1)
+    Emitter::emit_Xconst64(&mut machine, 3, 1)
         .expect("a step of one is placed");
     Emitter::emit_label(&mut machine, LANDING).expect("a landing is marked");
-    Emitter::emit_binary(
-        &mut machine,
-        u32::from(Opcode::Xadd64.tag()),
-        2,
-        2,
-        1,
-    )
-    .expect("the counter is accumulated");
-    Emitter::emit_binary(
-        &mut machine,
-        u32::from(Opcode::Xsub64.tag()),
-        1,
-        1,
-        3,
-    )
-    .expect("the counter is decremented");
-    Emitter::emit_branch(
-        &mut machine,
-        u32::from(Opcode::BrIf.tag()),
-        1,
-        0,
-        0,
-        LANDING,
-    )
-    .expect("a branch is written");
-    Emitter::emit_return(&mut machine).expect("a return is written");
+    Emitter::emit_Xadd64(&mut machine, 2, 2, 1)
+        .expect("the counter is accumulated");
+    Emitter::emit_Xsub64(&mut machine, 1, 1, 3)
+        .expect("the counter is decremented");
+    Emitter::emit_BrIf(&mut machine, 1, LANDING).expect("a branch is written");
+    Emitter::emit_Ret(&mut machine).expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let lent = ran(&machine, "counting");

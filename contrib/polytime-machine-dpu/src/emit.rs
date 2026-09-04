@@ -13,6 +13,7 @@ use ::num_enum::{IntoPrimitive, TryFromPrimitive};
 use ::polyasm_format::{
     access::{AddressFamily, Direction, Value},
     executable::{AtomicOperation, ByteOrder, Opcode, OperandLayout},
+    width::{Extension, extension},
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::{
@@ -717,7 +718,7 @@ pub fn floating(
     sink: &mut Sink<'_>,
     shape: float::Shape,
     registers: [u8; FLOAT_SLOTS],
-    constant: u64,
+    constant: Option<u64>,
 ) -> Result<()> {
     float::lower(sink, shape, registers, constant)
 }
@@ -1172,19 +1173,16 @@ pub fn unary(
     from: u8,
 ) -> Result<()> {
     let opcode = named(operation)?;
-    let (mnemonic, width, mask) = match opcode {
-        Opcode::Xneg32 => ("neg", Width::Narrow, None),
-        Opcode::Xneg64 => ("neg", Width::Wide, None),
-        Opcode::XBnot32 => ("mvn", Width::Narrow, None),
-        Opcode::XBnot64 => ("mvn", Width::Wide, None),
-        Opcode::Sext8 => ("sxtb", Width::Wide, None),
-        Opcode::Sext16 => ("sxth", Width::Wide, None),
-        Opcode::Sext32 => ("sxtw", Width::Wide, None),
-        Opcode::Zext8 => ("and", Width::Wide, Some(u64::from(u8::MAX))),
-        Opcode::Zext16 => ("and", Width::Wide, Some(u64::from(u16::MAX))),
-        Opcode::Zext32 => ("and", Width::Wide, Some(u64::from(u32::MAX))),
-        Opcode::Xclz32 => ("clz", Width::Narrow, None),
-        Opcode::Xclz64 => ("clz", Width::Wide, None),
+    if let Some(reads) = extension(opcode) {
+        return extended(sink, reads, into, from);
+    }
+    let (mnemonic, width) = match opcode {
+        Opcode::Xneg32 => ("neg", Width::Narrow),
+        Opcode::Xneg64 => ("neg", Width::Wide),
+        Opcode::XBnot32 => ("mvn", Width::Narrow),
+        Opcode::XBnot64 => ("mvn", Width::Wide),
+        Opcode::Xclz32 => ("clz", Width::Narrow),
+        Opcode::Xclz64 => ("clz", Width::Wide),
         opcode => bail!(Unsupported, "this unit spells no {opcode:?}"),
     };
     sink.indent(BODY)?;
@@ -1192,15 +1190,53 @@ pub fn unary(
     sink.text(" ")?;
     operand(sink, into, width)?;
     sink.text(", ")?;
-    if matches!(opcode, Opcode::Sext8 | Opcode::Sext16 | Opcode::Sext32) {
-        sink.narrow(from)?;
-    } else {
-        operand(sink, from, width)?;
-    }
-    if let Some(mask) = mask {
+    operand(sink, from, width)?;
+    sink.newline()
+}
+
+/// Writes one extension as this unit spells it.
+///
+/// **How many low bits are read, and whether their highest fills the register
+/// above them, are the registry's answers.** This file wrote `sxtb`, `sxth`
+/// and `sxtw` beside `u8::MAX`, `u16::MAX` and `u32::MAX`, all six read off
+/// the opcode's spelling, the way five other machines in this tree did.
+///
+/// A signed extension names its source as a narrow register, because the
+/// instruction reads a byte, a half word or a word out of it and the
+/// assembler picks which by the mnemonic; an unsigned one is an `and` over
+/// the whole register against [`Extension::mask`]. The mnemonic is chosen by
+/// the byte count the registry states rather than by the row's name, so a row
+/// whose stated width changes changes the instruction with it.
+fn extended(
+    sink: &mut Sink<'_>,
+    reads: Extension,
+    into: u8,
+    from: u8,
+) -> Result<()> {
+    sink.indent(BODY)?;
+    if !reads.is_signed() {
+        sink.text("and ")?;
+        operand(sink, into, Width::Wide)?;
+        sink.text(", ")?;
+        operand(sink, from, Width::Wide)?;
         sink.text(", #")?;
-        sink.decimal(mask)?;
+        sink.decimal(reads.mask())?;
+        return sink.newline();
     }
+    let mnemonic = match reads.bytes() {
+        1 => "sxtb",
+        2 => "sxth",
+        4 => "sxtw",
+        bytes => bail!(
+            Unsupported,
+            "this unit sign extends no {bytes} byte operand"
+        ),
+    };
+    sink.text(mnemonic)?;
+    sink.text(" ")?;
+    operand(sink, into, Width::Wide)?;
+    sink.text(", ")?;
+    sink.narrow(from)?;
     sink.newline()
 }
 

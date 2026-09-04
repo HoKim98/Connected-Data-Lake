@@ -17,12 +17,13 @@
 //! be resolved without a map buffer beside the emits.
 
 use ::polyasm_format::{
-    access::{AddressFamily, Direction, GuardedRegisters, access},
+    access::{AddressFamily, GuardedRegisters, access},
+    bank::nothing,
     executable::{
         Opcode, OperandLayout, PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
-        PACKED_REGISTERS, TRANSFER_BYTES,
+        PACKED_REGISTERS, PACKED_SHIFT_AMOUNT_MASK, TRANSFER_BYTES,
     },
-    ir::STEP_REGISTERS,
+    operands::OpCode,
     register::Register,
     transfer::trailing_landing_bytes,
 };
@@ -34,7 +35,16 @@ use ::wasm_direct_core::{
 use crate::{
     Result,
     consts::{SCRATCH, SIGN_EXTENSION_BYTE},
+    rows::flattened_rows,
 };
+
+/// How many registers one instruction's schema can name.
+///
+/// Read off `polyasm-format`'s own bank width rather than restated, because
+/// the widest register schema in the registry is the format's number and a
+/// second spelling of it here would be a second thing to keep in agreement.
+/// The empty bank set is the cheapest value that carries the width.
+const SCHEMA_SLOTS: usize = nothing().slots().len();
 
 /// One instruction this machine has decided to write.
 ///
@@ -55,10 +65,10 @@ pub struct Selected {
 
     /// The guest registers the step's schema named, in schema order.
     ///
-    /// As wide as [`STEP_REGISTERS`], so a schema naming six is carried
+    /// As wide as [`SCHEMA_SLOTS`], so a schema naming six is carried
     /// whole. A schema naming fewer leaves the rest zero, and the opcode's
     /// own layout says how many are live.
-    pub registers: [u8; STEP_REGISTERS],
+    pub registers: [u8; SCHEMA_SLOTS],
 
     /// The signed immediate the step's schema named.
     pub immediate: i64,
@@ -69,15 +79,12 @@ pub struct Selected {
     /// The wide immediate a lane order is spelled as.
     ///
     /// Separate from [`Selected::immediate`] and [`Selected::auxiliary`]
-    /// because it is wider than both and is carried by three rows only. A
-    /// [`Step`] does not hold one at all: the format keeps the wide half out
-    /// of the step and answers it through [`::polyasm_format::ir::Program`],
-    /// so [`crate::emit::PolyasmMachine`] reads it there while it walks a
-    /// record and writes it here. Zero is a lane order and not an absence
+    /// because it is wider than both and is carried by three rows only. The
+    /// row that names one carries it in its own `mask` field, so
+    /// [`crate::emit::PolyasmMachine`] reads it off the instruction it is
+    /// handed and writes it here. Zero is a lane order and not an absence
     /// (every output lane takes the first source's first lane), which is why
     /// nothing reads this except a schema that names one.
-    ///
-    /// [`Step`]: ::polyasm_format::ir::Step
     pub mask: u128,
 
     /// The step index a transfer reaches, absent where this is no transfer.
@@ -86,6 +93,33 @@ pub struct Selected {
     /// instructions between here and there cost is not known until every one
     /// of them is laid out.
     pub target: Option<u32>,
+
+    /// The image address a relocation resolved, absent where this step names
+    /// none.
+    ///
+    /// Apart from [`Selected::target`], which is a step ordinal this
+    /// selection resolves into a distance while it lays the instructions
+    /// out. This is a number the linker already settled, so nothing here
+    /// resolves it and [`encode`] writes no wire bytes from it: the row that
+    /// names one reaches the wire through
+    /// [`crate::emit::PolyasmMachine`]'s arena, where the relocation is
+    /// recorded beside the instruction. Carried so a selection says what the
+    /// row said rather than dropping the operand.
+    pub address: Option<u32>,
+
+    /// The record a call enters, absent where this step is no call.
+    ///
+    /// Apart from [`Selected::target`] and never folded into it. A target is
+    /// an index among the steps of the record making the transfer, and this
+    /// is an ordinal in the whole program's record table: one number written
+    /// into the other's field would be resolved as a distance to some step of
+    /// this body, and the call would land inside its own caller.
+    ///
+    /// Nothing here writes it to the wire. A call's destination is a
+    /// relocation, and [`crate::image`] resolves it against the record table
+    /// the machine kept while it walked; this carries it so a selection says
+    /// what the row said rather than dropping the one operand a call has.
+    pub entered: Option<u32>,
 
     /// The program counter the guest's own image gave the step.
     ///
@@ -116,6 +150,8 @@ impl Selected {
     }
 }
 
+::polyasm_format::opcode_registry!(flattened_rows);
+
 /// Answers how many operand bytes one opcode's schema takes.
 ///
 /// Read from the schema and never from the operands, which is what makes an
@@ -125,36 +161,59 @@ impl Selected {
 pub fn operand_bytes(opcode: Opcode) -> Option<usize> {
     Some(match opcode.operand_layout() {
         OperandLayout::None => 0,
-        OperandLayout::Byte => 1,
+        OperandLayout::Site => 0,
+        OperandLayout::SyscallId => 1,
         OperandLayout::Register => 1,
+        OperandLayout::PackedU6 => 2,
         OperandLayout::PackedRegisters => 2,
         OperandLayout::RegisterI8 => 2,
         OperandLayout::TwoRegisters => 2,
         OperandLayout::RegisterI16 => 3,
         OperandLayout::ThreeRegisters => 3,
+        OperandLayout::ThreeRegistersU8 => 4,
         OperandLayout::ThreeRegistersU128 => {
             3_usize.saturating_add(order_bytes())
         }
         OperandLayout::TwoRegistersI8 => 3,
         OperandLayout::TwoRegistersU8 => 3,
-        OperandLayout::FourRegisters => 4,
+        OperandLayout::AccumulateRegisters => 4,
+        OperandLayout::SelectRegisters => 4,
+        OperandLayout::WideMultiply => 4,
+        OperandLayout::CountedCompare => 4,
+        OperandLayout::CountedCopy => 3,
+        OperandLayout::CountedFill => 3,
+        OperandLayout::RegisterIndirect => 1,
         OperandLayout::Target => 4,
+        OperandLayout::Record => 4,
         OperandLayout::U32 => 4,
+        OperandLayout::TwoU16 => 4,
         OperandLayout::RegisterI32 => 5,
         OperandLayout::RegisterTarget => 5,
+        OperandLayout::RegisterDisplacement => 5,
         OperandLayout::RegisterU32 => 5,
-        OperandLayout::U32Register => 5,
-        OperandLayout::AddressOffset => 6,
+        OperandLayout::AddressGuardedLoad => 5,
+        OperandLayout::AddressGuardedStore => 5,
+        OperandLayout::AddressOffsetLoad => 6,
+        OperandLayout::AddressOffsetStore => 6,
+        OperandLayout::AddressIndexedLoad => 8,
+        OperandLayout::AddressIndexedStore => 8,
+        OperandLayout::AtomicLoad => 6,
+        OperandLayout::AtomicStore => 6,
+        OperandLayout::Atomic => 7,
         OperandLayout::SixRegisters => 6,
         OperandLayout::TwoRegistersTarget => 6,
         OperandLayout::TwoRegistersU32 => 6,
         OperandLayout::RegisterImmediate8Target => 6,
         OperandLayout::RegisterImmediate32Target => 9,
         OperandLayout::RegisterI64 => 9,
+        OperandLayout::RegisterF64 => 9,
+        OperandLayout::RegisterU128 => {
+            1_usize.saturating_add(size_of::<u128>())
+        }
         OperandLayout::RegistersTarget(registers) => {
             registers.to_usize().saturating_add(TRANSFER_BYTES)
         }
-        _ => return None,
+        OperandLayout::JumpTable => return None,
     })
 }
 
@@ -218,17 +277,6 @@ fn word(opcode: Opcode, selected: &Selected) -> Result<u32> {
     Ok(word)
 }
 
-/// Whether one displaced access reads memory rather than writing it.
-///
-/// The two spell their operands in different orders (a load names its
-/// destination first, a store names it last), so the encoder has to know which
-/// it is holding. Asked of `polyasm-format`, which owns the registry, rather
-/// than answered from a table this crate would have to keep agreeing with it.
-fn loads(opcode: Opcode) -> bool {
-    access(opcode)
-        .is_some_and(|access| matches!(access.direction, Direction::Read))
-}
-
 /// Writes one instruction's operand bytes, and answers how many.
 ///
 /// `distance` is what a transfer reaches, in bytes, relative to the first byte
@@ -253,8 +301,8 @@ pub fn encode(
     let registers = selected.registers;
     let mut at = 0_usize;
     match opcode.operand_layout() {
-        OperandLayout::None | OperandLayout::Target => {}
-        OperandLayout::Byte => {
+        OperandLayout::None | OperandLayout::Site | OperandLayout::Target => {}
+        OperandLayout::SyscallId => {
             let Some(narrow) =
                 u8::try_from_usize(selected.auxiliary.to_usize_or_max())
             else {
@@ -269,7 +317,13 @@ pub fn encode(
         OperandLayout::Register
         | OperandLayout::TwoRegisters
         | OperandLayout::ThreeRegisters
-        | OperandLayout::FourRegisters
+        | OperandLayout::AccumulateRegisters
+        | OperandLayout::SelectRegisters
+        | OperandLayout::WideMultiply
+        | OperandLayout::CountedCompare
+        | OperandLayout::CountedCopy
+        | OperandLayout::CountedFill
+        | OperandLayout::RegisterIndirect
         | OperandLayout::SixRegisters
         | OperandLayout::RegisterTarget
         | OperandLayout::TwoRegistersTarget
@@ -302,6 +356,88 @@ pub fn encode(
                 byte(*register, &mut at, into)?;
             }
             for value in selected.mask.to_le_bytes() {
+                byte(value, &mut at, into)?;
+            }
+        }
+        OperandLayout::AtomicLoad => {
+            let displacement = displacement_of(opcode, selected)?;
+            let named = registers
+                .first()
+                .copied()
+                .into_iter()
+                .chain(registers.get(1).copied())
+                .chain(displacement.to_le_bytes());
+            for value in named {
+                byte(value, &mut at, into)?;
+            }
+        }
+        OperandLayout::AtomicStore => {
+            let displacement = displacement_of(opcode, selected)?;
+            let named = registers
+                .get(1)
+                .copied()
+                .into_iter()
+                .chain(displacement.to_le_bytes())
+                .chain(registers.get(2).copied());
+            for value in named {
+                byte(value, &mut at, into)?;
+            }
+        }
+        OperandLayout::Atomic => {
+            let displacement = displacement_of(opcode, selected)?;
+            let named = registers
+                .first()
+                .copied()
+                .into_iter()
+                .chain(registers.get(1).copied())
+                .chain(displacement.to_le_bytes())
+                .chain(registers.get(2).copied());
+            for value in named {
+                byte(value, &mut at, into)?;
+            }
+        }
+        OperandLayout::AddressGuardedLoad => {
+            let Some(register) = registers.first() else {
+                bail!(InvalidData, "{opcode:?} names a register a step lacks")
+            };
+            byte(*register, &mut at, into)?;
+            for value in word(opcode, selected)?.to_le_bytes() {
+                byte(value, &mut at, into)?;
+            }
+        }
+        OperandLayout::AddressGuardedStore => {
+            let Some(register) = registers.first() else {
+                bail!(InvalidData, "{opcode:?} names a register a step lacks")
+            };
+            for value in word(opcode, selected)?.to_le_bytes() {
+                byte(value, &mut at, into)?;
+            }
+            byte(*register, &mut at, into)?;
+        }
+        OperandLayout::PackedU6 => {
+            let (Some(first), Some(second), Some(by)) =
+                (registers.first(), registers.get(1), registers.get(2))
+            else {
+                bail!(InvalidData, "{opcode:?} names too many registers")
+            };
+            if u16::from(*first) > PACKED_REGISTER_MASK
+                || u16::from(*second) > PACKED_REGISTER_MASK
+            {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} packs a register wider than its field"
+                )
+            }
+            if u16::from(*by) > PACKED_SHIFT_AMOUNT_MASK {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} shifts by {by}, which its field cannot hold"
+                )
+            }
+            let bits = u16::from(*first)
+                | (u16::from(*second) << PACKED_REGISTER_BITS)
+                | (u16::from(*by) << (2 * PACKED_REGISTER_BITS));
+            for value in bits.to_le_bytes() {
                 byte(value, &mut at, into)?;
             }
         }
@@ -381,42 +517,63 @@ pub fn encode(
                 byte(value, &mut at, into)?;
             }
         }
-        OperandLayout::U32Register => {
-            for value in word(opcode, selected)?.to_le_bytes() {
-                byte(value, &mut at, into)?;
-            }
-            let Some(register) = registers.first() else {
-                bail!(InvalidData, "{opcode:?} names a register a step lacks")
-            };
-            byte(*register, &mut at, into)?;
-        }
-        OperandLayout::AddressOffset => {
-            let Some(displacement) = i32::try_from(selected.immediate).ok()
-            else {
-                bail!(
-                    InvalidInput,
-                    "{opcode:?} displaces by four bytes and is given {}",
-                    selected.immediate
-                )
-            };
+        OperandLayout::AddressOffsetLoad => {
+            let displacement = displacement_of(opcode, selected)?;
             let (Some(first), Some(second)) =
                 (registers.first(), registers.get(1))
             else {
                 bail!(InvalidData, "{opcode:?} names registers a step lacks")
             };
-            if loads(opcode) {
-                byte(*first, &mut at, into)?;
-                byte(*second, &mut at, into)?;
-                for value in displacement.to_le_bytes() {
-                    byte(value, &mut at, into)?;
-                }
-            } else {
-                byte(*second, &mut at, into)?;
-                for value in displacement.to_le_bytes() {
-                    byte(value, &mut at, into)?;
-                }
-                byte(*first, &mut at, into)?;
+            byte(*first, &mut at, into)?;
+            byte(*second, &mut at, into)?;
+            for value in displacement.to_le_bytes() {
+                byte(value, &mut at, into)?;
             }
+        }
+        OperandLayout::AddressOffsetStore => {
+            let displacement = displacement_of(opcode, selected)?;
+            let (Some(first), Some(second)) =
+                (registers.first(), registers.get(1))
+            else {
+                bail!(InvalidData, "{opcode:?} names registers a step lacks")
+            };
+            byte(*second, &mut at, into)?;
+            for value in displacement.to_le_bytes() {
+                byte(value, &mut at, into)?;
+            }
+            byte(*first, &mut at, into)?;
+        }
+        OperandLayout::AddressIndexedLoad => {
+            let displacement = displacement_of(opcode, selected)?;
+            let scale = scale_of(opcode, selected)?;
+            let (Some(value), Some(base), Some(index)) =
+                (registers.first(), registers.get(1), registers.get(2))
+            else {
+                bail!(InvalidData, "{opcode:?} names registers a step lacks")
+            };
+            byte(*value, &mut at, into)?;
+            byte(*base, &mut at, into)?;
+            byte(*index, &mut at, into)?;
+            byte(scale, &mut at, into)?;
+            for byte_of in displacement.to_le_bytes() {
+                byte(byte_of, &mut at, into)?;
+            }
+        }
+        OperandLayout::AddressIndexedStore => {
+            let displacement = displacement_of(opcode, selected)?;
+            let scale = scale_of(opcode, selected)?;
+            let (Some(value), Some(base), Some(index)) =
+                (registers.first(), registers.get(1), registers.get(2))
+            else {
+                bail!(InvalidData, "{opcode:?} names registers a step lacks")
+            };
+            byte(*base, &mut at, into)?;
+            byte(*index, &mut at, into)?;
+            byte(scale, &mut at, into)?;
+            for byte_of in displacement.to_le_bytes() {
+                byte(byte_of, &mut at, into)?;
+            }
+            byte(*value, &mut at, into)?;
         }
         layout => bail!(
             Unsupported,
@@ -437,6 +594,39 @@ pub fn encode(
         )
     }
     Ok(length)
+}
+
+/// Reads the four-byte displacement a step carries beside its registers.
+///
+/// Reading a value and not choosing a role: every schema that names a
+/// displacement names the same one, and the schemas differ in where the
+/// registers sit around it rather than in what this answers.
+fn displacement_of(opcode: Opcode, selected: &Selected) -> Result<i32> {
+    let Ok(displacement) = i32::try_from(selected.immediate) else {
+        bail!(
+            InvalidInput,
+            "{opcode:?} displaces by four bytes and is given {}",
+            selected.immediate
+        )
+    };
+    Ok(displacement)
+}
+
+/// Reads the one scale byte an indexed address carries.
+///
+/// The scale is the schema's unsigned immediate and the wire gives it one
+/// byte, so a value wider than a byte is refused here rather than truncated
+/// into an index stride the guest never asked for.
+fn scale_of(opcode: Opcode, selected: &Selected) -> Result<u8> {
+    let Some(scale) = u8::try_from_usize(selected.auxiliary.to_usize_or_max())
+    else {
+        bail!(
+            InvalidInput,
+            "{opcode:?} scales by one byte and is given {}",
+            selected.auxiliary
+        )
+    };
+    Ok(scale)
 }
 
 /// Writes one operand byte and advances the cursor.

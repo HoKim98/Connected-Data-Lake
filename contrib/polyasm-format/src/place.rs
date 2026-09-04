@@ -70,25 +70,29 @@ pub const fn places_constant(opcode: Opcode) -> bool {
 
 /// Answers whether one opcode's operand schema is a constant's.
 ///
-/// The second reading, off [`Opcode::operand_layout`] and
-/// [`Opcode::access`], sharing no statement with the one above: this knows no
-/// opcode name and that one knows no schema.
+/// The second reading, off [`Opcode::operand_layout`] alone, sharing no
+/// statement with the one above: this knows no opcode name and that one knows
+/// no schema.
 ///
-/// Six schemas name one register and one immediate beside it, at every width
-/// the registry carries a constant at. A row touching memory is excluded
-/// because the two guarded floating-point loads are written in one of those
-/// six, and a constant reads no memory by construction.
+/// Seven schemas name one register and one immediate beside it, at every
+/// width the registry carries a constant at, and the seventh is the double:
+/// `FConst64` used to share `RegisterI64` with `Xconst64`, one schema holding
+/// a signed number in one row and the bits of a double in the other. A
+/// reading of [`Opcode::access`] stood
+/// in front of this and threw out every row that touches memory, because the
+/// two guarded floating-point loads were written in `RegisterU32` — one
+/// schema carrying a constant and an address alike, and this had to undo the
+/// overlap at the one site that noticed it. They carry `AddressGuardedLoad`
+/// now and the six schemas are six constants.
 #[inline]
 pub const fn places_constant_by_schema(opcode: Opcode) -> bool {
-    if opcode.access().is_some() {
-        return false;
-    }
     matches!(
         opcode.operand_layout(),
         OperandLayout::RegisterI8
             | OperandLayout::RegisterI16
             | OperandLayout::RegisterI32
             | OperandLayout::RegisterI64
+            | OperandLayout::RegisterF64
             | OperandLayout::RegisterU32
             | OperandLayout::RegisterU128
     )
@@ -130,11 +134,16 @@ pub enum Placement {
 /// Answers where one row's constant is written down, and nothing for a row
 /// that places none.
 ///
-/// Reads the two readings above and [`crate::transfer::branches_by_schema`],
-/// and states no set of its own beyond the two opcode-carried values. The
-/// test beside it holds the answer against [`places_constant`] over the whole
-/// tag space, so a constant added to the registry that this cannot place is
-/// heard here rather than in the machine that placed zero for it.
+/// Reads the two readings above and the schema whose field a relocation
+/// fills, and states no set of its own beyond the two opcode-carried values.
+/// The test beside it holds the answer against [`places_constant`] over the
+/// whole tag space, so a constant added to the registry that this cannot
+/// place is heard here rather than in the machine that placed zero for it.
+///
+/// `RegisterDisplacement` is that schema and one row carries it. It used to
+/// be `RegisterTarget`, shared with `BrIf` and `BrIfNot`, so this reached for
+/// [`crate::transfer::branches`] to ask whether the shared schema was being a
+/// branch here — a question the schema now answers by being a different one.
 #[inline]
 pub const fn placement(opcode: Opcode) -> Option<Placement> {
     if !places_constant(opcode) {
@@ -143,7 +152,7 @@ pub const fn placement(opcode: Opcode) -> Option<Placement> {
     if places_constant_by_schema(opcode) {
         return Some(Placement::Immediate);
     }
-    if crate::transfer::branches_by_schema(opcode) {
+    if matches!(opcode.operand_layout(), OperandLayout::RegisterDisplacement) {
         return Some(Placement::Relocation);
     }
     match opcode {

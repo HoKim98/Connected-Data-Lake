@@ -29,53 +29,34 @@ use crate::{
     Result, capability::Capabilities, environment::Environment,
     placement::Placed,
 };
-use ::polyasm_format::ir::{Program, Step};
+use ::polyasm_format::fault::Refusal;
+use ::polyasm_format::ir::{Program, Site};
+use ::polyasm_format::operands::OpCode;
 
-/// What a machine writes, which is everything it answers without a program.
+/// What a machine writes where a guard closed a site.
 ///
-/// A machine is where hardware dependency lives, and almost none of it needs
-/// to know which program is being compiled: how wide its file is, what one
-/// step is selected as, what a selection becomes in bytes, and the thirty
-/// directives a backend walks are all answers about the *target*. Only
-/// [`Machine::region`] and [`Machine::upper_bound`] read a program, and those
-/// two live on [`Machine`].
+/// One argument and not two numbers. The reason and the counter were both
+/// `u32`, so a call that handed them over in the other order type-checked and
+/// wrote a trap naming the wrong reason at the wrong place; named fields
+/// cannot be swapped that way.
 ///
-/// The split is what makes method syntax work. `P` is a parameter of
-/// [`Machine`], so a method that never mentions it gives inference nothing to
-/// solve from, and a machine implementing `Machine<P>` for every `P` (which
-/// every machine here does) leaves `machine.open(0)` ambiguous with no way for
-/// a caller to say which `P` it means. Naming the two that read a program apart
-/// from the thirty that do not is the type stating what holds of the
-/// thirty.
+/// The reason is a closed name because the code a guest reads was invented at
+/// each site: this tree passed `0`, `1`, `3`, `7` and `9` from different
+/// places and nothing said what any of them meant.
 ///
-/// [`Self::REGISTERS`] is an associated constant,
-/// because the width is a fact the machine answers and not one a caller
-/// supplies. That costs object-safety, which costs nothing here: `dyn` is a
-/// means of storage in this crate and never one of passing, and a set of
-/// unlike machines is a tuple whose members are each monomorphised.
-///
-/// **Every directive that writes a value carries the opcode tag, and the tag is
-/// what says which register bank and which width.** `Fadd32` and `Xadd32` are
-/// one directive, not two: the machine reads the tag through `polyasm-format`
-/// and learns from it that one writes the float file and the other the integer
-/// file. The alternative is a directive per bank (a `emit_const` beside a
-/// `emit_const_float`, and so on down the family), and it is worse twice over.
-/// It triples a surface of thirty methods, and it puts the bank in
-/// the *caller's* hands, so a walk that classifies one opcode wrongly hands a
-/// float to the integer file and the machine writes the wrong slot without
-/// refusing. A tag cannot be wrong that way: it names one instruction, and what
-/// that instruction is is the registry's answer and no one else's.
-///
-/// That is why [`Self::emit_const`] and [`Self::emit_move`] take an
-/// `operation` they otherwise have no use for. Neither needs it to know
-/// *what* to write; both need it to know *where*.
-///
-/// The tags are plain `u32`, and no decoded enum, so this crate never
-/// owns a second spelling of the instruction set: an opcode added to
-/// `polyasm-format` needs no change here.
-///
-/// No method allocates. A machine can be hardware and hardware has no heap, so
-/// every answer is written into a caller's slice and its length returned.
+/// It is [`Refusal`] and not [`::polyasm_format::fault::Fault`]. `Fault` says
+/// what a **row** refuses on, and a guard closing a site is refusing where no
+/// row is. A machine that holds a row's fault instead crosses by
+/// [`::polyasm_format::fault::Fault::refusal`], so no machine picks a number.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Trapped {
+    /// Why the guest is stopped, as the guest is shown it.
+    pub refusal: Refusal,
+
+    /// The counter the closed site sits at.
+    pub site: u32,
+}
+
 /// One cell of a record's own frame that a host register may stand for.
 ///
 /// A frame cell is the one piece of a guest's linear memory whose every
@@ -127,6 +108,292 @@ pub struct Promoted {
     pub saved: u32,
 }
 
+/// Writes one emission method for every row of the PolyASM registry.
+///
+/// The registry is handed here whole by
+/// [`::polyasm_format::opcode_registry`], and each row's parameter list comes
+/// from [`::polyasm_format::operand_signature`], which is the one statement of
+/// what operands a row carries. Nothing about an instruction is spelled twice:
+/// the method's **name** is the row's name, and its **parameters** are the
+/// row's operand signature.
+///
+/// The rule, stated once here so the crates that answer this trait can read
+/// it rather than guess:
+///
+/// * Every row is a method, and the count of one is the count of the other.
+///   A row that named no operand list was a row no step could carry and no
+///   machine could be directed, so the rows that named none left the registry
+///   rather than being routed around; nothing here subtracts.
+/// * Every row's method takes **one** argument, a reference to the row's own
+///   operand record from [`::polyasm_format::operands`], whose fields are the
+///   operand names. Two `u8` slots side by side cannot be handed each other's
+///   value in silence, because neither is written at a position; each is
+///   written under its name, and a name that is not the row's does not
+///   compile.
+/// * No method carries an opcode tag. The row *is* the method, so a machine
+///   that spells three of a family and not the fourth says exactly that, and a
+///   machine handed a tag it never expected cannot happen.
+/// * No method has a default. A default is an answer written by somebody who
+///   never saw the machine, and it compiles whether or not the machine was ever
+///   asked; required, the compiler names every machine that has not answered,
+///   at the moment a row is added.
+///
+/// # What `$shape` is
+///
+/// A macro of the caller's naming, handed one row at a time. It is exported
+/// because thirteen crates answer this trait and each of them writes one
+/// method per row without ever spelling the registry: the row's **name** is
+/// the method's, and the row's **operand record** is its one argument. The
+/// signature states both, so a consumer states its own shape and never the
+/// table:
+///
+/// ```ignore
+/// macro_rules! mine {
+///     ([] $name:ident [$($bank:tt)*] [$($attribute:tt)*]
+///         [$($parameter:ident: $kind:ty = $source:tt),*]) => {
+///         $($attribute)*
+///         fn ${concat(emit_, $name)}(
+///             &mut self,
+///             operands: &::polyasm_format::operands::carried::$name<'_>,
+///         ) -> ::polytime_core::Result<()> {
+///             let ::polyasm_format::operands::$name { .. } = *operands;
+///             Ok(())
+///         }
+///     };
+/// }
+/// macro_rules! rows {
+///     ($($row:tt)*) => {
+///         ::polytime_core::emitter_methods!([mine] $($row)*);
+///     };
+/// }
+/// ::polyasm_format::opcode_registry!(rows);
+/// ```
+///
+/// `$source` is the field of the step the operand was decoded into, which is
+/// what a consumer building a call reads and a consumer declaring a method
+/// ignores. `polyasm-format` states the vocabulary.
+///
+/// The shape is a **bracketed run of tokens** and not one name, so a consumer
+/// whose shape macro lives in another module writes `[$crate::rows::mine]`
+/// and imports nothing. A name forced every module that expanded the registry
+/// to carry its own `use` for the macro it had just written next door, and a
+/// `path` fragment cannot be used at all: the transcriber has to write `!`
+/// after the shape, and nothing but `tt` may be followed by `!`.
+///
+/// The shape and the rows cross this door as raw tokens and are parsed once,
+/// on the far side. Nothing here reads a row: the registry's columns are
+/// [`::polyasm_format::operand_signatures`]'s to name, and a matcher that
+/// spelled them here would be a second statement of the row grammar that
+/// agreed with the format only for as long as nobody added a column.
+#[macro_export]
+macro_rules! emitter_methods {
+    ($($carried:tt)*) => {
+        ::polyasm_format::operand_signatures!($($carried)*);
+    };
+}
+
+/// Declares the trait's method for one registry row.
+///
+/// One of the two shapes this crate hands [`emitter_methods`], and the whole
+/// of what `polytime-core` says about a row: the name and the types come from
+/// the signature and nothing here reads the operand schema, so a schema that
+/// gains a slot changes `polyasm-format` and reaches this by expansion.
+///
+/// The operand names and their types are bound and not written, because the
+/// row's record already carries both under those names and a second spelling
+/// of them here would be a parameter list again. What is written is the
+/// record, reached through [`::polyasm_format::operands::carried`] so that
+/// the one row whose landings are a slice and the five hundred that borrow
+/// nothing are named the same way.
+///
+/// It travels by reference. [`OpCode`] is as wide as its widest row, and a
+/// record handed over by value copies that width once per instruction of
+/// every program this tree compiles; a record is [`Copy`], so a machine that
+/// wants a value writes `*operands` and pays for it where it wants it.
+///
+/// The attributes the signature carries are bound and not written: they belong
+/// to a body, and a required method has none. [`forwarded_emitter`] writes them
+/// where a body stands.
+macro_rules! declared_emitter {
+    ([] $name:ident [$($bank:tt)*] [$($attribute:tt)*]
+        [$($parameter:ident: $kind:ty = $source:tt),*]) => {
+        #[doc = concat!(
+            "Directs the registry row spelled `", stringify!($name),
+            "`, whose operands it is handed under their own names."
+        )]
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            operands: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()>;
+    };
+}
+
+/// Forwards the trait's method for one registry row to the machine held.
+///
+/// A wrapper used to have to write the same row twice — the parameters it
+/// declares and the arguments it passes — and the two agreed only for as long
+/// as nobody reordered one of them. With the record as the one argument there
+/// is nothing to reorder: the wrapper takes what it passes.
+macro_rules! forwarded_emitter {
+    ([] $name:ident [$($bank:tt)*] [$($attribute:tt)*]
+        [$($parameter:ident: $kind:ty = $source:tt),*]) => {
+        #[doc = concat!(
+            "Forwards the registry row spelled `", stringify!($name),
+            "` to the machine held."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            operands: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            (**self).${concat(emit_, $name)}(operands)
+        }
+    };
+}
+
+/// Hands the registry to [`emitter_methods`] as declarations.
+///
+/// A callback of its own because [`::polyasm_format::opcode_registry`] names
+/// the macro it hands the rows to and hands it nothing else, so which shape
+/// each row is written in has to be carried by which callback is named.
+macro_rules! declared_emitters {
+    ($($rows:tt)*) => {
+        $crate::emitter_methods!([declared_emitter] $($rows)*);
+    };
+}
+
+/// Hands the registry to [`emitter_methods`] as forwarding bodies.
+macro_rules! forwarded_emitters {
+    ($($rows:tt)*) => {
+        $crate::emitter_methods!([forwarded_emitter] $($rows)*);
+    };
+}
+
+/// Carries one registry row from the format's own distribution to this
+/// trait's method for that row.
+///
+/// Each body knows which row it is before it runs and calls that row's
+/// method. Nothing is asked, because nothing was given up: the row's identity
+/// arrives as the variant that reached this body and leaves as the method it
+/// names.
+macro_rules! distributing_emitter {
+    ([] $name:ident [$($bank:tt)*] [$($attribute:tt)*]
+        [$($parameter:ident: $kind:ty = $source:tt),*]) => {
+        #[doc = concat!(
+            "Carries the registry row spelled `", stringify!($name),
+            "` to the machine's own method for it."
+        )]
+        $($attribute)*
+        fn $name(
+            &mut self,
+            operands: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Self::Answer {
+            self.machine.${concat(emit_, $name)}(operands)
+        }
+    };
+}
+
+/// Hands the registry to [`emitter_methods`] as carrying bodies.
+macro_rules! distributing_emitters {
+    ($($rows:tt)*) => {
+        $crate::emitter_methods!([distributing_emitter] $($rows)*);
+    };
+}
+
+/// The token that keeps the distribution out of a machine's reach.
+mod private {
+    /// Handed to [`super::Emitter::distribute`] and constructible nowhere
+    /// else.
+    ///
+    /// A machine in another crate cannot name this type, so it can neither
+    /// call that method nor write an implementation of it the trait would
+    /// reach. That is what makes "no machine writes its own distribution" a
+    /// fact the compiler holds rather than a rule somebody remembers.
+    pub struct Sealed;
+}
+
+/// A machine, wearing the format's own distribution.
+///
+/// [`Emitter::emit`] has to reach five hundred and fifty methods from one
+/// value, and the match that does it is written once, in `polyasm-format`,
+/// beside the enum whose variants it is exhaustive over. Naming a second
+/// match here would be that same statement written twice, agreeing with the
+/// format for exactly as long as nobody added a row.
+///
+/// So the match is not written again; it is *worn*. This is a machine seen as
+/// [`::polyasm_format::operands::Emitter`], whose every method is one row
+/// handed to that row's `emit_*`, and [`Emitter::distribute`] hands the
+/// instruction to it. A row added to the registry adds an arm to the
+/// format's match and a method here, both by expansion.
+///
+/// It is not a shared body a row leases. A lease is a row giving up which row
+/// it is, and a body asking the question back; nothing here asks, because
+/// each method was reached by knowing.
+struct Distributing<'machine, M: ?Sized> {
+    /// The machine the row is carried to.
+    machine: &'machine mut M,
+}
+
+/// The method names are the registry's own spelling and carry no attribute
+/// permitting it, because the naming was permitted where the trait declares
+/// them and an implementation inherits that; writing it again here is a
+/// permission for a warning that never arrives.
+impl<M: Emitter + ?Sized> ::polyasm_format::operands::Emitter
+    for Distributing<'_, M>
+{
+    /// What one emission answers here, which is what a machine answers.
+    type Answer = Result<()>;
+
+    ::polyasm_format::opcode_registry!(distributing_emitters);
+}
+
+/// Every instruction of PolyASM, one method each, and the directives around
+/// them.
+///
+/// What a machine writes, which is everything it answers without a program.
+/// A machine is where hardware dependency lives, and almost none of it needs
+/// to know which program is compiled: how wide its file is, what one step is
+/// selected as, what a selection becomes in bytes, and every directive a
+/// backend walks are all answers about the *target*. Only [`Machine::region`]
+/// and [`Machine::upper_bound`] read a program, and those two live on
+/// [`Machine`].
+///
+/// The split is what makes method syntax work. `P` is a parameter of
+/// [`Machine`], so a method that never mentions it gives inference nothing to
+/// solve from, and a machine implementing `Machine<P>` for every `P` (which
+/// every machine here does) leaves `machine.open(0)` ambiguous with no way for
+/// a caller to say which `P` it means. Naming the two that read a program
+/// apart from the rest is the type stating what holds of the rest.
+///
+/// [`Self::REGISTERS`] is an associated constant, because the width is a fact
+/// the machine answers and a caller never supplies. That costs object-safety,
+/// which costs nothing here: `dyn` is a means of storage in this crate and
+/// never one of passing, and a set of unlike machines is a tuple whose members
+/// are each monomorphised.
+///
+/// **One registry row is one method, and no method takes an opcode tag.** A
+/// tag turns a family into a single question a machine claims or declines
+/// whole, so a target spelling three rows of four could answer neither three
+/// nor four; a method per row lets each machine answer each row, and lets the
+/// compiler name the machine that answers none. `Fadd32` and `Xadd32` are two
+/// methods, and which register file each writes is the row's own answer,
+/// carried in the method it wrote.
+///
+/// The methods named after registry rows are written by [`emitter_methods`]
+/// out of the registry itself, so this crate owns no second spelling of the
+/// instruction set: a row added to `polyasm-format` adds a method here and
+/// names every machine that has yet to answer it. The rest are the directives
+/// a backend gives that no row spells: opening a record, marking a landing,
+/// and the permissions a walk hands down.
+///
+/// Method names are the registry's own spelling, prefixed with `emit_`,
+/// because `macro_rules` joins two identifiers and re-cases neither:
+/// `emit_Xadd32` is the row `Xadd32`, and reading it that way round is the one
+/// way to read it.
+///
+/// No method allocates. A machine can be hardware and hardware has no heap, so
+/// every answer is written into a caller's slice and its length returned.
+#[allow(non_snake_case)]
 pub trait Emitter: Environment {
     /// How many registers this machine's file has.
     ///
@@ -156,16 +423,15 @@ pub trait Emitter: Environment {
     /// resolves it once every emit's length is known), which is what lets this
     /// stay a pure selection.
     ///
-    /// The default refuses. A machine whose lowering has not been written
-    /// against this pair says so at the step that asked, rather than writing
-    /// nothing and answering that it wrote nothing.
-    #[inline]
-    fn select(&self, _step: Step, _into: &mut [Self::Emit]) -> Result<usize> {
-        refuse!(
-            Unsupported,
-            "this machine selects no instruction for a step yet"
-        )
-    }
+    /// No default stands here. A default refusal compiles for a machine
+    /// nobody wrote a selection for and reads, at the site, exactly like a
+    /// machine that was asked and declined; required, the machine that has
+    /// written none is named where it is declared.
+    fn select(
+        &self,
+        opcode: &OpCode<'_>,
+        into: &mut [Self::Emit],
+    ) -> Result<usize>;
 
     /// Writes the bytes a selection becomes, and answers how many.
     ///
@@ -176,14 +442,8 @@ pub trait Emitter: Environment {
     /// a transfer's target becomes an offset, because only a walk over the
     /// whole selection knows what each emit costs.
     ///
-    /// The default refuses, for the same reason [`Self::select`] does.
-    #[inline]
-    fn finish(&self, _emits: &[Self::Emit], _into: &mut [u8]) -> Result<usize> {
-        refuse!(
-            Unsupported,
-            "this machine writes no bytes for a selection yet"
-        )
-    }
+    /// No default stands here, for the reason [`Self::select`] has none.
+    fn finish(&self, emits: &[Self::Emit], into: &mut [u8]) -> Result<usize>;
 
     /// Opens one record for emission.
     ///
@@ -196,185 +456,6 @@ pub trait Emitter: Environment {
 
     /// Closes the record being emitted and answers its length in bytes.
     fn close(&mut self) -> Result<usize>;
-
-    /// Directs a constant into a register.
-    ///
-    /// The value is a hundred and twenty-eight bits because `Vconst128`
-    /// names that many, and a narrower parameter would leave this directive
-    /// unable to carry the only constant a vector file takes. `operation`
-    /// says which file receives it, so the wider parameter costs eight bytes
-    /// per constant step and buys the whole vector bank.
-    fn emit_const(
-        &mut self,
-        operation: u32,
-        register: u8,
-        value: u128,
-    ) -> Result<()>;
-
-    /// Directs one register's value into another.
-    ///
-    /// `operation` distinguishes `Xmov` from `Fmov`, which name the same
-    /// move of two different files.
-    fn emit_move(&mut self, operation: u32, into: u8, from: u8) -> Result<()>;
-
-    /// Writes one of two operands into a register, chosen by a third.
-    ///
-    /// The condition is read at thirty-two bits at both widths, which is the
-    /// format's rule, and no machine's: a condition whose only set
-    /// bits sit above bit thirty-one is false. `operation` is the opcode tag,
-    /// so how wide the written value is and which bank it belongs to are both
-    /// read off it and neither is a separate parameter.
-    ///
-    /// A directive of its own and not an expansion, because both ways of
-    /// expanding it are closed. Spelling it as a branch needs a label on the
-    /// join, and [`Self::emit_label`] names a *directed step*, so there is no
-    /// way to name a point inside the run of instructions one step becomes;
-    /// and a machine holding guest registers in host ones has a single linear
-    /// cache that does not fork, so the path taken and the path fallen
-    /// through would disagree about what is held. Spelling it as mask
-    /// arithmetic needs a spare guest register, and a walk has none to
-    /// allocate.
-    ///
-    /// The default refuses, because a machine with no conditional move has
-    /// none, and saying so at the step that asked is better than writing a
-    /// branch that is wrong about the register file.
-    #[inline]
-    fn emit_select(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _condition: u8,
-        _when_true: u8,
-        _when_false: u8,
-    ) -> Result<()> {
-        refuse!(Unsupported, "this machine spells no conditional select")
-    }
-
-    /// Directs an arithmetic or logical step.
-    ///
-    /// `operation` is the PolyASM opcode tag the step came from, so a machine
-    /// reads it through the format rather than through a table of its own.
-    fn emit_binary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-    ) -> Result<()>;
-
-    /// Multiplies two registers and adds a third, into one register.
-    ///
-    /// A directive of its own and not the multiply-then-add pair a walk hands
-    /// over for every other fused step, because that pair cannot express the
-    /// case where the register written is the one accumulated into: the
-    /// multiply would land on the addend before the add ever read it, and a
-    /// walk holds no spare guest register to move it out of the way. The
-    /// machine is asked for the whole step instead, and answers it with
-    /// whatever register it reserved for itself.
-    ///
-    /// `operation` is the opcode tag the step came from, so the width is read
-    /// through the format rather than through a table here.
-    ///
-    /// The default refuses. A machine with no register of its own to hold the
-    /// product has no way to spell this, and saying so at the step that asked
-    /// is better than writing a multiply that destroys the addend.
-    #[inline]
-    fn emit_multiply_add(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _left: u8,
-        _right: u8,
-        _addend: u8,
-    ) -> Result<()> {
-        refuse!(Unsupported, "this machine spells no fused multiply-add")
-    }
-    /// Multiplies two registers into a product twice as wide as either.
-    ///
-    /// A directive of its own because it writes *two* registers, and no other
-    /// directive here does. The low half and the high half are one
-    /// instruction's answer on most silicon, so splitting it into a multiply
-    /// and a high multiply would make a machine compute the product twice.
-    ///
-    /// `operation` is the opcode tag, so whether the product is signed and
-    /// how wide the operands are is read through the format.
-    ///
-    /// The default refuses, because a machine with no double-width product
-    /// has none.
-    #[inline]
-    fn emit_multiply_wide(
-        &mut self,
-        _operation: u32,
-        _low: u8,
-        _high: u8,
-        _left: u8,
-        _right: u8,
-    ) -> Result<()> {
-        refuse!(Unsupported, "this machine spells no widening multiply")
-    }
-
-    /// Directs an arithmetic step whose right operand is a constant.
-    ///
-    /// Every loop counter and every pointer stride is spelled this way,
-    /// `Xadd64U32`, `Xsub64U8` and their kin. Unlike
-    /// [`Self::emit_memory_constant`] this is **not** declinable: a decline
-    /// would leave the backend to materialise the constant, and the only
-    /// register it may safely write is `into`, which works only where `into !=
-    /// left`, exactly what a loop counter is not. A machine that cannot fold an
-    /// immediate says so in
-    /// [`crate::capability::Instructions::fold_immediate`], which a backend
-    /// reads before it walks so its extent stays exact.
-    fn emit_binary_constant(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        immediate: i64,
-    ) -> Result<()>;
-
-    /// Directs a load, by the PolyASM opcode tag it came from.
-    ///
-    /// The tag carries width, signedness and addressing family together: an
-    /// eight-bit signed load and an eight-bit unsigned one are both one byte
-    /// wide and are not the same instruction.
-    fn emit_load(
-        &mut self,
-        operation: u32,
-        into: u8,
-        base: u8,
-        offset: i64,
-    ) -> Result<()>;
-
-    /// Directs a store, by the PolyASM opcode tag it came from.
-    fn emit_store(
-        &mut self,
-        operation: u32,
-        from: u8,
-        base: u8,
-        offset: i64,
-    ) -> Result<()>;
-
-    /// Directs an unconditional transfer.
-    ///
-    /// `target` is the ordinal of the directed step within the open record,
-    /// zero-based, counting only steps the backend directed. A program
-    /// counter will not do: a backend deletes steps.
-    fn emit_jump(&mut self, target: u32) -> Result<()>;
-
-    /// Directs a transfer taken when the compared operands say so.
-    ///
-    /// The PolyASM branch tag carries the comparison, so a machine that fuses
-    /// a compare into a branch may. Materialising the predicate into a
-    /// register first would cost a set, a widen and a test where one compare
-    /// and one branch would do.
-    fn emit_branch(
-        &mut self,
-        operation: u32,
-        left: u8,
-        right: u8,
-        immediate: i64,
-        target: u32,
-    ) -> Result<()>;
 
     /// Marks the step something transfers to.
     ///
@@ -473,7 +554,7 @@ pub trait Emitter: Environment {
     #[inline]
     fn promote(&mut self, _cell: Option<Promoted>) {}
 
-    /// Names whether the step directed next reaches the promoted cell.
+    /// Names the step directed next as one that reaches the promoted cell.
     ///
     /// Directed before every step of the record, the way [`Self::live`] is,
     /// because a base register is not the question. A guest re-forms the
@@ -483,11 +564,25 @@ pub trait Emitter: Environment {
     /// answers which *points* reach the cell, and this carries that answer
     /// one point at a time.
     ///
+    /// This and [`Self::off_cell`] are two directives and not one carrying a
+    /// flag. A machine handed `reaches: bool` splits its own body on it, which
+    /// is the walk's branch taken apart inside the machine rather than
+    /// answered by which directive arrived; the walk already knows which of
+    /// the two it is naming, and saying so is the whole of what it has to say.
+    ///
     /// The default accepts it and does nothing, for the reason [`Self::live`]
     /// has one: a machine that reads and writes the cell in the guest's memory
     /// wherever the record names it is correct whatever this says.
     #[inline]
-    fn at_cell(&mut self, _reaches: bool) {}
+    fn at_cell(&mut self) {}
+
+    /// Names the step directed next as one that does not reach the promoted
+    /// cell.
+    ///
+    /// The other of the pair [`Self::at_cell`] opens, directed at the same
+    /// points and for the same reason.
+    #[inline]
+    fn off_cell(&mut self) {}
 
     /// Names how many guest registers are live at once at the busiest point
     /// of the record about to be opened.
@@ -505,22 +600,33 @@ pub trait Emitter: Environment {
     #[inline]
     fn pressure(&mut self, _registers: u32) {}
 
-    /// Names whether the landing directed next is arrived at from more than
-    /// one place.
+    /// Names the landing directed next as one more than one edge reaches.
     ///
     /// Directed before [`Self::emit_label`] and read by it, because a landing
     /// is the only point the answer says anything about. A landing more than
     /// one edge reaches is a point where the machine knows no single
     /// arrangement of its own registers, so whatever it holds has to be
-    /// written where every edge agrees to look, which is the register file. A
-    /// landing one edge reaches has no such disagreement to settle.
+    /// written where every edge agrees to look, which is the register file.
+    ///
+    /// [`Self::entered_once`] is the other landing and the two are two
+    /// directives, for the reason [`Self::at_cell`] and [`Self::off_cell`]
+    /// are: a machine handed `elsewhere: bool` writes the walk's own branch a
+    /// second time inside itself.
     ///
     /// The default accepts it and does nothing, for the reason [`Self::live`]
     /// has one: a machine that writes the file at every landing is correct
     /// whatever this says, and a walk that answers nothing leaves every
     /// machine exactly where it stands.
     #[inline]
-    fn joined(&mut self, _elsewhere: bool) {}
+    fn joined(&mut self) {}
+
+    /// Names the landing directed next as one a single edge reaches.
+    ///
+    /// The other of the pair [`Self::joined`] opens. Such a landing has no
+    /// disagreement between edges to settle, so a machine may carry whatever
+    /// arrangement it already held across it.
+    #[inline]
+    fn entered_once(&mut self) {}
 
     /// Names the guest registers every edge into the landing directed next
     /// agrees are counted narrow.
@@ -547,22 +653,33 @@ pub trait Emitter: Environment {
     #[inline]
     fn counted(&mut self, _registers: u32) {}
 
-    /// Names whether the step directed next sits on a chain some loop carries
-    /// around its own back edge.
+    /// Names the step directed next as one sitting on a chain some loop
+    /// carries around its own back edge.
     ///
     /// Directed before every step of the record, the way [`Self::at_cell`] is,
     /// because what it separates is one step from the one beside it and not
     /// one record from another. A machine reads it where it holds two
     /// spellings of the same step whose costs differ in latency rather than in
     /// count: the shorter-latency one belongs wherever a turn of a loop waits
-    /// on the answer, and the fewer-instruction one wherever nothing waits.
+    /// on the answer.
+    ///
+    /// [`Self::off_chain`] is the step nothing waits on, and the two are two
+    /// directives for the reason [`Self::at_cell`] and [`Self::off_cell`] are.
     ///
     /// The default accepts it and does nothing, for the reason [`Self::live`]
     /// has one: a machine with one spelling per step is correct whatever this
-    /// says. A walk that answers nothing leaves every step named as carried,
-    /// which is the answer that keeps whatever a machine spelled before.
+    /// says. A walk that directs neither leaves every step spelled the way a
+    /// machine spelled it before.
     #[inline]
-    fn chained(&mut self, _carried: bool) {}
+    fn on_chain(&mut self) {}
+
+    /// Names the step directed next as one no loop waits on.
+    ///
+    /// The other of the pair [`Self::on_chain`] opens: nothing waits on this
+    /// step's answer, so the fewer-instruction spelling is the one that
+    /// belongs here.
+    #[inline]
+    fn off_chain(&mut self) {}
 
     /// Names the guest program counter of the step directed next.
     ///
@@ -586,33 +703,6 @@ pub trait Emitter: Environment {
     #[inline]
     fn at_pc(&mut self, _pc: u32) {}
 
-    /// Directs the frame pointer into a register.
-    ///
-    /// The guest reads it wherever it takes the address of one of its own
-    /// locals, which every body that allocates does.
-    fn emit_frame_pointer(&mut self, into: u8) -> Result<()>;
-
-    /// Directs a call of one record.
-    /// Directs a call into another record, placing its arguments first.
-    ///
-    /// `arguments` names the registers the call carries, in the order the
-    /// convention passes them: the value in `arguments[i]` becomes the value
-    /// register `i` holds when the callee is entered. It is empty for a call
-    /// whose caller places them itself, which is what PolyASM's plain `Call`
-    /// spells; `Call1` through `Call4` name one to four.
-    ///
-    /// **Every source is read before any destination is written.** The
-    /// destinations are the first registers of the file, so one argument's
-    /// source stands where an earlier one lands: `call2 x24, x0` passes the
-    /// value `x0` holds on the way in, and a machine that moved them one at
-    /// a time would pass the first argument twice. That is a parallel move,
-    /// which needs somewhere to stand, and only the machine has one, which is
-    /// why this is one directive and not a run of [`Self::emit_move`]s.
-    fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()>;
-
-    /// Directs a call of whatever record a register names.
-    fn emit_call_indirect(&mut self, register: u8) -> Result<()>;
-
     /// Directs a call of a record that is placed on another machine.
     ///
     /// One image is spread over the devices that are present, so a body this
@@ -632,216 +722,67 @@ pub trait Emitter: Environment {
     /// arguments and its answer in the register file, and the file is shared
     /// state the runtime can read on both sides. Only the two numbers cross.
     ///
-    /// The default refuses. A machine that has never been placed beside
-    /// another is not wrong to have no answer here, and a refusal at the site
-    /// that asked is better than a call that silently entered the wrong body.
-    #[inline]
-    fn emit_call_foreign(
-        &mut self,
-        _record: u32,
-        _machine: Placed,
-    ) -> Result<()> {
-        refuse!(
-            Unsupported,
-            "this machine reaches no record placed on another machine"
-        )
-    }
-
-    /// Directs a host call by ordinal.
-    fn emit_host_call(&mut self, ordinal: u32) -> Result<()>;
-
-    /// Directs a frame to be opened, preserving the registers `saved` names.
-    ///
-    /// `saved` is a bit set over PolyASM's callee-saved bank: bit `n` names
-    /// guest register `16 + n`. It has to be carried here and cannot be left
-    /// to the walk, because preserving a register means storing it somewhere
-    /// and only the machine knows where its frame is. A walk that tried would
-    /// have to write a register the step does not name, and it has no
-    /// liveness that would make that safe.
-    ///
-    /// An empty set is an ordinary value and not an absence: a body that
-    /// saves nothing opens a frame that preserves nothing, which is what
-    /// PolyASM's plain `PushFrame` asks for.
-    fn emit_frame_open(&mut self, bytes: u32, saved: u32) -> Result<()>;
-
-    /// Directs a frame to be closed, restoring the registers `saved` names.
-    ///
-    /// The same bit set [`Self::emit_frame_open`] is given, and it must be
-    /// the same one: a close that restored a different set would leave the
-    /// caller holding registers the callee overwrote. PolyASM pairs the two
-    /// masks in `PushFrameSave` and `PopFrameRestore`, so a body that does
-    /// not pair them is malformed rather than merely unusual.
-    fn emit_frame_close(&mut self, bytes: u32, saved: u32) -> Result<()>;
-
-    /// Directs a unary step, an extension, a truncation, a negation.
-    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()>;
-
-    /// Directs a bulk memory step.
-    ///
-    /// The guest names `memcpy`, `memmove`, `memset` and `memcmp` as closed
-    /// helper records, and a machine answers each however it can, a host
-    /// routine, an inline expansion, a DMA engine. `helper` is the tag of
-    /// [`::polytime_portable::portable::decode::MemoryHelper`]; `count` is a
-    /// register, so a machine that wants to expand a constant length asks the
-    /// backend rather than guessing.
-    fn emit_memory(
-        &mut self,
-        helper: u32,
-        destination: u8,
-        source: u8,
-        count: u8,
-    ) -> Result<()>;
-
-    /// Directs a bulk memory step whose length the backend knows.
-    ///
-    /// Answering `false` declines the constant form, and the backend follows
-    /// with [`Self::emit_memory`] instead. This is how a machine that can
-    /// expand a short copy in place takes the chance and one that cannot
-    /// passes.
-    fn emit_memory_constant(
-        &mut self,
-        helper: u32,
-        destination: u8,
-        source: u8,
-        bytes: u64,
-    ) -> Result<bool>;
-
-    /// Directs a vector step, by the PolyASM opcode tag it came from.
-    fn emit_vector(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-    ) -> Result<()>;
-
-    /// Directs a byte shuffle, which names where every output lane reads from.
-    ///
-    /// `mask` is the wide immediate the step carries: byte `i` of it names
-    /// where output lane `i` reads from, zero through fifteen indexing `left`
-    /// and sixteen through thirty-one indexing `right`. It is a parameter and
-    /// not something the machine fetches, because a machine is handed one
-    /// directive at a time and never the program.
-    ///
-    /// Apart from [`Self::emit_vector`] because a shuffle is not two whole
-    /// vectors answering a third: it is two vectors and a constant, and the
-    /// constant is what the whole instruction does. A machine given the pair
-    /// without it shuffles by whatever the register it reads happens to hold.
-    ///
-    /// The default refuses, exactly as [`Self::select`] does.
-    #[inline]
-    fn emit_shuffle(
-        &mut self,
-        operation: u32,
-        _into: u8,
-        _left: u8,
-        _right: u8,
-        _mask: u128,
-    ) -> Result<()> {
-        refuse!(
-            Unsupported,
-            "this machine spells no byte shuffle for {operation}"
-        )
-    }
-
-    /// Directs one lane of a vector out into a scalar register, or one scalar
-    /// register into one lane.
-    ///
-    /// `lane` is the index the step's immediate carries, and how many lanes
-    /// there are to index and how wide each is are
-    /// [`::polyasm_format::packed::Lane`]'s answer, declared on the opcode.
-    /// A machine reads that declaration rather than the tag's spelling,
-    /// because `VInsertX8` and `VInsertX64` differ by nothing else.
-    ///
-    /// `value` is the scalar side and is read only by a step that writes a
-    /// lane; a step that reads one names two registers and leaves it alone.
-    /// Both are passed rather than two directives, because which of the two
-    /// this is is the opcode's answer and a caller that had to decide would
-    /// be reading the name again.
-    ///
-    /// Apart from [`Self::emit_vector`] for the reason [`Self::emit_shuffle`]
-    /// is: a lane access is not two whole vectors answering a third, it is a
-    /// vector, a scalar and a constant, and the constant is half of what the
-    /// instruction does. A machine given the registers without it would work
-    /// on whichever lane it happened to pick.
-    ///
-    /// The default refuses, exactly as [`Self::select`] does.
-    #[inline]
-    fn emit_lane(
-        &mut self,
-        operation: u32,
-        _into: u8,
-        _vector: u8,
-        _value: u8,
-        _lane: u32,
-    ) -> Result<()> {
-        refuse!(
-            Unsupported,
-            "this machine spells no lane access for {operation}"
-        )
-    }
-
-    /// Directs a sum or a difference twice as wide as a register.
-    ///
-    /// Six registers, because both operands and the answer are pairs: a low
-    /// half and a high half each, little end first, which is the order
-    /// PolyASM's `Xadd128` takes them in. One directive and never a plain add
-    /// beside a carry step, because the carry out of the low half is a flag
-    /// on most silicon and a register on the rest, and a walk that spelled
-    /// the pair would have to name a place for it that no format field holds.
-    ///
-    /// The default refuses, exactly as [`Self::select`] does, so a machine
-    /// whose lowering stands against no doubled-width sum says
-    /// so at the step that asked and never answers half of one.
-    #[inline]
-    fn emit_add_wide(
-        &mut self,
-        operation: u32,
-        _low: u8,
-        _high: u8,
-        _left_low: u8,
-        _left_high: u8,
-        _right_low: u8,
-        _right_high: u8,
-    ) -> Result<()> {
-        refuse!(
-            Unsupported,
-            "this machine spells no doubled-width sum for {operation}"
-        )
-    }
-
-    /// Directs an atomic step, by the PolyASM opcode tag it came from.
-    ///
-    /// The address is `base` plus `offset`, and both halves are carried
-    /// because the format spells an atomic's address that way and neither
-    /// half alone is one. A directive that named only the base reached the
-    /// guest's memory wherever the base happened to point, which under
-    /// concurrency is a wrong answer no run reports, so every machine here
-    /// is handed the displacement whether or not it folds it into an
-    /// instruction.
-    ///
-    /// `into` is the register the observed value is answered in and is also
-    /// the register a compare-and-swap reads its expected value out of;
-    /// `operand` is the value the operation combines or stores. Which of the
-    /// two a step names is [`::polyasm_format::executable::AtomicOperation`]'s
-    /// answer, read off the tag, and never a decision made here.
-    fn emit_atomic(
-        &mut self,
-        operation: u32,
-        into: u8,
-        base: u8,
-        offset: i64,
-        operand: u8,
-    ) -> Result<()>;
+    /// No default stands here, for the reason no row's method has one: a
+    /// machine that has never been placed beside another still has to say so
+    /// itself, and a default would say it on behalf of a machine nobody asked.
+    fn emit_call_foreign(&mut self, record: u32, machine: Placed)
+    -> Result<()>;
 
     /// Directs the refusal one guard decided on.
     ///
     /// A [`crate::plugin::Guard`] decides whether a site needs one; this
-    /// is what the site becomes when it does.
-    fn emit_trap(&mut self, kind: u32, pc: u32) -> Result<()>;
+    /// is what the site becomes when it does. Apart from the `Trap` row's own
+    /// method, because a guard's refusal is a site the backend decided to
+    /// close and never an instruction the program spelled.
+    fn emit_trap(&mut self, trapped: Trapped) -> Result<()>;
 
-    /// Directs a return from the record being emitted.
-    fn emit_return(&mut self) -> Result<()>;
+    ::polyasm_format::opcode_registry!(declared_emitters);
+
+    /// Directs whichever row this instruction is.
+    ///
+    /// The one call a backend outside an implementation makes. It holds a row
+    /// as a value, hands the value over, and never names a row's own method —
+    /// so it never has a place to write a branch. The branching happens once,
+    /// where the enum is declared, and it is exhaustive there.
+    ///
+    /// # A default, and no machine may write its own
+    ///
+    /// Every method above is required on purpose: a machine that has not
+    /// answered a row must be named by the compiler. This one is the opposite
+    /// and for the same reason — it is not an answer, it is the distribution,
+    /// and there is nothing about it for a machine to decide. An
+    /// implementation that wrote its own would be a second statement of which
+    /// row reaches which method, in a place nothing holds to the first.
+    ///
+    /// It is sealed rather than asked for: overriding it means overriding
+    /// [`Self::distribute`], whose token is not nameable outside this crate,
+    /// so no implementation elsewhere can replace the body.
+    ///
+    /// `#[inline]` on both halves is what makes the distribution free. A
+    /// backend builds `OpCode::Xadd32(..)` and hands it straight over, so the
+    /// variant is known where the match is expanded, the branch folds away,
+    /// and what is left is the call to that one row's method.
+    #[inline]
+    fn emit(&mut self, opcode: &OpCode<'_>) -> Result<()> {
+        self.distribute(opcode, private::Sealed)
+    }
+
+    /// The distribution itself, reachable only from [`Self::emit`].
+    ///
+    /// Takes a token no machine outside this crate can name, so a machine may
+    /// neither call this nor write an implementation of it the trait uses.
+    #[inline]
+    fn distribute(
+        &mut self,
+        opcode: &OpCode<'_>,
+        sealed: private::Sealed,
+    ) -> Result<()> {
+        let private::Sealed = sealed;
+        ::polyasm_format::operands::Emitter::emit(
+            &mut Distributing { machine: self },
+            opcode,
+        )
+    }
 }
 
 /// One machine, asked about one program.
@@ -851,8 +792,8 @@ pub trait Emitter: Environment {
 /// The split is not a tidying. `P` is a parameter of the trait, so a method
 /// that does not mention it cannot have it inferred from its own call, and a
 /// machine carrying a blanket implementation over every `P` leaves every one of
-/// the thirty directives below ambiguous at method syntax. Naming the two
-/// that read a program apart from the thirty that do not is the type saying
+/// the directives below ambiguous at method syntax. Naming the two that read a
+/// program apart from the directives that leave one alone is the type saying
 /// what holds.
 pub trait Machine<P: Program + ?Sized = ()>: Emitter {
     /// Selects the instructions one whole record becomes.
@@ -868,24 +809,25 @@ pub trait Machine<P: Program + ?Sized = ()>: Emitter {
         record: u32,
         into: &mut [Self::Emit],
     ) -> Result<usize> {
-        let steps = program.steps(record);
+        let steps = program.length(record);
         let mut written = 0_usize;
         for index in 0..steps {
-            let Some(step) = program.step(record, index) else {
-                refuse!(
-                    InvalidData,
-                    "record {record} names {steps} steps and has no step \
-                     {index}"
-                )
-            };
-            let Some(rest) = into.get_mut(written..) else {
-                refuse!(
+            let opcode =
+                program.at(Site { record, index }).ok_or_else(|| {
+                    refused!(
+                        InvalidData,
+                        "record {record} names {steps} steps and has no \
+                         step {index}"
+                    )
+                })?;
+            let rest = into.get_mut(written..).ok_or_else(|| {
+                refused!(
                     InvalidInput,
                     "a record is lent room for {written} emits and needs \
                      more"
                 )
-            };
-            written += self.select(step, rest)?;
+            })?;
+            written += self.select(&opcode, rest)?;
         }
         Ok(written)
     }
@@ -897,486 +839,6 @@ pub trait Machine<P: Program + ?Sized = ()>: Emitter {
     /// bound and not a count: a selection that comes in under it is ordinary,
     /// and one that would go over it is a machine that answered wrongly.
     fn upper_bound(&self, program: &P, record: u32) -> usize;
-}
-
-/// The machine that emits nothing.
-///
-/// The unit type is that machine. It is the empty program, the
-/// identity of plugin chaining and the placement that moves nothing, so a
-/// runtime assembled without a machine names `()`, and no second
-/// spelling of the same idea; its state half is
-/// [`crate::environment::Environment`] for `()`, which holds no memory and
-/// no registers.
-impl Emitter for () {
-    /// The empty instruction, because nothing is written.
-    ///
-    /// A real instruction type here would say this machine has an encoding,
-    /// and it has none: the unit type is the whole of what it emits.
-    type Emit = ();
-
-    /// No registers at all, which is the file a machine that runs
-    /// nothing has. A width borrowed from some real machine would
-    /// promise a register file that nothing here can hold.
-    const REGISTERS: usize = 0;
-
-    /// Selects nothing and reports that nothing is selected.
-    ///
-    /// Accepted rather than refused for the same reason the directives below
-    /// are: a backend may walk a whole program against this machine, which is
-    /// what makes it the baseline a real machine's output is compared
-    /// against.
-    #[inline]
-    fn select(&self, _step: Step, _into: &mut [Self::Emit]) -> Result<usize> {
-        Ok(0)
-    }
-
-    /// Writes no bytes and reports a length of zero, which is exactly how
-    /// many are written.
-    #[inline]
-    fn finish(&self, _emits: &[Self::Emit], _into: &mut [u8]) -> Result<usize> {
-        Ok(0)
-    }
-
-    /// Opens nothing. Accepted rather than refused so that a backend can walk a
-    /// whole program against this machine, which is what makes it usable as the
-    /// baseline a real machine's output is compared against.
-    #[inline]
-    fn open(&mut self, _record: u32) -> Result<()> {
-        Ok(())
-    }
-
-    /// Reports a record length of zero bytes, which is exactly how much is
-    /// written.
-    #[inline]
-    fn close(&mut self) -> Result<usize> {
-        Ok(0)
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_const(
-        &mut self,
-        _operation: u32,
-        _register: u8,
-        _value: u128,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_move(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _from: u8,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Overridden rather than inherited, for the same reason every directive
-    /// above is: a runtime assembled without a machine still walks its
-    /// program, and the refusal belongs at [`Self::enter`].
-    #[inline]
-    fn emit_select(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _condition: u8,
-        _when_true: u8,
-        _when_false: u8,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_binary(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _left: u8,
-        _right: u8,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Overridden rather than inherited, for the same reason every directive
-    /// above is: a runtime assembled without a machine still walks its
-    /// program, and the refusal belongs at [`Self::enter`].
-    #[inline]
-    fn emit_multiply_add(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _left: u8,
-        _right: u8,
-        _addend: u8,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Overridden rather than inherited, for the same reason every directive
-    /// above is: a runtime assembled without a machine still walks its
-    /// program, and the refusal belongs at [`Self::enter`].
-    #[inline]
-    fn emit_multiply_wide(
-        &mut self,
-        _operation: u32,
-        _low: u8,
-        _high: u8,
-        _left: u8,
-        _right: u8,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_binary_constant(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _left: u8,
-        _immediate: i64,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_load(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _base: u8,
-        _offset: i64,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_store(
-        &mut self,
-        _operation: u32,
-        _from: u8,
-        _base: u8,
-        _offset: i64,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_jump(&mut self, _target: u32) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_branch(
-        &mut self,
-        _operation: u32,
-        _left: u8,
-        _right: u8,
-        _immediate: i64,
-        _target: u32,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_label(&mut self, _step: u32) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_frame_pointer(&mut self, _into: u8) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_call(&mut self, _record: u32, _arguments: &[u8]) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_call_indirect(&mut self, _register: u8) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_host_call(&mut self, _ordinal: u32) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_frame_open(&mut self, _bytes: u32, _saved: u32) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_frame_close(&mut self, _bytes: u32, _saved: u32) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_unary(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _from: u8,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_memory(
-        &mut self,
-        _helper: u32,
-        _destination: u8,
-        _source: u8,
-        _count: u8,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Declines the constant form, so the backend follows with
-    /// [`Self::emit_memory`].
-    ///
-    /// `false` rather than `true` keeps this machine on the path a real machine
-    /// that cannot expand a constant length would take; taking the constant
-    /// form here would make the backend emit a different directive sequence
-    /// against the baseline than against such a machine.
-    #[inline]
-    fn emit_memory_constant(
-        &mut self,
-        _helper: u32,
-        _destination: u8,
-        _source: u8,
-        _bytes: u64,
-    ) -> Result<bool> {
-        Ok(false)
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_vector(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _left: u8,
-        _right: u8,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_atomic(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _base: u8,
-        _offset: i64,
-        _operand: u8,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing, for the reason every other
-    /// directive here does: an unassembled runtime refuses at
-    /// [`Self::enter`], which is where "no machine is assembled" is the
-    /// honest answer, and not at a step that reads like a lowering gap.
-    #[inline]
-    fn emit_shuffle(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _left: u8,
-        _right: u8,
-        _mask: u128,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing, for the reason every other
-    /// directive here does: an unassembled runtime refuses at
-    /// [`Self::enter`], which is where "no machine is assembled" is the
-    /// honest answer, and not at a step that reads like a lowering gap.
-    #[inline]
-    fn emit_lane(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _vector: u8,
-        _value: u8,
-        _lane: u32,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing, for the reason every other
-    /// directive here does: an unassembled runtime refuses at
-    /// [`Self::enter`], which is where "no machine is assembled" is the
-    /// honest answer, and not at a step that reads like a lowering gap.
-    #[inline]
-    fn emit_add_wide(
-        &mut self,
-        _operation: u32,
-        _low: u8,
-        _high: u8,
-        _left_low: u8,
-        _left_high: u8,
-        _right_low: u8,
-        _right_high: u8,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_trap(&mut self, _kind: u32, _pc: u32) -> Result<()> {
-        Ok(())
-    }
-
-    /// Accepts the directive and writes nothing.
-    ///
-    /// Refusing here would make an unassembled runtime fail at emission, where
-    /// the error names an instruction and reads like a machine that cannot
-    /// lower it. Accepting moves the refusal to [`Self::enter`], which is
-    /// the honest place for "no machine is assembled".
-    #[inline]
-    fn emit_return(&mut self) -> Result<()> {
-        Ok(())
-    }
-}
-
-/// The unit machine walks no program, and answers so for the one it is
-/// handed.
-impl<P: Program + ?Sized> Machine<P> for () {
-    /// Answers that no record produces any emit, so a caller sizing a buffer
-    /// from this reserves nothing.
-    #[inline]
-    fn upper_bound(&self, _program: &P, _record: u32) -> usize {
-        0
-    }
 }
 
 /// An exclusive borrow is the machine it borrows.
@@ -1400,10 +862,16 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     /// it borrows answer the same file length.
     const REGISTERS: usize = T::REGISTERS;
 
+    ::polyasm_format::opcode_registry!(forwarded_emitters);
+
     /// Forwards to the value borrowed.
     #[inline]
-    fn select(&self, step: Step, into: &mut [Self::Emit]) -> Result<usize> {
-        (**self).select(step, into)
+    fn select(
+        &self,
+        opcode: &OpCode<'_>,
+        into: &mut [Self::Emit],
+    ) -> Result<usize> {
+        (**self).select(opcode, into)
     }
 
     /// Forwards to the value borrowed.
@@ -1426,151 +894,6 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     #[inline]
     fn close(&mut self) -> Result<usize> {
         (**self).close()
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_const(
-        &mut self,
-        operation: u32,
-        register: u8,
-        value: u128,
-    ) -> Result<()> {
-        (**self).emit_const(operation, register, value)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_move(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
-        (**self).emit_move(operation, into, from)
-    }
-
-    /// Forwarded rather than inherited. The trait supplies a default for this
-    /// method, so a blanket implementation that left it out would answer the
-    /// default while the value it wraps answers its own override.
-    #[inline]
-    fn emit_select(
-        &mut self,
-        operation: u32,
-        into: u8,
-        condition: u8,
-        when_true: u8,
-        when_false: u8,
-    ) -> Result<()> {
-        (**self).emit_select(operation, into, condition, when_true, when_false)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_binary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-    ) -> Result<()> {
-        (**self).emit_binary(operation, into, left, right)
-    }
-
-    /// Forwarded rather than inherited. The trait supplies a default for this
-    /// method, so a blanket implementation that left it out would answer the
-    /// default while the value it wraps answers its own override.
-    #[inline]
-    fn emit_multiply_add(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-        addend: u8,
-    ) -> Result<()> {
-        (**self).emit_multiply_add(operation, into, left, right, addend)
-    }
-
-    /// Forwarded rather than inherited. The trait supplies a default for this
-    /// method, so a blanket implementation that left it out would answer the
-    /// default while the value it wraps answers its own override.
-    #[inline]
-    fn emit_multiply_wide(
-        &mut self,
-        operation: u32,
-        low: u8,
-        high: u8,
-        left: u8,
-        right: u8,
-    ) -> Result<()> {
-        (**self).emit_multiply_wide(operation, low, high, left, right)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_binary_constant(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        immediate: i64,
-    ) -> Result<()> {
-        (**self).emit_binary_constant(operation, into, left, immediate)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_load(
-        &mut self,
-        operation: u32,
-        into: u8,
-        base: u8,
-        offset: i64,
-    ) -> Result<()> {
-        (**self).emit_load(operation, into, base, offset)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_store(
-        &mut self,
-        operation: u32,
-        from: u8,
-        base: u8,
-        offset: i64,
-    ) -> Result<()> {
-        (**self).emit_store(operation, from, base, offset)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_jump(&mut self, target: u32) -> Result<()> {
-        (**self).emit_jump(target)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_branch(
-        &mut self,
-        operation: u32,
-        left: u8,
-        right: u8,
-        immediate: i64,
-        target: u32,
-    ) -> Result<()> {
-        (**self).emit_branch(operation, left, right, immediate, target)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
@@ -1607,8 +930,14 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
 
     /// Forwards to the value borrowed.
     #[inline]
-    fn at_cell(&mut self, reaches: bool) {
-        (**self).at_cell(reaches)
+    fn at_cell(&mut self) {
+        (**self).at_cell()
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn off_cell(&mut self) {
+        (**self).off_cell()
     }
 
     /// Forwards to the value borrowed.
@@ -1619,8 +948,14 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
 
     /// Forwards to the value borrowed.
     #[inline]
-    fn joined(&mut self, elsewhere: bool) {
-        (**self).joined(elsewhere)
+    fn joined(&mut self) {
+        (**self).joined()
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn entered_once(&mut self) {
+        (**self).entered_once()
     }
 
     /// Forwards to the value borrowed.
@@ -1631,8 +966,14 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
 
     /// Forwards to the value borrowed.
     #[inline]
-    fn chained(&mut self, carried: bool) {
-        (**self).chained(carried)
+    fn on_chain(&mut self) {
+        (**self).on_chain()
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn off_chain(&mut self) {
+        (**self).off_chain()
     }
 
     /// Forwards to the value borrowed.
@@ -1641,34 +982,9 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         (**self).at_pc(pc)
     }
 
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_frame_pointer(&mut self, into: u8) -> Result<()> {
-        (**self).emit_frame_pointer(into)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()> {
-        (**self).emit_call(record, arguments)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_call_indirect(&mut self, register: u8) -> Result<()> {
-        (**self).emit_call_indirect(register)
-    }
-
-    /// Forwarded rather than inherited. The trait supplies a default for this
-    /// method, so a blanket implementation that left it out would answer the
-    /// default while the value it wraps answers its own override, the borrow
-    /// and the borrowed would disagree.
+    /// Forwards to the value held. No default stands on this method, so the
+    /// held implementation always defines one and there is nothing this could
+    /// accidentally inherit.
     #[inline]
     fn emit_call_foreign(
         &mut self,
@@ -1678,141 +994,12 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         (**self).emit_call_foreign(record, machine)
     }
 
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
+    /// Forwards to the value held. The trait requires this method, so the
+    /// held implementation always defines one and there is no default this
     /// could accidentally inherit.
     #[inline]
-    fn emit_host_call(&mut self, ordinal: u32) -> Result<()> {
-        (**self).emit_host_call(ordinal)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_frame_open(&mut self, bytes: u32, saved: u32) -> Result<()> {
-        (**self).emit_frame_open(bytes, saved)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_frame_close(&mut self, bytes: u32, saved: u32) -> Result<()> {
-        (**self).emit_frame_close(bytes, saved)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
-        (**self).emit_unary(operation, into, from)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_memory(
-        &mut self,
-        helper: u32,
-        destination: u8,
-        source: u8,
-        count: u8,
-    ) -> Result<()> {
-        (**self).emit_memory(helper, destination, source, count)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_memory_constant(
-        &mut self,
-        helper: u32,
-        destination: u8,
-        source: u8,
-        bytes: u64,
-    ) -> Result<bool> {
-        (**self).emit_memory_constant(helper, destination, source, bytes)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_vector(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-    ) -> Result<()> {
-        (**self).emit_vector(operation, into, left, right)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_atomic(
-        &mut self,
-        operation: u32,
-        into: u8,
-        base: u8,
-        offset: i64,
-        operand: u8,
-    ) -> Result<()> {
-        (**self).emit_atomic(operation, into, base, offset, operand)
-    }
-
-    /// Forwards to the value borrowed, so a borrowed machine that spells a
-    /// byte shuffle is not answered by the refusing default instead.
-    #[inline]
-    fn emit_shuffle(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-        mask: u128,
-    ) -> Result<()> {
-        (**self).emit_shuffle(operation, into, left, right, mask)
-    }
-
-    /// Forwards to the value borrowed, so a borrowed machine that spells a
-    /// doubled-width sum is not answered by the refusing default instead.
-    #[inline]
-    fn emit_add_wide(
-        &mut self,
-        operation: u32,
-        low: u8,
-        high: u8,
-        left_low: u8,
-        left_high: u8,
-        right_low: u8,
-        right_high: u8,
-    ) -> Result<()> {
-        (**self).emit_add_wide(
-            operation, low, high, left_low, left_high, right_low, right_high,
-        )
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_trap(&mut self, kind: u32, pc: u32) -> Result<()> {
-        (**self).emit_trap(kind, pc)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_return(&mut self) -> Result<()> {
-        (**self).emit_return()
+    fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
+        (**self).emit_trap(trapped)
     }
 }
 
@@ -1855,10 +1042,16 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     /// answer the same file length.
     const REGISTERS: usize = T::REGISTERS;
 
+    ::polyasm_format::opcode_registry!(forwarded_emitters);
+
     /// Forwards to the value held.
     #[inline]
-    fn select(&self, step: Step, into: &mut [Self::Emit]) -> Result<usize> {
-        (**self).select(step, into)
+    fn select(
+        &self,
+        opcode: &OpCode<'_>,
+        into: &mut [Self::Emit],
+    ) -> Result<usize> {
+        (**self).select(opcode, into)
     }
 
     /// Forwards to the value held.
@@ -1881,151 +1074,6 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     #[inline]
     fn close(&mut self) -> Result<usize> {
         (**self).close()
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_const(
-        &mut self,
-        operation: u32,
-        register: u8,
-        value: u128,
-    ) -> Result<()> {
-        (**self).emit_const(operation, register, value)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_move(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
-        (**self).emit_move(operation, into, from)
-    }
-
-    /// Forwarded rather than inherited. The trait supplies a default for this
-    /// method, so a blanket implementation that left it out would answer the
-    /// default while the value it wraps answers its own override.
-    #[inline]
-    fn emit_select(
-        &mut self,
-        operation: u32,
-        into: u8,
-        condition: u8,
-        when_true: u8,
-        when_false: u8,
-    ) -> Result<()> {
-        (**self).emit_select(operation, into, condition, when_true, when_false)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_binary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-    ) -> Result<()> {
-        (**self).emit_binary(operation, into, left, right)
-    }
-
-    /// Forwarded rather than inherited. The trait supplies a default for this
-    /// method, so a blanket implementation that left it out would answer the
-    /// default while the value it wraps answers its own override.
-    #[inline]
-    fn emit_multiply_add(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-        addend: u8,
-    ) -> Result<()> {
-        (**self).emit_multiply_add(operation, into, left, right, addend)
-    }
-
-    /// Forwarded rather than inherited. The trait supplies a default for this
-    /// method, so a blanket implementation that left it out would answer the
-    /// default while the value it wraps answers its own override.
-    #[inline]
-    fn emit_multiply_wide(
-        &mut self,
-        operation: u32,
-        low: u8,
-        high: u8,
-        left: u8,
-        right: u8,
-    ) -> Result<()> {
-        (**self).emit_multiply_wide(operation, low, high, left, right)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_binary_constant(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        immediate: i64,
-    ) -> Result<()> {
-        (**self).emit_binary_constant(operation, into, left, immediate)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_load(
-        &mut self,
-        operation: u32,
-        into: u8,
-        base: u8,
-        offset: i64,
-    ) -> Result<()> {
-        (**self).emit_load(operation, into, base, offset)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_store(
-        &mut self,
-        operation: u32,
-        from: u8,
-        base: u8,
-        offset: i64,
-    ) -> Result<()> {
-        (**self).emit_store(operation, from, base, offset)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_jump(&mut self, target: u32) -> Result<()> {
-        (**self).emit_jump(target)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_branch(
-        &mut self,
-        operation: u32,
-        left: u8,
-        right: u8,
-        immediate: i64,
-        target: u32,
-    ) -> Result<()> {
-        (**self).emit_branch(operation, left, right, immediate, target)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
@@ -2062,8 +1110,14 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
 
     /// Forwards to the value borrowed.
     #[inline]
-    fn at_cell(&mut self, reaches: bool) {
-        (**self).at_cell(reaches)
+    fn at_cell(&mut self) {
+        (**self).at_cell()
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn off_cell(&mut self) {
+        (**self).off_cell()
     }
 
     /// Forwards to the value borrowed.
@@ -2074,8 +1128,14 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
 
     /// Forwards to the value borrowed.
     #[inline]
-    fn joined(&mut self, elsewhere: bool) {
-        (**self).joined(elsewhere)
+    fn joined(&mut self) {
+        (**self).joined()
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn entered_once(&mut self) {
+        (**self).entered_once()
     }
 
     /// Forwards to the value borrowed.
@@ -2086,8 +1146,14 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
 
     /// Forwards to the value borrowed.
     #[inline]
-    fn chained(&mut self, carried: bool) {
-        (**self).chained(carried)
+    fn on_chain(&mut self) {
+        (**self).on_chain()
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn off_chain(&mut self) {
+        (**self).off_chain()
     }
 
     /// Forwards to the value borrowed.
@@ -2096,34 +1162,9 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
         (**self).at_pc(pc)
     }
 
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_frame_pointer(&mut self, into: u8) -> Result<()> {
-        (**self).emit_frame_pointer(into)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()> {
-        (**self).emit_call(record, arguments)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_call_indirect(&mut self, register: u8) -> Result<()> {
-        (**self).emit_call_indirect(register)
-    }
-
-    /// Forwarded rather than inherited. The trait supplies a default for this
-    /// method, so a blanket implementation that left it out would answer the
-    /// default while the value it wraps answers its own override, the borrow
-    /// and the borrowed would disagree.
+    /// Forwards to the value held. No default stands on this method, so the
+    /// held implementation always defines one and there is nothing this could
+    /// accidentally inherit.
     #[inline]
     fn emit_call_foreign(
         &mut self,
@@ -2133,141 +1174,12 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
         (**self).emit_call_foreign(record, machine)
     }
 
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
+    /// Forwards to the value held. The trait requires this method, so the
+    /// held implementation always defines one and there is no default this
     /// could accidentally inherit.
     #[inline]
-    fn emit_host_call(&mut self, ordinal: u32) -> Result<()> {
-        (**self).emit_host_call(ordinal)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_frame_open(&mut self, bytes: u32, saved: u32) -> Result<()> {
-        (**self).emit_frame_open(bytes, saved)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_frame_close(&mut self, bytes: u32, saved: u32) -> Result<()> {
-        (**self).emit_frame_close(bytes, saved)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
-        (**self).emit_unary(operation, into, from)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_memory(
-        &mut self,
-        helper: u32,
-        destination: u8,
-        source: u8,
-        count: u8,
-    ) -> Result<()> {
-        (**self).emit_memory(helper, destination, source, count)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_memory_constant(
-        &mut self,
-        helper: u32,
-        destination: u8,
-        source: u8,
-        bytes: u64,
-    ) -> Result<bool> {
-        (**self).emit_memory_constant(helper, destination, source, bytes)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_vector(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-    ) -> Result<()> {
-        (**self).emit_vector(operation, into, left, right)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_atomic(
-        &mut self,
-        operation: u32,
-        into: u8,
-        base: u8,
-        offset: i64,
-        operand: u8,
-    ) -> Result<()> {
-        (**self).emit_atomic(operation, into, base, offset, operand)
-    }
-
-    /// Forwards to the value borrowed, so a borrowed machine that spells a
-    /// byte shuffle is not answered by the refusing default instead.
-    #[inline]
-    fn emit_shuffle(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-        mask: u128,
-    ) -> Result<()> {
-        (**self).emit_shuffle(operation, into, left, right, mask)
-    }
-
-    /// Forwards to the value borrowed, so a borrowed machine that spells a
-    /// doubled-width sum is not answered by the refusing default instead.
-    #[inline]
-    fn emit_add_wide(
-        &mut self,
-        operation: u32,
-        low: u8,
-        high: u8,
-        left_low: u8,
-        left_high: u8,
-        right_low: u8,
-        right_high: u8,
-    ) -> Result<()> {
-        (**self).emit_add_wide(
-            operation, low, high, left_low, left_high, right_low, right_high,
-        )
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_trap(&mut self, kind: u32, pc: u32) -> Result<()> {
-        (**self).emit_trap(kind, pc)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn emit_return(&mut self) -> Result<()> {
-        (**self).emit_return()
+    fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
+        (**self).emit_trap(trapped)
     }
 }
 
@@ -2313,13 +1225,20 @@ pub trait Machines<P: Program + ?Sized> {
     /// cannot pass a different one and nothing would check it.
     const COUNT: u16;
 
-    /// Answers what the machine at one index says of itself.
+    /// Answers what the machine at one index says of itself, and nothing for
+    /// an index this set does not hold.
     ///
     /// A placement is handed these in index order, so the answer at `index` is
     /// what [`crate::placement::Placed::Machine`] carrying that index means.
-    /// An index this set does not hold answers the empty capability set, which
-    /// no placement chooses; a walk that reads [`Self::COUNT`] never asks.
-    fn capabilities(&self, index: u16) -> Capabilities;
+    ///
+    /// An [`Option`], because a set of two machines has no third and *no
+    /// machine* is not the same statement as *a machine that spells nothing*.
+    /// The empty capability set is an answer a member may genuinely give — a
+    /// machine that claims no extension says exactly that — so a set answering
+    /// it for an absent index made the two indistinguishable, and a caller
+    /// walking one index past the end read a member that was never there as a
+    /// member that could do nothing.
+    fn capabilities(&self, index: u16) -> Option<Capabilities>;
 
     /// Writes one record's bytes for the machine at one index.
     ///
@@ -2345,11 +1264,11 @@ impl<P: Program + ?Sized> Machines<P> for () {
     /// No machines, so no index names one.
     const COUNT: u16 = 0;
 
-    /// Answers the empty capability set, since there is no machine at any
-    /// index to have said otherwise.
+    /// Answers nothing at every index, because this set holds no machine for
+    /// any index to name.
     #[inline]
-    fn capabilities(&self, _index: u16) -> Capabilities {
-        Capabilities::default()
+    fn capabilities(&self, _index: u16) -> Option<Capabilities> {
+        None
     }
 
     /// Refuses, because an empty set has no member to direct a record into.
@@ -2391,13 +1310,13 @@ where
     let bound = machine.upper_bound(program, record);
     let mut emits = vec![M::Emit::default(); bound];
     let selected = machine.region(program, record, &mut emits)?;
-    let Some(selected) = emits.get(..selected) else {
-        refuse!(
+    let selected = emits.get(..selected).ok_or_else(|| {
+        refused!(
             InvalidData,
             "a machine selected more than the {bound} emits it said record \
              {record} would take"
         )
-    };
+    })?;
     machine.finish(selected, into)
 }
 
@@ -2414,13 +1333,15 @@ macro_rules! machines {
             /// How many machines this tuple holds, which is its arity.
             const COUNT: u16 = $count;
 
-            /// Answers the member at `index`, or the empty set where the
-            /// tuple has no such member.
+            /// Answers the member at `index`, and nothing where the tuple has
+            /// no such member.
             #[inline]
-            fn capabilities(&self, index: u16) -> Capabilities {
+            fn capabilities(&self, index: u16) -> Option<Capabilities> {
                 match index {
-                    $($index => Environment::capabilities(&self.$index),)+
-                    _ => Capabilities::default(),
+                    $($index => Some(
+                        Environment::capabilities(&self.$index)
+                    ),)+
+                    _ => None,
                 }
             }
 
@@ -2459,3 +1380,562 @@ machines!(2; (0, M0), (1, M1));
 machines!(3; (0, M0), (1, M1), (2, M2));
 
 machines!(4; (0, M0), (1, M1), (2, M2), (3, M3));
+
+#[cfg(test)]
+mod tests {
+    use ::alloc::{boxed::Box, format, string::String, vec::Vec};
+
+    use ::polyasm_format::{
+        executable::Opcode,
+        operands::{OpCode, carried},
+    };
+    use ::wasm_direct_core::error::bail;
+
+    use super::{Emitter, Placed, Trapped};
+    use crate::{Result, capability::Capabilities, environment::Environment};
+
+    /// What one row's method was reached with.
+    ///
+    /// Both halves, because the entry can fail in two ways that a count of
+    /// calls reads alike: it can reach the wrong row's method, and it can
+    /// reach the right one having lost the operands on the way.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct Reached {
+        /// The operands the method was handed, spelled by the field names the
+        /// row declares, which is what the derived formatting writes.
+        operands: String,
+
+        /// The row whose own method ran.
+        row: Opcode,
+    }
+
+    /// Answers whether each instruction walked was answered by its own row's
+    /// method, in the order the instructions were walked.
+    ///
+    /// The whole of what the entry claims, written once so a machine that
+    /// holds it and a machine that breaks it are read by the same sentence.
+    /// A judge that only counted calls would pass every machine below.
+    fn answered(reached: &[Reached], rows: &[Opcode]) -> bool {
+        reached.len() == rows.len()
+            && reached.iter().zip(rows).all(|(one, row)| one.row == *row)
+    }
+
+    /// One row's body on the machine that says which row it is.
+    ///
+    /// The body a machine is supposed to write: it spells its own row and
+    /// hands nothing to a body shared with another.
+    macro_rules! naming_row {
+        ([] $name:ident [$($bank:tt)*] [$($attribute:tt)*]
+            [$($parameter:ident: $kind:ty = $source:tt),*]) => {
+            $($attribute)*
+            fn ${concat(emit_, $name)}(
+                &mut self,
+                operands: &carried::$name<'_>,
+            ) -> Result<()> {
+                self.reached.push(Reached {
+                    operands: format!("{operands:?}"),
+                    row: Opcode::$name,
+                });
+                Ok(())
+            }
+        };
+    }
+
+    /// One row's body on the machine that gives up which row it is.
+    ///
+    /// Every row answers as one row. Nothing about the surface says so: the
+    /// trait is implemented whole, five hundred and fifty methods exist under
+    /// five hundred and fifty names, and a coverage read that walks names
+    /// reads this machine and the one above as the same machine.
+    macro_rules! forgetting_row {
+        ([] $name:ident [$($bank:tt)*] [$($attribute:tt)*]
+            [$($parameter:ident: $kind:ty = $source:tt),*]) => {
+            $($attribute)*
+            fn ${concat(emit_, $name)}(
+                &mut self,
+                _operands: &carried::$name<'_>,
+            ) -> Result<()> {
+                self.reached.push(Reached {
+                    operands: String::new(),
+                    row: Opcode::Nop,
+                });
+                Ok(())
+            }
+        };
+    }
+
+    /// One row's body on the machine that refuses every row.
+    ///
+    /// The second thing a name cannot see. This machine answers no row at all
+    /// and its surface is indistinguishable from both machines above.
+    macro_rules! refusing_row {
+        ([] $name:ident [$($bank:tt)*] [$($attribute:tt)*]
+            [$($parameter:ident: $kind:ty = $source:tt),*]) => {
+            $($attribute)*
+            fn ${concat(emit_, $name)}(
+                &mut self,
+                _operands: &carried::$name<'_>,
+            ) -> Result<()> {
+                bail!(Unsupported, "this machine has answered no row")
+            }
+        };
+    }
+
+    /// Hands the registry to [`naming_row`].
+    macro_rules! naming_rows {
+        ($($rows:tt)*) => {
+            $crate::emitter_methods!([naming_row] $($rows)*);
+        };
+    }
+
+    /// Hands the registry to [`forgetting_row`].
+    macro_rules! forgetting_rows {
+        ($($rows:tt)*) => {
+            $crate::emitter_methods!([forgetting_row] $($rows)*);
+        };
+    }
+
+    /// Hands the registry to [`refusing_row`].
+    macro_rules! refusing_rows {
+        ($($rows:tt)*) => {
+            $crate::emitter_methods!([refusing_row] $($rows)*);
+        };
+    }
+
+    /// The machine whose every body spells its own row.
+    #[derive(Default)]
+    struct Naming {
+        /// What each method that ran was reached with.
+        reached: Vec<Reached>,
+    }
+
+    /// The machine whose every body answers as one row.
+    #[derive(Default)]
+    struct Forgetting {
+        /// What each method that ran was reached with.
+        reached: Vec<Reached>,
+    }
+
+    /// The machine whose every body refuses.
+    #[derive(Default)]
+    struct Refusing {
+        /// Never written, because no body of this machine answers.
+        reached: Vec<Reached>,
+    }
+
+    impl Environment for Naming {
+        #[inline]
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::default()
+        }
+
+        #[inline]
+        fn linear(&mut self) -> &mut [u8] {
+            &mut []
+        }
+
+        #[inline]
+        fn registers(&mut self) -> &mut [u64] {
+            &mut []
+        }
+
+        #[inline]
+        fn enter(&mut self, _record: u32) -> Result<u32> {
+            Ok(0)
+        }
+
+        #[inline]
+        fn call(
+            &mut self,
+            _ordinal: u32,
+            _arguments: &[u64],
+            _answers: &mut [u64],
+        ) -> Result<usize> {
+            Ok(0)
+        }
+    }
+
+    impl Environment for Forgetting {
+        #[inline]
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::default()
+        }
+
+        #[inline]
+        fn linear(&mut self) -> &mut [u8] {
+            &mut []
+        }
+
+        #[inline]
+        fn registers(&mut self) -> &mut [u64] {
+            &mut []
+        }
+
+        #[inline]
+        fn enter(&mut self, _record: u32) -> Result<u32> {
+            Ok(0)
+        }
+
+        #[inline]
+        fn call(
+            &mut self,
+            _ordinal: u32,
+            _arguments: &[u64],
+            _answers: &mut [u64],
+        ) -> Result<usize> {
+            Ok(0)
+        }
+    }
+
+    impl Environment for Refusing {
+        #[inline]
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::default()
+        }
+
+        #[inline]
+        fn linear(&mut self) -> &mut [u8] {
+            &mut []
+        }
+
+        #[inline]
+        fn registers(&mut self) -> &mut [u64] {
+            &mut []
+        }
+
+        #[inline]
+        fn enter(&mut self, _record: u32) -> Result<u32> {
+            Ok(0)
+        }
+
+        #[inline]
+        fn call(
+            &mut self,
+            _ordinal: u32,
+            _arguments: &[u64],
+            _answers: &mut [u64],
+        ) -> Result<usize> {
+            Ok(0)
+        }
+    }
+
+    impl Emitter for Naming {
+        type Emit = ();
+
+        const REGISTERS: usize = 0;
+
+        ::polyasm_format::opcode_registry!(naming_rows);
+
+        #[inline]
+        fn select(
+            &self,
+            _opcode: &OpCode<'_>,
+            _into: &mut [Self::Emit],
+        ) -> Result<usize> {
+            Ok(0)
+        }
+
+        #[inline]
+        fn finish(
+            &self,
+            _emits: &[Self::Emit],
+            _into: &mut [u8],
+        ) -> Result<usize> {
+            Ok(0)
+        }
+
+        #[inline]
+        fn open(&mut self, _record: u32) -> Result<()> {
+            Ok(())
+        }
+
+        #[inline]
+        fn close(&mut self) -> Result<usize> {
+            Ok(0)
+        }
+
+        #[inline]
+        fn emit_label(&mut self, _step: u32) -> Result<()> {
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_call_foreign(
+            &mut self,
+            _record: u32,
+            _machine: Placed,
+        ) -> Result<()> {
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_trap(&mut self, _trapped: Trapped) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Emitter for Forgetting {
+        type Emit = ();
+
+        const REGISTERS: usize = 0;
+
+        ::polyasm_format::opcode_registry!(forgetting_rows);
+
+        #[inline]
+        fn select(
+            &self,
+            _opcode: &OpCode<'_>,
+            _into: &mut [Self::Emit],
+        ) -> Result<usize> {
+            Ok(0)
+        }
+
+        #[inline]
+        fn finish(
+            &self,
+            _emits: &[Self::Emit],
+            _into: &mut [u8],
+        ) -> Result<usize> {
+            Ok(0)
+        }
+
+        #[inline]
+        fn open(&mut self, _record: u32) -> Result<()> {
+            Ok(())
+        }
+
+        #[inline]
+        fn close(&mut self) -> Result<usize> {
+            Ok(0)
+        }
+
+        #[inline]
+        fn emit_label(&mut self, _step: u32) -> Result<()> {
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_call_foreign(
+            &mut self,
+            _record: u32,
+            _machine: Placed,
+        ) -> Result<()> {
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_trap(&mut self, _trapped: Trapped) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Emitter for Refusing {
+        type Emit = ();
+
+        const REGISTERS: usize = 0;
+
+        ::polyasm_format::opcode_registry!(refusing_rows);
+
+        #[inline]
+        fn select(
+            &self,
+            _opcode: &OpCode<'_>,
+            _into: &mut [Self::Emit],
+        ) -> Result<usize> {
+            Ok(0)
+        }
+
+        #[inline]
+        fn finish(
+            &self,
+            _emits: &[Self::Emit],
+            _into: &mut [u8],
+        ) -> Result<usize> {
+            Ok(0)
+        }
+
+        #[inline]
+        fn open(&mut self, _record: u32) -> Result<()> {
+            Ok(())
+        }
+
+        #[inline]
+        fn close(&mut self) -> Result<usize> {
+            Ok(0)
+        }
+
+        #[inline]
+        fn emit_label(&mut self, _step: u32) -> Result<()> {
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_call_foreign(
+            &mut self,
+            _record: u32,
+            _machine: Placed,
+        ) -> Result<()> {
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_trap(&mut self, _trapped: Trapped) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The instructions every judge below walks, and the rows they name.
+    ///
+    /// Chosen for the shapes the record exists for: a row with no operands, a
+    /// row of same-typed registers, the two addressed rows whose adjacent
+    /// `u8` slots mean opposite things, the one row that borrows its
+    /// landings, and the two rows that carry a record and a counter.
+    fn walked() -> ([OpCode<'static>; 7], [Opcode; 7]) {
+        const LANDINGS: [Option<u32>; 3] = [Some(4), Some(9), None];
+
+        (
+            [
+                OpCode::Nop(carried::Nop {}),
+                OpCode::XDiv32S(Default::default()),
+                OpCode::XLoad32LeO32(carried::XLoad32LeO32 {
+                    base: 7,
+                    displacement: -16,
+                    value: 3,
+                }),
+                OpCode::XLoad32LeG32(carried::XLoad32LeG32 {
+                    address: 4,
+                    bound: 3,
+                    displacement: 5,
+                    memory: 2,
+                    value: 1,
+                }),
+                OpCode::BrTable32(carried::BrTable32 {
+                    arms: &LANDINGS,
+                    index: 1,
+                }),
+                OpCode::Call(carried::Call { record: 9 }),
+                OpCode::Trap(carried::Trap { site: 22 }),
+            ],
+            [
+                Opcode::Nop,
+                Opcode::XDiv32S,
+                Opcode::XLoad32LeO32,
+                Opcode::XLoad32LeG32,
+                Opcode::BrTable32,
+                Opcode::Call,
+                Opcode::Trap,
+            ],
+        )
+    }
+
+    /// The entry reaches the row its value names.
+    ///
+    /// A caller holds an instruction as a value and makes one call. It never
+    /// names a row's own method, so it has nowhere to write a branch, and the
+    /// branch it does not write is the one this checks was written correctly
+    /// where the enum is declared.
+    #[test]
+    fn the_entry_reaches_the_row_the_value_names() {
+        let (instructions, rows) = walked();
+        let mut machine = Naming::default();
+
+        for instruction in &instructions {
+            machine.emit(instruction).unwrap();
+        }
+
+        assert!(answered(&machine.reached, &rows));
+    }
+
+    /// A body that gives up its row is not read as having answered it.
+    ///
+    /// The negative half of the judge above, and the failure a coverage read
+    /// cannot see: this machine implements every row under every name, so
+    /// counting names reads it as complete. What it does not do is answer any
+    /// of them, and the judge says so.
+    #[test]
+    fn a_body_that_gives_up_its_row_is_not_read_as_answering_it() {
+        let (instructions, rows) = walked();
+        let mut machine = Forgetting::default();
+
+        for instruction in &instructions {
+            machine.emit(instruction).unwrap();
+        }
+
+        assert_eq!(machine.reached.len(), rows.len());
+        assert!(!answered(&machine.reached, &rows));
+    }
+
+    /// A body that refuses is not read as having answered.
+    ///
+    /// The second thing the name cannot see. Every method exists, the trait
+    /// is implemented whole, and the machine answers nothing. The judge
+    /// separates it from the machine that answers, and the count of methods
+    /// does not.
+    #[test]
+    fn a_body_that_refuses_is_not_read_as_answering() {
+        let (instructions, rows) = walked();
+        let mut machine = Refusing::default();
+
+        for instruction in &instructions {
+            assert!(machine.emit(instruction).is_err());
+        }
+
+        assert!(machine.reached.is_empty());
+        assert!(!answered(&machine.reached, &rows));
+    }
+
+    /// Two operands of one type reach the method under the names they were
+    /// written with.
+    ///
+    /// `value` and `base` are both `u8` and adjacent. Written positionally
+    /// the other way round, the call compiled and the machine loaded through
+    /// the wrong register; written as fields, the two spellings are two
+    /// values, and this checks that the difference survives the entry, the
+    /// distribution and the method rather than only the struct.
+    #[test]
+    fn two_operands_of_one_type_reach_the_method_under_their_own_names() {
+        let written = OpCode::XLoad32LeO32(carried::XLoad32LeO32 {
+            base: 7,
+            displacement: 0,
+            value: 3,
+        });
+        let swapped = OpCode::XLoad32LeO32(carried::XLoad32LeO32 {
+            base: 3,
+            displacement: 0,
+            value: 7,
+        });
+        let mut machine = Naming::default();
+
+        machine.emit(&written).unwrap();
+        machine.emit(&swapped).unwrap();
+
+        assert_eq!(machine.reached[0].row, machine.reached[1].row);
+        assert_ne!(machine.reached[0].operands, machine.reached[1].operands);
+        assert!(machine.reached[0].operands.contains("value: 3"));
+        assert!(machine.reached[0].operands.contains("base: 7"));
+    }
+
+    /// A borrow and a box reach the row the machine they hold would.
+    ///
+    /// The forwarding bodies have no other caller in this crate, so without
+    /// this the two wrappers are compiled and never asked. Each is entered
+    /// through the trait by name rather than by method syntax, because method
+    /// syntax would reach the held machine directly and judge nothing.
+    #[test]
+    fn a_borrow_and_a_box_reach_the_row_the_machine_they_hold_would() {
+        let (instructions, rows) = walked();
+
+        let mut machine = Naming::default();
+        let mut borrowed = &mut machine;
+        for instruction in &instructions {
+            Emitter::emit(&mut borrowed, instruction).unwrap();
+        }
+        assert!(answered(&machine.reached, &rows));
+
+        let mut boxed = Box::new(Naming::default());
+        for instruction in &instructions {
+            Emitter::emit(&mut boxed, instruction).unwrap();
+        }
+        assert!(answered(&boxed.reached, &rows));
+    }
+}

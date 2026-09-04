@@ -47,14 +47,13 @@
 //! plugin meets a refusal, and never an image that is half rewritten.
 
 use crate::portable::{decode::decode, link::link};
-use ::alloc::{string::String, vec::Vec};
+use ::alloc::vec::Vec;
 use ::polyasm_format::{
     error::{Error, ErrorKind},
-    ir::{Program, Record, STEP_REGISTERS, Step},
-    register::Register,
+    ir::{Program, Record, Site},
+    operands::OpCode,
     result::Result as WireResult,
 };
-use ::wasm_direct_core::primitive::Primitive;
 
 use crate::Result;
 
@@ -72,75 +71,22 @@ pub struct Image {
 
     /// The record a run of this image begins at, absent where the container
     /// header named no entry.
+    ///
+    /// The one answer the decoded program cannot give: a decoded program is
+    /// entered wherever its lifecycle table says, and the single entry is a
+    /// claim the container header makes about the whole file.
     entry: Option<u32>,
 
-    /// Where each record's steps begin in [`Image::steps`].
+    /// The linked, decoded form of the same bytes.
     ///
-    /// Held beside the records because [`Record`] carries a program counter
-    /// and no index, and a reader asking for one step should not have
-    /// to search for the record that holds it.
-    firsts: Vec<u32>,
-
-    /// The linker name of each record, in ordinal order.
-    names: Vec<String>,
-
-    /// Every record, in ordinal order.
-    records: Vec<Record>,
-
-    /// Every record's steps, end to end in ordinal order.
-    steps: Vec<Step>,
-
-    /// The record each call step enters, parallel to [`Image::steps`].
-    ///
-    /// Held apart from the step for the reason [`Program::callee`] exists at
-    /// all: a target is an index within its own record, so a destination that
-    /// leaves the record has nowhere to sit in a [`Step`] and is dropped by
-    /// the decode that narrows it. This is where it is kept instead, so a
-    /// machine walking this image can still spell a call.
-    callees: Vec<Option<u32>>,
-
-    /// The jump-table arms each step names, parallel to [`Image::steps`],
-    /// as indices *within the record that holds the step*.
-    ///
-    /// Held apart from the step because a table is the one operand whose
-    /// length belongs to the program rather than to the opcode, and folding
-    /// it into [`Step`] would make every step as large as the widest table.
-    ///
-    /// Rebased by [`local_target`] on the way in, for the same reason
-    /// [`Step::target`] is: the decoder resolves an arm to a program-wide
-    /// index, and handing that straight through would name a step of some
-    /// other record. An arm that cannot be rebased is `None`.
-    tables: Vec<Vec<Option<u32>>>,
-
-    /// The wide immediate each step carries, parallel to [`Image::steps`].
-    ///
-    /// Held apart from the step for the reason the tables are: a lane order
-    /// is a hundred and twenty-eight bits and three rows of the registry
-    /// carry one, so widening [`Step`] to hold it would cost every step in
-    /// every program the width of an operand almost none of them name.
-    ///
-    /// A step whose schema names no order keeps zero here and is never asked:
-    /// zero is a lane order and not an absence, so what tells the two apart
-    /// is the schema and never the value.
-    masks: Vec<u128>,
-}
-
-/// Rebases a resolved program-wide step index onto the record that holds it.
-///
-/// [`Step::target`] is an index *into the record*, not into the program, so a
-/// transfer decoded as an absolute index has to have the record's own start
-/// subtracted before it is stored. Handing the absolute index straight through
-/// names a step in some other record, and every plugin that follows a branch
-/// would follow it to the wrong place.
-///
-/// Anything that cannot be rebased answers `None`: no resolution at all, a
-/// target below the record's start, or one past its last step. Those are the
-/// same three refusals `polytime-portable` makes when it builds its own view,
-/// and the two must agree or a program read through this type would disagree
-/// with the same program read through the loader.
-fn local_target(resolved: Option<u32>, first: u32, count: u32) -> Option<u32> {
-    let local = resolved?.checked_sub(first)?;
-    (local < count).then_some(local)
+    /// Every record question is answered from here and from nowhere else.
+    /// Records, names, step counts and callees were each kept a second time
+    /// beside this, rebuilt at construction from the very program that
+    /// already answered them, and a second copy of an answer is a second
+    /// answer: the copy indexed records by position and so read the wrong
+    /// body for any image whose record numbers were not dense, while the
+    /// program beside it read the right one.
+    program: crate::portable::decode::Program,
 }
 
 impl Image {
@@ -176,7 +122,7 @@ impl Image {
     ///
     /// An image carrying no boundary record is placed the same either way,
     /// so a caller that has genuinely nothing to state may still say so.
-    pub fn new(bytes: Vec<u8>, heap_end: Option<u64>) -> Result<Self> {
+    pub fn try_linked(bytes: Vec<u8>, heap_end: Option<u64>) -> Result<Self> {
         let Ok(crate::portable::container::ExecutableContainer {
             header,
             sections,
@@ -199,91 +145,17 @@ impl Image {
             Ok(program) => program,
         };
 
-        let mut image = Self {
-            constants,
-            entry: header.entry(),
-            ..Self::default()
-        };
         for held in &raw {
-            let ordinal = held.record;
-            let Some(function) = program.function_by_record(ordinal) else {
+            if program.record(held.record).is_none() {
                 refuse!(InvalidData, "a record decoded to no body");
-            };
-            let Ok(first) = u32::try_from(image.steps.len()) else {
-                refuse!(
-                    OutOfMemory,
-                    "an image carries more steps than a program"
-                );
-            };
-            let count = function.count;
-            for step in 0..count {
-                let Some(decoded) = function
-                    .first
-                    .checked_add(step)
-                    .and_then(|at| program.at(at))
-                else {
-                    refuse!(
-                        InvalidData,
-                        "a record names a step it has not got"
-                    );
-                };
-                let mut registers = [Register::ZERO; STEP_REGISTERS];
-                for (slot, value) in
-                    registers.iter_mut().zip(decoded.regs.iter())
-                {
-                    *slot = Register::new(*value);
-                }
-                let callee = program.callee(ordinal, step);
-                image.steps.push(Step {
-                    opcode: decoded.opcode,
-                    registers,
-                    immediate: decoded.immediate,
-                    auxiliary: decoded.aux,
-                    mask: decoded.mask,
-                    target: local_target(
-                        decoded.target_index,
-                        function.first,
-                        function.count,
-                    ),
-                    callee,
-                    pc: decoded.pc,
-                });
-                image.tables.push(
-                    decoded
-                        .targets
-                        .iter()
-                        .map(|arm| {
-                            local_target(
-                                Some(*arm),
-                                function.first,
-                                function.count,
-                            )
-                        })
-                        .collect(),
-                );
-                image.masks.push(decoded.mask);
-                image.callees.push(callee);
             }
-            image.records.push(Record {
-                ordinal,
-                steps: count,
-                pc: held.start,
-                code_size: held.code_size,
-            });
-            image.firsts.push(first);
-            image.names.push(held.name.clone());
         }
-        image.bytes = bytes;
-        Ok(image)
-    }
-
-    /// Answers where one record's steps begin.
-    #[inline]
-    fn first(&self, record: u32) -> Option<usize> {
-        usize::try_from(record)
-            .ok()
-            .and_then(|record| self.firsts.get(record))
-            .and_then(|first| usize::try_from(*first).ok())
+        Ok(Self {
+            bytes,
+            constants,
+            entry: header.entry,
+            program,
+        })
     }
 }
 
@@ -294,72 +166,67 @@ impl Program for Image {
         self.entry
     }
 
-    /// Answers how many records the image defines.
+    /// Answers one past the highest record number the image defines.
+    ///
+    /// Named through the trait for the reason [`Program::at`] below is: the
+    /// decoded program answers a walk of its records under this name too, and
+    /// the short call reaches the iterator rather than the count.
     #[inline]
     fn records(&self) -> u32 {
-        u32::from_usize_or_max(self.records.len())
+        Program::records(&self.program)
     }
 
     /// Answers one record by ordinal.
     #[inline]
     fn record(&self, ordinal: u32) -> Option<Record> {
-        usize::try_from(ordinal)
-            .ok()
-            .and_then(|ordinal| self.records.get(ordinal))
-            .copied()
+        self.program.record(ordinal)
     }
 
     /// Answers one record's linker name.
     ///
-    /// An ordinal past the end answers the empty name rather than refusing,
+    /// An ordinal naming no body answers the empty name rather than refusing,
     /// because a name is used for diagnosis and a diagnostic that panics is
     /// worse than one that says nothing.
     #[inline]
     fn record_name(&self, ordinal: u32) -> &str {
-        usize::try_from(ordinal)
-            .ok()
-            .and_then(|ordinal| self.names.get(ordinal))
-            .map(String::as_str)
-            .unwrap_or_default()
+        self.program.record_name(ordinal)
     }
 
     /// Answers how many steps one record carries.
     #[inline]
-    fn steps(&self, record: u32) -> u32 {
-        self.record(record)
-            .map(|held| held.steps)
-            .unwrap_or_default()
+    fn length(&self, record: u32) -> u32 {
+        self.program.length(record)
     }
 
-    /// Answers one step of one record.
-    fn step(&self, record: u32, index: u32) -> Option<Step> {
-        let first = self.first(record)?;
-        let count = self.record(record)?.steps;
-        if index >= count {
-            return None;
-        }
-        let index = usize::try_from(index).ok()?;
-        self.steps.get(first.checked_add(index)?).copied()
+    /// Answers one row of one record.
+    ///
+    /// Named through the trait, because the decoded program also answers a
+    /// flat program-wide index under this name and a call written the short
+    /// way reaches that one: it takes a number where this takes a site, and a
+    /// record ordinal would have been read as an instruction index.
+    #[inline]
+    fn at(&self, site: Site) -> Option<OpCode<'_>> {
+        Program::at(&self.program, site)
     }
 
     /// Answers the record one call step enters.
     ///
-    /// Read off the table the decode filled when this image is built, so it
-    /// costs one index and agrees with every other answer here by
-    /// construction. A step that is not a call, and an index naming no step,
-    /// both answer `None`.
+    /// A step that is not a call, and an index naming no step, both answer
+    /// `None`.
     #[inline]
-    fn callee(&self, record: u32, index: u32) -> Option<u32> {
-        let first = self.first(record)?;
-        let count = self.record(record)?.steps;
-        if index >= count {
-            return None;
-        }
-        let index = usize::try_from(index).ok()?;
-        self.callees
-            .get(first.checked_add(index)?)
-            .copied()
-            .flatten()
+    fn callee(&self, site: Site) -> Option<u32> {
+        self.program.callee(site)
+    }
+
+    /// Answers the counter the image gave one step.
+    ///
+    /// Forwarded, because this type holds a decoded program and that program
+    /// kept the counter it read each step at. Answering `None` here instead
+    /// would say the image gave its steps none, which is the one thing this
+    /// type cannot say.
+    #[inline]
+    fn counter(&self, site: Site) -> Option<u32> {
+        self.program.counter(site)
     }
 
     /// Refuses to replace a step.
@@ -369,23 +236,21 @@ impl Program for Image {
     /// The refusal is `LimitExceeded` because that is what a fixed arena has
     /// to say: there is no room, and there never will be.
     #[inline]
-    fn replace_step(
+    fn replace(
         &mut self,
-        _record: u32,
-        _index: u32,
-        _step: Step,
+        _site: Site,
+        _opcode: &OpCode<'_>,
     ) -> WireResult<()> {
         Err(Error::module(ErrorKind::LimitExceeded))
     }
 
     /// Refuses to stage a step, for the same reason as
-    /// [`Program::replace_step`].
+    /// [`Program::replace`].
     #[inline]
     fn stage(
         &mut self,
-        _record: u32,
-        _index: u32,
-        _step: Step,
+        _site: Site,
+        _opcode: &OpCode<'_>,
     ) -> WireResult<()> {
         Err(Error::module(ErrorKind::LimitExceeded))
     }
@@ -394,61 +259,6 @@ impl Program for Image {
     #[inline]
     fn commit(&mut self) -> WireResult<()> {
         Ok(())
-    }
-
-    /// Copies the jump-table arms one step names, answering how many there
-    /// are.
-    fn table(
-        &self,
-        record: u32,
-        index: u32,
-        arms: &mut [Option<u32>],
-    ) -> usize {
-        let Some(first) = self.first(record) else {
-            return 0;
-        };
-        let Ok(index) = usize::try_from(index) else {
-            return 0;
-        };
-        let Some(held) = first
-            .checked_add(index)
-            .and_then(|offset| self.tables.get(offset))
-        else {
-            return 0;
-        };
-        let taken = held.len().min(arms.len());
-        let (Some(destination), Some(source)) =
-            (arms.get_mut(..taken), held.get(..taken))
-        else {
-            return 0;
-        };
-        destination.copy_from_slice(source);
-        held.len()
-    }
-
-    /// Answers the wide immediate one step carries.
-    ///
-    /// Read off the column the decode filled when this image is built, the
-    /// way the jump-table arms beside it are, so the answer costs one index
-    /// and agrees with the bytes by construction.
-    ///
-    /// An index naming no step answers zero, which is the same answer a step
-    /// whose schema names no order gives. That is not the two being confused:
-    /// a step naming no order is never asked, so the only reader who sees
-    /// this zero is one asking about a step that does not exist.
-    #[inline]
-    fn mask(&self, record: u32, index: u32) -> u128 {
-        let Some(first) = self.first(record) else {
-            return 0;
-        };
-        let Ok(index) = usize::try_from(index) else {
-            return 0;
-        };
-        first
-            .checked_add(index)
-            .and_then(|at| self.masks.get(at))
-            .copied()
-            .unwrap_or(0)
     }
 
     /// Answers the read-only data the image carries.

@@ -35,7 +35,14 @@ use crate::fixture::{
 };
 
 /// The guest register file every fixture runs against.
-const REGISTERS: usize = 8;
+///
+/// The format's own width, and not a smaller file that would still hold every
+/// register these bodies name. A run seeds the stack pointer with the top of
+/// the window the environment declares before it steps once, and the contract
+/// fixes which slot of this file that pointer is, so a file narrower than that
+/// slot hosts no run at all: every fixture here was refused for its file's
+/// width and none of them reached the ceiling they assert about.
+const REGISTERS: usize = ::polyasm_format::executable::REGISTER_SET_WIDTH;
 
 /// How many frames the chain a depth fixture calls through stands open.
 ///

@@ -32,7 +32,7 @@ use ::polytime_core::portable::{
     error::{Error, ErrorKind, Result},
     site::Site,
 };
-use ::polytime_machine_host::{PortableGuestMemory, machine::HOST_CALL_WIDTH};
+use ::polytime_machine_host::{PortableGuestMemory, consts::HOST_CALL_WIDTH};
 use ::wasm_direct_core::primitive::Primitive;
 
 use crate::{

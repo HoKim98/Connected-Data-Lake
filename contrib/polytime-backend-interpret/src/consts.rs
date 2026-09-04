@@ -24,19 +24,16 @@ pub const ADDRESS_SLOT: usize = 1;
 /// this only says how many the array holding them has room for.
 pub const ARGUMENT_WINDOW: usize = 4;
 
-/// How many bytes one byte-wide memory access moves.
+/// Which slot of an atomic access names the value it folds into memory.
 ///
-/// The access widths PolyASM names are counted in bytes, and this is the
-/// narrowest of them. Named because the widths are read in a `match`, where
-/// a pattern can only be a constant and a bare `1` would say nothing about
-/// which unit it counts.
-pub const BYTE_WIDTH: u32 = 1;
-
-/// How many bytes one half-word memory access moves.
-///
-/// Two, for the same reason [`BYTE_WIDTH`] is one: the unit is bytes and the
-/// pattern has to name it.
-pub const HALF_WORD_WIDTH: u32 = 2;
+/// The third, and only where the operation carries one:
+/// `polyasm_format::bank`'s `an_atomic_names_the_slots_its_operation_carries`
+/// holds every row of the family to `[destination, address, source]`, with the
+/// first absent at a store and the third absent at a load. So this is the
+/// registry's own layout read off, and the two slots before it are already
+/// named by [`VALUE_SLOT`] and [`ADDRESS_SLOT`], which an atomic shares with
+/// every plain access.
+pub const ATOMIC_SOURCE_SLOT: usize = 2;
 
 /// How many registers one host call is handed by default.
 ///
@@ -57,13 +54,6 @@ pub const HOST_ARGUMENTS: u32 = 8;
 /// and the bank is asked of the registry.
 pub const VALUE_SLOT: usize = 0;
 
-/// The bits of a register a 32-bit step reads.
-///
-/// PolyASM's 32-bit steps take the low half of a 64-bit register and leave
-/// the high half out of the operation entirely, so a comparison that is
-/// spelled 32-bit masks both operands with this before it reads them.
-pub const LOW_WORD_MASK: u64 = 0xffff_ffff;
-
 /// How this backend names the way it reaches a body.
 ///
 /// It steps one, which is the whole of the difference between it and every
@@ -77,12 +67,6 @@ pub const NAME: &str = "stepped";
 /// registers. It bounds a buffer on the stack so that a host call allocates
 /// nothing, and a request past it is refused rather than truncated.
 pub const WIDEST_HOST_CALL: usize = 16;
-
-/// How many bytes one word-wide memory access moves.
-///
-/// Four, which is the widest access that is still narrower than a register
-/// and therefore the widest one a signed load has to widen.
-pub const WORD_WIDTH: u32 = 4;
 
 /// Where a thirty-two bit float keeps its sign.
 ///

@@ -1,10 +1,10 @@
 //! Which register file each operand slot of one instruction names.
 //!
-//! A PolyASM step carries [`STEP_REGISTERS`] register slots and a machine has
+//! A PolyASM step carries [`SCHEMA_SLOTS`] register slots and a machine has
 //! to know, for each one, which of its register files that slot indexes.
 //! [`Access`] answers where the *memory* side of an instruction goes and it
-//! answers for the hundred and ninety-nine rows of the registry that touch
-//! memory, which is a little under a third of it; the
+//! answers for the two hundred and twenty-eight rows of the registry that
+//! touch memory, which is a little over two fifths of it; the
 //! floating-point and vector opcodes that touch none had nowhere to say which
 //! file they name at all, and a machine reading them off the opcode's spelling
 //! is reading a name, not a declaration.
@@ -30,7 +30,18 @@
 //!
 //! [`Access`]: crate::access::Access
 
-use crate::{consts::STEP_REGISTERS, executable::Opcode};
+use crate::executable::Opcode;
+
+/// How many register slots one decoded instruction carries.
+///
+/// Re-exported here because this is the module that says what each slot
+/// names, and a consumer holding an array of slots has to be able to spell
+/// its length. Nothing outside this crate could, so
+/// `polytime-machine-polyasm` recovered the number by asking an empty
+/// [`Banks`] how many slots it has — a second statement of one length, right
+/// only while the two agree, and a consumer that got it wrong would size an
+/// array the decoder writes past.
+pub use crate::consts::SCHEMA_SLOTS;
 
 /// One of the register files a PolyASM operand slot can name.
 ///
@@ -67,22 +78,15 @@ pub enum Bank {
 ///
 /// [`Step::registers`]: crate::ir::Step::registers
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Banks([Option<Bank>; STEP_REGISTERS]);
+/// The general form is the literal, and what the terse spellings below are
+/// written in. A row reaches for it where the slots it names are not the
+/// leading ones: an atomic store names an address and a source and no
+/// destination, so its first slot is empty while the two after it are not,
+/// and none of [`floats`], [`integers`], [`vectors`], [`two`], [`three`] or
+/// [`four`] can say that.
+pub struct Banks(pub [Option<Bank>; SCHEMA_SLOTS]);
 
 impl Banks {
-    /// Declares one answer slot by slot.
-    ///
-    /// The general form, and what the terse spellings below are written in.
-    /// A row reaches for it where the slots it names are not the leading ones:
-    /// an atomic store names an address and a source and no destination, so
-    /// its first slot is empty while the two after it are not, and none of
-    /// [`floats`], [`integers`], [`vectors`], [`two`], [`three`] or [`four`]
-    /// can say that.
-    #[inline]
-    pub const fn new(slots: [Option<Bank>; STEP_REGISTERS]) -> Self {
-        Self(slots)
-    }
-
     /// Answers how many of the slots name a register.
     ///
     /// What a walk that has to visit every register operand asks, and what
@@ -93,7 +97,7 @@ impl Banks {
     pub const fn named(&self) -> usize {
         let mut count = 0;
         let mut at = 0;
-        while at < STEP_REGISTERS {
+        while at < SCHEMA_SLOTS {
             if let Some(slot) = self.0.get(at)
                 && slot.is_some()
             {
@@ -112,7 +116,7 @@ impl Banks {
     /// register" about a slot the width leaves out. Handing back the array
     /// leaves the reader's own `get` to say that.
     #[inline]
-    pub const fn slots(&self) -> &[Option<Bank>; STEP_REGISTERS] {
+    pub const fn slots(&self) -> &[Option<Bank>; SCHEMA_SLOTS] {
         &self.0
     }
 }
@@ -169,7 +173,7 @@ pub const fn integers(count: usize) -> Banks {
 /// count that happens to be zero.
 #[inline]
 pub const fn nothing() -> Banks {
-    Banks([None; STEP_REGISTERS])
+    Banks([None; SCHEMA_SLOTS])
 }
 
 /// Declares three slots that do not all name the same file.
@@ -200,14 +204,14 @@ pub const fn vectors(count: usize) -> Banks {
 
 /// Declares that the first `count` slots all name one file.
 ///
-/// A count above [`STEP_REGISTERS`] fills the width and no more, because
+/// A count above [`SCHEMA_SLOTS`] fills the width and no more, because
 /// there is no seventh slot to fill. Nothing here refuses it: what holds a
 /// row's count honest is the test that compares it against the opcode's own
 /// operand schema, which is an independent statement of the same number.
 const fn uniform(bank: Bank, count: usize) -> Banks {
-    let mut slots: [Option<Bank>; STEP_REGISTERS] = [None; STEP_REGISTERS];
+    let mut slots: [Option<Bank>; SCHEMA_SLOTS] = [None; SCHEMA_SLOTS];
     let mut at = 0;
-    while at < count && at < STEP_REGISTERS {
+    while at < count && at < SCHEMA_SLOTS {
         if let Some(slot) = slots.get_mut(at) {
             *slot = Some(bank);
         }
@@ -236,54 +240,70 @@ mod tests {
     /// match is exhaustive, so a schema added to [`OperandLayout`] stops the
     /// build here rather than joining the set of rows nothing checks.
     ///
-    /// Two schemas answer `None` because neither determines one count.
-    /// `Unsupported` is the schema of an opcode whose operands this format
-    /// has not settled, and a number would be an invention; `Atomic` carries
-    /// a destination and a source only where its operation names them, which
-    /// is why the atomics are held by a test of their own.
+    /// One schema answers `None` because it determines no count. `Atomic`
+    /// carries a destination and a source only where its operation names
+    /// them, which is why the atomics are held by a test of their own.
     ///
     /// This counts the registers the schema's **bytes** name. A guarded
     /// access names three more inside its word, and those are added by the
-    /// caller from the access's own family, because the schema cannot say it:
-    /// `RegisterU32` is carried by a guarded float load and by `FConst32`
-    /// alike, and only one of the two packs registers into its word.
+    /// caller from the access's own family.
+    ///
+    /// The schema says which it is now. `RegisterU32` used to be carried by a
+    /// guarded float load and by `FConst32` alike — one schema whose word is
+    /// three packed registers and a displacement in one row and a plain
+    /// constant in the other — so this could not answer and the caller had to
+    /// reach past it. The guarded rows carry `AddressGuardedLoad` and
+    /// `AddressGuardedStore`, which are also what say which end of the
+    /// schema the value register sits at.
     fn schema_slots(layout: OperandLayout) -> Option<usize> {
         Some(match layout {
             OperandLayout::None
+            | OperandLayout::Site
             | OperandLayout::Target
+            | OperandLayout::Record
             | OperandLayout::U32
-            | OperandLayout::Byte => 0,
+            | OperandLayout::TwoU16
+            | OperandLayout::SyscallId => 0,
             OperandLayout::RegistersTarget(registers) => usize::from(registers),
             OperandLayout::JumpTable
             | OperandLayout::Register
+            | OperandLayout::RegisterIndirect
             | OperandLayout::RegisterTarget
+            | OperandLayout::RegisterDisplacement
             | OperandLayout::RegisterI8
             | OperandLayout::RegisterI16
             | OperandLayout::RegisterI32
             | OperandLayout::RegisterI64
+            | OperandLayout::RegisterF64
             | OperandLayout::RegisterImmediate8Target
             | OperandLayout::RegisterImmediate32Target
             | OperandLayout::RegisterU32
             | OperandLayout::RegisterU128
-            | OperandLayout::U32Register
-            | OperandLayout::AddressGuarded => 1,
+            | OperandLayout::AddressGuardedLoad
+            | OperandLayout::AddressGuardedStore => 1,
             OperandLayout::TwoRegisters
             | OperandLayout::TwoRegistersTarget
             | OperandLayout::TwoRegistersU8
             | OperandLayout::TwoRegistersI8
             | OperandLayout::TwoRegistersU32
-            | OperandLayout::AddressOffset
+            | OperandLayout::AddressOffsetLoad
+            | OperandLayout::AddressOffsetStore
             | OperandLayout::PackedU6 => 2,
             OperandLayout::PackedRegisters
             | OperandLayout::ThreeRegisters
+            | OperandLayout::CountedCopy
+            | OperandLayout::CountedFill
             | OperandLayout::ThreeRegistersU8
-            | OperandLayout::ThreeRegistersU128 => 3,
-            OperandLayout::FourRegisters => 4,
+            | OperandLayout::ThreeRegistersU128
+            | OperandLayout::AddressIndexedLoad
+            | OperandLayout::AddressIndexedStore => 3,
+            OperandLayout::AtomicLoad => 2,
+            OperandLayout::AccumulateRegisters
+            | OperandLayout::SelectRegisters
+            | OperandLayout::WideMultiply
+            | OperandLayout::CountedCompare => 4,
             OperandLayout::SixRegisters => 6,
-            OperandLayout::Atomic => {
-                return None;
-            }
-            OperandLayout::Unsupported => {
+            OperandLayout::AtomicStore | OperandLayout::Atomic => {
                 return None;
             }
         })
@@ -303,13 +323,12 @@ mod tests {
     /// of this crate names: a table beside the registry that is quietly
     /// short, and nothing that notices.
     ///
-    /// The covered count is asserted so that a schema leaving `Unsupported`
-    /// shows up here as a change, and never as coverage arriving unremarked.
-    /// The rows outside it are the hundred and seventy-two unsettled schemas
-    /// and the ninety-nine atomics, and both are covered elsewhere.
-    /// [`the_registry_splits_the_way_this_modules_prose_says`] holds those
-    /// two numbers and this walk's own count together, so a schema settling
-    /// moves all three at once or fails.
+    /// The covered count is asserted so that a schema joining the walk shows
+    /// up here as a change, and never as coverage arriving unremarked. The
+    /// rows outside it are the ninety-nine atomics, which are covered
+    /// elsewhere. [`the_registry_splits_the_way_this_modules_prose_says`]
+    /// holds that number and this walk's own count together, so a schema
+    /// joining moves both at once or fails.
     #[test]
     fn every_row_names_as_many_slots_as_its_schema_carries() {
         let mut covered = 0;
@@ -334,8 +353,8 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 414);
-        assert_eq!(guarded, 36);
+        assert_eq!(covered, 459);
+        assert_eq!(guarded, 39);
     }
 
     /// The three moves are one schema and three files.
@@ -442,36 +461,60 @@ mod tests {
                     assert_eq!(slots[2], Some(Bank::Integer), "{opcode:?}");
                     assert_eq!(slots[3], Some(Bank::Integer), "{opcode:?}");
                 }
+                AddressFamily::Indexed => {
+                    assert_eq!(
+                        slots[2],
+                        Some(Bank::Integer),
+                        "{opcode:?} indexes through an integer register"
+                    );
+                    assert_eq!(
+                        slots[3], None,
+                        "{opcode:?} names a base and an index and no third \
+                         address register"
+                    );
+                }
                 AddressFamily::Offset | AddressFamily::Zero => {
                     assert_eq!(slots[2], None, "{opcode:?} names one address");
                 }
             }
         }
 
-        assert_eq!(checked, 101);
+        assert_eq!(checked, 130);
     }
 
-    /// An atomic names a destination and a source exactly when its operation
+    /// An atomic names a destination and a source exactly when its schema
     /// carries one, and every slot it names is an integer.
+    ///
+    /// The schema is what says which slots a row has. It used to be the
+    /// operation, recovered by dividing the atomic run's tags, and the
+    /// destination and the source were two calls off that — `names_destination`
+    /// and `names_source`, each a `matches!` against one operation name. Both
+    /// are gone: `AtomicLoad` names a destination and no source, `AtomicStore`
+    /// names a source and no destination, and `Atomic` names both, which is
+    /// the whole of what those two calls said.
     #[test]
-    fn an_atomic_names_the_slots_its_operation_carries() {
+    fn an_atomic_names_the_slots_its_schema_carries() {
+        let mut walked = 0;
         for opcode in every_opcode() {
-            if !matches!(opcode.operand_layout(), OperandLayout::Atomic) {
-                continue;
-            }
+            let carried = match opcode.operand_layout() {
+                OperandLayout::AtomicLoad => (true, false),
+                OperandLayout::AtomicStore => (false, true),
+                OperandLayout::Atomic => (true, true),
+                _ => continue,
+            };
+            walked += 1;
             let banks = opcode.banks();
             let slots = banks.slots();
-            let Some(operation) = AtomicOperation::from_opcode(opcode) else {
-                assert_eq!(opcode, Opcode::AtomicFence);
-                assert_eq!(opcode.banks(), nothing());
-                continue;
-            };
-            let named = |carried: bool| carried.then_some(Bank::Integer);
+            let named = |present: bool| present.then_some(Bank::Integer);
 
-            assert_eq!(slots[0], named(operation.names_destination()));
-            assert_eq!(slots[1], Some(Bank::Integer));
-            assert_eq!(slots[2], named(operation.names_source()));
+            assert_eq!(slots[0], named(carried.0), "{opcode:?}");
+            assert_eq!(slots[1], Some(Bank::Integer), "{opcode:?}");
+            assert_eq!(slots[2], named(carried.1), "{opcode:?}");
         }
+
+        assert_eq!(walked, 98, "the atomic schemas are not the run they were");
+        assert_eq!(Opcode::AtomicFence.banks(), nothing());
+        assert_eq!(AtomicOperation::from_opcode(Opcode::AtomicFence), None);
     }
 
     /// A packed shift amount is a number and not a register.
@@ -526,17 +569,10 @@ mod tests {
             (Opcode::X64FromF32USat, two(Integer, Float)),
             (Opcode::Fload32LeO32, two(Float, Integer)),
             (Opcode::Fstore64LeZ, two(Float, Integer)),
-            (Opcode::VSplatX8, two(Vector, Integer)),
-            (Opcode::VSplatF64, two(Vector, Float)),
-            (Opcode::Vbitmask8x16, two(Integer, Vector)),
-            (Opcode::Valltrue64x2, two(Integer, Vector)),
-            (Opcode::Vanytrue32x4, two(Integer, Vector)),
             (Opcode::XExtractV16x8, two(Integer, Vector)),
             (Opcode::FExtractV32x4, two(Float, Vector)),
             (Opcode::VInsertX32, three(Vector, Vector, Integer)),
             (Opcode::VInsertF64, three(Vector, Vector, Float)),
-            (Opcode::VShrI16x8U, three(Vector, Vector, Integer)),
-            (Opcode::Vselect, four(Vector, Integer, Vector, Vector)),
             (Opcode::VectorSplat8X256, two(Vector, Integer)),
             (Opcode::VectorBitmask8X512, two(Integer, Vector)),
             (Opcode::VectorShiftLeft8X128, three(Vector, Vector, Integer)),
@@ -571,7 +607,7 @@ mod tests {
             })
             .count();
 
-        assert_eq!(crossing, 130);
+        assert_eq!(crossing, 99);
     }
 
     /// The registry split by what the module doc above states about it.
@@ -593,34 +629,27 @@ mod tests {
             .into_iter()
             .filter(|opcode| opcode.access().is_some())
             .count();
-        let unsettled = every_opcode()
-            .into_iter()
-            .filter(|opcode| {
-                matches!(
-                    opcode.operand_layout(),
-                    crate::executable::OperandLayout::Unsupported
-                )
-            })
-            .count();
         let atomics = every_opcode()
             .into_iter()
             .filter(|opcode| {
                 matches!(
                     opcode.operand_layout(),
-                    crate::executable::OperandLayout::Atomic
+                    crate::executable::OperandLayout::AtomicLoad
+                        | crate::executable::OperandLayout::AtomicStore
+                        | crate::executable::OperandLayout::Atomic
                 )
             })
             .count();
         assert_eq!(
-            (rows, addressing, unsettled, atomics),
-            (685, 199, 172, 99),
+            (rows, addressing, atomics),
+            (550, 228, 98),
             "the registry is not the shape this module's prose states",
         );
         assert_eq!(
-            unsettled + atomics,
-            rows - 414,
+            atomics - 7,
+            rows - 459,
             "the rows outside what the schema walk covers are not the \
-             unsettled schemas and the atomics together",
+             atomic stores and the read-modify-writes",
         );
     }
 

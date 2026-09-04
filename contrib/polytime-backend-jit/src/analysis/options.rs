@@ -11,7 +11,12 @@ use crate::consts::{FORWARD_CELLS, SWEEPS, THREAD_LIMIT};
 extern crate alloc;
 
 /// The policy one shaping is asked for.
-#[derive(Clone, Debug, ::clap::Args)]
+///
+/// `Copy` because every field is a decision and none is a resource: a caller
+/// that carries this policy from a command line down to two backends hands
+/// the same decisions to both, and a clone there would read as though the two
+/// could differ.
+#[derive(Copy, Clone, Debug, ::clap::Args)]
 pub struct ShapeOptions {
     /// Whether a leaf body's frame is dropped when nothing can reach it.
     ///

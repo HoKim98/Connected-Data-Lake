@@ -27,6 +27,7 @@
 extern crate alloc;
 
 use ::polyasm_format::executable::{Opcode, OperandLayout};
+use ::polyasm_format::width::extension;
 use ::polytime_backend_jit::analysis::steps::{Bodies, Step};
 use ::polytime_core::Result;
 use ::wasm_direct_core::{
@@ -36,8 +37,6 @@ use ::wasm_direct_core::{
         UnsignedPrimitive,
     },
 };
-
-use crate::consts::{BYTE_WIDTH, HALF_WORD_WIDTH, WORD_WIDTH};
 
 /// What one host call is answered by.
 ///
@@ -710,6 +709,9 @@ impl<const REGISTERS: usize, const DEPTH: usize>
     /// Every 32-bit family answers a 32-bit value widened by zeroes, which is
     /// what a machine holding a 32-bit result in a 64-bit register does.
     fn computed(&self, step: &Step) -> Result<u64> {
+        if let Some(reads) = extension(step.opcode) {
+            return Ok(reads.extended(self.read(step.regs[1])?));
+        }
         Ok(match step.opcode {
             Opcode::Xadd32 => {
                 let (left, right) = self.operands(step)?;
@@ -887,20 +889,6 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             }
             Opcode::Xbxor64S8 | Opcode::Xbxor64S32 => {
                 self.read(step.regs[1])? ^ self.folded(step)
-            }
-            Opcode::Zext8 => u64::from(lowest_byte(self.read(step.regs[1])?)),
-            Opcode::Zext16 => {
-                u64::from(lowest_half_word(self.read(step.regs[1])?))
-            }
-            Opcode::Zext32 => u64::from(low(self.read(step.regs[1])?)),
-            Opcode::Sext8 => {
-                sign_extended(self.read(step.regs[1])?, BYTE_WIDTH)
-            }
-            Opcode::Sext16 => {
-                sign_extended(self.read(step.regs[1])?, HALF_WORD_WIDTH)
-            }
-            Opcode::Sext32 => {
-                sign_extended(self.read(step.regs[1])?, WORD_WIDTH)
             }
             Opcode::Xneg32 => {
                 wide(low(self.read(step.regs[1])?).wrapping_neg())
@@ -1097,21 +1085,6 @@ fn signed(value: u64) -> i64 {
 #[inline]
 fn signed_low(value: u64) -> i32 {
     low(value).to_signed()
-}
-
-/// Widens the low `width` bytes of a register as signed.
-///
-/// The extension steps all keep a narrow field and fill the rest from its
-/// sign, so the three of them are one operation named by how much it keeps.
-fn sign_extended(value: u64, width: u32) -> u64 {
-    match width {
-        BYTE_WIDTH => unsigned(lowest_byte(value).to_signed().to_i64()),
-        HALF_WORD_WIDTH => {
-            unsigned(lowest_half_word(value).to_signed().to_i64())
-        }
-        WORD_WIDTH => unsigned(signed_low(value).to_i64()),
-        _ => value,
-    }
 }
 
 /// A signed answer placed back into a register.

@@ -19,7 +19,7 @@
 //!
 //! What they share is where they end: both answer something
 //! [`crate::image`] turns into a `.poly`, and both are validated by
-//! [`InstructionRecord::new`] before a byte of container is written.
+//! [`InstructionStream::new`] before a byte of container is written.
 //!
 //! # Why the check is at the push and not only at the encoder
 //!
@@ -36,7 +36,8 @@
 
 use ::alloc::{string::String, vec::Vec};
 use ::polyasm_format::executable::{
-    InstructionRecord, InstructionStream, Opcode, Relocation, RelocationKind,
+    InstructionRecord, InstructionStream, Opcode, OperandSite,
+    PACKED_REGISTER_BITS, PACKED_SHIFT_AMOUNT_MASK, Relocation, RelocationKind,
     RelocationTarget,
 };
 use ::polytime_core::Result;
@@ -146,23 +147,22 @@ impl Body {
         else {
             bail!(InvalidInput, "instruction operands overflow one frame");
         };
-        if ::polyasm_format::executable::InstructionRecord::new(
-            opcode,
+        let record = InstructionRecord {
             advance,
-            self.operand_offset,
-            operands.clone(),
-        )
-        .is_err()
-        {
+            opcode,
+            operand_offset: self.operand_offset,
+            operands,
+        };
+        if InstructionStream::new(::core::slice::from_ref(&record)).is_err() {
             bail!(
                 InvalidInput,
                 "no {opcode:?} carries {} operand bytes",
-                operands.len()
+                record.operands.len()
             );
         }
         self.pending.push(Pending {
             opcode,
-            operands,
+            operands: record.operands,
             patch,
         });
         Ok(())
@@ -210,7 +210,9 @@ impl Body {
         let destination = u16::from(self.register(destination)?);
         let left = u16::from(self.register(left)?);
         let right = u16::from(self.register(right)?);
-        let bits = destination | (left << 5) | (right << 10);
+        let bits = destination
+            | (left << PACKED_REGISTER_BITS)
+            | (right << (PACKED_REGISTER_BITS * 2));
         self.push(opcode, bits.to_le_bytes().into(), None)
     }
 
@@ -378,6 +380,38 @@ impl Body {
         )
     }
 
+    /// Emits a three-register instruction carrying an unsigned byte
+    /// immediate.
+    ///
+    /// The six lane insertions are this schema and nothing else is: a vector
+    /// is written out of another vector, one scalar register and the index of
+    /// the lane it lands in. The index rides in the instruction and never in a
+    /// register, which is what separates this from [`Body::ternary`], and it
+    /// is the last operand byte, which is what separates it from
+    /// [`Body::binary_byte`] — the same field one register further along.
+    ///
+    /// That distance is the whole reason this stands apart rather than being
+    /// reached by passing a fourth argument to the two-register spelling.
+    /// [`::polyasm_format::executable::Opcode::operand_layout`] answers where
+    /// a schema carries its lane, and the two schemas that carry one answer
+    /// differently; a body that wrote the index one byte early would name a
+    /// register by a lane number and a lane by whatever register the caller
+    /// meant, and both readings decode.
+    #[inline]
+    pub fn ternary_byte(
+        &mut self,
+        opcode: Opcode,
+        destination: u8,
+        source: u8,
+        value: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        let destination = self.register(destination)?;
+        let source = self.register(source)?;
+        let value = self.register(value)?;
+        self.push(opcode, [destination, source, value, immediate].into(), None)
+    }
+
     /// Emits a shift that names its amount in the instruction itself.
     #[inline]
     pub fn packed_shift(
@@ -389,8 +423,10 @@ impl Body {
     ) -> Result<()> {
         let destination = u16::from(self.register(destination)?);
         let source = u16::from(self.register(source)?);
-        let amount = u16::from(amount & 0x3f);
-        let bits = destination | (source << 5) | (amount << 10);
+        let amount = u16::from(amount) & PACKED_SHIFT_AMOUNT_MASK;
+        let bits = destination
+            | (source << PACKED_REGISTER_BITS)
+            | (amount << (PACKED_REGISTER_BITS * 2));
         self.push(opcode, bits.to_le_bytes().into(), None)
     }
 
@@ -626,19 +662,12 @@ impl Body {
             let operands = pending.operands.clone();
             let advance =
                 self.operand_offset + u16::from_usize_or_max(operands.len());
-            match InstructionRecord::new(
-                pending.opcode,
+            records.push(InstructionRecord {
                 advance,
-                self.operand_offset,
+                opcode: pending.opcode,
+                operand_offset: self.operand_offset,
                 operands,
-            ) {
-                Err(error) => bail!(
-                    InvalidData,
-                    "{:?} does not frame: {error}",
-                    pending.opcode
-                ),
-                Ok(record) => records.push(record),
-            }
+            });
         }
         let stream = match InstructionStream::new(&records) {
             Err(error) => bail!(InvalidData, "stream does not frame: {error}"),
@@ -646,24 +675,25 @@ impl Body {
         };
         let mut relocations = Vec::with_capacity(self.sites.len());
         for site in &self.sites {
-            let Some(offset) =
-                stream.operand_wire_offset(site.instruction, site.operand)
-            else {
+            let Some(offset) = stream.operand_wire_offset(OperandSite {
+                instruction: site.instruction,
+                operand: site.operand,
+            }) else {
                 bail!(InvalidData, "relocation names no emitted operand");
             };
             let Some(place) = starts.get(site.instruction).copied() else {
                 bail!(InvalidData, "relocation names no emitted instruction");
             };
-            relocations.push(Relocation::new(
+            relocations.push(Relocation {
+                addend: 0,
+                kind: site.kind,
+                name: site.name.clone(),
                 offset,
-                place,
-                site.kind,
-                site.target,
-                site.name.as_str(),
-                0,
-                site.target_index,
-                site.target_offset,
-            ));
+                place_offset: place,
+                target: site.target,
+                target_index: site.target_index,
+                target_offset: site.target_offset,
+            });
         }
         Ok(Emitted {
             stream,

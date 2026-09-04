@@ -37,6 +37,7 @@ pub use crate::consts::{
     GUARDED_BOUND_SHIFT, GUARDED_IMMEDIATE_MASK, GUARDED_REGISTER_MASK,
     GUARDED_REGISTERS, WHOLE_REGISTER_BYTES,
 };
+
 use crate::{
     executable::{AtomicOperation, ByteOrder, Opcode},
     register::Register,
@@ -78,6 +79,30 @@ pub enum AddressFamily {
     /// range check, so a stage that proves accesses in range treats this
     /// family differently from the other two.
     Guarded,
+
+    /// A base register, an index register shifted by the row's scale, and a
+    /// signed displacement.
+    ///
+    /// The address every other family made the guest compute first. A walk
+    /// over a real guest counted a hundred and twenty-five thousand two
+    /// hundred and eighty-three accesses and found a hundred and seventeen
+    /// thousand three hundred and six of them — ninety-three and a half in
+    /// every hundred — taking their base from the instruction immediately
+    /// before, which is an addition the guest spelled because no row could
+    /// hold it. The displacement field of those rows was used nowhere at all,
+    /// so the field existed and the addition it was meant to remove happened
+    /// anyway.
+    ///
+    /// The scale is the shift and not the factor. A machine writes it where
+    /// its own encoding puts one — x86 spends two bits of a SIB byte on
+    /// exactly this shift, and an ARM addressing mode takes it as the `lsl`
+    /// amount — so a shift arrives ready to place, while a factor would make
+    /// every machine either compute a logarithm or match on the four values
+    /// it admits, and a match inside a lowering is the shape the whole
+    /// registry exists to remove. A machine whose addressing cannot reach the
+    /// shift a row states refuses the row, the way one with no atomic of some
+    /// width refuses that.
+    Indexed,
 }
 
 /// The three registers a guarded address packs into its operand word.
@@ -305,7 +330,7 @@ pub struct Access {
     pub order: Option<ByteOrder>,
 
     /// How many bytes the access touches.
-    pub width: u8,
+    pub width: Span,
 
     /// What kind of value crosses, and what only that kind carries.
     ///
@@ -324,6 +349,104 @@ pub struct Access {
     /// rather than by the memory, so a machine that must clear or extend the
     /// remainder reads this instead of comparing the width to the word size.
     pub whole: bool,
+}
+
+/// A run of guest bytes whose length one operand register counts.
+///
+/// This is the other thing a row may say about memory, beside [`Access`]. An
+/// access names a width the opcode itself decides; a row of this kind names
+/// none, because the byte count arrives in a register and how the run is
+/// spelled (how wide each step of it is, how it is aligned, which direction it
+/// walks, how far it unrolls) is the machine's answer and no part of the
+/// instruction set. A row stating any of those would be an instruction set
+/// deciding for silicon it has never seen.
+///
+/// It states no operand order. Which register of a row is its count, its
+/// destination and its source is the row's own operand schema, and every
+/// machine now answers one method per row whose parameters carry exactly
+/// that; a table of parts beside the schema was a second statement of the
+/// same order, and one that only the four rows here ever consulted.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    /// Whether the runs this row names are promised not to overlap.
+    ///
+    /// `None` where the row names one run, which has nothing to overlap. It
+    /// is the one fact separating a copy from a move, and both spell the same
+    /// operands at the same schema, so a machine reading anything else cannot
+    /// tell them apart.
+    pub disjoint: Option<bool>,
+
+    /// How much of the register holding the fill value this row reads,
+    /// absent where the row fills nothing.
+    ///
+    /// **The one thing the schema split could not say.** `CountedFill` names
+    /// its second slot `fill` rather than an address, so the slot's *role* is
+    /// declared — and a slot number is not a width. The `u8` in
+    /// `fill: u8 = (register 1)` is the width of a register **number**, and
+    /// [`crate::bank::banks`] answers which file that register is in. Neither
+    /// says how many of its bits the fill is.
+    ///
+    /// It is the only thing separating the two spellings the world writes.
+    /// `llvm.memset` takes its fill as an `i8`; libc `memset` takes an
+    /// `int`. A machine that reads the whole register writes the upper bits
+    /// of whatever sat there into guest memory when the value arrived narrow,
+    /// and a machine that reads one byte drops bits the caller meant to pass.
+    /// Both compile, both run, and until this column existed there was
+    /// nowhere to ask which is right — so no judge in this tree could hold
+    /// any machine to either.
+    ///
+    /// A row states [`Span::One`] here to read the low byte and nothing
+    /// above it.
+    pub fill: Option<Span>,
+}
+
+/// What one row of the registry does to the guest's linear memory.
+///
+/// Two shapes and not one, because a fixed-width access and a counted run are
+/// not the same question read at different widths: [`Access`] answers a byte
+/// count, a byte order and a value kind, and a counted run has none of the
+/// three to give. Carrying both in the registry's single memory column is what
+/// keeps "does this row touch memory" one question with one answer. A row that
+/// says nothing here touches nothing, and that stays true now that there are
+/// two ways to say something.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Touch {
+    /// One access of a width the opcode names.
+    Access(Access),
+
+    /// A run of bytes one operand register counts.
+    Run(Run),
+}
+
+/// Declares a copy between two runs, for a row of the opcode registry.
+///
+/// `disjoint` is the promise the guest made, and the only thing that separates
+/// the two rows this declares.
+pub const fn copies(disjoint: bool) -> Touch {
+    Touch::Run(Run {
+        disjoint: Some(disjoint),
+        fill: None,
+    })
+}
+
+/// Declares a fill of one run, for a row of the opcode registry.
+pub const fn fills(fill: Span) -> Touch {
+    Touch::Run(Run {
+        disjoint: None,
+        fill: Some(fill),
+    })
+}
+
+/// Declares a comparison of two runs, for a row of the opcode registry.
+///
+/// The only counted run that answers a register, and the only one that reads
+/// where the others write. Both runs are read, so nothing is promised about
+/// their overlap: reading the same bytes twice is not a hazard.
+pub const fn compares() -> Touch {
+    Touch::Run(Run {
+        disjoint: Some(false),
+        fill: None,
+    })
 }
 
 /// Reads one register field out of a guarded address word.
@@ -351,15 +474,138 @@ const fn numbered(register: Register) -> Option<u32> {
     Some(number)
 }
 
-/// Answers the byte order an access of one width names, or `None` for one
+/// How many bytes of guest memory one access touches.
+///
+/// A closed name and not a number, because the set is closed: the registry's
+/// two hundred and six accessing rows touch one, two, four, eight, sixteen,
+/// thirty-two or sixty-four bytes and nothing else. Three, five, six and
+/// seven are not merely absent from the rows — no addressing this format
+/// carries can form them, and a machine handed a `7` had to decide for itself
+/// whether that was a row it could not spell or a row nobody had written yet.
+///
+/// The number was a `u8`, and the cost of that is what a reader must do with
+/// a value outside the set. Every consumer answered it differently and none
+/// of them could answer it well: one crate turned three of its total calls
+/// into `Result` so it could refuse a width it had no way to receive, and the
+/// refusals are unreachable arms that no judge can reach either. A closed
+/// name deletes the question — there is no eighth width to refuse — and those
+/// calls go back to being total.
+///
+/// The variants are named for the count and not numbered, because a
+/// discriminant is a second statement of the same thing and
+/// [`Span::bytes`] is the one that answers.
+///
+/// # Why this stays one name of seven
+///
+/// It was asked whether this should split into a scalar name of four and a
+/// vector name of four, so that a call written for scalar accesses would be
+/// total on its own domain rather than refusing three of the seven. The
+/// registry answers no, and the answer is a count: **fifty scalar rows and
+/// six vector rows both carry `Eight`.** The two sets share a member, so a
+/// split gives one width two spellings, `width == Eight` stops having an
+/// answer, and every consumer holding an access has to know which half it
+/// came from before it can compare. That is one role turned into two names —
+/// the shape this crate spends itself removing — paid for by every reader to
+/// spare three call sites a refusal.
+///
+/// The narrowing a scalar call wants is [`crate::width::fits_register`],
+/// which answers whether a scalar register can carry the span at all. A
+/// consumer holding a whole [`Access`] has a better one
+/// still: [`Access::value`] already says whether the value crossing is an
+/// integer, a float or a vector, and a call reached only through a scalar
+/// value kind is total without asking anything.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Span {
+    /// One byte.
+    One,
+
+    /// Two bytes.
+    Two,
+
+    /// Four bytes.
+    Four,
+
+    /// Eight bytes, which is one whole register.
+    Eight,
+
+    /// Sixteen bytes, which is the narrow vector.
+    Sixteen,
+
+    /// Thirty-two bytes.
+    ThirtyTwo,
+
+    /// Sixty-four bytes.
+    SixtyFour,
+}
+
+impl Span {
+    /// Answers how many bytes this span is.
+    #[inline]
+    #[must_use]
+    pub const fn bytes(self) -> u8 {
+        match self {
+            Self::One => 1,
+            Self::Two => 2,
+            Self::Four => 4,
+            Self::Eight => 8,
+            Self::Sixteen => 16,
+            Self::ThirtyTwo => 32,
+            Self::SixtyFour => 64,
+        }
+    }
+
+    /// Answers those same bytes as a count of bits.
+    ///
+    /// Widened before the multiplication, because sixty-four bytes are five
+    /// hundred and twelve bits and a byte count cannot hold it. Three
+    /// machines wrote this product themselves and one of them wrote it in a
+    /// `u8`.
+    #[inline]
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        u32::from(self.bytes()).wrapping_mul(u8::BITS)
+    }
+
+    /// Answers whether an access of this span names a byte order.
+    ///
+    /// A single byte has no order to name, and answering `Little` for it
+    /// would be a fact nothing established.
+    #[inline]
+    #[must_use]
+    pub const fn is_ordered(self) -> bool {
+        !matches!(self, Self::One)
+    }
+
+    /// Answers whether an access of this span fills the register it lands in.
+    #[inline]
+    #[must_use]
+    pub const fn is_whole_register(self) -> bool {
+        self.bytes() >= WHOLE_REGISTER_BYTES
+    }
+
+
+    /// Answers how many lanes of `lane` this span holds.
+    ///
+    /// The lane count is derived and never declared beside the span, so a row
+    /// cannot state a geometry that disagrees with the width it also states.
+    /// It was the other way round — the row declared the lane width and the
+    /// lane count and the span was their product — and the product is the
+    /// number every reader of an access actually wants, so the derivation now
+    /// runs the way the readers do.
+    #[inline]
+    #[must_use]
+    pub const fn lanes_of(self, lane: Span) -> u8 {
+        self.bytes() / lane.bytes()
+    }
+}
+
+/// Answers the byte order an access of one span names, or `None` for one
 /// byte.
 ///
-/// A single byte has no order to name, and answering `Little` for it would be
-/// a fact nothing established. Written once because every constructor below
-/// answers it the same way, and a registry row therefore never states it for
-/// a byte-wide access.
-const fn byte_order(width: u8, order: ByteOrder) -> Option<ByteOrder> {
-    if width == 1 { None } else { Some(order) }
+/// Written once because every constructor below answers it the same way, and
+/// a registry row therefore never states it for a byte-wide access.
+const fn byte_order(span: Span, order: ByteOrder) -> Option<ByteOrder> {
+    if span.is_ordered() { Some(order) } else { None }
 }
 
 /// Declares one integer access, for a row of the opcode registry.
@@ -369,24 +615,29 @@ const fn byte_order(width: u8, order: ByteOrder) -> Option<ByteOrder> {
 /// a one-byte access names no byte order, and a load fills the register it
 /// answers exactly when it is at least [`WHOLE_REGISTER_BYTES`] wide, which
 /// is the same rule for an integer, a float and a vector alike.
+///
+/// They answer a [`Touch`] and not an [`Access`] so that the registry keeps
+/// **one** memory column. A second column would be a second place a row could
+/// say it touches memory, and then "this row said nothing" would no longer be
+/// the whole answer -- which is the one property this module exists to hold.
 pub const fn integer(
     direction: Direction,
     family: AddressFamily,
     address_bytes: u8,
-    width: u8,
+    width: Span,
     signed: bool,
     order: ByteOrder,
-) -> Access {
-    Access {
+) -> Touch {
+    Touch::Access(Access {
         address_bytes,
         atomic: None,
         direction,
         family,
         order: byte_order(width, order),
         value: Value::Integer { signed },
-        whole: width >= WHOLE_REGISTER_BYTES,
+        whole: width.is_whole_register(),
         width,
-    }
+    })
 }
 
 /// Declares one floating-point access, for a row of the opcode registry.
@@ -394,52 +645,94 @@ pub const fn float(
     direction: Direction,
     family: AddressFamily,
     address_bytes: u8,
-    width: u8,
+    width: Span,
     order: ByteOrder,
-) -> Access {
-    Access {
+) -> Touch {
+    Touch::Access(Access {
         address_bytes,
         atomic: None,
         direction,
         family,
         order: byte_order(width, order),
         value: Value::Float,
-        whole: width >= WHOLE_REGISTER_BYTES,
+        whole: width.is_whole_register(),
         width,
-    }
+    })
 }
 
 /// Declares one vector access, for a row of the opcode registry.
 ///
-/// The memory width is `lane_bytes * lanes`, and no number the row
-/// states, so a row cannot declare a width that disagrees with the lanes it
-/// also declares. The multiplication is const, so a row whose lanes overflow
-/// a byte stops the build rather than wrapping.
-pub const fn vector(
-    direction: Direction,
-    family: AddressFamily,
-    address_bytes: u8,
-    lane_bytes: u8,
-    lane_register_bytes: u8,
-    lanes: u8,
-    signed: bool,
-) -> Access {
-    let width = lane_bytes * lanes;
-    Access {
+/// The lane count is `width / lane`, and no number the row states, so a row
+/// cannot declare a geometry that disagrees with the width it also declares.
+///
+/// It used to run the other way — the row stated the lane width and the lane
+/// count and the memory width was their product — and that made the width the
+/// one thing a row could not name. Every reader of an access wants the width,
+/// and it is the width that is a [`Span`], so the row states it and the count
+/// comes out.
+pub const fn vector(packing: Packing) -> Touch {
+    let Packing {
+        direction,
+        family,
+        address_bytes,
+        width,
+        lane,
+        lane_register_bytes,
+        signed,
+    } = packing;
+    Touch::Access(Access {
         address_bytes,
         atomic: None,
         direction,
         family,
-        order: byte_order(lane_bytes, ByteOrder::Little),
+        order: byte_order(lane, ByteOrder::Little),
         value: Value::Vector {
-            lane_bytes,
+            lane_bytes: lane.bytes(),
             lane_register_bytes,
-            lanes,
+            lanes: width.lanes_of(lane),
             signed,
         },
-        whole: width >= WHOLE_REGISTER_BYTES,
+        whole: width.is_whole_register(),
         width,
-    }
+    })
+}
+
+/// What one vector access declares, field by field.
+///
+/// **A struct because two of these are the same type and next to each
+/// other.** `width` and `lane` are both [`Span`], so a positional call
+/// spelling them the wrong way round compiles and runs: `Sixteen` bytes of
+/// `One`-byte lanes is sixteen lanes, and `One` byte of `Sixteen`-byte lanes
+/// is zero — a geometry no register has, written into the registry with
+/// nothing said.
+///
+/// That was a live silence in this file, introduced in the same change that
+/// gave the width a closed name. Every other constructor here takes
+/// arguments of types that cannot be confused with one another; this one
+/// could, and the fix is the one the whole crate is being held to — name the
+/// fields and let the compiler read them.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Packing {
+    /// What the access does to the bytes.
+    pub direction: Direction,
+
+    /// How the address is formed.
+    pub family: AddressFamily,
+
+    /// How many bytes wide the address this opcode forms is.
+    pub address_bytes: u8,
+
+    /// How many bytes of guest memory the access touches in all.
+    pub width: Span,
+
+    /// How many bytes one lane of it occupies.
+    pub lane: Span,
+
+    /// How many bytes each lane fills in the register it lands in.
+    pub lane_register_bytes: u8,
+
+    /// Whether a lane narrower than the register keeps its sign.
+    pub signed: bool,
 }
 
 /// Declares one atomic access, for a row of the opcode registry.
@@ -450,19 +743,19 @@ pub const fn vector(
 pub const fn atomic(
     operation: AtomicOperation,
     direction: Direction,
-    width: u8,
+    width: Span,
     order: ByteOrder,
-) -> Access {
-    Access {
+) -> Touch {
+    Touch::Access(Access {
         address_bytes: ATOMIC_ADDRESS_BYTES,
         atomic: Some(operation),
         direction,
         family: AddressFamily::Offset,
         order: byte_order(width, order),
         value: Value::Integer { signed: false },
-        whole: width >= WHOLE_REGISTER_BYTES,
+        whole: width.is_whole_register(),
         width,
-    }
+    })
 }
 
 /// Answers the access one opcode performs, or `None` where it performs none.
@@ -476,9 +769,25 @@ pub const fn atomic(
 /// `None` is the ordinary answer for every arithmetic, transfer and control
 /// opcode, so this is an `Option`: an opcode that
 /// touches no memory is not an error anywhere that asks.
+///
+/// It is also `None` for the four counted-run rows, which touch memory and
+/// name no width. Every reader of this call wants a byte count, a byte order
+/// and a value kind, and a counted run has none of the three; handing one back
+/// a made up width would be worse than silence. What such a row does is
+/// [`run`].
 #[inline]
 pub const fn access(opcode: Opcode) -> Option<Access> {
     opcode.access()
+}
+
+/// Answers the counted run one opcode moves, or `None` where it moves none.
+///
+/// The other half of [`access`], and a delegation for the same reason: both
+/// read the registry's one memory column, so an opcode that touches memory
+/// answers exactly one of the two and an opcode that does not answers neither.
+#[inline]
+pub const fn run(opcode: Opcode) -> Option<Run> {
+    opcode.run()
 }
 
 #[cfg(test)]
@@ -488,7 +797,9 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
+    use crate::bank::Bank;
     use crate::executable::{AtomicOperation, ByteOrder, OperandLayout};
+    use crate::width::Width;
 
     /// [`GUARDED_REGISTER_MASK`] in the width a register number is held at.
     ///
@@ -550,6 +861,244 @@ mod tests {
         }
     }
 
+    /// Every integer load that widens names its signed twin, in the same
+    /// family, at the same address width, in the same byte order.
+    ///
+    /// # What this exists to answer
+    ///
+    /// eBPF's `ldxsw` reads four bytes and fills a sixty-four-bit register
+    /// with the sign it read. PolyASM spelled no such row, and the open
+    /// question was whether that is what this format *means* or a row nobody
+    /// wrote.
+    ///
+    /// It was a row nobody wrote. [`integer`] takes `signed` as a fact of its
+    /// own and derives `whole` from the width alone, so
+    /// `integer(Read, Offset, 8, 4, true, ByteOrder::Little)` is a shape this
+    /// module already built elsewhere: a four-byte load, sign-filled,
+    /// defining the whole register. Nothing refused it. It was simply absent,
+    /// while the one-byte and two-byte loads beside it each had their twin in
+    /// every family. The registry now names it in all seven places a
+    /// four-byte unsigned load stands, and this walk is what holds the halves
+    /// together.
+    ///
+    /// # Why the grouping is this fine
+    ///
+    /// Counting twins by width alone would let a row added to one family and
+    /// forgotten in another pass, because a surplus in one family covers a
+    /// shortfall in the next. The family, the address width and the byte
+    /// order are the three things that separate two loads of the same width
+    /// into two different rows, so the pairing is asked of each of those
+    /// groups on its own.
+    ///
+    /// A load of the register's own width names no extension and is not
+    /// counted: there is nothing above it to fill. A one-byte load names no
+    /// byte order, so its group's order is [`None`] and the two orders do not
+    /// split it.
+    #[test]
+    fn every_widening_integer_load_names_its_signed_twin() {
+        let every = (0..=u16::MAX).filter_map(Opcode::from_tag);
+        let mut widening = Vec::new();
+        for opcode in every {
+            let Some(shape) = access(opcode) else {
+                continue;
+            };
+            let Value::Integer { signed } = shape.value else {
+                continue;
+            };
+            if shape.direction != Direction::Read
+                || shape.atomic.is_some()
+                || shape.width.bits() >= Width::Whole.bits()
+            {
+                continue;
+            }
+            widening.push((
+                (shape.family, shape.address_bytes, shape.order, shape.width),
+                signed,
+            ));
+        }
+        let mut groups = Vec::new();
+        for (group, _) in &widening {
+            if !groups.contains(group) {
+                groups.push(*group);
+            }
+        }
+        assert!(
+            !groups.is_empty(),
+            "no widening integer load answers at all, so this pairing is \
+             vacuous"
+        );
+        for group in groups {
+            let counted = |wanted: bool| {
+                widening
+                    .iter()
+                    .filter(|(held, signed)| *held == group && *signed == wanted)
+                    .count()
+            };
+            let (family, address_bytes, order, width) = group;
+            assert_eq!(
+                counted(false),
+                counted(true),
+                "a {width:?} {order:?} load addressed as {family:?} through \
+                 {address_bytes} bytes has an unsigned spelling with no signed \
+                 twin, or the other way about"
+            );
+        }
+    }
+
+    /// The word-wide signed loads are the row `ldxsw` means, in every family.
+    ///
+    /// The pairing walk above would stay green if both halves of a group
+    /// vanished together, so the rows themselves are named here: an
+    /// unsigned four-byte load stands in seven places, and each of the seven
+    /// now has the sign-filled spelling beside it.
+    #[test]
+    fn the_word_wide_signed_load_stands_in_every_family() {
+        for opcode in [
+            Opcode::XLoad32LeS64O32,
+            Opcode::XLoad32LeS64Z,
+            Opcode::XLoad32LeS64G32,
+            Opcode::XLoad32LeS64G32Bne,
+            Opcode::XLoad32LeS64O64,
+            Opcode::XLoad32LeS64G64,
+            Opcode::XLoad32BeS64O32,
+        ] {
+            let shape = access(opcode).expect("a word-wide load accesses");
+
+            assert_eq!(shape.direction, Direction::Read);
+            assert_eq!(shape.width.bytes(), WHOLE_REGISTER_BYTES);
+            assert_eq!(shape.value, Value::Integer { signed: true });
+            assert!(
+                shape.whole,
+                "a sign-filled word leaves nothing above it undefined"
+            );
+        }
+        assert_eq!(
+            access(Opcode::XLoad32BeS64O32).and_then(|shape| shape.order),
+            Some(ByteOrder::Big)
+        );
+        assert_eq!(
+            access(Opcode::XLoad32LeS64O64).map(|shape| shape.address_bytes),
+            Some(8)
+        );
+    }
+
+    /// No row writes memory from anything but a register, and that is the
+    /// shape of the instruction set rather than a row nobody wrote.
+    ///
+    /// # What this exists to answer
+    ///
+    /// eBPF's ST class writes the instruction's own immediate straight into
+    /// memory, and the same question that found `ldxsw` has to be asked of
+    /// it: is PolyASM's silence a meaning, or a second gap?
+    ///
+    /// # It is a meaning, and here is what separates the two
+    ///
+    /// `ldxsw` was a gap because everything but the row already stood.
+    /// [`integer`] built the shape, the one-byte and two-byte loads carried
+    /// the same sign at every family, and one row closed it.
+    ///
+    /// Nothing of the sort stands for an immediate store. [`Value`] names
+    /// what *kind* crosses and never where it comes from, so an access
+    /// carrying an immediate is a field this type has not got, not a variant
+    /// it is missing; the schema that would hold a base, a displacement and a
+    /// value is not among the two every store uses; and a machine is directed
+    /// through a store that takes the value in a register slot, so no machine
+    /// in the tree has anywhere to read an immediate from. An immediate store
+    /// changes what an access *is*. Its absence is therefore the statement
+    /// that a value reaching memory is a register's, and eBPF's ST class is
+    /// two PolyASM steps: the constant into a register, and the store.
+    ///
+    /// # What is pinned
+    ///
+    /// Both halves. Every plain write names its value in its first slot, and
+    /// every plain write carries exactly the operands its own family's load
+    /// carries: the same number of named slots and the same one reading of
+    /// the same one immediate field. That last is the decisive one, because
+    /// [`Opcode::immediate`] answers **one** reading for **one** field. A
+    /// store carrying both a displacement and a stored constant needs two,
+    /// and one of the two would then reach every machine with no declared
+    /// reading at all. The day somebody adds one, this reddens and the
+    /// paragraph above has to be rewritten rather than quietly outlived.
+    ///
+    /// The two guarded floating-point rows are why the schemas themselves are
+    /// not compared: `Fload32LeG32` carries `RegisterU32` and `Fstore32LeG32`
+    /// carries `U32Register`, which is the same two operands in the order a
+    /// store puts them. Comparing the schema names would call that an
+    /// operand a load has not got, which it is not.
+    ///
+    /// The atomics are left to `bank`'s own walk, which is where their slots
+    /// are pinned. `AtomicStoreI8` answers nothing in its first slot because
+    /// an atomic store has no destination, so the first slot is the wrong
+    /// question to ask of it and asking it anyway would fail on a row that
+    /// carries no immediate either.
+    #[test]
+    fn every_store_takes_its_value_from_a_register_and_never_an_immediate() {
+        let kind = |value: Value| match value {
+            Value::Integer { .. } => Bank::Integer,
+            Value::Float => Bank::Float,
+            Value::Vector { .. } => Bank::Vector,
+        };
+        let mut reads = Vec::new();
+        let mut writes = Vec::new();
+        for tag in 0..=u16::MAX {
+            let Some(opcode) = Opcode::from_tag(tag) else {
+                continue;
+            };
+            let Some(shape) = access(opcode) else {
+                continue;
+            };
+            if shape.atomic.is_some() {
+                continue;
+            }
+            let group = (
+                shape.family,
+                shape.address_bytes,
+                shape.order,
+                shape.width,
+                kind(shape.value),
+            );
+            match shape.direction {
+                Direction::Read => reads.push((group, opcode)),
+                Direction::Write | Direction::ReadModifyWrite => {
+                    writes.push((group, opcode));
+                }
+            }
+        }
+
+        assert!(!writes.is_empty(), "no row writes memory, so this says nothing");
+        for (group, opcode) in &writes {
+            assert!(
+                opcode.banks().slots()[0].is_some(),
+                "{opcode:?} writes memory and names no register to write from"
+            );
+            let twins: Vec<Opcode> = reads
+                .iter()
+                .filter(|(held, _)| held == group)
+                .map(|(_, read)| *read)
+                .collect();
+
+            assert!(
+                !twins.is_empty(),
+                "{opcode:?} writes a shape no load reads, so there is nothing \
+                 to hold its operands against"
+            );
+            for twin in twins {
+                assert_eq!(
+                    opcode.banks().named(),
+                    twin.banks().named(),
+                    "{opcode:?} names a different number of slots than \
+                     {twin:?}, which reads the same shape"
+                );
+                assert_eq!(
+                    opcode.immediate(),
+                    twin.immediate(),
+                    "{opcode:?} reads its immediate field differently from \
+                     {twin:?}, which reads the same shape"
+                );
+            }
+        }
+    }
+
     #[test]
     fn an_opcode_outside_every_family_touches_no_memory() {
         assert_eq!(access(Opcode::Nop), None);
@@ -568,7 +1117,14 @@ mod tests {
             assert!(shape.atomic.is_some());
             assert_eq!(shape.family, AddressFamily::Offset);
             assert_eq!(shape.address_bytes, 4);
-            assert!(matches!(shape.width, 1 | 2 | 4 | 8));
+            assert!(
+                matches!(
+                    shape.width,
+                    Span::One | Span::Two | Span::Four | Span::Eight
+                ),
+                "{opcode:?} is an atomic at a span no atomic instruction of \
+                 any target this tree writes carries",
+            );
         }
     }
 
@@ -589,7 +1145,7 @@ mod tests {
         assert_eq!(write.direction, Direction::Write);
         assert_eq!(both.direction, Direction::ReadModifyWrite);
         assert_eq!(both.atomic, Some(AtomicOperation::Add));
-        assert_eq!(both.width, 4);
+        assert_eq!(both.width, Span::Four);
     }
 
     /// The spelling order is ascending width, little before big, and a table
@@ -599,8 +1155,8 @@ mod tests {
         let narrow = access(Opcode::AtomicLoadI16Little).expect("two bytes");
         let wide = access(Opcode::AtomicLoadI64Big).expect("eight bytes");
 
-        assert_eq!(narrow.width, 2);
-        assert_eq!(wide.width, 8);
+        assert_eq!(narrow.width, Span::Two);
+        assert_eq!(wide.width, Span::Eight);
         assert!(
             Opcode::AtomicLoadI16Little.tag() < Opcode::AtomicLoadI16Big.tag()
         );
@@ -610,9 +1166,12 @@ mod tests {
     ///
     /// This is what makes "the classification now answers more" a checkable
     /// statement a test reads. A consumer that admits only the plain
-    /// unguarded four-byte families sees the same twenty spellings it saw
-    /// before the atomics are classified, and the number that changed is the
-    /// one nobody is reading.
+    /// unguarded four-byte families sees thirty-three spellings, twenty of
+    /// them unchanged by the atomics being classified: the two after those
+    /// are the word-wide signed loads of the offset and zero families, and
+    /// the eleven after that are the indexed family at the narrow address
+    /// width. Every one of them is a row the registry gained and none is a
+    /// reclassification.
     #[test]
     fn the_answered_set_is_exactly_the_families_and_the_atomics() {
         let mut plain = 0;
@@ -641,9 +1200,9 @@ mod tests {
             }
         }
 
-        assert_eq!(plain, 101);
+        assert_eq!(plain, 130);
         assert_eq!(atomics, 98);
-        assert_eq!(unguarded_narrow_plain, 20);
+        assert_eq!(unguarded_narrow_plain, 33);
     }
 
     /// Holds every addressed opcode to having an answer.
@@ -674,7 +1233,12 @@ mod tests {
             };
             let addressed = matches!(
                 opcode.operand_layout(),
-                OperandLayout::AddressOffset | OperandLayout::AddressGuarded
+                OperandLayout::AddressOffsetLoad
+                    | OperandLayout::AddressOffsetStore
+                    | OperandLayout::AddressGuardedLoad
+                    | OperandLayout::AddressGuardedStore
+                    | OperandLayout::AddressIndexedLoad
+                    | OperandLayout::AddressIndexedStore
             );
             if addressed && access(opcode).is_none() {
                 undescribed.push(opcode);
@@ -695,6 +1259,73 @@ mod tests {
         }
     }
 
+    /// The indexed family and the indexed schemas name one set of rows.
+    ///
+    /// Two readings that share no statement. The memory column says a row
+    /// forms its address from a base, an index and a shift; the operand
+    /// schema says a row hands over five operands with an index and a scale
+    /// among them. A row given one and not the other is the hole this crate
+    /// keeps finding: a machine reading the schema would emit an addressing
+    /// mode the access column never declared, or a machine reading the
+    /// column would look for an index operand the row does not hand over.
+    ///
+    /// The direction is read off the schema too, so a load declared as a
+    /// write is named here rather than in whichever machine wrote the
+    /// register the other way round.
+    #[test]
+    fn the_indexed_family_and_the_indexed_schemas_are_one_set() {
+        let mut by_family = Vec::new();
+        let mut by_schema = Vec::new();
+        let mut loads = 0;
+        let mut stores = 0;
+        let mut narrow = 0;
+        for opcode in (0..=u16::MAX).filter_map(Opcode::from_tag) {
+            if access(opcode)
+                .is_some_and(|shape| shape.family == AddressFamily::Indexed)
+            {
+                by_family.push(opcode);
+            }
+            match opcode.operand_layout() {
+                OperandLayout::AddressIndexedLoad => {
+                    by_schema.push(opcode);
+                    loads += 1;
+                    assert_eq!(
+                        access(opcode).map(|shape| shape.direction),
+                        Some(Direction::Read),
+                        "{opcode:?} is spelled a load and declared otherwise",
+                    );
+                }
+                OperandLayout::AddressIndexedStore => {
+                    by_schema.push(opcode);
+                    stores += 1;
+                    assert_eq!(
+                        access(opcode).map(|shape| shape.direction),
+                        Some(Direction::Write),
+                        "{opcode:?} is spelled a store and declared otherwise",
+                    );
+                }
+                _ => {}
+            }
+            if access(opcode).is_some_and(|shape| {
+                shape.family == AddressFamily::Indexed
+                    && shape.address_bytes == 4
+            }) {
+                narrow += 1;
+            }
+        }
+
+        assert_eq!(
+            by_family, by_schema,
+            "the rows the memory column calls indexed are not the rows the \
+             operand schema hands an index to",
+        );
+        assert_eq!(
+            (loads, stores, narrow),
+            (14, 8, 11),
+            "the indexed family is not the shape the registry declares",
+        );
+    }
+
     /// A byte-vector move is the identity case of the widening shape.
     ///
     /// `lane_register_bytes` equal to `lane_bytes` means nothing widens, and
@@ -704,9 +1335,9 @@ mod tests {
     #[test]
     fn a_byte_vector_move_widens_nothing_and_its_lanes_are_its_width() {
         for (opcode, bytes) in [
-            (Opcode::VectorLoadX128, 16),
-            (Opcode::VectorLoadX256, 32),
-            (Opcode::VectorLoadX512, 64),
+            (Opcode::VectorLoadX128, Span::Sixteen),
+            (Opcode::VectorLoadX256, Span::ThirtyTwo),
+            (Opcode::VectorLoadX512, Span::SixtyFour),
         ] {
             let shape = access(opcode).expect("a vector move accesses");
 
@@ -716,7 +1347,7 @@ mod tests {
                 Value::Vector {
                     lane_bytes: 1,
                     lane_register_bytes: 1,
-                    lanes: bytes,
+                    lanes: bytes.bytes(),
                     signed: false,
                 }
             );
@@ -747,7 +1378,7 @@ mod tests {
             assert_eq!(shape.direction, Direction::Read);
             assert_eq!(shape.family, AddressFamily::Zero);
             assert_eq!(shape.address_bytes, 4);
-            assert_eq!(shape.width, 8);
+            assert_eq!(shape.width, Span::Eight);
             assert_eq!(
                 shape.value,
                 Value::Vector {
@@ -794,7 +1425,7 @@ mod tests {
             assert_eq!(shape.direction, direction);
             assert_eq!(shape.family, family);
             assert_eq!(shape.address_bytes, 4);
-            assert_eq!(shape.width, 16);
+            assert_eq!(shape.width, Span::Sixteen);
             assert!(shape.whole);
             assert_eq!(
                 shape.value,
@@ -889,7 +1520,7 @@ mod tests {
             assert_eq!(opcode.banks().named(), 1 + GUARDED_REGISTERS);
         }
 
-        assert_eq!(guarded, 36);
+        assert_eq!(guarded, 39);
     }
 
     /// A plain load and a plain store carry no atomic operation.
@@ -898,5 +1529,164 @@ mod tests {
         for opcode in [Opcode::XLoad32LeO32, Opcode::XStore64LeZ] {
             assert_eq!(access(opcode).expect("an access").atomic, None);
         }
+    }
+
+    /// The four counted-run rows are the four the registry declares, and each
+    /// says its own overlap promise.
+    ///
+    /// The promise is the whole of what separates `MemoryCopy` from
+    /// `MemoryMove`: they carry one operand schema and one bank list, so a
+    /// reader that lost this column could not tell them apart at all.
+    #[test]
+    fn every_counted_run_row_states_its_own_overlap() {
+        for (opcode, disjoint) in [
+            (Opcode::MemoryCopy, Some(true)),
+            (Opcode::MemoryMove, Some(false)),
+            (Opcode::MemorySet, None),
+            (Opcode::MemoryCompare, Some(false)),
+        ] {
+            assert_eq!(run(opcode).expect("a counted run").disjoint, disjoint);
+        }
+    }
+
+    /// A row that names a width answers no counted run, and the other way
+    /// round, because the registry's memory column holds one or the other.
+    #[test]
+    fn a_row_answers_one_reading_of_the_memory_column() {
+        for opcode in [Opcode::MemoryCopy, Opcode::MemoryCompare] {
+            assert_eq!(access(opcode), None);
+        }
+        for opcode in [Opcode::XLoad32LeO32, Opcode::XStore64LeZ] {
+            assert_eq!(run(opcode), None);
+        }
+    }
+
+    /// No vector row declares a geometry no register has.
+    ///
+    /// The judge for the silence [`Packing`] closed. `width` and `lane` were
+    /// two adjacent [`Span`] arguments, so a row written the wrong way round
+    /// compiled: sixteen bytes of one-byte lanes is sixteen lanes, and one
+    /// byte of sixteen-byte lanes is **zero**. Nothing looked, because the
+    /// only checks over vector geometry named three rows out of eighteen.
+    ///
+    /// This walks every one of them and holds three things the swap breaks:
+    /// a lane fits inside the access, the lanes divide it exactly, and there
+    /// is at least one. The field names make the swap unspellable now; this
+    /// makes it unrepresentable as well, so a row that reaches the same
+    /// geometry by some other route is caught too.
+    #[test]
+    fn no_vector_row_declares_a_geometry_no_register_has() {
+        let mut walked = 0;
+        for opcode in (0..=u16::MAX).filter_map(Opcode::from_tag) {
+            let Some(shape) = access(opcode) else {
+                continue;
+            };
+            let Value::Vector {
+                lane_bytes, lanes, ..
+            } = shape.value
+            else {
+                continue;
+            };
+            walked += 1;
+
+            assert!(
+                lane_bytes <= shape.width.bytes(),
+                "{opcode:?} names a lane wider than the access holding it",
+            );
+            assert!(lanes >= 1, "{opcode:?} names no lane at all");
+            assert_eq!(
+                u32::from(lane_bytes) * u32::from(lanes),
+                u32::from(shape.width.bytes()),
+                "{opcode:?} names lanes that do not fill what it touches",
+            );
+        }
+
+        assert_eq!(
+            walked, 18,
+            "the registry holds a different count of vector accesses, so \
+             this walk no longer covers what it claims to",
+        );
+    }
+
+    /// Exactly the rows that fill say how much of the register they read.
+    ///
+    /// The column [`crate::executable::OperandLayout::CountedFill`] could not
+    /// carry. Splitting the schema named the slot `fill` rather than an
+    /// address, and a slot's *role* is not its width: the `u8` in
+    /// `fill: u8 = (register 1)` is the width of a register number.
+    ///
+    /// It is the one thing separating `llvm.memset`, whose fill is an `i8`,
+    /// from libc `memset`, whose fill is an `int`. Held both ways round so a
+    /// copy that grew a fill width, or a fill that lost one, is named here.
+    #[test]
+    fn exactly_the_rows_that_fill_state_the_width_they_read_it_at() {
+        let filling: Vec<Opcode> = (0..=u16::MAX)
+            .filter_map(Opcode::from_tag)
+            .filter(|opcode| run(*opcode).is_some_and(|shape| {
+                shape.fill.is_some()
+            }))
+            .collect();
+
+        assert_eq!(filling, [Opcode::MemorySet]);
+        assert_eq!(
+            run(Opcode::MemorySet).and_then(|shape| shape.fill),
+            Some(Span::One),
+            "a fill read wider than one byte carries the upper bits of \
+             whatever register the value arrived in into guest memory",
+        );
+        for opcode in
+            [Opcode::MemoryCopy, Opcode::MemoryMove, Opcode::MemoryCompare]
+        {
+            assert_eq!(
+                run(opcode).and_then(|shape| shape.fill),
+                None,
+                "{opcode:?} states a fill width and fills nothing",
+            );
+        }
+    }
+
+    /// The scalar spans and the vector spans are not two sets, they overlap.
+    ///
+    /// The value behind [`Span::fits_register`] being a question rather than
+    /// a second type. It was asked whether [`Span`] should split into a
+    /// scalar name of four and a vector name of four, so a call written for
+    /// scalar accesses would be total on its own domain. The registry answers
+    /// no: `Eight` is carried by rows of both kinds, so the two sets share a
+    /// member and a split would give one width two spellings.
+    ///
+    /// Walked over the registry and counted, because the claim is about how
+    /// many rows sit on the shared member and not about whether one does. A
+    /// change that moved every eight-byte vector row to some other span would
+    /// make the split honest, and this is where that would be noticed.
+    #[test]
+    fn one_span_is_carried_by_scalar_rows_and_vector_rows_alike() {
+        let mut shared = 0;
+        let mut scalar = 0;
+        let mut vector = 0;
+        for opcode in (0..=u16::MAX).filter_map(Opcode::from_tag) {
+            let Some(shape) = access(opcode) else {
+                continue;
+            };
+            let packed = matches!(shape.value, Value::Vector { .. });
+            let held = crate::width::fits_register(shape.width);
+            match (held, packed) {
+                (true, false) => scalar += 1,
+                (false, true) => vector += 1,
+                (true, true) => shared += 1,
+                (false, false) => {
+                    panic!("{opcode:?} is a scalar wider than a register")
+                }
+            }
+        }
+
+        assert_eq!(
+            (scalar, shared, vector),
+            (210, 6, 12),
+            "the scalar and vector spans do not overlap the way the registry \
+             declares, so the case against splitting `Span` has changed",
+        );
+        assert!(crate::width::fits_register(Span::Eight));
+        assert!(crate::width::fits_register(Span::One));
+        assert!(!crate::width::fits_register(Span::Sixteen));
     }
 }

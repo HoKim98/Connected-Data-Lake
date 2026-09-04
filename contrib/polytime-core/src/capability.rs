@@ -19,6 +19,8 @@
 //! decision a virtual call in a loop; asking once makes it a value the backend
 //! can branch on, cache, and reason about.
 
+use polyasm_format::syscall::PointerWidth;
+
 use crate::Result;
 
 /// How strictly a machine orders what it does.
@@ -145,32 +147,51 @@ impl Arch {
     /// answer from [`Capabilities::pointer_width`] instead, which every
     /// machine states.
     #[inline]
-    pub const fn pointer_width(self) -> Option<u32> {
+    pub const fn pointer_width(self) -> Option<PointerWidth> {
         match self {
             Self::Polyasm => None,
             Self::Wasm32
             | Self::Bpf
             | Self::Spirv
             | Self::Verilog
-            | Self::Polyasm32 => Some(32),
+            | Self::Polyasm32 => Some(PointerWidth::Bits32),
             Self::X86_64
             | Self::Aarch64
             | Self::Riscv64
             | Self::Wasm64
             | Self::Nvptx64
             | Self::Amdgcn
-            | Self::Polyasm64 => Some(64),
+            | Self::Polyasm64 => Some(PointerWidth::Bits64),
         }
     }
 
-    /// Whether this is PolyASM in any of its three spellings.
+    /// Whether an image built for this architecture may ask for another page.
     ///
-    /// PolyASM never pages: an image carries the heap the linker fixed, and
-    /// there is no instruction that asks for another page. A machine that
-    /// answers this must answer `page_bytes: None`.
+    /// PolyASM never does, in any of its three spellings: an image carries the
+    /// heap the linker fixed, and there is no instruction that asks for a
+    /// page. A machine on one of those must answer `page_bytes: None`.
+    ///
+    /// Every variant is named, the way [`Self::pointer_width`] beside it names
+    /// every variant, and not three of them against a flag standing for the
+    /// rest. A flag reading `matches!(self, Polyasm | Polyasm32 | Polyasm64)`
+    /// answers `false` for a spelling added after it was written, and false is
+    /// the answer that lets the machine page; named one by one, the spelling
+    /// added without an answer stops the compilation here instead.
     #[inline]
-    pub const fn is_poly(self) -> bool {
-        matches!(self, Self::Polyasm | Self::Polyasm32 | Self::Polyasm64)
+    pub const fn pages(self) -> bool {
+        match self {
+            Self::Polyasm | Self::Polyasm32 | Self::Polyasm64 => false,
+            Self::X86_64
+            | Self::Aarch64
+            | Self::Riscv64
+            | Self::Wasm32
+            | Self::Wasm64
+            | Self::Bpf
+            | Self::Nvptx64
+            | Self::Amdgcn
+            | Self::Spirv
+            | Self::Verilog => true,
+        }
     }
 }
 
@@ -216,11 +237,8 @@ impl Arch {
         /// a byte search needs to be worth vectorising at all.
         const VECTOR_BITMASK = 1 << 3;
 
-        /// A bulk copy is one instruction, with no loop.
-        const BULK_MEMORY = 1 << 4;
-
         /// A compare and a branch fuse into one step.
-        const FUSED_BRANCH = 1 << 5;
+        const FUSED_BRANCH = 1 << 4;
 
         /// An arithmetic step may carry its right operand as an immediate
         /// rather than in a register.
@@ -238,13 +256,30 @@ impl Arch {
         /// preset here carries it; the flag exists so that the refusal is
         /// stated rather than discovered, and so a machine that genuinely
         /// cannot fold says so instead of emitting something wrong.
-        const FOLD_IMMEDIATE = 1 << 6;
+        const FOLD_IMMEDIATE = 1 << 5;
 
         /// An integer divide exists, as against being a library call.
-        const INTEGER_DIVIDE = 1 << 7;
+        const INTEGER_DIVIDE = 1 << 6;
 
         /// A floating step exists at all.
-        const FLOATING = 1 << 8;
+        const FLOATING = 1 << 7;
+
+        /// An indivisible read-modify-write of memory is one instruction.
+        ///
+        /// [`crate::placement::Needs::ATOMIC`] had nothing to be tested
+        /// against. A record whose steps are indivisible said so, and
+        /// [`crate::placement::Demands::met_by`] had no capability to compare
+        /// that against, so the demand was raised nowhere and read nowhere and
+        /// a record full of atomics was placed on a machine that refuses every
+        /// one of them.
+        ///
+        /// It says nothing about how many of them a machine spells. Which
+        /// operations and which widths is the machine's own answer at the
+        /// method each atomic row of the registry carries on
+        /// [`crate::machine::Emitter`], and a record naming one this machine
+        /// has not got is refused there. This is the gate that
+        /// stops a record from reaching a machine with none of them at all.
+        const ATOMIC = 1 << 8;
     }
 }
 
@@ -407,32 +442,6 @@ impl Windows {
         max_access_bytes: 0,
     };
 
-    /// Whether an access of `width` at `offset` lands wholly in the linear
-    /// window.
-    #[inline]
-    pub fn in_linear(&self, offset: i64, width: u32) -> bool {
-        u64::try_from(offset).is_ok_and(|offset| {
-            offset.saturating_add(u64::from(width)) <= self.linear_bytes
-        })
-    }
-
-    /// Whether an access of `width` at `offset` lands wholly in the stack
-    /// window.
-    #[inline]
-    pub fn in_stack(&self, offset: i64, width: u32) -> bool {
-        u64::try_from(offset).is_ok_and(|offset| {
-            offset >= self.stack_base
-                && offset.saturating_add(u64::from(width))
-                    <= self.stack_base.saturating_add(self.stack_bytes)
-        })
-    }
-
-    /// Whether an access needs no bound test because it lands in a window.
-    #[inline]
-    pub fn windowed(&self, offset: i64, width: u32) -> bool {
-        self.in_linear(offset, width) || self.in_stack(offset, width)
-    }
-
     /// Whether a store at `offset` would write a cell the image fixed.
     #[inline]
     pub fn read_only(&self, offset: i64) -> bool {
@@ -566,10 +575,17 @@ pub struct Capabilities {
     pub arch: Arch,
     /// What this machine stands on. `Bare` is `target_os = "none"`.
     pub ground: Ground,
-    /// How wide a pointer is, in bits. This is `target_pointer_width`, and it
-    /// need not be the word size: eBPF holds a 64-bit word behind a 32-bit
-    /// pointer.
-    pub pointer_width: u32,
+    /// How wide a pointer is. This is `target_pointer_width`, and it need not
+    /// be the word size: eBPF holds a 64-bit word behind a 32-bit pointer.
+    ///
+    /// The format's own name and not a `u32`, because the ISA admits two
+    /// widths and a number admits four billion. As a number this field needed
+    /// [`Capabilities::checked`] to refuse everything that was not thirty-two
+    /// or sixty-four, and that refusal read a value some machine had already
+    /// been built with; as the name, the value that would have been refused
+    /// cannot be written down.
+    #[cfg_attr(feature = "serde", serde(with = "pointer_width_bits"))]
+    pub pointer_width: PointerWidth,
     /// Bytes in one page, which is the granularity a heap grows by, and
     /// `None` where memory is not paged at all.
     ///
@@ -660,13 +676,14 @@ impl Capabilities {
     pub const BPF: Self = Self {
         arch: Arch::Bpf,
         ground: Ground::Virtual,
-        pointer_width: 32,
+        pointer_width: PointerWidth::Bits32,
         page_bytes: None,
         word_bytes: 8,
         endian: Endian::Little,
         ordering: Ordering::Sequential,
         instructions: Instructions::FUSED_BRANCH
-            .union(Instructions::FOLD_IMMEDIATE),
+            .union(Instructions::FOLD_IMMEDIATE)
+            .union(Instructions::ATOMIC),
         cache: Cache {
             line_bytes: 0,
             first_level_bytes: 0,
@@ -692,7 +709,7 @@ impl Capabilities {
     pub const DPU: Self = Self {
         arch: Arch::Aarch64,
         ground: Ground::Bare,
-        pointer_width: 64,
+        pointer_width: PointerWidth::Bits64,
         page_bytes: Some(4096),
         word_bytes: 8,
         endian: Endian::Little,
@@ -702,7 +719,8 @@ impl Capabilities {
             .union(Instructions::FUSED_BRANCH)
             .union(Instructions::FOLD_IMMEDIATE)
             .union(Instructions::INTEGER_DIVIDE)
-            .union(Instructions::FLOATING),
+            .union(Instructions::FLOATING)
+            .union(Instructions::ATOMIC),
         cache: Cache {
             line_bytes: 64,
             first_level_bytes: 64 << 10,
@@ -731,7 +749,7 @@ impl Capabilities {
     pub const GPU: Self = Self {
         arch: Arch::Nvptx64,
         ground: Ground::Bare,
-        pointer_width: 64,
+        pointer_width: PointerWidth::Bits64,
         page_bytes: None,
         word_bytes: 8,
         endian: Endian::Little,
@@ -740,7 +758,8 @@ impl Capabilities {
             .union(Instructions::VECTOR_BITMASK)
             .union(Instructions::FOLD_IMMEDIATE)
             .union(Instructions::INTEGER_DIVIDE)
-            .union(Instructions::FLOATING),
+            .union(Instructions::FLOATING)
+            .union(Instructions::ATOMIC),
         cache: Cache {
             line_bytes: 128,
             first_level_bytes: 64 << 10,
@@ -762,10 +781,17 @@ impl Capabilities {
         heap: false,
     };
     /// A 64-bit host with the vector suite a search wants.
+    ///
+    /// No flag here names the rows that move, fill, or compare a run of
+    /// memory. Each of those is one PolyASM instruction, carrying one method
+    /// of [`crate::machine::Emitter`], and a machine answers it or refuses it
+    /// by its own word there, which is a finer answer than a set bit: a target
+    /// that spells three of the four says so by spelling three, where one flag
+    /// would make it claim four or none.
     pub const NATIVE: Self = Self {
         arch: Arch::X86_64,
         ground: Ground::Hosted,
-        pointer_width: 64,
+        pointer_width: PointerWidth::Bits64,
         page_bytes: Some(4096),
         word_bytes: 8,
         endian: Endian::Little,
@@ -776,7 +802,8 @@ impl Capabilities {
             .union(Instructions::FUSED_BRANCH)
             .union(Instructions::FOLD_IMMEDIATE)
             .union(Instructions::INTEGER_DIVIDE)
-            .union(Instructions::FLOATING),
+            .union(Instructions::FLOATING)
+            .union(Instructions::ATOMIC),
         cache: Cache {
             line_bytes: 64,
             first_level_bytes: 32 << 10,
@@ -830,7 +857,7 @@ impl Capabilities {
     /// PolyASM with a 32-bit pointer, `polyasm32-unknown-unknown`.
     pub const POLYASM32: Self = Self {
         arch: Arch::Polyasm32,
-        pointer_width: 32,
+        pointer_width: PointerWidth::Bits32,
         ..Self::POLYASM64
     };
     /// PolyASM with a 64-bit pointer, `polyasm64-unknown-unknown`.
@@ -842,7 +869,7 @@ impl Capabilities {
     pub const POLYASM64: Self = Self {
         arch: Arch::Polyasm64,
         ground: Ground::Virtual,
-        pointer_width: 64,
+        pointer_width: PointerWidth::Bits64,
         page_bytes: None,
         word_bytes: 8,
         endian: Endian::Little,
@@ -851,11 +878,11 @@ impl Capabilities {
             .union(Instructions::VECTOR256)
             .union(Instructions::VECTOR512)
             .union(Instructions::VECTOR_BITMASK)
-            .union(Instructions::BULK_MEMORY)
             .union(Instructions::FUSED_BRANCH)
             .union(Instructions::FOLD_IMMEDIATE)
             .union(Instructions::INTEGER_DIVIDE)
-            .union(Instructions::FLOATING),
+            .union(Instructions::FLOATING)
+            .union(Instructions::ATOMIC),
         cache: Cache {
             line_bytes: 0,
             first_level_bytes: 0,
@@ -884,7 +911,7 @@ impl Capabilities {
     pub const VERILOG: Self = Self {
         arch: Arch::Verilog,
         ground: Ground::Bare,
-        pointer_width: 32,
+        pointer_width: PointerWidth::Bits32,
         page_bytes: None,
         word_bytes: 8,
         endian: Endian::Little,
@@ -939,13 +966,12 @@ impl Capabilities {
     pub const WASM32: Self = Self {
         arch: Arch::Wasm32,
         ground: Ground::Virtual,
-        pointer_width: 32,
+        pointer_width: PointerWidth::Bits32,
         page_bytes: Some(64 << 10),
         word_bytes: 8,
         endian: Endian::Little,
         ordering: Ordering::Sequential,
-        instructions: Instructions::BULK_MEMORY
-            .union(Instructions::FOLD_IMMEDIATE)
+        instructions: Instructions::FOLD_IMMEDIATE
             .union(Instructions::INTEGER_DIVIDE)
             .union(Instructions::FLOATING),
         cache: Cache {
@@ -971,7 +997,7 @@ impl Capabilities {
     /// WebAssembly with a 64-bit address space.
     pub const WASM64: Self = Self {
         arch: Arch::Wasm64,
-        pointer_width: 64,
+        pointer_width: PointerWidth::Bits64,
         ..Self::WASM32
     };
 
@@ -979,7 +1005,21 @@ impl Capabilities {
     /// provides.
     #[inline]
     pub const fn hosted(&self) -> bool {
-        matches!(self.ground, Ground::Hosted)
+        match self.ground {
+            Ground::Bare => false,
+            Ground::Hosted => true,
+            Ground::Virtual => false,
+        }
+    }
+
+    /// Whether this machine has nothing underneath it to ask.
+    #[inline]
+    pub const fn bare(&self) -> bool {
+        match self.ground {
+            Ground::Bare => true,
+            Ground::Hosted => false,
+            Ground::Virtual => false,
+        }
     }
 
     /// Whether an atomic step needs to be spelled at all.
@@ -988,13 +1028,27 @@ impl Capabilities {
     /// plain step and a fence is a wasted one.
     #[inline]
     pub const fn needs_atomics(&self) -> bool {
-        !matches!(self.ordering, Ordering::Single)
+        match self.ordering {
+            Ordering::Single => false,
+            Ordering::Sequential => true,
+            Ordering::Relaxed => true,
+        }
     }
 
     /// Whether an atomic step needs its own fence.
+    ///
+    /// Every ordering is named. A `matches!` stood here and read the schema
+    /// silently in the direction that bites: an ordering added answered
+    /// `false` and was left unfenced, because the false side of this question
+    /// skips a guard rather than declining a treatment. Named one by one, an
+    /// ordering added stops the compilation here instead.
     #[inline]
     pub const fn needs_fences(&self) -> bool {
-        matches!(self.ordering, Ordering::Relaxed)
+        match self.ordering {
+            Ordering::Single => false,
+            Ordering::Sequential => false,
+            Ordering::Relaxed => true,
+        }
     }
 
     /// The widest vector this machine spells in one step, in bytes, or zero.
@@ -1041,8 +1095,16 @@ impl Capabilities {
     /// and one add on every load and every store, and a hot body is mostly
     /// loads and stores.
     #[inline]
-    pub const fn rebases(&self, host_pointer_width: u32) -> bool {
-        self.heap || self.pointer_width != host_pointer_width
+    pub const fn rebases(&self, host_pointer_width: PointerWidth) -> bool {
+        if self.heap {
+            return true;
+        }
+        match (self.pointer_width, host_pointer_width) {
+            (PointerWidth::Bits32, PointerWidth::Bits32)
+            | (PointerWidth::Bits64, PointerWidth::Bits64) => false,
+            (PointerWidth::Bits32, PointerWidth::Bits64)
+            | (PointerWidth::Bits64, PointerWidth::Bits32) => true,
+        }
     }
 
     /// Refuses a machine whose answers cannot all hold at once.
@@ -1060,9 +1122,6 @@ impl Capabilities {
             )
         }
 
-        if self.pointer_width != 32 && self.pointer_width != 64 {
-            refuse!(InvalidInput, "a pointer is thirty-two or sixty-four bits")
-        }
         if let Some(fixed) = self.arch.pointer_width() {
             if fixed != self.pointer_width {
                 refuse!(
@@ -1071,7 +1130,7 @@ impl Capabilities {
                 )
             }
         }
-        if self.arch.is_poly() && self.page_bytes.is_some() {
+        if !self.arch.pages() && self.page_bytes.is_some() {
             refuse!(InvalidInput, "PolyASM carries its heap and never pages")
         }
         if let Some(page_bytes) = self.page_bytes
@@ -1111,7 +1170,7 @@ impl Default for Capabilities {
         Self {
             arch: Arch::Polyasm64,
             ground: Ground::Bare,
-            pointer_width: 64,
+            pointer_width: PointerWidth::Bits64,
             page_bytes: None,
             word_bytes: 8,
             endian: Endian::Little,
@@ -1137,5 +1196,43 @@ impl Default for Capabilities {
             requires: &[],
             heap: false,
         }
+    }
+}
+
+/// Carries [`Capabilities::pointer_width`] as the bit count it is numbered by.
+///
+/// [`PointerWidth`] belongs to `polyasm-format`, which carries no `serde`
+/// gate, so the derive here cannot reach it. The variants are numbered 32 and
+/// 64, which is the number this field held before it was named, so a written
+/// description keeps reading and writing the same word it always did.
+///
+/// This module ends the moment `polyasm-format` derives `serde` on the name
+/// itself; it is an adapter across a gate and not a second spelling of the
+/// width.
+#[cfg(feature = "serde")]
+mod pointer_width_bits {
+    use ::polyasm_format::syscall::PointerWidth;
+    use ::serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    /// Writes the width as the bit count its variant is numbered by.
+    pub fn serialize<S>(
+        width: &PointerWidth,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        u8::from(*width).serialize(serializer)
+    }
+
+    /// Reads a bit count back, refusing every count the ISA does not admit.
+    pub fn deserialize<'de, D>(
+        deserializer: D,
+    ) -> Result<PointerWidth, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let bits = u8::deserialize(deserializer)?;
+        PointerWidth::try_from(bits).map_err(::serde::de::Error::custom)
     }
 }

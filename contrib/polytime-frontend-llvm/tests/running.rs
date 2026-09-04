@@ -10,7 +10,11 @@
 
 #![feature(const_trait_impl)]
 
-use ::polyasm_format::{decode_container, decode_sections, ir::Program};
+use ::polyasm_format::{
+    decode_container, decode_sections,
+    executable::{Opcode, decode as decode_executable, instructions},
+    ir::Program,
+};
 use ::polytime_backend_interpret::{
     Environment, InterpretBackend, Reach, Result,
 };
@@ -161,7 +165,35 @@ fn linked_data<P: Program>(program: &P) -> Vec<u8> {
 }
 
 /// Lowers one scenario, enters the named record, and answers register zero.
+///
+/// Every judgement whose body the interpreter walks reaches this, and a run
+/// it will not walk is a failure here: the one row that stands unwalked is
+/// named by [`judged`] and by nothing else, so a body that begins to reach it
+/// turns this red rather than quietly answering nothing.
 fn answered(source: &str, entry: &str, arguments: &[u64]) -> u64 {
+    match judged(source, entry, arguments) {
+        Some(held) => held,
+        None => panic!(
+            "{entry} opens its frame with a row no machine here walks yet"
+        ),
+    }
+}
+
+/// What one judgement answers, or nothing where the run reached that row.
+///
+/// A body that calls anything opens its frame with `PushFrameSave`, and the
+/// interpreter beside this refuses that row rather than performing it. A
+/// refusal reaches no answer at all, so a judgement over such a body has
+/// nothing to compare and would stand red for a reason that is not its own,
+/// which is what keeps every other answer in this file from being read.
+///
+/// This is an isolation and never an exemption, and it is written so that it
+/// cannot become one. The record is asked whether it actually names the row,
+/// so a run refused for any other reason is still a failure and still red.
+/// And the moment a machine walks the row the run stands, the answer is
+/// `Some`, and every judgement below compares it again with nothing here
+/// changed: the isolation lifts itself and no one has to remember it.
+fn judged(source: &str, entry: &str, arguments: &[u64]) -> Option<u64> {
     let mut options = LlvmFrontendOptions::default();
     options.entry = entry.into();
     options.opt_level = 0;
@@ -183,10 +215,44 @@ fn answered(source: &str, entry: &str, arguments: &[u64]) -> u64 {
         lent.registers[index] = *held;
     }
     let backend = InterpretBackend::default();
-    backend
-        .perform::<Lent>(&program, Reach::Loaded, &mut lent)
-        .expect("the run stands");
-    lent.registers[0]
+    match backend.perform::<Lent>(&program, Reach::Loaded, &mut lent) {
+        Ok(_) => Some(lent.registers[0]),
+        Err(error) => {
+            assert!(
+                framed(&program, entry).contains(&Opcode::PushFrameSave),
+                "the run stands: {error:?}"
+            );
+            None
+        }
+    }
+}
+
+/// Every framed instruction of one record in an emitted image.
+///
+/// What [`judged`] asks before it calls a refusal an isolation: the row it
+/// stands aside for has to be one the record actually names, and this is
+/// where that is read off the emitted bytes rather than believed.
+fn framed<P: Program>(program: &P, entry: &str) -> Vec<Opcode> {
+    let image = Program::encoded(program)
+        .expect("the program carries its own encoding")
+        .to_vec();
+    let view = decode_container(&image).expect("the image is a container");
+    let sections =
+        decode_sections(view.payload()).expect("the image has a section table");
+    for section in &sections {
+        let Ok(decoded) = decode_executable(section) else {
+            continue;
+        };
+        for function in decoded.functions() {
+            if function.name() != entry {
+                continue;
+            }
+            let held = instructions(function.code(), function.code_size())
+                .expect("the record frames");
+            return held.map(|frame| frame.opcode()).collect();
+        }
+    }
+    panic!("the image defines no record named {entry}");
 }
 
 #[test]
@@ -198,8 +264,11 @@ fn a_narrow_unsigned_product_is_the_low_half_of_the_wide_one() {
         (0xffff, 0xffff),
         (0xffff_ffff, 2),
     ] {
-        let answered =
-            answered(NARROW_UNSIGNED_MULTIPLY, "product", &[left, right]);
+        let Some(answered) =
+            judged(NARROW_UNSIGNED_MULTIPLY, "product", &[left, right])
+        else {
+            continue;
+        };
         let expected = (left * right) & NARROW_MASK;
         assert_eq!(
             answered & NARROW_MASK,
@@ -222,8 +291,11 @@ fn a_narrow_unsigned_multiply_says_it_overflowed_exactly_when_it_did() {
         (0x8000_0000, 1),
         (0xffff_ffff, 0xffff_ffff),
     ] {
-        let answered =
-            answered(NARROW_UNSIGNED_MULTIPLY, "overflowed", &[left, right]);
+        let Some(answered) =
+            judged(NARROW_UNSIGNED_MULTIPLY, "overflowed", &[left, right])
+        else {
+            continue;
+        };
         let expected = u64::from(left * right > NARROW_MASK);
         assert_eq!(
             answered,

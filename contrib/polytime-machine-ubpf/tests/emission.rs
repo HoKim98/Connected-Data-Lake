@@ -118,6 +118,34 @@ const SIGNED_BYTE: &str = "*(s8 *)";
 /// How the disassembler writes the pointer a plain byte load reads.
 const UNSIGNED_BYTE: &str = "*(u8 *)";
 
+/// A number whose eight bytes are all different.
+///
+/// What a byte swap has to be asked with. A probe that repeats a byte is
+/// answered identically by a word that reverses and by a word that does
+/// nothing, which is exactly the failure the byte-order gate exists for, so
+/// the probe is the one thing here that cannot be a round number.
+const UNEQUAL_BYTES: u128 = 0x0102_0304_0506_0708;
+
+/// How the disassembler writes the word that reverses on every runtime.
+///
+/// The fourth revision's `bswap`, which names the reversal itself.
+const REVERSES_ANYWHERE: &str = "bswap64";
+
+/// How the disassembler writes the conversion that reverses on this target.
+///
+/// A conversion names the order the bytes are to be **left in**, so which of
+/// the two reverses is the target's own question and never a spelling this
+/// fixture may choose. It is asked of
+/// [`::polytime_machine_ebpf::consts::LITTLE_ENDIAN_TARGET`], which is what
+/// the emitter reads too, so a host that read numbers the other way round
+/// would expect the other word here rather than failing.
+const fn reverses_here() -> &'static str {
+    if ::polytime_machine_ebpf::consts::LITTLE_ENDIAN_TARGET {
+        return "be64";
+    }
+    "le64"
+}
+
 /// Answers the wire tag one opcode carries.
 fn tag(opcode: Opcode) -> u32 {
     u32::from(opcode.tag())
@@ -370,6 +398,108 @@ fn a_signed_narrow_load_answers_the_same_number_at_one_word_and_at_three() {
         [(WIDENED_BYTE, 1), (WIDENED_BYTE, 3)],
         "one word and three words are one answer at two lengths, and a byte \
          whose top bit is set fills the register above it",
+    );
+}
+
+/// A byte swap reverses the bytes at either spelling, and the run says so.
+///
+/// The two spellings are not one answer at two lengths, which is what
+/// separates this gate from [`UbpfMachineOptions::sign_extending_loads`].
+/// `bswap` names the reversal and reverses on every runtime; `be` and `le`
+/// name the order the bytes are to be left in, so each is a reversal on a
+/// host that reads numbers the other way and the register handed back
+/// unchanged on a host that already reads them that way. What the emitter
+/// writes under the lowered gate is therefore the conversion the target does
+/// *not* read numbers in, and this fixture is what says that choice was made:
+/// the number a run leaves behind, at both policies, is the probe reversed.
+///
+/// The probe is [`UNEQUAL_BYTES`] and not a round number for the same reason.
+/// A word that does nothing answers a palindrome correctly.
+#[test]
+fn a_byte_swap_reverses_the_bytes_at_either_spelling() {
+    let policies = [
+        UbpfMachineOptions::default(),
+        UbpfMachineOptions {
+            byte_swap: false,
+            ..UbpfMachineOptions::default()
+        },
+    ];
+    let mut answered = Vec::new();
+    for options in policies {
+        let mut linear = vec![0_u8; LINEAR];
+        let mut user =
+            UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(&mut linear, options);
+        Emitter::open(&mut user, 0).expect("the record opens");
+        Emitter::emit_const(&mut user, tag(Opcode::Xconst64), 1, UNEQUAL_BYTES)
+            .expect("the probe");
+        Emitter::emit_unary(&mut user, tag(Opcode::Bswap64), 3, 1)
+            .expect("a byte swap");
+        Emitter::emit_return(&mut user).expect("a return");
+        Emitter::close(&mut user).expect("the record closes");
+        user.enter(0).expect("the record runs");
+        answered.push(user.registers()[3]);
+    }
+    let Ok(probe) = u64::try_from(UNEQUAL_BYTES) else {
+        panic!("the probe does not fit the register it is written into")
+    };
+    assert_eq!(
+        answered,
+        [probe.swap_bytes(), probe.swap_bytes()],
+        "a byte swap answered something other than the probe reversed, so \
+         one of the two spellings is not a reversal on this target"
+    );
+    assert_ne!(
+        probe,
+        probe.swap_bytes(),
+        "the probe reads the same in both orders, so the assertion above is \
+         answered by a word that does nothing"
+    );
+}
+
+/// Which word a byte swap is spelled with, read out of the disassembler.
+///
+/// The fixture above reads the number a run left, which is the answer. This
+/// one reads the word, from a decoder written against eBPF and not against
+/// this tree, because the two spellings differ in what they mean and not only
+/// in how long they are: the fixture above would pass on this host with the
+/// wrong word written, and the day these words are handed to a big-endian
+/// kernel it is this assertion that had to have been true.
+#[test]
+fn a_byte_swap_is_spelled_with_the_word_that_reverses_on_its_target() {
+    let mut written = Vec::new();
+    for byte_swap in [true, false] {
+        let mut linear = vec![0_u8; LINEAR];
+        let mut user = UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
+            &mut linear,
+            UbpfMachineOptions {
+                byte_swap,
+                ..UbpfMachineOptions::default()
+            },
+        );
+        Emitter::open(&mut user, 0).expect("the record opens");
+        Emitter::emit_unary(&mut user, tag(Opcode::Bswap64), 0, 1)
+            .expect("a byte swap");
+        Emitter::emit_return(&mut user).expect("a return");
+        Emitter::close(&mut user).expect("the record closes");
+        written.push(disassembled(user.instructions()));
+    }
+    let [reversing, converting] = written.as_slice() else {
+        panic!("the two policies did not each answer a text")
+    };
+    assert!(
+        reversing.contains(REVERSES_ANYWHERE),
+        "the raised gate wrote something other than the word that reverses \
+         on every runtime:\n{reversing}"
+    );
+    assert!(
+        converting.contains(self::reverses_here()),
+        "the lowered gate wrote something other than the conversion that \
+         reverses on this target:\n{converting}"
+    );
+    assert!(
+        !converting.contains(REVERSES_ANYWHERE),
+        "the lowered gate wrote the fourth revision's word after all, which \
+         is the word it exists to avoid:\n{converting}"
     );
 }
 

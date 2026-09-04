@@ -42,7 +42,8 @@ use crate::{Result, capability::Capabilities};
 /// file would carry is not a word and its width is the machine's own property.
 /// A pair of accessors, one answering the bytes and one answering the width,
 /// would let a machine state two numbers that disagree; this carries both, and
-/// [`Vectors::new`] is the one place they are held to each other.
+/// [`Vectors::try_whole_registers`] is the one place they are held to each
+/// other.
 ///
 /// The bytes are the whole file laid end to end, register zero first, each
 /// register [`Vectors::width`] bytes wide and little end first, which is the
@@ -74,7 +75,10 @@ impl<'a> Vectors<'a> {
     /// every register as out of range, and the other refuses every vector step
     /// by name.
     #[inline]
-    pub fn new(file: &'a mut [u8], width: NonZeroUsize) -> Option<Self> {
+    pub fn try_whole_registers(
+        file: &'a mut [u8],
+        width: NonZeroUsize,
+    ) -> Option<Self> {
         (file.len() % width.get() == 0).then_some(Self { file, width })
     }
 
@@ -127,6 +131,44 @@ pub trait Environment {
 
     /// Answers the linear memory the guest addresses.
     fn linear(&mut self) -> &mut [u8];
+
+    /// Answers the `len` bytes one guest address names, wherever they live.
+    ///
+    /// A guest addresses more than one extent. PolyASM puts the private
+    /// execution stack at the top of what a guest can name and the linear
+    /// memory at the bottom, and the two are separate allocations: the
+    /// address is not an offset into either one until it has been decided
+    /// which of them it belongs to. An environment that answers `linear`
+    /// alone leaves that decision to its reader, and a reader that indexes
+    /// the linear slice by the address refuses every stack access there is —
+    /// which is every prologue of every body, so nothing runs at all.
+    ///
+    /// The default is that decision made the only way an environment with one
+    /// extent can make it, so an environment that carries no private stack
+    /// keeps exactly the meaning it had. An environment that carries one
+    /// states it here.
+    ///
+    /// Nothing where the range is not wholly inside an extent this
+    /// environment lends, which is what a caller reads as out of bounds.
+    #[inline]
+    fn read_at(&mut self, at: u64, len: usize) -> Option<&[u8]> {
+        let linear = self.linear();
+        let start = usize::try_from(at).ok()?;
+        let end = start.checked_add(len)?;
+        linear.get(start..end)
+    }
+
+    /// Mutably answers the `len` bytes one guest address names.
+    ///
+    /// The writing half of [`Environment::read_at`], and absent for the same
+    /// reasons.
+    #[inline]
+    fn write_at(&mut self, at: u64, len: usize) -> Option<&mut [u8]> {
+        let linear = self.linear();
+        let start = usize::try_from(at).ok()?;
+        let end = start.checked_add(len)?;
+        linear.get_mut(start..end)
+    }
 
     /// Answers the guest register file.
     ///
@@ -266,6 +308,24 @@ impl<T: Environment + ?Sized> Environment for &mut T {
     }
 
     /// Forwards to the value borrowed.
+    ///
+    /// Written out rather than left to the trait's default, for the reason
+    /// [`Environment::floats`] is: the default is one extent, and a borrow
+    /// that inherited it would answer the linear memory alone for a value
+    /// that lends a private stack beside it.
+    #[inline]
+    fn read_at(&mut self, at: u64, len: usize) -> Option<&[u8]> {
+        (**self).read_at(at, len)
+    }
+
+    /// Forwards to the value borrowed, for the reason
+    /// [`Environment::read_at`] is forwarded.
+    #[inline]
+    fn write_at(&mut self, at: u64, len: usize) -> Option<&mut [u8]> {
+        (**self).write_at(at, len)
+    }
+
+    /// Forwards to the value borrowed.
     #[inline]
     fn registers(&mut self) -> &mut [u64] {
         (**self).registers()
@@ -325,6 +385,20 @@ impl<T: Environment + ?Sized> Environment for Box<T> {
     #[inline]
     fn linear(&mut self) -> &mut [u8] {
         (**self).linear()
+    }
+
+    /// Forwards to the value held, for the reason the borrowing
+    /// implementation above forwards it.
+    #[inline]
+    fn read_at(&mut self, at: u64, len: usize) -> Option<&[u8]> {
+        (**self).read_at(at, len)
+    }
+
+    /// Forwards to the value held, for the reason the borrowing
+    /// implementation above forwards it.
+    #[inline]
+    fn write_at(&mut self, at: u64, len: usize) -> Option<&mut [u8]> {
+        (**self).write_at(at, len)
     }
 
     /// Forwards to the value held.
@@ -408,7 +482,7 @@ mod tests {
         }
 
         fn vectors(&mut self) -> Option<Vectors<'_>> {
-            Vectors::new(&mut self.vectors, width())
+            Vectors::try_whole_registers(&mut self.vectors, width())
         }
 
         fn enter(&mut self, _record: u32) -> Result<u32> {
@@ -487,7 +561,7 @@ mod tests {
     #[test]
     fn a_file_of_no_registers_is_not_the_absence_of_a_file() {
         let mut empty: [u8; 0] = [];
-        let file = Vectors::new(&mut empty, width()).expect("a whole multiple");
+        let file = Vectors::try_whole_registers(&mut empty, width()).expect("a whole multiple");
         assert_eq!(file.count(), 0);
         assert_eq!(file.width(), width());
         assert!(file.read(0).is_none());
@@ -501,7 +575,7 @@ mod tests {
     #[test]
     fn a_file_that_does_not_divide_into_registers_is_refused() {
         let mut ragged = [0u8; WIDTH + 1];
-        assert!(Vectors::new(&mut ragged, width()).is_none());
+        assert!(Vectors::try_whole_registers(&mut ragged, width()).is_none());
     }
 
     /// A register past the end answers nothing, and no arithmetic wraps.
@@ -514,7 +588,7 @@ mod tests {
     fn a_register_past_the_file_answers_nothing_rather_than_wrapping() {
         let mut bytes = [0u8; WIDTH * 2];
         let mut file =
-            Vectors::new(&mut bytes, width()).expect("a whole multiple");
+            Vectors::try_whole_registers(&mut bytes, width()).expect("a whole multiple");
         assert_eq!(file.read(1).map(<[u8]>::len), Some(WIDTH));
         assert!(file.read(2).is_none());
         assert!(file.read(usize::MAX).is_none());
@@ -527,7 +601,7 @@ mod tests {
     fn a_written_register_reads_back_and_leaves_its_neighbours_alone() {
         let mut bytes = [0u8; WIDTH * 3];
         let mut file =
-            Vectors::new(&mut bytes, width()).expect("a whole multiple");
+            Vectors::try_whole_registers(&mut bytes, width()).expect("a whole multiple");
         let written = file.write(1).expect("register one is in range");
         for (at, cell) in written.iter_mut().enumerate() {
             *cell = u8::try_from(at).unwrap_or(u8::MAX);

@@ -415,7 +415,7 @@ fn the_census_of_this_machine_is_this() {
                 .filter(|opcode| absent(&user, **opcode))
                 .count(),
         ),
-        (685, 87, 0, 0, 87, 235, 0, 0, 235),
+        (701, 87, 0, 0, 87, 240, 0, 0, 240),
         "the census of the two files neither policy reaches",
     );
     assert_eq!(
@@ -434,7 +434,7 @@ fn the_census_of_this_machine_is_this() {
             spelled(&kernel),
             missing,
         ),
-        (685, 322, 363, 171, 167, 182),
+        (701, 327, 374, 172, 168, 192),
         "the userspace census",
     );
     assert_eq!(

@@ -26,14 +26,18 @@ mod fixture;
 
 use core::num::NonZeroUsize;
 
-use ::wasm_direct_core::primitive::{
-    BigPrimitive, Primitive, SignedPrimitive, UnsignedPrimitive,
+use ::wasm_direct_core::{
+    error::ErrorKind,
+    primitive::{
+        BigPrimitive, Primitive, SignedPrimitive, UnsignedPrimitive,
+    },
 };
 
 use ::polyasm_format::{
     access::access,
     bank::Bank,
     executable::{Opcode, OperandLayout},
+    packed::{Lane, packed},
 };
 use ::polytime_backend_interpret::{
     Environment, InterpretBackend, Reach, Vectors,
@@ -58,19 +62,27 @@ const REGISTERS: usize = ::polyasm_format::executable::REGISTER_SET_WIDTH;
 /// How many vector registers the file lent below carries.
 const VECTORS: usize = 4;
 
-/// Every vector step the registry carries an operand schema for.
+/// Every vector step this backend performs.
 ///
-/// Thirty-six: twelve operations at each of three widths. The rest of the
-/// vector registry answers [`OperandLayout::Unsupported`], which is the
-/// registry saying its operands are unsettled, and a decoder refuses those
-/// before a walk ever sees one.
-const SETTLED: [Opcode; 36] = [
+/// Fifty-four. Thirty-six are twelve operations at each of three widths;
+/// thirteen are [`THE_LANE_ROWS`], the vector file's own move and the twelve
+/// rows carrying one lane between a vector register and a scalar file; and
+/// five are [`THE_BYTE_ORDERS_AND_THE_EXCLUSIVE_OR`], declared at the
+/// narrowest width alone. The rest of the vector registry answers
+/// [`OperandLayout::Unsupported`], which is the registry saying its operands
+/// are unsettled, and a decoder refuses those before a walk ever sees one.
+const SETTLED: [Opcode; 54] = [
     Opcode::VectorSplat8X128,
     Opcode::VectorLoadX128,
     Opcode::VectorStoreX128,
     Opcode::VectorCompareEq8X128,
+    Opcode::VectorCompareSlt8X128,
+    Opcode::VectorCompareSlteq8X128,
+    Opcode::VectorCompareUlt8X128,
+    Opcode::VectorCompareUlteq8X128,
     Opcode::VectorAndX128,
     Opcode::VectorOrX128,
+    Opcode::VectorXorX128,
     Opcode::VectorBitmask8X128,
     Opcode::VectorSwizzle8X128,
     Opcode::VectorShiftLeft8X128,
@@ -101,6 +113,19 @@ const SETTLED: [Opcode; 36] = [
     Opcode::VectorShiftRightUnsigned8X512,
     Opcode::VectorShiftRightSigned8X512,
     Opcode::VectorShuffle8X512,
+    Opcode::Vmov,
+    Opcode::XExtractV8x16,
+    Opcode::XExtractV16x8,
+    Opcode::XExtractV32x4,
+    Opcode::XExtractV64x2,
+    Opcode::FExtractV32x4,
+    Opcode::FExtractV64x2,
+    Opcode::VInsertX8,
+    Opcode::VInsertX16,
+    Opcode::VInsertX32,
+    Opcode::VInsertX64,
+    Opcode::VInsertF32,
+    Opcode::VInsertF64,
 ];
 
 /// The state one run is handed, carrying all three register files.
@@ -108,6 +133,7 @@ const SETTLED: [Opcode; 36] = [
 struct Lent {
     linear: Vec<u8>,
     registers: [u64; REGISTERS],
+    floats: [u64; REGISTERS],
     vectors: Vec<u8>,
     width: Option<NonZeroUsize>,
 }
@@ -118,6 +144,7 @@ impl Lent {
         Self {
             linear: vec![0; LINEAR],
             registers: [0; REGISTERS],
+            floats: [0; REGISTERS],
             vectors: vec![0; width.saturating_mul(VECTORS)],
             width: NonZeroUsize::new(width),
         }
@@ -132,6 +159,7 @@ impl Lent {
         Self {
             linear: vec![0; LINEAR],
             registers: [0; REGISTERS],
+            floats: [0; REGISTERS],
             vectors: Vec::new(),
             width: None,
         }
@@ -184,6 +212,18 @@ impl Environment for Lent {
         &mut self.registers
     }
 
+    /// The floating file, carried because six of the thirteen lane rows name
+    /// it.
+    ///
+    /// `FExtractV32x4` writes a float and `VInsertF64` reads one, and the
+    /// registry is what says so, slot by slot. A state that answered nothing
+    /// here would turn those six away for the file rather than for the
+    /// operation, and a census run against it would count six rows this
+    /// backend performs as rows it has not got.
+    fn floats(&mut self) -> Option<&mut [u64]> {
+        Some(&mut self.floats)
+    }
+
     fn vectors(&mut self) -> Option<Vectors<'_>> {
         Vectors::new(&mut self.vectors, self.width?)
     }
@@ -224,6 +264,20 @@ fn ran(body: Body, lent: &mut Lent) -> Result<()> {
 /// only the second, because it expects the open to succeed and panics at the
 /// first.
 fn refused(body: Body) -> bool {
+    refused_against(body, width_of(Opcode::VectorLoadX512))
+}
+
+/// Answers whether one body is turned away against a file of a stated width.
+///
+/// The width is a parameter because a census of the whole vector registry
+/// cannot lend one file to every row: a hundred-and-twenty-eight-bit step
+/// named against a five-hundred-and-twelve-bit file is refused for the file
+/// and not for the operation, and a walk that lent the widest file to
+/// everything would count thirty-six rows this backend performs as rows it
+/// has not got. That is the shape of a false zero, and it is what
+/// [`the_declared_vector_rows_this_backend_performs_none_of_are_these`] asks
+/// [`width_of_step`] for.
+fn refused_against(body: Body, width: usize) -> bool {
     let mut guest = Guest::default();
     let record = guest.record("vector/one", body);
     guest.enter(record);
@@ -236,7 +290,7 @@ fn refused(body: Body) -> bool {
     let Some(entry) = bodies.entry() else {
         return true;
     };
-    let mut lent = Lent::wide(width_of(Opcode::VectorLoadX512));
+    let mut lent = Lent::wide(width);
     InterpretBackend::default()
         .perform::<Lent>(&bodies, Reach::Entered(entry), &mut lent)
         .is_err()
@@ -257,7 +311,7 @@ fn finished(body: Body, lent: &mut Lent) {
 /// statement of it.
 fn width_of(opcode: Opcode) -> usize {
     access(opcode)
-        .map(|shape| usize::from(shape.width))
+        .map(|shape| usize::from(shape.width.bytes()))
         .expect("a vector load declares the bytes it moves")
 }
 
@@ -282,17 +336,7 @@ fn width_of(opcode: Opcode) -> usize {
 /// guest a vector it never computed.
 #[test]
 fn the_settled_vector_steps_are_inside_the_schemas_and_the_rest_are_refused() {
-    let carried: Vec<Opcode> = (0..=u16::MAX)
-        .filter_map(Opcode::from_tag)
-        .filter(|opcode| {
-            !matches!(opcode.operand_layout(), OperandLayout::Unsupported)
-                && opcode
-                    .banks()
-                    .slots()
-                    .iter()
-                    .any(|slot| matches!(slot, Some(Bank::Vector)))
-        })
-        .collect();
+    let carried = declared();
     let unsettled: Vec<Opcode> = SETTLED
         .into_iter()
         .filter(|opcode| !carried.contains(opcode))
@@ -315,6 +359,189 @@ fn the_settled_vector_steps_are_inside_the_schemas_and_the_rest_are_refused() {
             refused(body),
             "{opcode:?} carries a schema this backend has no operation for \
              and ran anyway",
+        );
+    }
+}
+
+/// How many of [`SETTLED`] are refused for a lane order nothing writes down.
+///
+/// Four, and [`a_lane_order_wider_than_one_register_of_lanes_is_refused_by_name`]
+/// is where that refusal is stated and held. The census below subtracts them
+/// rather than counting them as rows this backend has not got, because the
+/// refusal is deliberate and a number that folded the two together would
+/// move when either did.
+const WIDER_THAN_ONE_REGISTER_OF_LANES: usize = 4;
+
+/// The thirteen the census was built to find, now the thirteen it walks.
+///
+/// The vector file's own move, the six extractions that read one lane into a
+/// scalar and the six insertions that write one scalar into one lane. Each
+/// carries an operand schema and a bank list in the registry, and each was a
+/// row no walk in this crate performed until one did.
+///
+/// Written down separately from the census's own list so the census is
+/// checked against something: a counting method that quietly stopped seeing
+/// them would answer a shorter list and agree with itself, and this is what
+/// refuses that. It is the same reason [`SETTLED`] is stated twice.
+///
+/// The claim it carries is now the opposite of the one it was written with,
+/// and the list is unchanged: what moved is which side of the census these
+/// stand on, which is the whole of what a written gap is for.
+/// The five the registry declares at one width and not at three.
+///
+/// The four byte-lane order comparisons and the whole-vector exclusive or.
+/// They stand apart from the thirty-six because the thirty-six are twelve
+/// operations spelled once per width and these are spelled at a hundred and
+/// twenty-eight bits alone, so a walk that counted twelve times three would
+/// answer a number this set is not in.
+///
+/// They were declared rows this backend performed none of. `named` answered
+/// absent for all five, so a body naming one was refused by the decoder, and
+/// the census below is what said so — a fixture would not have, because a
+/// fixture is written for a row somebody thought of.
+const THE_BYTE_ORDERS_AND_THE_EXCLUSIVE_OR: [Opcode; 5] = [
+    Opcode::VectorCompareSlt8X128,
+    Opcode::VectorCompareSlteq8X128,
+    Opcode::VectorCompareUlt8X128,
+    Opcode::VectorCompareUlteq8X128,
+    Opcode::VectorXorX128,
+];
+
+const THE_LANE_ROWS: [Opcode; 13] = [
+    Opcode::Vmov,
+    Opcode::XExtractV8x16,
+    Opcode::XExtractV16x8,
+    Opcode::XExtractV32x4,
+    Opcode::XExtractV64x2,
+    Opcode::FExtractV32x4,
+    Opcode::FExtractV64x2,
+    Opcode::VInsertX8,
+    Opcode::VInsertX16,
+    Opcode::VInsertX32,
+    Opcode::VInsertX64,
+    Opcode::VInsertF32,
+    Opcode::VInsertF64,
+];
+
+/// Every row the registry declares operands for and names the vector file in.
+///
+/// The whole tag space and not a list, for the reason [`SETTLED`]'s own
+/// guard states: only the registry knows the set. A row naming the file in
+/// **any** slot is here, which is what puts `XExtractV8x16` in reach at all,
+/// since that row reads a vector and writes an integer and a filter asking
+/// only about the destination would never have met it.
+fn declared() -> Vec<Opcode> {
+    (0..=u16::MAX)
+        .filter_map(Opcode::from_tag)
+        .filter(|opcode| {
+            !matches!(opcode.operand_layout(), OperandLayout::Unsupported)
+                && opcode
+                    .banks()
+                    .slots()
+                    .iter()
+                    .any(|slot| matches!(slot, Some(Bank::Vector)))
+        })
+        .collect()
+}
+
+/// The census of what this backend does with the vector rows the registry
+/// declares, and the rows it does nothing with, named.
+///
+/// # Why a count and not only a refusal
+///
+/// [`the_settled_vector_steps_are_inside_the_schemas_and_the_rest_are_refused`]
+/// already drives every declared row and holds the unsettled ones to being
+/// refused. What it cannot say is **how many** and **which**: a refusal
+/// asserted one row at a time is green whether the number is two or forty,
+/// so a row that stops being walked hides inside it and a row that starts
+/// being walked turns it red with no number to compare against.
+///
+/// So this prints the census the way `polytime-machine-verilog`'s registry
+/// walk does and names the list. The list is the claim. A row that leaves it
+/// reddens this, and so does a row that joins it, which is what a written
+/// gap is for.
+///
+/// # What the list holds
+///
+/// Six whole-vector accesses of the older spelling, the vector constant, six
+/// widening loads, the unwidthed shuffle and the four lane orders wider than
+/// one register's worth. None of the thirteen lane rows is here any longer:
+/// `Vmov`, the six extractions and the six insertions all walk, and
+/// [`THE_LANE_ROWS`] is held against `walked` below rather than against this
+/// list.
+///
+/// What that buys is not abstract. Teddy's sixteen-lane swizzle used to reach
+/// its answer through the frame window, which is on the order of a hundred
+/// and twenty-eight memory steps where an insertion and an extraction are one
+/// step each.
+#[test]
+fn the_declared_vector_rows_this_backend_performs_none_of_are_these() {
+    let declared = declared();
+    let mut walked = Vec::new();
+    let mut unwalked = Vec::new();
+    for opcode in declared.iter().copied() {
+        let mut body = Body::default();
+        placed(&mut body, opcode);
+        body.ret();
+        if refused_against(body, width_of_step(opcode)) {
+            unwalked.push(opcode);
+        } else {
+            walked.push(opcode);
+        }
+    }
+    println!(
+        "census\tplace=interpret\tdeclared={}\twalked={}\tunwalked={}",
+        declared.len(),
+        walked.len(),
+        unwalked.len()
+    );
+
+    assert_eq!(
+        walked.len(),
+        SETTLED.len().saturating_sub(WIDER_THAN_ONE_REGISTER_OF_LANES),
+        "the rows this walk sees run are not the settled set less the lane \
+         orders nothing writes down, so this walk is refusing rows for its \
+         own reasons and its count of the rest says nothing",
+    );
+    assert_eq!(
+        unwalked,
+        [
+            Opcode::VLoad128O32,
+            Opcode::Vstore128LeO32,
+            Opcode::VLoad128Z,
+            Opcode::Vstore128LeZ,
+            Opcode::VLoad128G32,
+            Opcode::Vstore128LeG32,
+            Opcode::Vconst128,
+            Opcode::VLoad8x8SZ,
+            Opcode::VLoad8x8UZ,
+            Opcode::VLoad16x4LeSZ,
+            Opcode::VLoad16x4LeUZ,
+            Opcode::VLoad32x2LeSZ,
+            Opcode::VLoad32x2LeUZ,
+            Opcode::VShuffle,
+            Opcode::VectorSwizzle8X256,
+            Opcode::VectorShuffle8X256,
+            Opcode::VectorSwizzle8X512,
+            Opcode::VectorShuffle8X512,
+        ],
+        "the declared vector rows this backend performs none of are not the \
+         ones written down",
+    );
+    for opcode in THE_LANE_ROWS {
+        assert!(
+            walked.contains(&opcode),
+            "{opcode:?} is one of the thirteen this census exists to find and \
+             it is not in what the census answered, so the counting is wrong \
+             before its list means anything",
+        );
+    }
+    for opcode in THE_BYTE_ORDERS_AND_THE_EXCLUSIVE_OR {
+        assert!(
+            walked.contains(&opcode),
+            "{opcode:?} is one of the five the registry declared and this \
+             backend answered nothing for, and it is not in what the census \
+             answered",
         );
     }
 }
@@ -367,9 +594,26 @@ fn a_step_wider_than_the_file_it_names_is_refused() {
 /// Answers how wide the register one settled vector step names.
 ///
 /// Read off the load of the same width, which is the row that declares it,
-/// so nothing here restates a number the registry carries.
+/// so nothing here restates a number the registry carries. Which family a
+/// row is in is its tag: the registry states no width on a whole-vector
+/// combination at all — `packed` declares no lane for one and `access`
+/// no memory — so the family is the only statement there is, and the three
+/// families are three runs of tags.
+///
+/// The widest run *ends*, and reading only its lower bound is what this
+/// answered before: `VectorXorX128` is numbered above every named row,
+/// because the narrow family's own span was full, and a rule that asked only
+/// whether a tag was above the five-hundred-and-twelve-bit splat called it
+/// the widest row there is. This fixture then asked a hundred-and-twenty-
+/// eight-bit row to be refused by a file of exactly its width.
+/// `polyasm-format`'s `the_overflowed_bitwise_row_answers_as_the_two_beside_it`
+/// is what holds that row to being the narrow family's, and the last row of
+/// the widest run is where this reads the boundary from.
 fn width_of_step(opcode: Opcode) -> usize {
     let load = match opcode.tag() {
+        tag if tag > Opcode::VectorShuffle8X512.tag() => {
+            Opcode::VectorLoadX128
+        }
         tag if tag >= Opcode::VectorSplat8X512.tag() => Opcode::VectorLoadX512,
         tag if tag >= Opcode::VectorSplat8X256.tag() => Opcode::VectorLoadX256,
         _ => Opcode::VectorLoadX128,
@@ -572,6 +816,91 @@ fn a_bitwise_step_combines_every_bit_of_both_registers() {
 
             assert_eq!(lent.vector(1), expected, "{opcode:?}");
         }
+    }
+}
+
+/// The exclusive or combines every bit of the two registers it reads.
+///
+/// Apart from the conjunction and the disjunction above because the registry
+/// declares it at one width and those at three, and folded into their table
+/// it would have read as a row that exists at all three and is only asked
+/// about at one.
+///
+/// The operands are the ones that tell an exclusive or from the other two:
+/// a lane where both bits are set answers nothing here and answers itself
+/// under a conjunction and a disjunction alike, which is the reading this
+/// backend gave every bitwise row it had no arm for.
+#[test]
+fn the_exclusive_or_is_declared_at_one_width_and_combines_every_bit() {
+    let width = width_of(Opcode::VectorLoadX128);
+    let left: Vec<u8> = (0..width)
+        .map(|at| u8::try_from_usize(at).unwrap_or_default())
+        .collect();
+    let right = vec![0x0f_u8; width];
+    let expected: Vec<u8> = left.iter().zip(&right).map(|(l, r)| l ^ r).collect();
+
+    let mut body = Body::default();
+    body.three_registers(Opcode::VectorXorX128, 1, 2, 3);
+    body.ret();
+    let mut lent = Lent::wide(width);
+    lent.place(2, &left);
+    lent.place(3, &right);
+    finished(body, &mut lent);
+
+    assert_eq!(lent.vector(1), expected, "an exclusive or of byte lanes");
+    assert_ne!(
+        lent.vector(1),
+        left.iter().zip(&right).map(|(l, r)| l | r).collect::<Vec<u8>>(),
+        "these operands cannot tell an exclusive or from a disjunction, so \
+         this fixture would pass for a backend that answered either",
+    );
+}
+
+/// Each byte-lane order comparison reads its lanes the way its own row names.
+///
+/// Four rows, one instruction apart in the registry and two readings of the
+/// same sixteen bytes. The lanes below are chosen so that every one of the
+/// four answers a different register from the other three, and so that the
+/// signed rows and the unsigned ones disagree about the first two of them: a
+/// lane of `0x80` is the least byte there is read as signed and all but the
+/// greatest read as unsigned, so a backend that read one sign for both pairs
+/// answers this fixture's opposite.
+///
+/// The expected registers are written out and not computed from the opcode,
+/// because a comparison derived from the row is the row's own claim restated:
+/// what is held here is which of `<` and `<=` and which of the two readings
+/// each of the four names.
+#[test]
+fn each_byte_lane_order_comparison_reads_its_lanes_the_way_its_row_names() {
+    let width = width_of(Opcode::VectorLoadX128);
+    let lanes = [(0x80_u8, 0x01_u8), (0x01, 0x80), (0x7f, 0x7f), (0x00, 0xff)];
+    let taken = |at: usize| lanes.get(at % lanes.len()).copied();
+    let left: Vec<u8> = (0..width)
+        .filter_map(|at| taken(at).map(|(first, _)| first))
+        .collect();
+    let right: Vec<u8> = (0..width)
+        .filter_map(|at| taken(at).map(|(_, second)| second))
+        .collect();
+
+    for (opcode, answers) in [
+        (Opcode::VectorCompareSlt8X128, [0xff_u8, 0x00, 0x00, 0x00]),
+        (Opcode::VectorCompareSlteq8X128, [0xff, 0x00, 0xff, 0x00]),
+        (Opcode::VectorCompareUlt8X128, [0x00, 0xff, 0x00, 0xff]),
+        (Opcode::VectorCompareUlteq8X128, [0x00, 0xff, 0xff, 0xff]),
+    ] {
+        let expected: Vec<u8> = (0..width)
+            .filter_map(|at| answers.get(at % answers.len()).copied())
+            .collect();
+
+        let mut body = Body::default();
+        body.three_registers(opcode, 1, 2, 3);
+        body.ret();
+        let mut lent = Lent::wide(width);
+        lent.place(2, &left);
+        lent.place(3, &right);
+        finished(body, &mut lent);
+
+        assert_eq!(lent.vector(1), expected, "{opcode:?}");
     }
 }
 
@@ -834,4 +1163,339 @@ fn a_byte_lane_shift_moves_bits_inside_its_own_lane() {
 /// Answers what one lane-wise operation makes of every lane.
 fn shifted(held: &[u8], lane: impl Fn(u8) -> u8) -> Vec<u8> {
     held.iter().map(|byte| lane(*byte)).collect()
+}
+
+/// Answers the lane geometry the registry declares for one row.
+///
+/// Read and never restated. How many lanes a register holds and how wide one
+/// is are the registry's two numbers, and a fixture carrying its own copy
+/// would agree with itself while the walk read something else.
+fn lane_shape(opcode: Opcode) -> Lane {
+    packed(opcode)
+        .and_then(|shape| shape.lane)
+        .expect("a lane row declares the lane it indexes")
+}
+
+/// Answers the register file one slot of one row names.
+fn filed(opcode: Opcode, slot: usize) -> Option<Bank> {
+    opcode.banks().slots().get(slot).copied().flatten()
+}
+
+/// Answers the scalar register one slot of one row names, out of the file the
+/// registry declares for that slot.
+///
+/// The file is asked of the registry and never read off the opcode's
+/// spelling, for the same reason the walk asks: `FExtractV32x4` writes the
+/// floating file and `XExtractV32x4` writes the integer one, and a fixture
+/// that read the integer file for both would be green while the walk wrote
+/// whichever it liked.
+fn scalar(lent: &Lent, opcode: Opcode, slot: usize, register: usize) -> u64 {
+    let file = match filed(opcode, slot) {
+        Some(Bank::Float) => lent.floats.as_slice(),
+        _ => lent.registers.as_slice(),
+    };
+    *file
+        .get(register)
+        .expect("a register this fixture names is inside the file it lent")
+}
+
+/// Answers the register of the *other* scalar file at the same number.
+///
+/// What a walk reading the integer file for a floating slot would have
+/// written, and the thing every fixture below holds to zero. The two files
+/// are separate and a run that took one for the other passes every assertion
+/// that only ever looks at one of them.
+fn beside(lent: &Lent, opcode: Opcode, slot: usize, register: usize) -> u64 {
+    let file = match filed(opcode, slot) {
+        Some(Bank::Float) => lent.registers.as_slice(),
+        _ => lent.floats.as_slice(),
+    };
+    *file
+        .get(register)
+        .expect("a register this fixture names is inside the file it lent")
+}
+
+/// Places one scalar in the file one slot of one row names.
+fn lend(lent: &mut Lent, opcode: Opcode, slot: usize, register: usize, value: u64) {
+    let file = match filed(opcode, slot) {
+        Some(Bank::Float) => lent.floats.as_mut_slice(),
+        _ => lent.registers.as_mut_slice(),
+    };
+    let cell = file
+        .get_mut(register)
+        .expect("a register this fixture names is inside the file it lent");
+    *cell = value;
+}
+
+/// The bytes every lane fixture below reads or writes around.
+///
+/// Every byte distinct, so a walk reading the lane beside the one it was
+/// asked for answers a different number rather than the same one.
+fn distinct(width: usize) -> Vec<u8> {
+    (0..width)
+        .map(|at| {
+            u8::try_from_usize(at)
+                .unwrap_or_default()
+                .wrapping_mul(17)
+                .wrapping_add(3)
+        })
+        .collect()
+}
+
+/// An extraction reads the lane its index names, out of the file it names.
+///
+/// Every lane of every one of the six is asked for, because a walk that read
+/// lane zero whatever the index said would pass a fixture asking only about
+/// lane zero, and this tree has met that shape before. The answer is compared
+/// against the bytes the register was lent, assembled little end first, which
+/// is the order every PolyASM vector access moves them in.
+#[test]
+fn an_extraction_reads_the_lane_its_index_names() {
+    let width = width_of(Opcode::VectorLoadX128);
+    let held = distinct(width);
+    for opcode in [
+        Opcode::XExtractV8x16,
+        Opcode::XExtractV16x8,
+        Opcode::XExtractV32x4,
+        Opcode::XExtractV64x2,
+        Opcode::FExtractV32x4,
+        Opcode::FExtractV64x2,
+    ] {
+        let lane = lane_shape(opcode);
+        let bytes = usize::from(lane.bytes);
+        for index in 0..usize::from(lane.lanes) {
+            let named = u8::try_from_usize(index)
+                .expect("a lane index fits the byte that carries it");
+            let mut body = Body::default();
+            body.two_registers_lane(opcode, 1, 2, named);
+            body.ret();
+            let mut lent = Lent::wide(width);
+            lent.place(2, &held);
+            finished(body, &mut lent);
+
+            let start = index.saturating_mul(bytes);
+            let mut whole = [0_u8; size_of::<u64>()];
+            let cells = whole
+                .get_mut(..bytes)
+                .expect("a lane is no wider than the word it lands in");
+            cells.copy_from_slice(
+                held.get(start..start.saturating_add(bytes))
+                    .expect("a lane sits inside the register it is read from"),
+            );
+
+            assert_eq!(
+                scalar(&lent, opcode, VALUE_SLOT_OF_A_LANE_ROW, 1),
+                u64::from_le_bytes(whole),
+                "{opcode:?} read lane {index}",
+            );
+            assert_eq!(
+                beside(&lent, opcode, VALUE_SLOT_OF_A_LANE_ROW, 1),
+                0,
+                "{opcode:?} wrote the register of the other file beside the \
+                 one the registry names",
+            );
+        }
+    }
+}
+
+/// Which slot of a lane row carries the answer.
+///
+/// The first, which is where every register schema in this format puts it.
+/// Named here because three fixtures ask the registry which file that slot
+/// belongs to and a bare zero would say nothing about which slot it counts.
+const VALUE_SLOT_OF_A_LANE_ROW: usize = 0;
+
+/// Which slot of an insertion carries the scalar it writes.
+///
+/// The third: the destination, the source vector, then the value.
+const VALUE_SLOT_OF_AN_INSERTION: usize = 2;
+
+/// A narrow extraction fills the bits above its lane the way the row says.
+///
+/// The registry declares `signed` on exactly the two extractions whose lane
+/// is narrower than the register it lands in, and it declares both of them
+/// unsigned. So a lane whose high bit is set answers a small positive number
+/// and never a negative one, and this is the fixture that separates the two:
+/// a walk that sign extended would answer the same value with every bit above
+/// the lane set, and nothing else here can tell them apart.
+#[test]
+fn a_narrow_extraction_fills_above_its_lane_the_way_the_row_declares() {
+    let width = width_of(Opcode::VectorLoadX128);
+    for opcode in [Opcode::XExtractV8x16, Opcode::XExtractV16x8] {
+        let lane = lane_shape(opcode);
+        let bytes = usize::from(lane.bytes);
+        let held = vec![0xff_u8; width];
+        let mut body = Body::default();
+        body.two_registers_lane(opcode, 1, 2, 0);
+        body.ret();
+        let mut lent = Lent::wide(width);
+        lent.place(2, &held);
+        finished(body, &mut lent);
+
+        let bits = u32::try_from_usize(bytes.saturating_mul(8))
+            .expect("a lane is no wider than a word");
+        let unsigned = u64::MAX
+            .checked_shr(u64::BITS.saturating_sub(bits))
+            .unwrap_or_default();
+
+        assert_eq!(lane.signed, Some(false), "{opcode:?} declares its sign");
+        assert_eq!(
+            scalar(&lent, opcode, VALUE_SLOT_OF_A_LANE_ROW, 1),
+            unsigned,
+            "{opcode:?} filled the bits above its lane against its own \
+             declaration",
+        );
+        assert_ne!(
+            scalar(&lent, opcode, VALUE_SLOT_OF_A_LANE_ROW, 1),
+            u64::MAX,
+            "{opcode:?} answered the sign extension of a lane it declares \
+             unsigned",
+        );
+    }
+}
+
+/// An insertion writes the lane its index names and no other byte.
+///
+/// Both halves are the claim. A walk that wrote the whole register would pass
+/// an assertion about the lane alone, and a walk that wrote the wrong lane
+/// would pass an assertion about the register's length; the bytes around the
+/// lane are what separate them. The source register is checked unchanged for
+/// the same reason: the destination and the source are two registers and a
+/// walk writing through the source would be green wherever they are one.
+#[test]
+fn an_insertion_writes_one_lane_and_leaves_every_other_byte() {
+    let width = width_of(Opcode::VectorLoadX128);
+    let held = distinct(width);
+    let value = 0xf0e1_d2c3_b4a5_9687_u64;
+    for opcode in [
+        Opcode::VInsertX8,
+        Opcode::VInsertX16,
+        Opcode::VInsertX32,
+        Opcode::VInsertX64,
+        Opcode::VInsertF32,
+        Opcode::VInsertF64,
+    ] {
+        let lane = lane_shape(opcode);
+        let bytes = usize::from(lane.bytes);
+        for index in 0..usize::from(lane.lanes) {
+            let named = u8::try_from_usize(index)
+                .expect("a lane index fits the byte that carries it");
+            let mut body = Body::default();
+            body.three_registers_lane(opcode, 1, 2, 3, named);
+            body.ret();
+            let mut lent = Lent::wide(width);
+            lent.place(2, &held);
+            lend(&mut lent, opcode, VALUE_SLOT_OF_AN_INSERTION, 3, value);
+            finished(body, &mut lent);
+
+            let start = index.saturating_mul(bytes);
+            let mut expected = held.clone();
+            let cells = expected
+                .get_mut(start..start.saturating_add(bytes))
+                .expect("a lane sits inside the register it is written into");
+            cells.copy_from_slice(
+                value
+                    .to_le_bytes()
+                    .get(..bytes)
+                    .expect("a lane is no wider than the word it reads"),
+            );
+
+            assert_eq!(
+                lent.vector(1),
+                expected,
+                "{opcode:?} wrote lane {index}",
+            );
+            assert_eq!(
+                lent.vector(2),
+                held,
+                "{opcode:?} wrote through the source it reads",
+            );
+        }
+    }
+}
+
+/// The vector file's own move copies whatever a register holds.
+///
+/// At all three widths, which is the whole of what this fixture is for.
+/// `Vmov` is the one settled vector row whose spelling carries no width and
+/// whose registry row declares no lane, so the number of bytes it moves is
+/// the state's fact and not the registry's. A walk that wrote a width of its
+/// own would refuse two of these three.
+#[test]
+fn the_vector_files_own_move_copies_whatever_a_register_holds() {
+    for load in [
+        Opcode::VectorLoadX128,
+        Opcode::VectorLoadX256,
+        Opcode::VectorLoadX512,
+    ] {
+        let width = width_of(load);
+        let held = distinct(width);
+        let mut body = Body::default();
+        body.two_registers(Opcode::Vmov, 1, 2);
+        body.ret();
+        let mut lent = Lent::wide(width);
+        lent.place(2, &held);
+        finished(body, &mut lent);
+
+        assert_eq!(
+            lent.vector(1),
+            held,
+            "the vector move carried {width} bytes",
+        );
+    }
+}
+
+/// A lane index at or past the count the register holds is refused, and
+/// refused for the count.
+///
+/// The index rides in one byte and a register holds two, four, eight or
+/// sixteen lanes, so every one of these rows can name a lane that is not
+/// there. A walk that let one through would read or write bytes belonging to
+/// the register beside it, and the file this fixture lends has one.
+///
+/// **The kind is the claim and not only the refusal.** An index past the
+/// count also runs off the end of the register's own bytes, so a walk that
+/// checked nothing at all is still turned away by the borrow that reads them,
+/// and an assertion saying only "this is refused" is green either way: that
+/// is what this fixture answered when the bound was widened to twice the
+/// count. The image naming a lane its row does not have is `InvalidData` and
+/// a register the state lent too few bytes of is `InvalidInput`, so the kind
+/// is what separates the two.
+#[test]
+fn a_lane_index_past_the_count_the_register_holds_is_refused() {
+    let width = width_of(Opcode::VectorLoadX128);
+    for opcode in THE_LANE_ROWS {
+        let Some(lane) = packed(opcode).and_then(|shape| shape.lane) else {
+            continue;
+        };
+        let beyond = lane.lanes;
+        let mut body = Body::default();
+        match opcode.operand_layout() {
+            OperandLayout::TwoRegistersU8 => {
+                body.two_registers_lane(opcode, 1, 2, beyond);
+            }
+            OperandLayout::ThreeRegistersU8 => {
+                body.three_registers_lane(opcode, 1, 2, 3, beyond);
+            }
+            other => panic!("{opcode:?} carries the schema {other:?}"),
+        }
+        body.ret();
+        let mut lent = Lent::wide(width);
+        let Err(refusal) = ran(body, &mut lent) else {
+            panic!(
+                "{opcode:?} named lane {beyond} of a register holding {} and \
+                 ran anyway",
+                lane.lanes
+            )
+        };
+
+        assert_eq!(
+            *refusal.kind(),
+            ErrorKind::InvalidData,
+            "{opcode:?} named lane {beyond} of a register holding {} and was \
+             turned away for the bytes it reached rather than for the count \
+             its own row declares",
+            lane.lanes,
+        );
+    }
 }

@@ -116,9 +116,9 @@ impl Error {
     #[inline]
     pub const fn at_site(kind: ErrorKind, site: Site) -> Self {
         Self {
-            function: Some(site.function()),
+            function: Some(site.function),
             kind,
-            pc: Some(site.pc()),
+            pc: Some(site.pc),
             origin: None,
         }
     }
@@ -190,14 +190,30 @@ impl From<Error> for ::wasm_direct_core::error::Error {
     fn from(error: Error) -> Self {
         use ::wasm_direct_core::error::ErrorKind as CoreErrorKind;
 
-        Self::from_kind(match error.kind() {
+        let category = match error.kind() {
             ErrorKind::MemoryUnavailable => CoreErrorKind::OutOfMemory,
             ErrorKind::MemoryReadOnly => CoreErrorKind::PermissionDenied,
             ErrorKind::LaneUnavailable
             | ErrorKind::UnsupportedInstruction
             | ErrorKind::UnsupportedSyscall => CoreErrorKind::Unsupported,
-            _ => CoreErrorKind::InvalidData,
-        })
+            ErrorKind::CallDepthExceeded
+            | ErrorKind::DivisionByZero
+            | ErrorKind::InvalidArgument
+            | ErrorKind::InvalidModule
+            | ErrorKind::InvalidWasm
+            | ErrorKind::KernelLoaderInfrastructure
+            | ErrorKind::KernelVerifierRejected
+            | ErrorKind::MemoryOutOfBounds
+            | ErrorKind::MissingDemandBounds
+            | ErrorKind::NumericOverflow
+            | ErrorKind::OpenEbpfRegion
+            | ErrorKind::TerminationPending
+            | ErrorKind::Trap
+            | ErrorKind::UnsupportedEbpfAbiType
+            | ErrorKind::UnsupportedEbpfArity => CoreErrorKind::InvalidData,
+        };
+
+        Self::from_kind(category)
     }
 }
 

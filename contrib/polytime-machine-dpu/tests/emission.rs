@@ -10,6 +10,7 @@ use polyasm_format::{
     executable::Opcode,
     ir::{STEP_REGISTERS, Step},
     register::named,
+    width::{Width, condition, operand_precision, precision},
 };
 use polytime_core::{
     capability::{Arch, Ground, Instructions, Ordering},
@@ -814,6 +815,232 @@ fn body(steps: &[Step]) -> String {
         .expect("the selection is written");
     bytes.truncate(written);
     String::from_utf8(bytes).expect("it is text")
+}
+
+/// A float select compares its condition at the width the format states, and
+/// never at one this machine picked.
+///
+/// `llvm-mc` cannot answer this: `cmp w2, #0` and `cmp x2, #0` are both
+/// AArch64 it assembles, and the test below that assembles every float row
+/// stayed green the whole time this machine compared a condition the format
+/// reads whole against its low word alone. So the assertion is on which view
+/// of the register reaches the compare.
+///
+/// The expected view is **written out here** and read from the format
+/// separately, and the two are asserted against each other. A first draft
+/// took the expectation from [`::polyasm_format::width::condition`] alone and
+/// stayed green through a mutation that narrowed both the format and this
+/// machine together, because an expectation derived from the rule under test
+/// follows that rule wherever it goes. Written out, the number parts from
+/// whichever of the two moves.
+#[test]
+fn a_float_select_compares_its_condition_at_the_width_the_format_states() {
+    for (opcode, at) in [
+        (Opcode::FSelect32, Width::Whole),
+        (Opcode::FSelect64, Width::Whole),
+    ] {
+        assert_eq!(
+            condition(opcode),
+            Some(at),
+            "the format and this fixture state different condition widths \
+             for {opcode:?}, and one of the two has moved"
+        );
+        let text = body(&[step(opcode, [1, 2, 3, 4, 0, 0], 0)]);
+        let wanted = match at {
+            Width::Low => "cmp w2, #0",
+            Width::Whole => "cmp x2, #0",
+        };
+        let refused = match at {
+            Width::Low => "cmp x2, #0",
+            Width::Whole => "cmp w2, #0",
+        };
+        assert!(
+            text.contains(wanted),
+            "{opcode:?} reads its condition at {at:?}, so the compare is \
+             `{wanted}`, and this machine wrote:\n{text}"
+        );
+        assert!(
+            !text.contains(refused),
+            "{opcode:?} reads its condition at {at:?} and this machine also \
+             wrote `{refused}`:\n{text}"
+        );
+    }
+}
+
+/// A float select answers at the precision the format states, and never at
+/// one this machine picked.
+///
+/// The condition test above is about which of two values travels. This is
+/// about the rest of the answer: `fcsel s1, s3, s4, ne` writes the low word of
+/// the destination and clears everything above it, and `fcsel d1, d3, d4, ne`
+/// writes sixty-four bits, so which of the two is written decides what the
+/// half above a single-precision answer holds.
+/// [`::polyasm_format::width::Width::answered`] states that half is zeroes in
+/// every bank, and [`::polyasm_format::width::precision`] says which rows are
+/// narrow enough to have one. `llvm-mc` assembles both spellings and the test
+/// below that assembles every float row cannot tell them apart.
+///
+/// This machine held its own table of the two views, read off the opcode's
+/// name, as four others did; `polytime-machine-host` held none at all and
+/// blended whole slots at both spellings, which a judge running it against
+/// the interpreter reads back as `0xaaaa_bbbb` sitting above the answer.
+///
+/// The view each spelling is expected at is **written out here** and read
+/// from the format separately, for the reason the condition test gives: an
+/// expectation taken from the rule under test cannot see that rule move.
+#[test]
+fn a_float_select_answers_at_the_precision_the_format_states() {
+    for (opcode, answered, letter) in [
+        (Opcode::FSelect32, Width::Low, "s"),
+        (Opcode::FSelect64, Width::Whole, "d"),
+    ] {
+        assert_eq!(
+            precision(opcode),
+            Some(answered),
+            "the format and this fixture state different precisions for \
+             {opcode:?}, and one of the two has moved"
+        );
+        let text = body(&[step(opcode, [1, 2, 3, 4, 0, 0], 0)]);
+        let wanted = format!("fcsel {letter}1, {letter}3, {letter}4, ne");
+        assert!(
+            text.contains(&wanted),
+            "{opcode:?} answers at {answered:?}, so the select is `{wanted}`, \
+             and this machine wrote:\n{text}"
+        );
+        let other = match answered {
+            Width::Low => "fcsel d1, d3, d4, ne",
+            Width::Whole => "fcsel s1, s3, s4, ne",
+        };
+        assert!(
+            !text.contains(other),
+            "{opcode:?} answers at {answered:?} and this machine also wrote \
+             `{other}`:\n{text}"
+        );
+    }
+}
+
+/// Every shape this machine writes a float row as names the two widths the
+/// registry states for that row.
+///
+/// The crossing the wasm machine carries, over this machine's own table. Two
+/// tables state each float row's widths and they were never held together:
+/// [`::polyasm_format::width::precision`] and
+/// [`::polyasm_format::width::operand_precision`] over there, and
+/// `float::shape`'s `Width::Single` against `Width::Double` here, written out
+/// row by row for the AArch64 register letter. The select above reads one
+/// pair of rows against the format; this reads every one of them.
+///
+/// What it catches is the mutation neither the assembler nor the list beside
+/// it can see. `Fadd32` and `Fadd64` assemble equally well as `fadd s1, s2,
+/// s3` and `fadd d1, d2, d3`, and [`FLOAT_ROWS`] names both rows whichever
+/// view each got, so two rows written at each other's view leave every other
+/// fixture in this file green. Here they are two disagreements with the
+/// registry.
+///
+/// The move is the one row that states no view of its own. That is the
+/// registry's own sentence — `crate::place::moves` says the row carries a
+/// slot's bits and computes no value — so what is asserted for it is that
+/// the format calls it whole on both sides and this machine spells it without
+/// a view.
+#[test]
+fn every_float_shape_names_the_two_widths_the_registry_states() {
+    use polytime_machine_dpu::float::{Shape, Width as View, shape};
+
+    fn tested(view: View) -> Width {
+        match view {
+            View::Single => Width::Low,
+            View::Double => Width::Whole,
+        }
+    }
+
+    let mut crossed = 0_usize;
+    for opcode in (0..=u16::MAX).filter_map(Opcode::from_tag) {
+        let Some(held) = shape(opcode) else {
+            continue;
+        };
+        crossed += 1;
+        let (reads, writes) = match held {
+            Shape::Binary { width, .. }
+            | Shape::Select { width, .. }
+            | Shape::Unary { width, .. } => (Some(width), Some(width)),
+            Shape::Bitcast { to_float, width } => {
+                if to_float {
+                    (None, Some(width))
+                } else {
+                    (Some(width), None)
+                }
+            }
+            Shape::Compare { width, .. } => (Some(width), None),
+            Shape::Constant { width } => (None, Some(width)),
+            Shape::Convert { into, from } => (Some(from), Some(into)),
+            Shape::FromInteger { into, .. } => (None, Some(into)),
+            Shape::ToInteger { from, .. } => (Some(from), None),
+            Shape::Move => {
+                assert_eq!(
+                    (operand_precision(opcode), precision(opcode)),
+                    (Some(Width::Whole), Some(Width::Whole)),
+                    "{opcode:?} is spelled here without a view because it \
+                     carries a slot's bits, and the registry states \
+                     something narrower on one of its two sides"
+                );
+                continue;
+            }
+        };
+        assert_eq!(
+            reads.map(tested),
+            operand_precision(opcode),
+            "{opcode:?} is written reading a view the registry does not \
+             state it reads at"
+        );
+        assert_eq!(
+            writes.map(tested),
+            precision(opcode),
+            "{opcode:?} is written answering a view the registry does not \
+             state it answers at"
+        );
+    }
+    let mut accessed = 0_usize;
+    for opcode in (0..=u16::MAX).filter_map(Opcode::from_tag) {
+        let Some(width) = polytime_machine_dpu::float::accessed(opcode) else {
+            continue;
+        };
+        accessed += 1;
+        let stated = match (precision(opcode), operand_precision(opcode)) {
+            (Some(written), None) => written,
+            (None, Some(read)) => read,
+            answered => panic!(
+                "{opcode:?} moves a float between a register and memory, so \
+                 the registry states a width on exactly one of its two \
+                 sides, and it states {answered:?}"
+            ),
+        };
+        assert_eq!(
+            tested(width),
+            stated,
+            "{opcode:?} is written at a view the registry does not state for \
+             the side of it that names a register"
+        );
+    }
+
+    let unread: Vec<String> = FLOAT_ROWS
+        .iter()
+        .filter(|(opcode, _)| {
+            shape(*opcode).is_none()
+                && polytime_machine_dpu::float::accessed(*opcode).is_none()
+        })
+        .map(|(opcode, _)| format!("{opcode:?}"))
+        .collect();
+    assert!(
+        unread.is_empty(),
+        "these rows stand in the list beside this machine's tables and \
+         neither table shapes them: {unread:#?}"
+    );
+    assert_eq!(
+        (crossed, accessed),
+        (61, 16),
+        "the two tables this machine shapes float rows with are not the size \
+         this crossing covers"
+    );
 }
 
 /// Every float row this machine claims assembles for AArch64.

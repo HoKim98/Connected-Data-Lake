@@ -8,8 +8,6 @@
 //! kernel never states, because in the kernel they are the verifier's to
 //! fix, with no caller choosing them.
 
-/// Whether every loop in a body must be shown to end before it is taken.
-///
 /// How many registers one eBPF program holds, counting the frame pointer.
 ///
 /// Eleven, which is the instruction set's number and not this machine's: the
@@ -28,6 +26,38 @@ pub const MACHINE_REGISTERS: usize = {
     use ::wasm_direct_core::primitive::ShortPrimitive;
     ::polytime_machine_ebpf::consts::REGISTERS.to_usize()
 };
+
+/// How many registers a suspended caller has to have kept for it.
+///
+/// Four, `r6` through `r9`, and it is the distance between the two ends the
+/// instruction set names rather than a number of its own: a count written
+/// here would be a third statement of where the register file divides, and
+/// the two it is derived from are
+/// [`::polytime_machine_ebpf::consts::FIRST_PRESERVED`] and
+/// [`::polytime_machine_ebpf::consts::FRAME_POINTER`].
+///
+/// It is a `usize` for the reason [`MACHINE_REGISTERS`] is: it is the length
+/// of the array a frame keeps them in, while the two ends are register names
+/// and stay as narrow as a register field.
+pub const PRESERVED_REGISTERS: usize = {
+    use ::wasm_direct_core::primitive::ShortPrimitive;
+    ::polytime_machine_ebpf::consts::FRAME_POINTER
+        .saturating_sub(::polytime_machine_ebpf::consts::FIRST_PRESERVED)
+        .to_usize()
+};
+
+/// Whether a byte swap is the one word that reverses on every runtime.
+///
+/// True, for the reason [`SIGNED_DIVISION`] is true: the question is which
+/// revision the runtime implements and the runtime is [`crate::run`], which
+/// reads `bswap` as [`crate::run::Order::Reversed`] and reverses the bytes
+/// whatever order this host holds them in.
+///
+/// Unlike [`SIGN_EXTENDING_LOADS`] this is not only a length. The two words
+/// the kernel machine falls back to name the order the bytes are to be left
+/// in, so which of them reverses depends on the host; `bswap` names the
+/// reversal and depends on nothing.
+pub const BYTE_SWAP: bool = true;
 
 /// The mask that reads an opcode's instruction class.
 ///

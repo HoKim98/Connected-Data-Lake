@@ -223,6 +223,98 @@ fn an_operand_shape_the_instruction_set_cannot_frame_is_refused_at_the_push() {
     assert!(body.nullary(Opcode::Xadd64).is_err());
 }
 
+/// A lane index rides in the field its schema names, and no register does.
+///
+/// Two schemas carry a lane index and they carry it one byte apart. The
+/// two-register spelling puts it where the third register would stand, so a
+/// decoder reads it as an immediate; the three-register one puts it after
+/// three registers, so a decoder reads it as `aux`. A body that wrote the
+/// index at the two-register distance would name a register by a lane number
+/// and a lane by whatever register the caller meant, and both readings
+/// decode — which is why what is asserted here is not that the bytes came
+/// back, but *which field each one came back in*.
+///
+/// The insertion and the extraction are written together for that reason.
+/// One of each schema, side by side, and the numbers chosen so no two of
+/// them are equal: the lane is a number no register in either instruction
+/// carries, so an operand written one byte out lands somewhere this can see.
+#[test]
+fn a_lane_index_lands_in_the_field_its_schema_names() {
+    let mut body = body();
+    body.ternary_byte(Opcode::VInsertX32, 3, 4, 5, 9)
+        .expect("an insertion is written");
+    body.binary_byte(Opcode::XExtractV32x4, 6, 7, 2)
+        .expect("an extraction is written");
+    body.nullary(Opcode::Ret).expect("a return is written");
+    let emitted = body.finish().expect("the body closed");
+
+    let bytes = file(vec![("entry", emitted)]);
+    let (_, program) = loaded(&bytes);
+    let placed = steps(&program, 0);
+
+    assert_eq!(placed[0].opcode, Opcode::VInsertX32);
+    assert_eq!(
+        placed[0].regs[..3],
+        [3, 4, 5],
+        "an insertion named registers this body did not write",
+    );
+    assert_eq!(
+        placed[0].aux, 9,
+        "an insertion's lane is not in the field its schema names",
+    );
+    assert_eq!(
+        placed[0].immediate, 0,
+        "an insertion placed its lane in the immediate, which is the \
+         two-register schema's field and not this one's",
+    );
+
+    assert_eq!(placed[1].opcode, Opcode::XExtractV32x4);
+    assert_eq!(
+        placed[1].regs[..2],
+        [6, 7],
+        "an extraction named registers this body did not write",
+    );
+    assert_eq!(
+        placed[1].immediate, 2,
+        "an extraction's lane is not in the field its schema names",
+    );
+}
+
+/// A packed operand carries the upper half of the file as well as the lower.
+///
+/// Three register numbers ride in one word at five bits each, and every
+/// fixture that ever wrote one named a register below sixteen. Sixteen
+/// numbers fit four bits, so the fifth bit of every field stood at zero in
+/// every one of them: a reader recovering four bits instead of five answers
+/// exactly what a reader recovering five answers, at every value any fixture
+/// had ever put on the line, and the whole set stays green while the top half
+/// of the register file is unreadable.
+///
+/// So the three named here are all at or above sixteen and no two of them
+/// carry the same low four bits. A reader one bit short answers `1`, `8` and
+/// `15` for them, which is three registers this body did not write and three
+/// this body cannot be confused with.
+#[test]
+fn a_packed_operand_carries_a_register_from_the_upper_half_of_the_file() {
+    let mut body = body();
+    body.packed(Opcode::Xadd64, 17, 24, 31)
+        .expect("a packed step is written");
+    body.nullary(Opcode::Ret).expect("a return is written");
+    let emitted = body.finish().expect("the body closed");
+
+    let bytes = file(vec![("entry", emitted)]);
+    let (_, program) = loaded(&bytes);
+    let placed = steps(&program, 0);
+
+    assert_eq!(placed[0].opcode, Opcode::Xadd64);
+    assert_eq!(
+        placed[0].regs[..3],
+        [17, 24, 31],
+        "a packed operand lost the fifth bit of a register's name, so every \
+         register at or above sixteen reads as the one fifteen below it",
+    );
+}
+
 /// A register outside the file is refused before it becomes an operand byte.
 #[test]
 fn a_register_outside_the_file_is_refused() {

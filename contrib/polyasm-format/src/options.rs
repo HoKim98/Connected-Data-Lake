@@ -10,7 +10,9 @@ extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
 
-pub use crate::consts::{HEAP_BASE_SYMBOL, HEAP_END_SYMBOL};
+pub use crate::consts::{
+    Boundary, HEAP_BASE_SYMBOL, HEAP_END_SYMBOL, boundary,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]

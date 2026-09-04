@@ -184,13 +184,13 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
     where
         G: Guard + ?Sized,
     {
-        let Some(encoded) = program.encoded() else {
-            refuse!(
+        let encoded = program.encoded().ok_or_else(|| {
+            refused!(
                 Unsupported,
                 "this backend reads encoded PolyASM, and is handed an IR \
                  that has no bytes"
             )
-        };
+        })?;
         self.extent::<G>(encoded, reach, plugin, capabilities)
     }
 
@@ -217,13 +217,13 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
         G: Guard + ?Sized,
         M: Machine + ?Sized,
     {
-        let Some(encoded) = program.encoded() else {
-            refuse!(
+        let encoded = program.encoded().ok_or_else(|| {
+            refused!(
                 Unsupported,
                 "this backend reads encoded PolyASM, and is handed an IR \
                  that has no bytes"
             )
-        };
+        })?;
         self.reach::<G, M>(encoded, reach, plugin, machine)
     }
 }

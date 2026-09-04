@@ -1,0 +1,268 @@
+//! What a walk hands a machine, held against the body it walked.
+//!
+//! One registry row is one emission method, so what a machine is directed is
+//! a row and never a family with a tag beside it. That is a claim about every
+//! call site in [`::polytime_backend_jit::walk::direct`], and a claim nothing
+//! measures is a claim that stops being true: a fan-out written out of the
+//! registry can still read a row's operands out of the wrong field, and a
+//! shape can still be directed as a row the body never spelled.
+//!
+//! So a real compiled guest is opened, every body is walked into a machine
+//! that writes down what it was directed, and what comes out is held against
+//! the steps that went in. Nothing here writes a body down: a hand-written
+//! list of instructions is a second statement of a program, and the one that
+//! is easier to change is the one that stops being true.
+//!
+//! Two claims are made, and both are about the whole guest rather than about
+//! a shape somebody remembered to name:
+//!
+//! * every row a machine is directed is either a step of the body being walked
+//!   or one of the five spellings the walk names as its own, and
+//! * the counter and the recorder answer the same number of directives, which
+//!   is what makes `extent` the count `reach` will produce.
+
+use ::polyasm_format::executable::{Opcode, REGISTER_SET_WIDTH};
+use ::polytime_backend_jit::{
+    Capabilities, Counting,
+    analysis::{
+        Metrics, ShapeOptions,
+        recording::{Directive, RecordingMachine},
+        shape,
+        steps::Bodies,
+    },
+    walk::{
+        FRAME_CLOSED, FRAME_OPENED, MATERIALISED_CONSTANT, Shape,
+        TABLE_ARM_TEST, TABLE_DEFAULT, direct,
+    },
+};
+
+mod common;
+
+/// What every assertion here is made against.
+///
+/// A machine as wide as the spec's register file, so nothing is refused for
+/// naming a register the file does not carry, and a capability set that
+/// spells everything, so nothing is refused for a step this host happens not
+/// to have. What is being measured is the fan-out and not the refusals.
+type Recorder = RecordingMachine<REGISTER_SET_WIDTH>;
+
+/// Opens the guest into the form the walk reads.
+fn opened() -> Bodies {
+    let bytes = common::guest();
+    let mut metrics = Metrics::default();
+    match shape(&bytes, &ShapeOptions::default(), &mut metrics) {
+        Ok(bodies) => bodies,
+        Err(error) => panic!("the guest will not open: {error}"),
+    }
+}
+
+/// Answers whether one row is one the walk spells of its own accord.
+fn chosen(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        MATERIALISED_CONSTANT
+            | FRAME_OPENED
+            | FRAME_CLOSED
+            | TABLE_ARM_TEST
+            | TABLE_DEFAULT
+    )
+}
+
+/// Walks every body the guest carries and answers what each one directed.
+///
+/// A body the walk refuses is carried as its refusal rather than dropped, so
+/// an assertion below can say how many bodies it holds over and a run where
+/// every body refused cannot read as a run where every body agreed.
+fn walked(bodies: &Bodies) -> Vec<(u32, Result<Recorder, ()>)> {
+    let mut scratch: Vec<(u32, Shape)> = Vec::new();
+    bodies
+        .bodies()
+        .iter()
+        .map(|body| {
+            let mut recorder = Recorder {
+                capabilities: Capabilities::NATIVE,
+                ..Default::default()
+            };
+            let directed =
+                direct(bodies, body, &(), &mut recorder, &mut scratch, &[], 0);
+            (
+                body.record,
+                match directed {
+                    Ok(_) => Ok(recorder),
+                    Err(_) => Err(()),
+                },
+            )
+        })
+        .collect()
+}
+
+/// Every row one body may be directed, read off the body and off its plan.
+///
+/// Two sources and no list. A step's own row is the first, and the second is
+/// the plan itself: a folded immediate names the register-operand form it
+/// widens into and a fused multiply-add names the pair it becomes, and both
+/// carry that row in the shape they are planned as. Reading the shape is the
+/// walk answering what it chose, where a list written here would be a second
+/// statement of the choice.
+fn allowed(bodies: &Bodies, record: u32) -> Vec<Opcode> {
+    let mut named: Vec<Opcode> = Vec::new();
+    let mut plan: Vec<(u32, Shape)> = Vec::new();
+    for body in bodies.bodies().iter().filter(|body| body.record == record) {
+        named.extend(
+            bodies
+                .window(body)
+                .iter()
+                .filter(|step| step.live)
+                .map(|step| step.opcode),
+        );
+        let planned = ::polytime_backend_jit::walk::plan(
+            bodies,
+            body,
+            &(),
+            &Capabilities::NATIVE,
+            &mut plan,
+        );
+        if planned.is_err() {
+            continue;
+        }
+        for (_, shape) in &plan {
+            if let Shape::BinaryMaterialised(widened) = shape {
+                named.push(*widened);
+            }
+            if let Shape::MultiplyAdd(pair) = shape {
+                named.push(pair.computes);
+                named.push(pair.accumulates);
+            }
+        }
+    }
+    named
+}
+
+/// No machine is directed a row the body never spelled and the walk never
+/// chose.
+///
+/// This is the whole of what "one row, one method" buys held against a real
+/// program. A fan-out that read the wrong arm would direct a row nothing
+/// asked for, and a shape that lost its step would direct one the walk has no
+/// name for; either way the row that arrives is not a row this body holds.
+#[test]
+fn every_directed_row_is_the_body_s_own_or_one_the_walk_names() {
+    let bodies = opened();
+    let walks = walked(&bodies);
+    let directed: usize = walks
+        .iter()
+        .filter(|(_, recorder)| recorder.is_ok())
+        .count();
+    assert!(
+        directed != 0,
+        "every one of the {} bodies refused, so this holds over nothing",
+        walks.len(),
+    );
+
+    let mut stray: Vec<(u32, Opcode)> = Vec::new();
+    let mut rows = 0_usize;
+    let mut spellings: Vec<Opcode> = Vec::new();
+    for (record, recorder) in &walks {
+        let Ok(recorder) = recorder else {
+            continue;
+        };
+        let own = allowed(&bodies, *record);
+        for directive in recorder.directives() {
+            let Directive::Directed { opcode, .. } = directive else {
+                continue;
+            };
+            rows += 1;
+            if !spellings.contains(opcode) {
+                spellings.push(*opcode);
+            }
+            if !chosen(*opcode) && !own.contains(opcode) {
+                stray.push((*record, *opcode));
+            }
+        }
+    }
+    eprintln!("bodies_walked\t{}", walks.len());
+    eprintln!("bodies_directed\t{directed}");
+    eprintln!("rows_directed\t{rows}");
+    eprintln!("rows_distinct\t{}", spellings.len());
+    assert!(
+        stray.is_empty(),
+        "{} directives name a row the body never spelled and the walk never \
+         chose, so the fan-out is directing something other than the step it \
+         was handed: {stray:?}",
+        stray.len(),
+    );
+}
+
+/// The counter answers the number of directives the recorder receives.
+///
+/// `extent` runs this very walk against [`Counting`], so the number it
+/// answers is what `reach` will produce. A fan-out whose arms disagree about
+/// how many directives one shape becomes would part the two here and nowhere
+/// else.
+#[test]
+fn the_counter_and_the_recorder_agree_on_every_body() {
+    let bodies = opened();
+    let mut scratch: Vec<(u32, Shape)> = Vec::new();
+    let mut held = 0_usize;
+    let mut parted: Vec<(u32, usize, usize)> = Vec::new();
+    for body in bodies.bodies() {
+        let mut recorder = Recorder {
+            capabilities: Capabilities::NATIVE,
+            ..Default::default()
+        };
+        let recorded = direct(
+            &bodies,
+            body,
+            &(),
+            &mut recorder,
+            &mut scratch,
+            &[],
+            0,
+        );
+        let mut counter = Counting {
+            capabilities: Capabilities::NATIVE,
+            ..Default::default()
+        };
+        let counted = direct(
+            &bodies,
+            body,
+            &(),
+            &mut counter,
+            &mut scratch,
+            &[],
+            0,
+        );
+        let (Ok(_), Ok(_)) = (recorded, counted) else {
+            continue;
+        };
+        held += 1;
+        let written = recorder.count(body.record);
+        let numbered = counter.directives().to_usize_lossless();
+        if written != numbered {
+            parted.push((body.record, written, numbered));
+        }
+    }
+    assert!(held != 0, "every body refused, so this holds over nothing");
+    assert!(
+        parted.is_empty(),
+        "{} of {held} bodies are counted one number of directives and \
+         written down another, so what `extent` answers is not what `reach` \
+         does: {parted:?}",
+        parted.len(),
+    );
+}
+
+/// Reads a count as a length, which is what a comparison against one needs.
+trait Counted {
+    /// Answers this count as a length.
+    fn to_usize_lossless(self) -> usize;
+}
+
+impl Counted for u32 {
+    fn to_usize_lossless(self) -> usize {
+        match usize::try_from(self) {
+            Ok(length) => length,
+            Err(_) => panic!("a directive count outgrew a length"),
+        }
+    }
+}

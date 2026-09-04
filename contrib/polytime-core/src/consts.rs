@@ -12,14 +12,6 @@
 
 use ::polyasm_format::syscall::PointerWidth;
 
-/// How many opcodes one ordinary access block holds.
-///
-/// Ten: six loads then four stores, and every addressing mode repeats the
-/// same block. Folding an access ordinal by this figure names its position
-/// inside whichever mode it belongs to, which is the position the width and
-/// the direction are both read off.
-pub const ACCESS_GROUP: u32 = 10;
-
 /// How many bucket entries the index carries past the highest counter's own.
 ///
 /// Two: one for the bucket the last instruction sits in, and one past it so a
@@ -51,13 +43,6 @@ pub const BYTE_MASK: u64 = 0xff;
 /// accelerator will take is not a failed compilation, only one that stayed
 /// home.
 pub const DEFAULT_MACHINE: u16 = 0;
-
-/// The first primary ordinal of the ordinary access group.
-///
-/// The four addressing modes follow contiguously from here, each an
-/// [`ACCESS_GROUP`]-wide block, so an access's distance from this ordinal
-/// names its mode and its position together.
-pub const FIRST_ACCESS: u32 = 128;
 
 /// Fields the guest-work layout descriptor block carries.
 ///
@@ -111,15 +96,6 @@ pub const fn guest_layout_bytes(width: PointerWidth) -> usize {
 /// The counterpart of [`BYTE_MASK`] at sixteen bits.
 pub const HALF_WORD_MASK: u64 = 0xffff;
 
-/// The register number a packed operand's unused fields carry.
-///
-/// A packed operand names three registers and a step's register array holds
-/// six, so the three the layout does not name are filled with this. Register
-/// zero is a real register, and every step that reads one of these positions is
-/// refused where its registers are checked, the array is a fixed shape and this
-/// is what an unwritten position of it holds.
-pub const NO_REGISTER: u8 = 0;
-
 /// The byte a linked image's data region begins every object with.
 ///
 /// Zero, because a `.bss`-like object holds zero before anything writes it
@@ -135,13 +111,6 @@ pub const NULL_BYTE: u8 = 0;
 /// byte is enough because the next object's own alignment moves it further
 /// anyway; reserving more would only waste address space.
 pub const NULL_DATA_BYTES: u32 = 1;
-
-/// The bits a packed shift-amount field occupies.
-///
-/// Six, because PolyASM's shift-by-immediate forms name a shift of up to
-/// sixty-three, which is one bit wider than a register number. It is an
-/// encoding fact of the operand layout.
-pub const PACKED_SHIFT_AMOUNT_MASK: u16 = 0x3f;
 
 /// The bits of a register one four-byte ABI argument occupies.
 ///

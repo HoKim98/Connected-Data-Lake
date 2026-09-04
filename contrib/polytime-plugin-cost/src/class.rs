@@ -516,8 +516,13 @@ impl CostClass {
             | Opcode::Vselect
             | Opcode::VectorSplat8X128
             | Opcode::VectorCompareEq8X128
+            | Opcode::VectorCompareSlt8X128
+            | Opcode::VectorCompareSlteq8X128
+            | Opcode::VectorCompareUlt8X128
+            | Opcode::VectorCompareUlteq8X128
             | Opcode::VectorAndX128
             | Opcode::VectorOrX128
+            | Opcode::VectorXorX128
             | Opcode::VectorBitmask8X128
             | Opcode::VectorSwizzle8X128
             | Opcode::VectorShiftLeft8X128

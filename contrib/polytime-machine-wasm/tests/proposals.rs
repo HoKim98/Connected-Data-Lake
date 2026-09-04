@@ -29,7 +29,6 @@
 
 use std::{io::Write, process::Command};
 
-use ::polyasm_format::executable::Opcode;
 use ::polytime_core::{
     capability::Instructions, environment::Environment, machine::Emitter,
 };
@@ -71,11 +70,6 @@ const WITH_WIDE_MEMORY: &str = "--enable-memory64";
 /// What the validator says about a wide memory nothing told it about.
 const REFUSED_WIDE: &str = "memory64 not allowed";
 
-/// Answers the wire tag one opcode carries.
-fn tag(opcode: Opcode) -> u32 {
-    u32::from(opcode.tag())
-}
-
 /// How many modules this process has handed the validator.
 ///
 /// `name` keeps two assertions of one run out of each other's file and
@@ -114,11 +108,9 @@ fn asked(module: &[u8], flags: &[&str], name: &str) -> std::process::Output {
 fn written(options: WasmMachineOptions) -> Vec<u8> {
     let mut machine = Fixture::new(options);
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), 1, 7)
-        .expect("a constant");
-    Emitter::emit_binary(&mut machine, tag(Opcode::Xadd64), 0, 1, 1)
-        .expect("a sum");
-    Emitter::emit_return(&mut machine).expect("a return");
+    Emitter::emit_Xconst64(&mut machine, 1, 7).expect("a constant");
+    Emitter::emit_Xadd64(&mut machine, 0, 1, 1).expect("a sum");
+    Emitter::emit_Ret(&mut machine).expect("a return");
     Emitter::close(&mut machine).expect("a record closed");
     let mut bytes = [0_u8; MODULE];
     let length = machine.module(&mut bytes).expect("a module is written");

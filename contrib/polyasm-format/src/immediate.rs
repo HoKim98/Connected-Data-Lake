@@ -17,12 +17,19 @@
 //! reach: **the row answers, every row answers, and a row that says nothing
 //! fails to compile.**
 //!
-//! Six schemas carry more than one answer, which is the whole of why the
+//! Four schemas carry more than one answer, which is the whole of why the
 //! schema is unable to serve: `Atomic` (a fence carries no displacement while
-//! every other atomic carries a signed one), `RegisterI64` (`Xconst64` holds
-//! a signed number and `FConst64` holds the bits of a double), the two
-//! branch-immediate schemas (a signed relation and an unsigned one share
-//! them), `TwoRegistersU32`, and the schemas this format leaves unsettled.
+//! every other atomic carries a signed one), the two branch-immediate
+//! schemas, and `TwoRegistersU32` — in each of those three a signed relation
+//! and an unsigned one are written in one schema.
+//!
+//! `RegisterI64` was a fifth and is not one any more. `Xconst64` held a
+//! signed number and `FConst64` held the bits of a double, and the schema
+//! stayed silent between them; `FConst64` carries `RegisterF64` now and the
+//! two schemas each force one answer. The three that remain are the three
+//! where the split is a **sign** and nothing else, which is the shape a
+//! machine still branches on: it reads this column to decide whether the
+//! field it holds counts up or masks below zero.
 
 use crate::executable::{Opcode, RelocationKind};
 
@@ -132,43 +139,58 @@ mod tests {
     /// be held against each other. The match is exhaustive, so a schema added
     /// to [`OperandLayout`] stops the build here and has to be decided.
     ///
-    /// Six schemas answer `None` because six carry more than one reading, and
-    /// those six are the whole reason this declaration lives on the row.
+    /// Four schemas answer `None` because four carry more than one reading,
+    /// and those four are the whole reason this declaration lives on the row.
     fn schema_immediate(layout: OperandLayout) -> Option<Option<Immediate>> {
         Some(match layout {
             OperandLayout::None
+            | OperandLayout::Site
             | OperandLayout::Target
+            | OperandLayout::Record
             | OperandLayout::Register
+            | OperandLayout::RegisterIndirect
             | OperandLayout::RegisterTarget
+            | OperandLayout::RegisterDisplacement
             | OperandLayout::RegistersTarget(_)
             | OperandLayout::TwoRegisters
             | OperandLayout::TwoRegistersTarget
             | OperandLayout::ThreeRegisters
-            | OperandLayout::FourRegisters
+            | OperandLayout::AccumulateRegisters
+            | OperandLayout::SelectRegisters
+            | OperandLayout::WideMultiply
+            | OperandLayout::CountedCopy
+            | OperandLayout::CountedFill
+            | OperandLayout::CountedCompare
             | OperandLayout::SixRegisters
             | OperandLayout::PackedRegisters => None,
             OperandLayout::RegisterI8
             | OperandLayout::RegisterI16
             | OperandLayout::RegisterI32
+            | OperandLayout::RegisterI64
             | OperandLayout::TwoRegistersI8
-            | OperandLayout::AddressOffset => Some(Immediate::Signed),
+            | OperandLayout::AddressOffsetLoad
+            | OperandLayout::AddressOffsetStore
+            | OperandLayout::AddressIndexedLoad
+            | OperandLayout::AddressIndexedStore
+            | OperandLayout::AtomicLoad
+            | OperandLayout::AtomicStore
+            | OperandLayout::Atomic => Some(Immediate::Signed),
             OperandLayout::TwoRegistersU8
             | OperandLayout::PackedU6
-            | OperandLayout::AddressGuarded
+            | OperandLayout::AddressGuardedLoad
+            | OperandLayout::AddressGuardedStore
             | OperandLayout::U32
-            | OperandLayout::Byte
+            | OperandLayout::TwoU16
+            | OperandLayout::SyscallId
             | OperandLayout::RegisterU32
+            | OperandLayout::RegisterF64
             | OperandLayout::RegisterU128
-            | OperandLayout::U32Register
             | OperandLayout::ThreeRegistersU8
             | OperandLayout::ThreeRegistersU128
             | OperandLayout::JumpTable => Some(Immediate::Unsigned),
-            OperandLayout::Atomic
-            | OperandLayout::RegisterI64
-            | OperandLayout::RegisterImmediate8Target
+            OperandLayout::RegisterImmediate8Target
             | OperandLayout::RegisterImmediate32Target
-            | OperandLayout::TwoRegistersU32
-            | OperandLayout::Unsupported => return None,
+            | OperandLayout::TwoRegistersU32 => return None,
         })
     }
 
@@ -194,17 +216,24 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 360);
-        assert_eq!(685 - covered, 325);
+        assert_eq!(covered, 498);
+        assert_eq!(
+            every_opcode().len() - covered,
+            52,
+            "the rows no schema forces an answer for are not the ones the \
+             three undecided schemas carry"
+        );
     }
 
-    /// The six schemas one answer is unable to cover, named one by one.
+    /// The four schemas one answer is unable to cover, named one by one.
     ///
     /// Each pair below shares a schema and a field width and splits on the
     /// opcode alone. `Xadd64U32` counts up to four thousand million where
-    /// `Xband64S32` masks below zero; `Xconst64` holds a number where
-    /// `FConst64` holds the bits of a double; a fence carries no displacement
-    /// where every other atomic carries a signed one.
+    /// `Xband64S32` masks below zero, and a fence carries no displacement
+    /// where every other atomic carries a signed one. `Xconst64` and
+    /// `FConst64` stand here still, and no longer as a pair a schema cannot
+    /// part: they carry `RegisterI64` and `RegisterF64` and each schema
+    /// forces its row's answer.
     #[test]
     fn the_schemas_that_carry_two_readings_split_here() {
         for (opcode, expected) in [
@@ -226,7 +255,7 @@ mod tests {
             (Opcode::BrIfXugteq64U32, Some(Immediate::Unsigned)),
             (Opcode::Vconst128, Some(Immediate::Unsigned)),
             (Opcode::VLoad8x8SZ, Some(Immediate::Signed)),
-            (Opcode::VAddI8x16, None),
+            (Opcode::VectorAndX128, None),
         ] {
             assert_eq!(opcode.immediate(), expected, "{opcode:?}");
         }
@@ -238,6 +267,18 @@ mod tests {
     /// `TwoRegistersU32`. A list beside the registry held six of them, and
     /// the two multiplies it left out folded a constant below zero as a
     /// number above four thousand million. The registry answers all eight.
+    ///
+    /// # Why the whole board is named and not counted
+    ///
+    /// The four unsigned rows this test is half named after were asked
+    /// nothing: a length of twelve stood where they belong, and a length is
+    /// answered the same by any twelve rows at all. A row that left the
+    /// schema and a row that joined it cancel in a count, and so does a
+    /// signed spelling turning unsigned while an unsigned one turns signed —
+    /// which is the exact defect the eBPF list's own shortfall was. So both
+    /// halves are written out in tag order and held against the whole set,
+    /// and the two are held to *partition* it, because a reading that is
+    /// neither is what a third answer added to [`Immediate`] would be.
     #[test]
     fn all_eight_signed_folds_answer_and_the_four_unsigned_ones_do_too() {
         let folded: Vec<Opcode> = every_opcode()
@@ -255,7 +296,31 @@ mod tests {
             .filter(|opcode| opcode.immediate() == Some(Immediate::Signed))
             .collect();
 
-        assert_eq!(folded.len(), 12);
+        let unsigned: Vec<Opcode> = folded
+            .iter()
+            .copied()
+            .filter(|opcode| opcode.immediate() == Some(Immediate::Unsigned))
+            .collect();
+
+        assert_eq!(
+            folded,
+            [
+                Opcode::Xadd32U32,
+                Opcode::Xadd64U32,
+                Opcode::Xsub32U32,
+                Opcode::Xsub64U32,
+                Opcode::Xmul32S32,
+                Opcode::Xmul64S32,
+                Opcode::Xband32S32,
+                Opcode::Xband64S32,
+                Opcode::Xbor32S32,
+                Opcode::Xbor64S32,
+                Opcode::Xbxor32S32,
+                Opcode::Xbxor64S32,
+            ],
+            "the schema that carries two readings is carried by some other \
+             set of rows than the twelve this splits"
+        );
         assert_eq!(
             signed,
             [
@@ -268,6 +333,23 @@ mod tests {
                 Opcode::Xbxor32S32,
                 Opcode::Xbxor64S32,
             ]
+        );
+        assert_eq!(
+            unsigned,
+            [
+                Opcode::Xadd32U32,
+                Opcode::Xadd64U32,
+                Opcode::Xsub32U32,
+                Opcode::Xsub64U32,
+            ],
+            "the four counts this schema carries are not the four rows that \
+             read their field as a number above zero"
+        );
+        assert_eq!(
+            signed.len().checked_add(unsigned.len()),
+            Some(folded.len()),
+            "a row folds a constant through this schema and reads its field \
+             neither way"
         );
     }
 
@@ -288,10 +370,10 @@ mod tests {
             }
         }
 
-        assert_eq!(signed, 207);
-        assert_eq!(unsigned, 91);
-        assert_eq!(absent, 387);
-        assert_eq!(signed + unsigned + absent, 685);
+        assert_eq!(signed, 233);
+        assert_eq!(unsigned, 94);
+        assert_eq!(absent, 223);
+        assert_eq!(signed + unsigned + absent, 550);
     }
 
     /// The registry holds no four-byte integer constant read as unsigned.

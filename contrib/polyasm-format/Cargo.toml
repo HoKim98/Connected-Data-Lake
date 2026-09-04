@@ -28,6 +28,13 @@ clap = ["dep:clap", "std"]
 # `std` gates nothing of this crate's own: it carries no dependency to
 # forward a feature to, and every module reads `core` and `alloc` only.
 std = []
+# `serde` carries the format's own vocabulary into whatever a stage above
+# serialises. `polytime-core` puts `PointerWidth` on its capability record and
+# could not, so it kept an adapter answering the width in bits — a second
+# spelling of a two-valued enum, which a reader has to narrow back and may
+# narrow to something the enum does not admit. The gate is a dependency gate:
+# nothing of this crate's behaviour turns on it.
+serde = ["dep:serde"]
 tracing = ["dep:tracing", "tracing?/attributes"]
 tracing-debug = ["tracing"]
 
@@ -39,4 +46,7 @@ clap = { version = "4", optional = true, default-features = false, features = [
 ] }
 bitflags = { workspace = true }
 num_enum = { workspace = true }
+serde = { workspace = true, default-features = false, features = [
+    "derive",
+], optional = true }
 tracing = { workspace = true, optional = true }

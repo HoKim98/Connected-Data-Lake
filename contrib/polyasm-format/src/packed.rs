@@ -1,9 +1,9 @@
 //! What one packed step names that neither its schema nor its banks can say.
 //!
-//! Two questions are left over once [`Opcode::operand_layout`] has said how
+//! One question is left over once [`Opcode::operand_layout`] has said how
 //! many bytes an instruction's operands take and [`Opcode::banks`] has said
-//! which register file each slot indexes, and both of them decide the answer
-//! rather than decorate it.
+//! which register file each slot indexes, and it decides the answer rather
+//! than decorate it.
 //!
 //! **Which lane an immediate names, and how wide that lane is.** `VInsertX8`
 //! and `VInsertX64` carry one operand schema and one bank list between them,
@@ -22,26 +22,30 @@
 //! register it lands in widens nothing, so it answers `None` and no reader
 //! has to invent a sign for it.
 //!
-//! **Which of several slots of one file is a mask.** [`Banks`] separates
-//! `Vselect`'s condition from its two values because the condition names the
-//! integer file and the values name the vector file, and that is the whole of
-//! how a machine tells them apart. `VBitselect128` names the vector file in
-//! all four of its slots, so the same question has no answer there at all:
-//! bitselect's mask and its two values are three registers of one file, and
-//! writing them in the wrong order produces a module every validator accepts
-//! and every engine runs to the opposite result. This is where the row says
-//! which slot it is.
-//!
-//! Both live on the opcode, in `opcode.rs`, beside the tag, the schema, the
+//! It lives on the opcode, in `opcode.rs`, beside the tag, the schema, the
 //! banks, the immediate and the access, for the reason every one of those is
 //! declared there: a table standing beside the registry goes incomplete with
 //! nothing saying so, and every module here names one it replaced. A row that
 //! declares nothing here answers `None`, which is the ordinary answer for
 //! every scalar step and for every packed step that indexes no lane.
 //!
+//! # The mask slot this column used to carry
+//!
+//! A second field stood beside the lane and named which register slot of a
+//! step is a mask. It was written for `VBitselect128`, whose four slots all
+//! name the vector file, so [`crate::bank::Banks`] could not tell its mask
+//! from its two values the way it tells `Vselect`'s condition from its.
+//!
+//! Neither row is in the registry any more, and no row that is declared the
+//! field: the column had **zero** live fillers and answered `None` for all
+//! five hundred and twenty-nine rows, while three crates still read it and
+//! branched on the absence. A column no row fills is a question the format
+//! pretends to answer, so it is gone rather than kept against a row that
+//! might return — a returning row declares what it needs then, in the shape
+//! it needs, and nothing here has to have guessed it.
+//!
 //! [`Opcode::operand_layout`]: crate::executable::Opcode::operand_layout
 //! [`Opcode::banks`]: crate::executable::Opcode::banks
-//! [`Banks`]: crate::bank::Banks
 
 use crate::executable::Opcode;
 
@@ -75,59 +79,24 @@ pub struct Lane {
     pub signed: Option<bool>,
 }
 
-/// What one packed step declares beyond its schema and its banks.
-///
-/// One type and not two accessors, because a row states at most one of the
-/// two and a reader asking either question asks the registry once. A row
-/// naming neither declares nothing at all and never a `Packed` whose fields
-/// are both absent: the absence is the `Option` this module's accessor
-/// answers.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Packed {
-    /// The lane one of this step's immediates indexes, absent where it
-    /// indexes none.
-    pub lane: Option<Lane>,
+// A `lane(lanes, bytes, signed)` constructor stood here and the registry
+// called it as `lane(4, 4, None)`. Two adjacent `u8` of different meaning,
+// and the only judge over them multiplied the pair and held the product to
+// sixteen — which is the same number for a swap. Four rows spelled
+// `lane(4, 4, ..)`, where a swap is not even a different call.
+//
+// A row writes `Lane { lanes: 4, bytes: 4, signed: None }` now. The field
+// names are the whole of what the call left to memory.
 
-    /// Which register slot of this step carries a mask, absent where no slot
-    /// does.
-    ///
-    /// A slot number and not a register: which register the slot holds is the
-    /// step's, and which slot is the mask is the instruction's.
-    pub mask: Option<usize>,
-}
-
-/// Declares one lane-indexing step, for a row of the opcode registry.
-#[inline]
-pub const fn lane(lanes: u8, bytes: u8, signed: Option<bool>) -> Packed {
-    Packed {
-        lane: Some(Lane {
-            bytes,
-            lanes,
-            signed,
-        }),
-        mask: None,
-    }
-}
-
-/// Declares which slot of one step is a mask, for a row of the opcode
-/// registry.
-#[inline]
-pub const fn mask(slot: usize) -> Packed {
-    Packed {
-        lane: None,
-        mask: Some(slot),
-    }
-}
-
-/// Answers what one opcode declares about its lanes and its mask slot, or
-/// `None` where it declares neither.
+/// Answers the lane one opcode's immediate indexes, or `None` where it
+/// indexes none.
 ///
 /// A delegation, because the answer is declared on the opcode itself. It
 /// stands here so a consumer reaches for this the way it reaches for
 /// [`crate::access::access`], [`crate::bank::banks`] and
 /// [`crate::immediate::immediate`].
 #[inline]
-pub const fn packed(opcode: Opcode) -> Option<Packed> {
+pub const fn packed(opcode: Opcode) -> Option<Lane> {
     opcode.packed()
 }
 
@@ -138,7 +107,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::{bank::Bank, executable::OperandLayout, immediate::Immediate};
+    use crate::{executable::OperandLayout, immediate::Immediate};
 
     /// Every opcode the registry names, in tag order.
     fn every_opcode() -> Vec<Opcode> {
@@ -155,9 +124,7 @@ mod tests {
     fn the_rows_that_index_a_lane_are_these_twelve() {
         let indexing: Vec<Opcode> = every_opcode()
             .into_iter()
-            .filter(|opcode| {
-                packed(*opcode).is_some_and(|shape| shape.lane.is_some())
-            })
+            .filter(|opcode| packed(*opcode).is_some())
             .collect();
 
         assert_eq!(
@@ -188,8 +155,7 @@ mod tests {
     #[test]
     fn every_lane_declaration_spans_one_whole_vector() {
         for opcode in every_opcode() {
-            let Some(shape) = packed(opcode).and_then(|shape| shape.lane)
-            else {
+            let Some(shape) = packed(opcode) else {
                 continue;
             };
 
@@ -212,56 +178,17 @@ mod tests {
         let signed: Vec<Opcode> = every_opcode()
             .into_iter()
             .filter(|opcode| {
-                packed(*opcode).is_some_and(|shape| {
-                    shape.lane.is_some_and(|lane| lane.signed.is_some())
-                })
+                packed(*opcode).is_some_and(|lane| lane.signed.is_some())
             })
             .collect();
 
         assert_eq!(signed, [Opcode::XExtractV8x16, Opcode::XExtractV16x8]);
         for opcode in signed {
-            let lane = packed(opcode)
-                .and_then(|shape| shape.lane)
-                .expect("a narrow extract declares its lane");
+            let lane =
+                packed(opcode).expect("a narrow extract declares its lane");
 
             assert_eq!(lane.signed, Some(false));
         }
-    }
-
-    /// One row names a mask slot, and the slot it names holds a register.
-    ///
-    /// The slot number is held against the banks, which are the independent
-    /// statement of which slots name registers at all: a mask declared at a
-    /// slot naming nothing would be a mask no step carries.
-    #[test]
-    fn the_one_masked_row_names_a_slot_its_banks_fill() {
-        let masked: Vec<Opcode> = every_opcode()
-            .into_iter()
-            .filter(|opcode| {
-                packed(*opcode).is_some_and(|shape| shape.mask.is_some())
-            })
-            .collect();
-
-        assert_eq!(masked, [Opcode::VBitselect128]);
-        let slot = packed(Opcode::VBitselect128)
-            .and_then(|shape| shape.mask)
-            .expect("the bitselect declares its mask slot");
-
-        assert_eq!(
-            Opcode::VBitselect128.banks().slots().get(slot),
-            Some(&Some(Bank::Vector))
-        );
-        assert_eq!(
-            slot,
-            Opcode::Vselect
-                .banks()
-                .slots()
-                .iter()
-                .position(|bank| *bank == Some(Bank::Integer))
-                .expect("the select names its condition by its bank"),
-            "the bitselect's mask and the select's condition are read out of \
-             the same slot"
-        );
     }
 
     /// A row indexing a lane carries an unsigned immediate to index it with.
@@ -272,7 +199,7 @@ mod tests {
     #[test]
     fn every_lane_index_is_carried_by_an_unsigned_immediate_slot() {
         for opcode in every_opcode() {
-            if packed(opcode).is_none_or(|shape| shape.lane.is_none()) {
+            if packed(opcode).is_none() {
                 continue;
             }
 
@@ -293,10 +220,89 @@ mod tests {
         }
     }
 
+    /// The tail of the narrow byte-vector span is the four order
+    /// comparisons, in the order the scalar half spells them.
+    ///
+    /// The scalar half of the registry says four order comparisons at each
+    /// width — `Xslt`, `Xslteq`, `Xult`, `Xulteq` — and says `>` and `>=` by
+    /// swapping the operands of those same rows. The byte-vector half now
+    /// says the same four and no more. A `VectorCompareSgt8X128` added beside
+    /// them would be the row the scalar half deliberately does not carry, and
+    /// it lands here.
+    ///
+    /// Walked over the span rather than written as a list of five names,
+    /// because the failure worth catching is a row arriving *between* the
+    /// shuffle and the next width's splat: the tags either side of this run
+    /// are the family's own, so a row numbered into the run without being
+    /// named here is a row two machines would disagree about with nothing
+    /// failing.
+    ///
+    /// Every one of the four is held against the family's equality row and
+    /// not against a shape written out here. All five read three registers of
+    /// the vector file, carry no immediate, touch no memory and declare
+    /// neither a lane nor a mask; the shift rows of the same family read a
+    /// count out of the integer file, which is the copy-paste this catches.
+    #[test]
+    fn the_narrow_spans_tail_is_the_four_order_comparisons() {
+        let tail: Vec<Opcode> = every_opcode()
+            .into_iter()
+            .filter(|opcode| {
+                opcode.tag() > Opcode::VectorShuffle8X128.tag()
+                    && opcode.tag() < Opcode::VectorSplat8X256.tag()
+            })
+            .collect();
+
+        assert_eq!(
+            tail,
+            [
+                Opcode::VectorCompareSlt8X128,
+                Opcode::VectorCompareSlteq8X128,
+                Opcode::VectorCompareUlt8X128,
+                Opcode::VectorCompareUlteq8X128,
+            ]
+        );
+        for opcode in tail {
+            assert_eq!(
+                opcode.banks(),
+                Opcode::VectorCompareEq8X128.banks(),
+                "{opcode:?} reads operands the family's equality does not"
+            );
+            assert_eq!(opcode.immediate(), None, "{opcode:?}");
+            assert_eq!(opcode.access(), None, "{opcode:?}");
+            assert_eq!(packed(opcode), None, "{opcode:?}");
+        }
+    }
+
+    /// The row that overflowed the narrow span answers as its siblings do.
+    ///
+    /// `VectorXorX128` is numbered away from the rest of its family, because
+    /// the span its siblings sit in is full. Nothing about what it *is*
+    /// changes with the tag, so it is held against the two bitwise rows it
+    /// stands beside in every machine that writes it: a third whole-vector
+    /// combination reading and writing the vector file, and no more.
+    #[test]
+    fn the_overflowed_bitwise_row_answers_as_the_two_beside_it() {
+        for beside in [Opcode::VectorAndX128, Opcode::VectorOrX128] {
+            assert_eq!(
+                Opcode::VectorXorX128.banks(),
+                beside.banks(),
+                "the xor reads operands {beside:?} does not"
+            );
+            assert_eq!(
+                Opcode::VectorXorX128.operand_layout(),
+                beside.operand_layout(),
+                "the xor is decoded by a schema {beside:?} is not"
+            );
+        }
+        assert_eq!(Opcode::VectorXorX128.immediate(), None);
+        assert_eq!(Opcode::VectorXorX128.access(), None);
+        assert_eq!(packed(Opcode::VectorXorX128), None);
+    }
+
     /// A scalar step declares neither.
     #[test]
     fn a_step_that_names_no_lane_and_no_mask_declares_nothing() {
-        for opcode in [Opcode::Nop, Opcode::Xadd32, Opcode::VAddI8x16] {
+        for opcode in [Opcode::Nop, Opcode::Xadd32, Opcode::VectorAndX128] {
             assert_eq!(packed(opcode), None);
         }
     }

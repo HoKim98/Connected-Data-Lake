@@ -7,15 +7,50 @@
 /// The constant a materialised immediate is written under.
 ///
 /// `Xconst64`, because a walk that cannot fold an immediate into the
-/// instruction that combines it must first put it in a register, and the
-/// directive that does so carries an opcode tag saying which bank and which
-/// width it writes. Every step this arises for is an integer step whose
-/// immediate is widened to a signed word, so the sixty-four-bit
-/// integer constant is the one that names it. It is spelled here rather than
-/// at the site because it is the walk's own choice of spelling and not the
-/// step's.
+/// instruction that combines it must first put it in a register, and the row
+/// it is directed as is what says which bank and which width it writes. Every
+/// step this arises for is an integer step whose immediate is widened to a
+/// signed word, so the sixty-four-bit integer constant is the row that names
+/// it. It is spelled here rather than at the site because it is the walk's own
+/// choice of spelling and not the step's.
 pub const MATERIALISED_CONSTANT: ::polyasm_format::executable::Opcode =
     ::polyasm_format::executable::Opcode::Xconst64;
+
+/// The row a frame that opens is directed as.
+///
+/// `PushFrameSave`, because it is the one row that carries both halves of what
+/// an opening frame says: the extent it reserves and the callee-saved bank it
+/// preserves, which its signature names as two operands. A body spells the
+/// opening three ways (a bare push, a push and a reservation beside it, a push
+/// that names a bank), the walk folds all three into one extent and one bank,
+/// and this is the row that holds that pair. Spelled here rather
+/// than at the site because it is the walk's own choice of spelling and not
+/// the step's, the same reason [`MATERIALISED_CONSTANT`] is.
+pub const FRAME_OPENED: ::polyasm_format::executable::Opcode =
+    ::polyasm_format::executable::Opcode::PushFrameSave;
+
+/// The row a frame that closes is directed as.
+///
+/// `PopFrameRestore`, which answers [`FRAME_OPENED`] half for half.
+pub const FRAME_CLOSED: ::polyasm_format::executable::Opcode =
+    ::polyasm_format::executable::Opcode::PopFrameRestore;
+
+/// The row one arm of an expanded jump table is tested by.
+///
+/// A table becomes one equality test per arm but the last, because a machine
+/// with no table instruction still has every branch. The index is compared
+/// against the arm's own ordinal, which is a word-wide unsigned constant, and
+/// `BrIfXeq32I32` is the row that spells that comparison.
+pub const TABLE_ARM_TEST: ::polyasm_format::executable::Opcode =
+    ::polyasm_format::executable::Opcode::BrIfXeq32I32;
+
+/// The row the last arm of an expanded jump table is reached by.
+///
+/// The last arm is the default, because that is what the format says an index
+/// outside the table reaches, so the arm that ends the chain needs no test and
+/// is reached unconditionally.
+pub const TABLE_DEFAULT: ::polyasm_format::executable::Opcode =
+    ::polyasm_format::executable::Opcode::Jump;
 
 /// The bytes the metric counts occupy in an image header.
 ///
@@ -28,11 +63,11 @@ pub const BYTES: usize = FIELDS * 4;
 /// The number of counts one image header carries.
 ///
 /// A generator that answers only a length has nowhere to report what it
-/// removed, so the counts travel in the emitted image's own header. Fourteen
+/// removed, so the counts travel in the emitted image's own header. Fifteen
 /// is the number of counters the passes in this crate publish, and the reader
 /// and the writer both size their block from this one declaration so a
 /// mismatch is impossible.
-pub const FIELDS: usize = 14;
+pub const FIELDS: usize = 15;
 
 /// How many cells one straight run remembers the contents of by default.
 ///
@@ -73,12 +108,17 @@ pub const NO_FRAME_BYTES: u32 = 0;
 /// place.
 pub const RESIDENT_BANK: usize = 4;
 
-/// The trap code a site the check would not admit is directed as by default.
+/// How many register slots one step's operand list holds.
 ///
-/// A refused site still emits a trap, and the guest is shown this code as the
-/// reason. One rather than zero so that a refusal is distinguishable from a
-/// trap whose code is never written.
-pub const REFUSAL: u32 = 1;
+/// Six, which is the widest register list any operand schema names: the
+/// hundred-and-twenty-eight-bit sum and difference read two halves of two
+/// operands and write two more. Every narrower schema fills a prefix of the
+/// list and the rest is never read, because which slots a row names is the
+/// row's own schema and never a count taken here.
+///
+/// It is named so that [`crate::rows::Issue`] and
+/// [`crate::analysis::steps::Step`] state one width rather than two.
+pub const OPERAND_SLOTS: usize = 6;
 
 /// The saved-register set of a frame that preserves nothing.
 ///
@@ -96,16 +136,6 @@ pub const SAVES_NOTHING: u32 = 0;
 /// what it made findable unfound. Three is where the passes in this crate stop
 /// finding more on the bodies they are measured against.
 pub const SWEEPS: usize = 3;
-
-/// How many arms of one jump table are read at a time.
-///
-/// A table's length is the program's to decide and the trait writes into a
-/// buffer the caller owns, so a caller has to name a bound. This one is the
-/// widest table a `switch` over a byte can produce, which is the widest thing
-/// a frontend in this tree emits; a table past it is refused rather than
-/// truncated, because a truncated table is a transfer that reaches the wrong
-/// body.
-pub const TABLE_ARMS: usize = 256;
 
 /// How many transfers one retargeting may walk through by default.
 ///

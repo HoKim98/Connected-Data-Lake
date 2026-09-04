@@ -22,12 +22,20 @@
 //! Anything said is said through `tracing`, behind the `tracing` and
 //! `tracing-debug` features. Nothing here prints.
 
+//! `macro_metavar_expr_concat` is what joins `emit_` to a registry row's own
+//! spelling, which is how one row becomes one method name here as it does in
+//! `polytime-core`. Without it this crate would hold a second spelling of the
+//! instruction set beside the registry's.
+#![feature(macro_metavar_expr_concat)]
+
 extern crate alloc;
 
 pub mod analysis;
 mod consts;
 mod global;
 pub mod options;
+pub mod rows;
+pub mod schema;
 pub mod walk;
 
 use alloc::vec::Vec;
@@ -35,7 +43,10 @@ use core::marker::PhantomData;
 
 pub use self::analysis::Metrics;
 use self::analysis::{Bodies, shape, shape_ir};
-use ::polyasm_format::{executable::Opcode, ir::Program};
+use ::polyasm_format::{
+    ir::{Program, Site},
+    operands::OpCode,
+};
 pub use ::polytime_core::{
     Result,
     backend::{Backend, Extent, Reach, Reacher},
@@ -61,9 +72,12 @@ pub use self::{options::JitOptions, walk::Counting};
 /// drives one machine through the directive road still spells `JitBackend`.
 #[derive(Clone, Debug)]
 pub struct JitBackend<M = (), L = ()> {
-    options: JitOptions,
-    machines: PhantomData<M>,
-    placement: PhantomData<L>,
+    /// How this backend reaches.
+    pub options: JitOptions,
+    /// The set of machines this backend is built to drive.
+    pub machines: PhantomData<M>,
+    /// The placement that decides which machine takes which record.
+    pub placement: PhantomData<L>,
 }
 
 impl<M, L> Default for JitBackend<M, L> {
@@ -75,21 +89,15 @@ impl<M, L> Default for JitBackend<M, L> {
     /// holds), so a bound on them would be a requirement nothing needs.
     #[inline]
     fn default() -> Self {
-        Self::new(JitOptions::default())
-    }
-}
-
-impl<M, L> JitBackend<M, L> {
-    /// Reads a backend that reaches the way `options` asks.
-    #[inline]
-    pub const fn new(options: JitOptions) -> Self {
         Self {
-            options,
+            options: JitOptions::default(),
             machines: PhantomData,
             placement: PhantomData,
         }
     }
+}
 
+impl<M, L> JitBackend<M, L> {
     /// Answers the policy this backend reaches with.
     #[inline]
     pub const fn options(&self) -> &JitOptions {
@@ -148,13 +156,18 @@ impl<M, L> JitBackend<M, L> {
                 continue;
             }
             if !plugin.admits_record(body.record) {
-                plugin.refuse(body.record, 0, Refusal::Record)?;
+                plugin.refuse(
+                    ::polytime_core::portable::site::Site {
+                        function: body.record,
+                        pc: 0,
+                    },
+                    Refusal::Record,
+                )?;
                 continue;
             }
             walk::direct(
                 bodies,
                 body,
-                &self.options,
                 plugin,
                 machine,
                 &mut scratch,
@@ -205,7 +218,10 @@ impl<M, L> Reacher for JitBackend<M, L> {
     {
         let mut metrics = Metrics::default();
         let bodies = shape(program, &self.options.shape, &mut metrics)?;
-        let mut counting = Counting::new(*capabilities);
+        let mut counting = Counting {
+            capabilities: *capabilities,
+            ..Default::default()
+        };
         self.walk(&bodies, reach, plugin, &mut counting)?;
         Ok(Extent {
             records: counting.records(),
@@ -301,7 +317,10 @@ where
     {
         let mut metrics = Metrics::default();
         let bodies = shape_ir(program, &self.options.shape, &mut metrics)?;
-        let mut counting = Counting::new(*capabilities);
+        let mut counting = Counting {
+            capabilities: *capabilities,
+            ..Default::default()
+        };
         self.walk(&bodies, reach, plugin, &mut counting)?;
         Ok(Extent {
             records: counting.records(),
@@ -380,9 +399,18 @@ where
              carries"
         )
     };
-    let offers: Vec<Capabilities> = (0..M::COUNT)
-        .map(|index| machines.capabilities(index))
-        .collect();
+    let mut offers: Vec<Capabilities> = Vec::new();
+    for index in 0..M::COUNT {
+        let Some(offer) = machines.capabilities(index) else {
+            bail!(
+                InvalidInput,
+                "a set of {} machines names none at {index}, so a placement \
+                 would be offered a machine that answers nothing",
+                M::COUNT
+            )
+        };
+        offers.push(offer);
+    }
     let home = ::polytime_core::consts::DEFAULT_MACHINE.to_usize();
     let mut settled = ::alloc::vec![false; records];
     let mut queue: Vec<(u32, usize)> = Vec::new();
@@ -418,8 +446,8 @@ where
         );
         *cell = placed;
         let here = placed.machine().unwrap_or(home);
-        for index in 0..program.steps(record) {
-            if let Some(callee) = program.callee(record, index) {
+        for index in 0..program.length(record) {
+            if let Some(callee) = program.callee(Site { record, index }) {
                 queue.push((callee, here));
             }
         }
@@ -476,17 +504,12 @@ where
     P: Program + ?Sized,
 {
     let mut addressed = Vec::new();
-    for index in 0..program.steps(record) {
-        let Some(step) = program.step(record, index) else {
-            continue;
-        };
-        if step.opcode != Opcode::Xpcadd {
-            continue;
-        }
-        let Some(address) = <i64 as Primitive>::try_to_u32(step.immediate)
+    for index in 0..program.length(record) {
+        let Some(OpCode::Xpcadd(taken)) = program.at(Site { record, index })
         else {
             continue;
         };
+        let address = taken.address;
         for ordinal in 0..program.records() {
             let Some(entry) = program.record(ordinal) else {
                 continue;

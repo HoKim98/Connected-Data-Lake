@@ -4,9 +4,23 @@
 //! that file. [`Bank`] answers the first and this answers the second, and
 //! neither travels as a bare integer. A bare integer says nothing about
 //! either, and the cost of that silence is paid twice in this tree: a
-//! `PackedU6` shift amount is read out of a step's register array as
+//! `PackedU6` shift amount was read out of a step's register array as
 //! "register sixty-three", and an integer load took the number of a
 //! floating-point register and read the integer file with it.
+//!
+//! # The shift amount is out of the register array
+//!
+//! The first of those two was a disagreement inside this crate. The registry
+//! declares `PackedU6` as two integer slots and an unsigned immediate, and
+//! [`crate::bank`]'s own judge holds it to naming no third register — while
+//! [`crate::signature`] handed the amount over as `(register 2)`, the slot
+//! the decoders deposited it in. Two statements, and one of them was already
+//! wrong: an amount is a count, it names no file, and a register allocator
+//! reading the slots keeps a value alive for an operand that is not one.
+//!
+//! The signature says `(unsigned)` now, which is the field the row's own
+//! immediate column declares. Six rows carry that schema and every one of
+//! them was the same silence.
 //!
 //! The number is a newtype and never an enum. The wire spells a register in
 //! one byte, so the set has two hundred and fifty-six members, and an
@@ -17,45 +31,7 @@
 //!
 //! [`Bank`]: crate::bank::Bank
 
-use crate::{bank::Bank, consts::STEP_REGISTERS};
-
-/// Answers the numbers one step's register slots hold.
-///
-/// The one named way out of the type for a whole step. A machine indexes its
-/// own file with numbers, so the trip out is real; naming it here means every
-/// such trip reads the same and a reader can find them all by finding the
-/// callers of this. A slot no schema names holds [`Register::ZERO`], and what
-/// says which slots are live is the opcode's own banks.
-#[inline]
-pub const fn numbers(
-    registers: [Register; STEP_REGISTERS],
-) -> [u8; STEP_REGISTERS] {
-    let mut answer = [0_u8; STEP_REGISTERS];
-    let mut at = 0;
-    while at < STEP_REGISTERS {
-        answer[at] = registers[at].number();
-        at += 1;
-    }
-    answer
-}
-
-/// Names the registers one array of numbers holds.
-///
-/// The way in, for a decoder that has read register bytes off the wire. Every
-/// byte names a register, so this is total for the same reason
-/// [`Register::new`] is.
-#[inline]
-pub const fn named(
-    numbers: [u8; STEP_REGISTERS],
-) -> [Register; STEP_REGISTERS] {
-    let mut answer = [Register::ZERO; STEP_REGISTERS];
-    let mut at = 0;
-    while at < STEP_REGISTERS {
-        answer[at] = Register::new(numbers[at]);
-        at += 1;
-    }
-    answer
-}
+use crate::bank::Bank;
 
 /// One register operand's number, in whatever file names it.
 ///
@@ -120,12 +96,4 @@ pub struct Banked {
 
     /// The slot of that file.
     pub register: Register,
-}
-
-impl Banked {
-    /// Names one operand by its file and its number.
-    #[inline]
-    pub const fn new(bank: Bank, register: Register) -> Self {
-        Self { bank, register }
-    }
 }

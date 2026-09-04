@@ -31,6 +31,7 @@
 use ::polyasm_format::{
     access::{AddressFamily, Direction, Value},
     executable::{AtomicOperation, ByteOrder, Opcode, OperandLayout},
+    width::{Extension, extension},
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::{bail, error};
@@ -399,11 +400,11 @@ pub fn floating(
     sink: &mut Sink<'_>,
     shape: float::Shape,
     registers: [u8; FLOAT_SLOTS],
-    constant: u64,
+    constant: Option<u64>,
 ) -> Result<()> {
-    if matches!(shape, float::Shape::Select { .. }) {
+    if let float::Shape::Select { tested, .. } = shape {
         let [_, condition, ..] = registers;
-        float::condition(sink, condition)?;
+        float::narrowed(sink, tested, condition)?;
     }
     float::lower(sink, shape, registers, constant)
 }
@@ -835,21 +836,18 @@ pub fn unary(
     from: u8,
 ) -> Result<()> {
     let opcode = named(operation)?;
-    let (mnemonic, mask) = match opcode {
-        Opcode::Xneg32 => ("neg.s32", None),
-        Opcode::Xneg64 => ("neg.s64", None),
-        Opcode::XBnot32 => ("not.b32", None),
-        Opcode::XBnot64 => ("not.b64", None),
-        Opcode::Sext8 => ("cvt.s64.s8", None),
-        Opcode::Sext16 => ("cvt.s64.s16", None),
-        Opcode::Sext32 => ("cvt.s64.s32", None),
-        Opcode::Zext8 => ("and.b64", Some(0xff)),
-        Opcode::Zext16 => ("and.b64", Some(0xffff)),
-        Opcode::Zext32 => ("and.b64", Some(0xffff_ffff)),
-        Opcode::Xpopcnt32 => ("popc.b32", None),
-        Opcode::Xpopcnt64 => ("popc.b64", None),
-        Opcode::Xclz32 => ("clz.b32", None),
-        Opcode::Xclz64 => ("clz.b64", None),
+    if let Some(reads) = extension(opcode) {
+        return extended(sink, reads, into, from);
+    }
+    let mnemonic = match opcode {
+        Opcode::Xneg32 => "neg.s32",
+        Opcode::Xneg64 => "neg.s64",
+        Opcode::XBnot32 => "not.b32",
+        Opcode::XBnot64 => "not.b64",
+        Opcode::Xpopcnt32 => "popc.b32",
+        Opcode::Xpopcnt64 => "popc.b64",
+        Opcode::Xclz32 => "clz.b32",
+        Opcode::Xclz64 => "clz.b64",
         opcode => bail!(Unsupported, "PTX spells no {opcode:?}"),
     };
     sink.indent(BODY)?;
@@ -858,9 +856,42 @@ pub fn unary(
     sink.register(into)?;
     sink.text(", ")?;
     sink.register(from)?;
-    if let Some(mask) = mask {
+    sink.text(";")?;
+    sink.newline()
+}
+
+/// Writes one extension as PTX spells it.
+///
+/// **How many low bits are read, and whether their highest fills the register
+/// above them, are the registry's answers.** This file wrote `cvt.s64.s8`
+/// beside `Some(0xff)` and read both off the opcode's spelling, the way five
+/// other machines in this tree did, and a spelling is not a statement.
+///
+/// The bit count is written into the mnemonic rather than looked up beside
+/// it, which is the direction that costs nothing: PTX names a conversion's
+/// source by the same number the registry states, so the text is derived from
+/// the answer instead of being a second table keyed on the same row. An
+/// unsigned extension is a mask, and the mask is [`Extension::mask`]'s.
+fn extended(
+    sink: &mut Sink<'_>,
+    reads: Extension,
+    into: u8,
+    from: u8,
+) -> Result<()> {
+    sink.indent(BODY)?;
+    if reads.is_signed() {
+        sink.text("cvt.s64.s")?;
+        sink.decimal(u64::from(reads.bits()))?;
+    } else {
+        sink.text("and.b64")?;
+    }
+    sink.text(" ")?;
+    sink.register(into)?;
+    sink.text(", ")?;
+    sink.register(from)?;
+    if !reads.is_signed() {
         sink.text(", ")?;
-        sink.decimal(mask)?;
+        sink.decimal(reads.mask())?;
     }
     sink.text(";")?;
     sink.newline()

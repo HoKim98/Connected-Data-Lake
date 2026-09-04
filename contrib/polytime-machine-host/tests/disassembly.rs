@@ -1,7 +1,8 @@
 //! What an x86 decoder reads in the bytes this machine wrote.
 //!
 //! Every other assertion in this crate reads a structure this crate also
-//! filled in. [`::polytime_machine_host::encode::Entry`] carries a `names`
+//! filled in. [`::polytime_machine_host::arch::x86_64::Entry`] carries a
+//! `names`
 //! and a `kind`, and both are arguments a caller hands to `close` rather than
 //! anything parsed back out of an instruction, so an assertion on them
 //! compares a constant in a test against a constant in the emitter. An
@@ -24,11 +25,19 @@
 //! [`the_decoder_this_crate_is_anchored_to_refuses_what_it_cannot_read`] is
 //! where that number is shown to move.
 
-use ::polyasm_format::executable::Opcode;
-use ::polytime_core::{capability::Capabilities, machine::Emitter};
+#![feature(macro_metavar_expr_concat)]
+
+mod row;
+
+use ::polyasm_format::{
+    executable::{Opcode, OperandLayout},
+    width::{Width, condition, operand_precision, precision},
+};
+use ::polytime_core::{Result, capability::Capabilities, machine::Emitter};
 use ::polytime_machine_host::{
     NativeMachine,
-    encode::{
+    consts::UNSEATED_WINDOW,
+    arch::x86_64::{
         Entry, FILE, FLOATING_BANK_OFFSET, HOST_CALL_ORDINAL, SCRATCH,
         WORD_BYTES,
     },
@@ -36,8 +45,7 @@ use ::polytime_machine_host::{
     options::NativeMachineOptions,
 };
 
-/// How wide a register file the machine under test carries.
-const REGISTERS: usize = 32;
+use self::row::{REGISTERS, Stand, attempted};
 
 /// The disassembler this crate's emitted bytes are checked against.
 ///
@@ -59,7 +67,7 @@ const REFUSED: &str = "invalid instruction encoding";
 const DISPATCH_SLOT: u32 = 32;
 
 /// The ordinal the fixture below asks the host for.
-const ORDINAL: u32 = 3;
+const ORDINAL: u8 = 3;
 
 /// How many bytes of frame the fixture below cuts.
 const FRAME_BYTES: u32 = 16;
@@ -159,6 +167,7 @@ fn body() -> Vec<u8> {
         NativeMachineOptions {
             hold_across_branch: true,
             hold_across_landing: false,
+            landing_window: UNSEATED_WINDOW,
             counted_extension: false,
             indexed_add: false,
             live_write_back: true,
@@ -178,34 +187,24 @@ fn body() -> Vec<u8> {
     );
     machine.open(0).expect("a record that will not open");
     machine
-        .emit_frame_open(FRAME_BYTES, SAVES_NOTHING)
+        .emit_PushFrameSave(FRAME_BYTES, SAVES_NOTHING)
         .expect("a frame");
+    machine.emit_XmovFp(FRAME_INTO).expect("a frame pointer");
+    machine.emit_Xconst64(1, 4096).expect("a constant");
+    machine.emit_Xconst64(2, 65536).expect("a constant");
+    machine.emit_XLoad64LeO32(3, 1, 0).expect("a load");
+    machine.emit_Xmov(4, 3).expect("a move");
+    machine.emit_XStore64LeO32(4, 2, 0).expect("a store");
     machine
-        .emit_frame_pointer(FRAME_INTO)
-        .expect("a frame pointer");
-    machine
-        .emit_const(u32::from(Opcode::Xconst64.tag()), 1, 4096)
-        .expect("a constant");
-    machine
-        .emit_const(u32::from(Opcode::Xconst64.tag()), 2, 65536)
-        .expect("a constant");
-    machine
-        .emit_load(u32::from(Opcode::XLoad64LeO32.tag()), 3, 1, 0)
-        .expect("a load");
-    machine
-        .emit_move(u32::from(Opcode::Xmov.tag()), 4, 3)
-        .expect("a move");
-    machine
-        .emit_store(u32::from(Opcode::XStore64LeO32.tag()), 4, 2, 0)
-        .expect("a store");
-    machine
-        .emit_add_wide(u32::from(Opcode::Xadd128.tag()), 5, 6, 1, 2, 3, 4)
+        .emit_Xadd128(5, 6, 1, 2, 3, 4)
         .expect("a doubled-width sum");
-    machine.emit_host_call(ORDINAL).expect("a host call");
     machine
-        .emit_frame_close(FRAME_BYTES, SAVES_NOTHING)
+        .emit_CallIndirectHost(ORDINAL)
+        .expect("a host call");
+    machine
+        .emit_PopFrameRestore(FRAME_BYTES, SAVES_NOTHING)
         .expect("a frame");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
     machine.body(0).expect("no such record").to_vec()
 }
@@ -239,7 +238,7 @@ const SPELLINGS: [&str; 9] = [
 /// the same in the text whether the emitter carried it or dropped it, so the
 /// number that proves an atomic reached the address the guest named has to be
 /// one no default would produce.
-const ATOMIC_OFFSET: i64 = 0x40;
+const ATOMIC_OFFSET: i32 = 0x40;
 
 /// Answers the bytes of one record of every atomic shape this machine writes.
 ///
@@ -260,6 +259,7 @@ fn atomics() -> Vec<u8> {
         NativeMachineOptions {
             hold_across_branch: true,
             hold_across_landing: false,
+            landing_window: UNSEATED_WINDOW,
             counted_extension: false,
             indexed_add: false,
             live_write_back: true,
@@ -278,30 +278,62 @@ fn atomics() -> Vec<u8> {
         &mut linear,
     );
     machine.open(0).expect("a record that will not open");
-    for opcode in [
-        Opcode::AtomicLoadI32Little,
-        Opcode::AtomicStoreI8,
-        Opcode::AtomicAddI32Little,
-        Opcode::AtomicSubI64Little,
-        Opcode::AtomicExchangeI16Little,
-        Opcode::AtomicCompareAndSwapI64Little,
-        Opcode::AtomicOrI32Little,
-        Opcode::AtomicSignedMinI8,
-    ] {
-        machine
-            .emit_atomic(
-                u32::from(opcode.tag()),
-                ATOMIC_INTO,
-                ATOMIC_BASE,
-                ATOMIC_OFFSET,
-                ATOMIC_OPERAND,
-            )
-            .expect("an atomic this machine writes");
-    }
     machine
-        .emit_atomic(u32::from(Opcode::AtomicFence.tag()), 0, 0, 0, 0)
-        .expect("a fence");
-    machine.emit_return().expect("a return");
+        .emit_AtomicLoadI32Little(ATOMIC_INTO, ATOMIC_BASE, ATOMIC_OFFSET)
+        .expect("an indivisible load");
+    machine
+        .emit_AtomicStoreI8(ATOMIC_BASE, ATOMIC_OFFSET, ATOMIC_OPERAND)
+        .expect("an indivisible store");
+    machine
+        .emit_AtomicAddI32Little(
+            ATOMIC_INTO,
+            ATOMIC_BASE,
+            ATOMIC_OFFSET,
+            ATOMIC_OPERAND,
+        )
+        .expect("an exchanging add");
+    machine
+        .emit_AtomicSubI64Little(
+            ATOMIC_INTO,
+            ATOMIC_BASE,
+            ATOMIC_OFFSET,
+            ATOMIC_OPERAND,
+        )
+        .expect("an exchanging subtraction");
+    machine
+        .emit_AtomicExchangeI16Little(
+            ATOMIC_INTO,
+            ATOMIC_BASE,
+            ATOMIC_OFFSET,
+            ATOMIC_OPERAND,
+        )
+        .expect("an exchange");
+    machine
+        .emit_AtomicCompareAndSwapI64Little(
+            ATOMIC_INTO,
+            ATOMIC_BASE,
+            ATOMIC_OFFSET,
+            ATOMIC_OPERAND,
+        )
+        .expect("a compare and exchange");
+    machine
+        .emit_AtomicOrI32Little(
+            ATOMIC_INTO,
+            ATOMIC_BASE,
+            ATOMIC_OFFSET,
+            ATOMIC_OPERAND,
+        )
+        .expect("a folded or");
+    machine
+        .emit_AtomicSignedMinI8(
+            ATOMIC_INTO,
+            ATOMIC_BASE,
+            ATOMIC_OFFSET,
+            ATOMIC_OPERAND,
+        )
+        .expect("a folded minimum");
+    machine.emit_AtomicFence().expect("a fence");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
     machine.body(0).expect("no such record").to_vec()
 }
@@ -414,6 +446,7 @@ fn shuffled() -> Vec<u8> {
         NativeMachineOptions {
             hold_across_branch: true,
             hold_across_landing: false,
+            landing_window: UNSEATED_WINDOW,
             counted_extension: false,
             indexed_add: false,
             live_write_back: true,
@@ -433,15 +466,9 @@ fn shuffled() -> Vec<u8> {
     );
     machine.open(0).expect("a record that will not open");
     machine
-        .emit_shuffle(
-            u32::from(Opcode::VectorShuffle8X128.tag()),
-            7,
-            5,
-            6,
-            SHUFFLE_MASK,
-        )
+        .emit_VectorShuffle8X128(7, 5, 6, SHUFFLE_MASK)
         .expect("a byte shuffle");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
     machine.body(0).expect("no such record").to_vec()
 }
@@ -679,6 +706,7 @@ fn floating_move() -> Vec<u8> {
         NativeMachineOptions {
             hold_across_branch: true,
             hold_across_landing: false,
+            landing_window: UNSEATED_WINDOW,
             counted_extension: false,
             indexed_add: false,
             live_write_back: true,
@@ -698,9 +726,9 @@ fn floating_move() -> Vec<u8> {
     );
     machine.open(0).expect("a record that will not open");
     machine
-        .emit_unary(u32::from(Opcode::Fmov.tag()), FLOAT_INTO, FLOAT_FROM)
+        .emit_Fmov(FLOAT_INTO, FLOAT_FROM)
         .expect("a floating move this machine writes");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
     machine.body(0).expect("no such record").to_vec()
 }
@@ -772,8 +800,44 @@ const FLOAT_FALLEN: u8 = 13;
 /// The integer guest register the select below reads its condition out of.
 const SELECT_CONDITION: u8 = 4;
 
+/// One four-register row's own method, named by a fixture that drives two of
+/// them.
+///
+/// A method and never a tag, because the trait carries no method that takes
+/// one: the two selects are two rows, and a fixture that means both names
+/// both.
+type Chosen =
+    fn(&mut NativeMachine<'_, REGISTERS>, u8, u8, u8, u8) -> Result<()>;
+
+/// The narrow floating choice, written through the row's own method.
+///
+/// A named function and not the method itself, because a method reached
+/// through a type names one machine's lifetime and a fixture builds a fresh
+/// machine for every row it drives. Written this way the name stands for the
+/// row at whatever lifetime the caller has.
+fn float_select_32(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    chosen: u8,
+    condition: u8,
+    taken: u8,
+    fallen: u8,
+) -> Result<()> {
+    machine.emit_FSelect32(chosen, condition, taken, fallen)
+}
+
+/// The whole-width floating choice, written through the row's own method.
+fn float_select_64(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    chosen: u8,
+    condition: u8,
+    taken: u8,
+    fallen: u8,
+) -> Result<()> {
+    machine.emit_FSelect64(chosen, condition, taken, fallen)
+}
+
 /// Answers the bytes of one record holding a single floating select.
-fn floating_select(opcode: Opcode) -> Vec<u8> {
+fn floating_select(row: Chosen) -> Vec<u8> {
     let mut code = vec![0_u8; 1 << 16];
     let mut map = vec![Entry::EMPTY; 1 << 12];
     let mut placed = vec![Placed::EMPTY; 64];
@@ -783,6 +847,7 @@ fn floating_select(opcode: Opcode) -> Vec<u8> {
         NativeMachineOptions {
             hold_across_branch: true,
             hold_across_landing: false,
+            landing_window: UNSEATED_WINDOW,
             counted_extension: false,
             indexed_add: false,
             live_write_back: true,
@@ -801,100 +866,450 @@ fn floating_select(opcode: Opcode) -> Vec<u8> {
         &mut linear,
     );
     machine.open(0).expect("a record that will not open");
-    machine
-        .emit_select(
-            u32::from(opcode.tag()),
-            FLOAT_CHOSEN,
-            SELECT_CONDITION,
-            FLOAT_TAKEN,
-            FLOAT_FALLEN,
-        )
-        .expect("a floating select this machine writes");
-    machine.emit_return().expect("a return");
+    row(
+        &mut machine,
+        FLOAT_CHOSEN,
+        SELECT_CONDITION,
+        FLOAT_TAKEN,
+        FLOAT_FALLEN,
+    )
+    .expect("a floating select this machine writes");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
     machine.body(0).expect("no such record").to_vec()
 }
 
-/// A floating select carries whole slots and reads neither precision.
+/// A floating select reads at its own precision and writes the whole slot.
 ///
 /// This machine has no conditional move over the floating bank, and the
-/// refusal that used to stand here said so. A select computes nothing: it
-/// answers one of two values it was handed, so the precision they were
-/// written at cannot change the answer, and the bit blend below is right at
-/// both widths for the same reason a whole-slot move is.
+/// refusal that used to stand here said so. A select computes nothing that is
+/// not one of the two values it was handed, so the precision cannot change
+/// *which* of them travels — and it decides the rest of the answer.
+/// [`::polyasm_format::width::Width::answered`] states that a row defines
+/// every bit of the register it writes and fills the half above a narrow
+/// answer with zeroes, so a `FSelect32` answers a single-precision value with
+/// nothing above it.
 ///
-/// Three whole-slot moves and not two: the two sources are read out of their
-/// own slots and the answer is written into a third. A blend that read the
-/// low half alone would leave the half above the destination's value holding
-/// what that slot held before, which is neither value the guest named.
+/// This test asserted the opposite, and it is where the fault lived: it held
+/// the two spellings to emitting *equal bytes*, on the ground that a select
+/// answers one of two values it was handed and the precision therefore
+/// decides nothing. It went green while this machine blended whole slots for
+/// `FSelect32` and carried `0xaaaa_bbbb` above the answer, which the judge in
+/// `polytime-backend-interpret` reads back at five probes and the other four
+/// machines of this tree contradict.
 ///
-/// The two spellings are asserted to be the same bytes, because a machine
-/// that emitted a narrower blend for the thirty-two-bit spelling would be
-/// answering a precision question the format does not ask.
+/// Three slot moves either way, and which instruction each is is the claim.
+/// The two reads are at the row's precision, so a narrow one leaves the half
+/// above each operand empty and no blend can carry anything into it; the
+/// write is [`WORD_BYTES`] whichever width asked, because a narrow store
+/// reaches the low half alone and leaves the half above it as it finds it,
+/// which is the one place those zeroes could be lost again.
+///
+/// The precision each spelling is expected at is **written out here** and read
+/// from [`::polyasm_format::width::precision`] separately, and the two are
+/// asserted against each other, for the reason the condition test below gives:
+/// an expectation taken from the rule under test agrees with that rule however
+/// the rule moves.
 #[test]
-fn a_floating_select_carries_whole_slots_and_reads_neither_precision() {
-    let (read, refused) = disassembled(&floating_select(Opcode::FSelect64));
-    assert_eq!(refused, 0, "the decoder refused a word:\n{read}");
-
-    let moves: Vec<&str> = read
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("movsd"))
-        .collect();
-    assert_eq!(
-        moves.len(),
-        3,
-        "a floating select reads two whole slots and writes one, and the \
-         decoder read {} whole-slot moves, so either a precision narrower \
-         than the slot was written or one of the three never reached the \
-         bank:\n{read}",
-        moves.len(),
-    );
-
+fn a_floating_select_reads_at_its_precision_and_writes_the_whole_slot() {
     let taken = format!("{}({})", floating_slot_of(FLOAT_TAKEN), named(FILE));
     let fallen =
         format!("{}({})", floating_slot_of(FLOAT_FALLEN), named(FILE));
     let chosen =
         format!("{}({})", floating_slot_of(FLOAT_CHOSEN), named(FILE));
-    assert!(
-        moves.first().is_some_and(|line| line.contains(&taken)),
-        "the select does not read floating guest register {FLOAT_TAKEN} out \
-         of its own slot: looked for `{taken}` in:\n{read}"
-    );
-    assert!(
-        moves.get(1).is_some_and(|line| line.contains(&fallen)),
-        "the select does not read floating guest register {FLOAT_FALLEN} \
-         out of its own slot: looked for `{fallen}` in:\n{read}"
-    );
-    assert!(
-        moves.get(2).is_some_and(|line| line.contains(&chosen)),
-        "the select does not write floating guest register {FLOAT_CHOSEN} \
-         into its own slot: looked for `{chosen}` in:\n{read}"
-    );
+    let rows: [(Opcode, Width, Chosen); 2] = [
+        (
+            Opcode::FSelect32,
+            Width::Low,
+            self::float_select_32,
+        ),
+        (
+            Opcode::FSelect64,
+            Width::Whole,
+            self::float_select_64,
+        ),
+    ];
+    for (opcode, answered, row) in rows {
+        assert_eq!(
+            precision(opcode),
+            Some(answered),
+            "the format and this fixture state different precisions for \
+             {opcode:?}, and one of the two has moved"
+        );
+        let (read, refused) = disassembled(&floating_select(row));
+        assert_eq!(refused, 0, "the decoder refused a word:\n{read}");
 
-    let blended: Vec<&str> = read
-        .lines()
-        .map(str::trim)
-        .filter(|line| {
-            line.starts_with("andpd")
-                || line.starts_with("andnpd")
-                || line.starts_with("orpd")
-        })
-        .collect();
-    assert_eq!(
-        blended.len(),
-        3,
-        "a blend is the taken value against the mask, the other against its \
-         complement, and the two ored, and the decoder read {} of those \
-         three:\n{read}",
-        blended.len(),
-    );
+        let (load, blend) = match answered {
+            Width::Low => ("movss", ["andps", "andnps", "orps"]),
+            Width::Whole => ("movsd", ["andpd", "andnpd", "orpd"]),
+        };
+        let moves: Vec<&str> = read
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                line.contains(&taken)
+                    || line.contains(&fallen)
+                    || line.contains(&chosen)
+            })
+            .collect();
+        assert_eq!(
+            moves.len(),
+            3,
+            "a floating select reads two slots and writes one, and the \
+             decoder read {} instructions reaching the floating bank:\n{read}",
+            moves.len(),
+        );
+        for (at, (slot, mnemonic)) in
+            [(&taken, load), (&fallen, load), (&chosen, "movsd")]
+                .into_iter()
+                .enumerate()
+        {
+            let Some(line) = moves.get(at) else {
+                panic!("a slot move that was counted and then not read:\n{read}")
+            };
+            assert!(
+                line.contains(slot),
+                "the floating bank instruction at place {at} does not name \
+                 `{slot}`: read `{line}` in:\n{read}"
+            );
+            assert!(
+                line.starts_with(mnemonic),
+                "{opcode:?} answers at {answered:?}, so the instruction at \
+                 place {at} is `{mnemonic}`, and the decoder read \
+                 `{line}`:\n{read}"
+            );
+        }
 
+        let blended: Vec<&str> = read
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                blend.iter().any(|spelling| line.starts_with(spelling))
+            })
+            .collect();
+        assert_eq!(
+            blended.len(),
+            3,
+            "a blend is the taken value against the mask, the other against \
+             its complement, and the two ored, and the decoder read {} of \
+             those three at {answered:?}:\n{read}",
+            blended.len(),
+        );
+    }
+
+    assert_ne!(
+        floating_select(self::float_select_32),
+        floating_select(self::float_select_64),
+        "the two spellings of a floating select emit the same bytes, so one \
+         of them is answering at a precision that is not its own and is \
+         leaving the half above a narrow answer holding what the slot it \
+         came out of held"
+    );
+}
+
+/// A floating select compares its condition at the width the format states.
+///
+/// The test above reads every `movsd` and every blend and says nothing about
+/// the compare, which is how this machine narrowed a condition the format
+/// reads whole while that test stayed green: the two spellings emitted equal
+/// bytes and every whole-slot move was in place, and the one instruction that
+/// decided which of the two values travelled was never looked at.
+///
+/// What separates the two readings is one byte, the `REX.W` the encoder
+/// writes for a sixty-four-bit compare and omits for a thirty-two-bit one, so
+/// the disassembler names `%rax` where the register file's base lands in one
+/// case and `%eax` in the other. Reading the operand's spelling is reading
+/// that byte through a decoder that has no share in the emitter.
+///
+/// The expected width is **written out here** and read from
+/// [`::polyasm_format::width::condition`] separately, and the two are
+/// asserted against each other. A first draft took it from the format alone
+/// and stayed green through a mutation that narrowed the format and this
+/// machine at once: a judge whose expectation is the rule under test cannot
+/// see that rule move. Written out, the number is a statement of its own and
+/// parts from whichever side changes.
+#[test]
+fn a_floating_select_compares_its_condition_at_the_format_s_width() {
+    let rows: [(Opcode, Width, Chosen); 2] = [
+        (
+            Opcode::FSelect32,
+            Width::Whole,
+            self::float_select_32,
+        ),
+        (
+            Opcode::FSelect64,
+            Width::Whole,
+            self::float_select_64,
+        ),
+    ];
+    for (opcode, at, row) in rows {
+        assert_eq!(
+            condition(opcode),
+            Some(at),
+            "the format and this fixture state different condition widths \
+             for {opcode:?}, and one of the two has moved"
+        );
+        let (read, refused) = disassembled(&floating_select(row));
+        assert_eq!(refused, 0, "the decoder refused a word:\n{read}");
+        let compares: Vec<&str> = read
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cmp"))
+            .collect();
+        assert_eq!(
+            compares.len(),
+            1,
+            "a floating select tests its condition once and the decoder read \
+             {} compares:\n{read}",
+            compares.len(),
+        );
+        let Some(line) = compares.first() else {
+            panic!("a compare that was counted and then not read:\n{read}")
+        };
+        let whole = line.contains('%') && !line.contains("%e");
+        assert_eq!(
+            whole,
+            !at.is_narrowed(),
+            "{opcode:?} reads its condition at {at:?} and this machine \
+             compared `{line}`:\n{read}"
+        );
+    }
+}
+
+/// The letters x86 names a float instruction's precision in.
+///
+/// A scalar or packed float mnemonic carries its precision in two letters:
+/// `ss` and `ps` are single, `sd` and `pd` are double. That is the target's
+/// own spelling convention, written here once, and it is what lets the
+/// crossing below read a precision out of the decoder's text without a table
+/// of expected mnemonics row by row — a table that would be a second
+/// statement of this machine's own and could be written wrong beside it.
+const MARKERS: [(&str, Width); 4] = [
+    ("ss", Width::Low),
+    ("ps", Width::Low),
+    ("sd", Width::Whole),
+    ("pd", Width::Whole),
+];
+
+/// Answers the bytes of one record holding a single row, or nothing where
+/// this machine writes no such row.
+///
+/// The three register-only schemas and no other, because what stands below
+/// reads a *mnemonic* out of the decoder's text: a row that names an address
+/// writes a load and a store whose precision letters are the file's and not
+/// the row's, and a row that carries a constant writes it through the integer
+/// file. Those are rows this fixture cannot judge and never rows this machine
+/// declines, so they are set aside here and counted as unwritten.
+fn one_row(opcode: Opcode) -> Option<Vec<u8>> {
+    if !matches!(
+        opcode.operand_layout(),
+        OperandLayout::TwoRegisters
+            | OperandLayout::ThreeRegisters
+            | OperandLayout::AccumulateRegisters
+            | OperandLayout::SelectRegisters
+            | OperandLayout::WideMultiply
+    ) {
+        return None;
+    }
+    let mut code = vec![0_u8; 1 << 16];
+    let mut map = vec![Entry::EMPTY; 1 << 12];
+    let mut placed = vec![Placed::EMPTY; 64];
+    let mut pending = vec![Pending::EMPTY; 64];
+    let mut linear = Vec::new();
+    let mut machine = NativeMachine::<REGISTERS>::new(
+        NativeMachineOptions {
+            hold_across_branch: true,
+            hold_across_landing: false,
+            landing_window: UNSEATED_WINDOW,
+            counted_extension: false,
+            indexed_add: false,
+            live_write_back: true,
+            preserved_bank: false,
+            resident_bank: false,
+            promote_frame_cell: false,
+            indirect_dispatch_slot: DISPATCH_SLOT + 1,
+            status_returned: 0,
+            status_trapped: 1,
+        },
+        Capabilities::NATIVE,
+        &mut code,
+        &mut map,
+        &mut placed,
+        &mut pending,
+        &mut linear,
+    );
+    machine.open(0).ok()?;
+    attempted(&mut machine, Stand { lane: 0 }, opcode).ok()?;
+    machine.emit_Ret().ok()?;
+    machine.close().ok()?;
+    Some(machine.body(0)?.to_vec())
+}
+
+/// Answers the precisions one decoded instruction's mnemonic names.
+///
+/// Only the mnemonic is read, which is the first word of the line, so a
+/// register or a displacement that happens to spell two of these letters
+/// says nothing. A mnemonic naming two of them names two, in the order it
+/// spells them, which is what a conversion between the two precisions is.
+fn markers_of(line: &str) -> Vec<Width> {
+    let Some(mnemonic) = line.split_whitespace().next() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for at in 0..mnemonic.len() {
+        let Some(rest) = mnemonic.get(at..) else {
+            continue;
+        };
+        for (marker, width) in MARKERS {
+            if rest.starts_with(marker) {
+                found.push(width);
+            }
+        }
+    }
+    found
+}
+
+/// Answers the precisions the operations of one decoded body name.
+///
+/// The float bank lives in the register file in memory, so every row begins
+/// by loading its operands out of it and ends by storing its answer back, and
+/// **those moves are not the row**: the store is a whole slot whatever the
+/// row's precision, which the select fixture above states and asserts, so a
+/// narrow row's text names the wide marker in a line that says nothing about
+/// what the row means. The lines read here are the ones with no memory
+/// operand, which is every line that is the arithmetic itself.
+fn operation_markers(read: &str) -> Vec<Width> {
+    let mut found = Vec::new();
+    for line in read.lines().map(str::trim) {
+        if !line.contains("%xmm") || line.contains('(') {
+            continue;
+        }
+        found.extend(markers_of(line));
+    }
+    found.sort_by_key(|width| width.bits());
+    found.dedup();
+    found
+}
+
+/// Every float row this machine writes names, in the decoder's text, the
+/// precisions the registry states for it.
+///
+/// The crossing `polytime-machine-dpu` and `polytime-machine-gpu` carry, at
+/// the one machine that is the measurement path — and stronger than either,
+/// because those two hold a table beside the emitter against the registry and
+/// this holds the *emitted bytes* against it, through a decoder that has no
+/// share in the emitter.
+///
+/// # What it catches that nothing else does
+///
+/// The precision of every float row this machine writes lives in a `bool`
+/// beside each opcode name in three private tables in `native.rs`:
+/// `floating_arithmetic`, `floating_comparison` and `floating_single`. Two
+/// rows of one family written at each other's flag — `Feq32` emitting
+/// `ucomisd` and `Feq64` emitting `ucomiss` — leaves every other assertion in
+/// this crate green. Both spellings assemble, both decode, both name the same
+/// registers, the byte counts are equal, and no fixture drives the pair at
+/// operands that separate single from double. The registry states which is
+/// which in [`::polyasm_format::width::precision`] and
+/// [`::polyasm_format::width::operand_precision`], and until this crossing
+/// nothing in this crate read either for these rows.
+///
+/// # What is stated here and what is read
+///
+/// [`MARKERS`] is the only thing written down: x86's own convention that a
+/// float mnemonic carries its precision in two letters. Everything else is
+/// asked. Which rows are float rows is the registry's, through the two calls
+/// above; which of them this machine writes is the machine's, through whether
+/// it emits at all; what each emitted row is, is the decoder's.
+///
+/// The claim is set equality. A row that reads and answers one precision
+/// names one marker; a row that changes precision names both, and
+/// `F32FromF64` is exactly that row; a comparison and a conversion out of the
+/// file answer an integer and name only the precision they read.
+///
+/// # The rows that name no marker
+///
+/// Five, and each for its own reason.
+///
+/// A bitcast is `movd` or `movq`: x86 spells its width in a letter and not in
+/// one of the four markers, so the text names no precision at all. They are
+/// listed rather than left uncounted, and the pairs are held apart by their
+/// bytes instead — a bitcast at one width that emitted the other width's
+/// instruction would emit the other width's bytes.
+///
+/// `Fmov` is the fifth and it names no arithmetic at all: the registry calls
+/// it whole on both sides because it carries a slot's bits and computes
+/// nothing, and this machine spells it as a slot read and a slot write, both
+/// of which are memory lines and neither of which is read here. A row whose
+/// whole emission is the two moves every other row brackets its arithmetic
+/// with has no arithmetic line to name a precision in.
+#[test]
+fn every_float_row_this_machine_writes_names_its_precision_to_the_decoder() {
+    let mut crossed = 0_usize;
+    let mut unwritten = 0_usize;
+    let mut markerless: Vec<String> = Vec::new();
+    for opcode in (0..=u16::MAX).filter_map(Opcode::from_tag) {
+        let mut stated: Vec<Width> =
+            [precision(opcode), operand_precision(opcode)]
+                .into_iter()
+                .flatten()
+                .collect();
+        if stated.is_empty() {
+            continue;
+        }
+        stated.sort_by_key(|width| width.bits());
+        stated.dedup();
+        let Some(bytes) = one_row(opcode) else {
+            unwritten += 1;
+            continue;
+        };
+        let (read, refused) = disassembled(&bytes);
+        assert_eq!(
+            refused, 0,
+            "the decoder refused a word of {opcode:?}:\n{read}"
+        );
+        let named = operation_markers(&read);
+        if named.is_empty() {
+            markerless.push(format!("{opcode:?}"));
+            continue;
+        }
+        crossed += 1;
+        assert_eq!(
+            named, stated,
+            "{opcode:?} is stated at {stated:?} by the registry and this \
+             machine emitted instructions the decoder reads at {named:?}:\n\
+             {read}"
+        );
+    }
+    println!(
+        "float_precision\tcrossed={crossed}\tmarkerless={}\tunwritten={unwritten}",
+        markerless.len()
+    );
     assert_eq!(
-        floating_select(Opcode::FSelect32),
-        floating_select(Opcode::FSelect64),
-        "the two spellings of a floating select emit different bytes, so \
-         one of them is reading a precision that decides nothing about \
-         which of two values is answered"
+        markerless,
+        [
+            "Fmov",
+            "BitcastIntFromFloat32",
+            "BitcastIntFromFloat64",
+            "BitcastFloatFromInt32",
+            "BitcastFloatFromInt64",
+        ],
+        "the rows this machine writes without naming a precision in the \
+         mnemonic are not the move and the four bitcasts"
+    );
+    for (narrow, wide) in [
+        (Opcode::BitcastFloatFromInt32, Opcode::BitcastFloatFromInt64),
+        (Opcode::BitcastIntFromFloat32, Opcode::BitcastIntFromFloat64),
+    ] {
+        assert_ne!(
+            one_row(narrow),
+            one_row(wide),
+            "{narrow:?} and {wide:?} emit the same bytes, so one of them \
+             moves the other's width"
+        );
+    }
+    assert!(
+        crossed > 0,
+        "no float row reached the decoder, so this crossing proves nothing"
     );
 }

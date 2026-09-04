@@ -53,6 +53,34 @@ fn shown(bodies: &Bodies) -> Vec<(u32, Vec<(u32, u16, [u8; 6])>)> {
         .collect()
 }
 
+/// The same, with the counter left out.
+///
+/// [`shown`] is the whole claim and this is the half of it the trait can
+/// state. `Program::at` answers a row, and a row states the operands its own
+/// schema names — the counter among them for the one row whose schema names
+/// `(pc)` and for no other. So a form reopened through that door carries the
+/// counters the rows stated and not the ones the image gave, and the two
+/// doors part on every step of every body while agreeing on all of it.
+///
+/// Reading both is what turns "they part" into "they part **here**": this
+/// one holds and [`shown`] does not, so what separates them is one field and
+/// not a pass reading something the opening left behind.
+fn spelled(bodies: &Bodies) -> Vec<(u32, Vec<(u16, [u8; 6])>)> {
+    bodies
+        .bodies()
+        .iter()
+        .map(|body| {
+            let steps = bodies
+                .window(body)
+                .iter()
+                .filter(|step| step.live)
+                .map(|step| (step.opcode.tag(), step.regs))
+                .collect();
+            (body.record, steps)
+        })
+        .collect()
+}
+
 /// The two doors answer the same form for one real guest.
 ///
 /// The bytes are opened once, and the form that comes out is itself a
@@ -124,5 +152,55 @@ fn the_passes_decide_the_same_thing_through_either_door() {
         first, second,
         "the passes answer differently on the two doors, so what one of them \
          decided depends on how the image arrived",
+    );
+}
+
+/// Every row the two doors answer is the same row, operand for operand.
+///
+/// The claim [`the_two_doors_answer_the_same_form`] makes, minus the one
+/// field the trait states for one row out of five hundred and twenty-eight.
+/// A row is what its schema names, and `Program::at` hands over exactly
+/// that — so this is the whole of what the door can carry, and it has to
+/// hold or the reading of the registry on one side differs from the reading
+/// on the other.
+///
+/// It is not a weaker copy of the assertion above. It is the other half of a
+/// pair: while that one fails and this one holds, the counter is the only
+/// thing between them, and the moment this one fails as well the difference
+/// is an operand and the row is being read two ways.
+#[test]
+fn every_row_survives_the_second_door_operand_for_operand() {
+    let bytes = common::guest();
+    let ran = ShapeOptions::default();
+    let through_bytes = opened(&bytes, &ran);
+
+    let mut metrics = Metrics::default();
+    let through_ir = match shape_ir(&through_bytes, &ran, &mut metrics) {
+        Ok(bodies) => bodies,
+        Err(error) => panic!("the shaped form will not reopen: {error}"),
+    };
+
+    let first = spelled(&through_bytes);
+    let second = spelled(&through_ir);
+    assert!(!first.is_empty(), "the guest shaped into no bodies at all");
+    let parted: Vec<u32> = first
+        .iter()
+        .zip(&second)
+        .filter(|(one, other)| one != other)
+        .map(|(one, _)| one.0)
+        .collect();
+    assert_eq!(
+        first.len(),
+        second.len(),
+        "the two doors answer {} and {} bodies for one image",
+        first.len(),
+        second.len(),
+    );
+    assert!(
+        parted.is_empty(),
+        "{} of {} records answer different rows through the two doors, so \
+         what a row is depends on which door read it: {parted:?}",
+        parted.len(),
+        first.len(),
     );
 }

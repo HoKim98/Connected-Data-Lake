@@ -22,12 +22,11 @@
 //! here prints; anything said would be said through `tracing`, behind the
 //! `tracing` and `tracing-debug` features.
 
-#![feature(const_trait_impl, f16)]
+#![feature(const_trait_impl, f16, f128)]
 
 pub mod analysis;
 mod consts;
 mod global;
-pub mod helper;
 pub mod ir;
 mod lower;
 pub mod options;
@@ -72,13 +71,10 @@ use ::polytime_machine_polyasm::{Body, Emitted};
 use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
 use self::{
-    helper::Helper,
     lower::{Callee, Environment, Lowering, Placed},
     options::LlvmFrontendOptions,
 };
-use crate::consts::{
-    ANONYMOUS_FUNCTION_PREFIX, ANONYMOUS_GLOBAL_PREFIX, FIRST_RECORD,
-};
+use crate::consts::{ANONYMOUS_FUNCTION_PREFIX, ANONYMOUS_GLOBAL_PREFIX};
 use crate::lower::BasicOperand;
 
 /// The LLVM implementation of the source-to-PolyASM boundary.
@@ -272,17 +268,19 @@ impl LlvmFrontend {
         let mut imported = Vec::new();
         for function in module.get_functions() {
             let llvm = function.get_name().to_string_lossy().into_owned();
-            let record = called_symbol(llvm.clone());
+            let record = llvm.clone();
             if function.count_basic_blocks() != 0 {
                 bodies.insert(record.clone(), llvm);
                 defined.push(record);
                 continue;
             }
-            let intrinsic = llvm.starts_with("llvm.")
-                && Helper::named(record.as_str()).is_none();
             if is_transparent(llvm.as_str())
                 || is_open_coded(llvm.as_str())
-                || intrinsic
+                || names_memory_copy(llvm.as_str())
+                || names_memory_move(llvm.as_str())
+                || names_memory_set(llvm.as_str())
+                || names_memory_compare(llvm.as_str())
+                || llvm.starts_with("llvm.")
                 || !is_named(module, &llvm)
             {
                 continue;
@@ -291,7 +289,7 @@ impl LlvmFrontend {
             imported.push(record);
         }
         for (alias, aliasee) in &aliased {
-            let record = called_symbol(alias.clone());
+            let record = alias.clone();
             if bodies.contains_key(&record) {
                 continue;
             }
@@ -307,21 +305,6 @@ impl LlvmFrontend {
         defined.sort();
         defined.dedup();
         imported.retain(|name| !defined.contains(name));
-        let mut helpers = Vec::new();
-        imported.retain(|name| match Helper::named(name.as_str()) {
-            None => true,
-            Some(helper) => {
-                helpers.push(helper);
-                false
-            }
-        });
-        helpers.sort_by_key(|helper| helper.symbol());
-        helpers.dedup();
-        for helper in &helpers {
-            defined.push(helper.symbol().into());
-        }
-        defined.sort();
-        defined.dedup();
         imported.sort();
         imported.dedup();
         let mut records: Vec<String> =
@@ -372,38 +355,9 @@ impl LlvmFrontend {
             options: &self.options,
         };
 
-        let mut image = Image::new(self.entry(&index_of));
+        let mut image = Image::new(self.entry(&index_of, &defined));
         let mut stubbed: Vec<&str> = Vec::new();
         for name in &records {
-            let carries_body = bodies
-                .get(name)
-                .and_then(|llvm| module.get_function(llvm.as_str()))
-                .is_some_and(|function| function.count_basic_blocks() != 0);
-            if !carries_body && let Some(helper) = Helper::named(name.as_str())
-            {
-                let emitted = helper::body(helper, &self.options)?.finish()?;
-                let returns = helper
-                    .returns()
-                    .then(|| vec![AbiParam::normal(ScalarType::I32)])
-                    .unwrap_or_default();
-                image.push_function(
-                    ::polyasm_format::executable::Function::defined(
-                        helper.symbol(),
-                        Linkage::Export,
-                        CallingConvention::Fast,
-                        vec![
-                            AbiParam::normal(ScalarType::I64),
-                            AbiParam::normal(ScalarType::I64),
-                            AbiParam::normal(ScalarType::I64),
-                        ],
-                        returns,
-                        self.options.record_align.max(1).next_power_of_two(),
-                        emitted.stream,
-                        emitted.relocations,
-                    ),
-                );
-                continue;
-            }
             let llvm =
                 bodies.get(name).cloned().unwrap_or_else(|| name.clone());
             match module.get_function(llvm.as_str()) {
@@ -493,15 +447,15 @@ impl LlvmFrontend {
                 continue;
             };
             if is_heap_boundary(name.as_str()) {
-                image.push_data(Data::new(
-                    name.as_str(),
-                    Linkage::Local,
-                    None,
-                    false,
-                    false,
-                    Vec::new(),
-                    Vec::new(),
-                ));
+                image.push_data(Data {
+                    alignment: None,
+                    bytes: Vec::new(),
+                    linkage: Linkage::Local,
+                    name: name.clone(),
+                    relocations: Vec::new(),
+                    tls: false,
+                    writable: false,
+                });
                 continue;
             }
             let mut fixups = Vec::new();
@@ -509,7 +463,6 @@ impl LlvmFrontend {
                 constant_bytes(global.get_initializer(), &layout, &mut fixups)?;
             let mut relocations = Vec::new();
             for (offset, symbol, addend, width) in fixups {
-                let symbol = called_symbol(symbol);
                 let (target, index) = match (
                     globals.get(&symbol),
                     index_of.get(&symbol),
@@ -528,22 +481,34 @@ impl LlvmFrontend {
                 } else {
                     RelocationKind::Absolute32
                 };
-                relocations.push(Relocation::new(
-                    offset, offset, kind, target, symbol, addend, index, 0,
-                ));
+                relocations.push(Relocation {
+                    addend,
+                    kind,
+                    name: symbol,
+                    offset,
+                    place_offset: offset,
+                    target,
+                    target_index: index,
+                    target_offset: 0,
+                });
             }
             let alignment = self.options.frame_align.max(1);
-            image.push_data(Data::new(
-                name.as_str(),
-                Linkage::Local,
-                Some(alignment.next_power_of_two()),
-                !global.is_constant(),
-                global.is_thread_local(),
+            image.push_data(Data {
+                alignment: Some(alignment.next_power_of_two()),
                 bytes,
+                linkage: Linkage::Local,
+                name: name.clone(),
                 relocations,
-            ));
+                tls: global.is_thread_local(),
+                writable: !global.is_constant(),
+            });
         }
 
+        ascending("record", image.functions().iter().map(|held| held.name()))?;
+        ascending(
+            "data object",
+            image.data().iter().map(|held| held.name.as_str()),
+        )?;
         let section = match encode_executable(&image) {
             Err(error) => {
                 bail!(InvalidData, "the emitted image does not verify: {error}")
@@ -557,12 +522,22 @@ impl LlvmFrontend {
                 "the image carries more records than it can count"
             );
         };
-        let header =
-            Header::new(self.options.memory_bytes, image.entry(), functions, 0);
+        let provisional = Header {
+            entry: image.entry(),
+            function_count: functions,
+            memory_bytes: self.options.memory_bytes,
+            source_count: 0,
+        };
         let mut sections = vec![section];
         if let Some(lifecycle) = work::section(&index_of, &self.options)? {
             sections.push(lifecycle);
         }
+        let header = Header {
+            entry: image.entry(),
+            function_count: functions,
+            memory_bytes: self.declared_memory(&sections, provisional)?,
+            source_count: 0,
+        };
         match encode_container(header, &[], &sections) {
             Err(error) => {
                 bail!(InvalidData, "the container does not encode: {error}")
@@ -571,19 +546,100 @@ impl LlvmFrontend {
         }
     }
 
+    /// Answers the guest memory the emitted container declares.
+    ///
+    /// A container states one memory and a reader allocates exactly that, so
+    /// the number has to hold the image the reader is about to write into it.
+    /// A figure fixed here would be the wrong figure for every guest but one:
+    /// this lane's demo places six hundred and twenty thousand bytes of data
+    /// and the flag's default names sixty-five thousand, so the interpreter
+    /// allocated sixteen pages, was handed an image thirty times that, and
+    /// refused every name asked of it while the machine ran the same image
+    /// happily, because the machine never allocates from the header.
+    ///
+    /// So the extent is asked for rather than assumed, from the one pass that
+    /// settles it. The linker places this image's data and answers how many
+    /// bytes that took, and this is the sum of that and the room the flag
+    /// asks for, rounded up to a whole guest page. The flag keeps its meaning
+    /// that way: it names the space above the image, which is the heap the
+    /// guest allocates in, rather than a total it cannot know.
+    ///
+    /// The placement is measured against the boundary this host lends,
+    /// because a heap boundary record is fixed against it, and reading how
+    /// far the data reached does not depend on where the heap ends.
+    fn declared_memory(
+        &self,
+        sections: &[::polyasm_format::Section],
+        header: Header,
+    ) -> Result<u64> {
+        let linked = match ::polytime_core::portable::link::link(
+            sections,
+            header,
+            ::polytime_core::geometry::stack_base(),
+        ) {
+            Err(error) => {
+                bail!(InvalidData, "the emitted image does not link: {error}")
+            }
+            Ok(linked) => linked,
+        };
+        let Some(placed) = u64::try_from_usize(linked.data.len()) else {
+            bail!(InvalidData, "the placed image outruns a guest address")
+        };
+        let Some(wanted) = placed.checked_add(self.options.memory_bytes) else {
+            bail!(
+                InvalidData,
+                "the image and the memory it asks for outrun an address"
+            )
+        };
+        let Some(page) =
+            u64::try_from_usize(::polytime_core::geometry::guest_page_bytes())
+        else {
+            bail!(InvalidData, "a guest page outruns a guest address")
+        };
+        let Some(declared) = wanted.checked_next_multiple_of(page) else {
+            bail!(
+                InvalidData,
+                "the memory this image needs outruns a whole page count"
+            )
+        };
+        Ok(declared)
+    }
+
     /// Answers the record index the image is entered through.
     ///
     /// An image whose entry names nothing is emitted without one, which is what
     /// a library of records is, so the answer is absent, with no
     /// reserved ordinal a reader could index the table by.
-    fn entry(&self, index_of: &HashMap<String, u32>) -> Option<u32> {
+    ///
+    /// # Why the first record is not the answer
+    ///
+    /// The records are ordered by name and the ordering mixes the bodies this
+    /// image defines with the operations it imports, so the record standing
+    /// first is whichever name sorts first and is as likely to be an import as
+    /// a body. An entry naming an import is an entry naming nothing to enter:
+    /// `polyasm-format`'s own reader refuses such an image with `InvalidEntry`
+    /// before it verifies a single record, which is what this lane's container
+    /// answered for every name asked of it through the interpreter while the
+    /// machine ran the same image happily, because the machine never reads the
+    /// container back.
+    ///
+    /// So the fallback is the first record this image *defines*. It is a
+    /// choice and not a meaning — nothing in this lane enters an image by its
+    /// entry, every name is reached by its own record — and what it has to be
+    /// is a record that exists, is defined, and is the same one on every run,
+    /// which the smallest defined index is.
+    fn entry(
+        &self,
+        index_of: &HashMap<String, u32>,
+        defined: &[String],
+    ) -> Option<u32> {
         if let Some(named) = index_of.get(&self.options.entry).copied() {
             return Some(named);
         }
-        if index_of.is_empty() {
-            return None;
-        }
-        Some(FIRST_RECORD)
+        defined
+            .iter()
+            .filter_map(|name| index_of.get(name).copied())
+            .min()
     }
 }
 
@@ -614,7 +670,10 @@ impl Frontend for LlvmFrontend {
     /// a truncated image would decode as a shorter one.
     #[inline]
     fn translate(&self, source: &[u8]) -> Result<Self::Output> {
-        ir::Image::new(self.image(source)?, Some(self.options.memory_bytes))
+        ir::Image::try_linked(
+            self.image(source)?,
+            Some(self.options.memory_bytes),
+        )
     }
 }
 
@@ -632,6 +691,52 @@ impl Frontend for LlvmFrontend {
 /// all of the holding. The first attempt is the fast one and is what nearly
 /// every body answers on; a body that needs the last one is slow rather than
 /// refused, which is the trade this exists to make.
+/// Refuses a table of names the reader of this container would refuse.
+///
+/// `polyasm-format` reads a name table as a strictly ascending run: a name is
+/// non-empty, carries no interior NUL, and stands above the name before it,
+/// because that is what lets a loader find one by bisection rather than by a
+/// walk. A table that breaks the run is refused whole, with the one category
+/// `InvalidSection` and no coordinate at all, and the linker above it narrows
+/// that to `InvalidModule` and drops even the category. So an image whose
+/// names are out of order says nothing about which two names are the pair,
+/// and the whole container reads as unloadable however right every record in
+/// it is — which is exactly what this lane's container answered, for every
+/// name, for as long as the interpreter has been asked one.
+///
+/// Asked here, at the one place the table is finished and before anything is
+/// encoded, the refusal names the two names that are out of order and which
+/// table they are in, which is the difference between a container to fix and
+/// a container to guess about.
+fn ascending<'a>(
+    table: &str,
+    names: impl Iterator<Item = &'a str>,
+) -> Result<()> {
+    let mut previous = None;
+    for name in names {
+        if name.is_empty() {
+            bail!(InvalidData, "one {table} of the image carries no name");
+        }
+        if name.as_bytes().contains(&0) {
+            bail!(
+                InvalidData,
+                "the {table} named {name} carries a NUL inside its own name"
+            );
+        }
+        if let Some(held) = previous
+            && held >= name
+        {
+            bail!(
+                InvalidData,
+                "the {table} table of the image is not ascending: {held} \
+                 stands before {name}"
+            );
+        }
+        previous = Some(name);
+    }
+    Ok(())
+}
+
 fn select<'ctx>(
     function: FunctionValue<'ctx>,
     environment: &Environment<'_>,
@@ -639,12 +744,12 @@ fn select<'ctx>(
     let step = usize::from(environment.options.scratch_registers);
     let mut refused = None;
     for attempt in 0..consts::PLAN_ATTEMPTS {
+        let narrowing = attempt.saturating_mul(step);
         let selected = Lowering::new(function, environment)
-            .narrowing(attempt.saturating_mul(step))
-            .build()
-            .and_then(|(body, _)| body.finish());
+            .narrowing(narrowing)
+            .build();
         match selected {
-            Ok(emitted) => return Ok(emitted),
+            Ok((body, _)) => return body.finish(),
             Err(error) => refused = Some(error),
         }
     }
@@ -695,26 +800,39 @@ pub fn is_transparent(name: &str) -> bool {
         || name.starts_with("llvm.dbg.")
 }
 
-/// Answers the record name one call site actually reaches.
+/// Whether one callee names the run copy that promises no overlap.
 ///
-/// LLVM spells a bulk memory move as an intrinsic and PolyASM spells it as a
-/// record the loader recognizes by name and may accelerate. The two are the
-/// same operation under different names, so the name is translated here, at
-/// the one place a callee is resolved, and never at every call site.
-pub fn called_symbol(name: String) -> String {
-    let head = name.trim_start_matches("llvm.");
-    let stem = head.split('.').next().unwrap_or(head);
-    let helper = match stem {
-        "memcpy" => Some(Helper::Copy),
-        "memmove" => Some(Helper::Move),
-        "memset" => Some(Helper::Set),
-        "memcmp" if !name.starts_with("llvm.") => Some(Helper::Compare),
-        _ => None,
-    };
-    match helper {
-        Some(helper) => helper.symbol().into(),
-        None => name,
-    }
+/// The intrinsic spelling carries the pointer and count widths in its suffix
+/// and the inline form carries a further word, so the prefix is what is read.
+/// The library spelling stands beside it because a module that reaches the
+/// same work through the C name reaches the same row, and a module compiled
+/// against a library that defines it must not enter a body for a step the
+/// machine already spells.
+pub fn names_memory_copy(name: &str) -> bool {
+    name.starts_with("llvm.memcpy.") || name == "memcpy"
+}
+
+/// Whether one callee names the run copy that promises nothing about overlap.
+///
+/// Read exactly as [`names_memory_copy`] reads its own two spellings.
+pub fn names_memory_move(name: &str) -> bool {
+    name.starts_with("llvm.memmove.") || name == "memmove"
+}
+
+/// Whether one callee names the run fill.
+///
+/// Read exactly as [`names_memory_copy`] reads its own two spellings.
+pub fn names_memory_set(name: &str) -> bool {
+    name.starts_with("llvm.memset.") || name == "memset"
+}
+
+/// Whether one callee names the run comparison.
+///
+/// LLVM states no intrinsic for this one, so both spellings are library ones:
+/// the ordering answer and the equality-only answer, which the machine's row
+/// answers alike because an ordering answer states equality too.
+pub fn names_memory_compare(name: &str) -> bool {
+    name == "memcmp" || name == "bcmp"
 }
 
 /// Answers every alias as the name of the body it stands for.
@@ -1050,17 +1168,28 @@ fn aggregate_element<'ctx>(
 /// is arithmetic, no PolyASM instruction adds two of these, and one that tried
 /// would be refused where the instruction is selected, not here.
 pub(crate) fn is_narrow_float(float: &::inkwell::types::FloatType<'_>) -> bool {
-    use ::inkwell::types::AsTypeRef;
     use ::llvm_sys::LLVMTypeKind;
+
+    matches!(
+        float_kind(float),
+        LLVMTypeKind::LLVMHalfTypeKind | LLVMTypeKind::LLVMBFloatTypeKind
+    )
+}
+
+/// Answers which format one float is, as LLVM names it.
+///
+/// Every question this crate asks about a float's format is this one reading,
+/// and the reading is unsafe, so it is taken once here and every predicate
+/// and every record table asks it rather than each repeating the borrow.
+pub(crate) fn float_kind(
+    float: &::inkwell::types::FloatType<'_>,
+) -> ::llvm_sys::LLVMTypeKind {
+    use ::inkwell::types::AsTypeRef;
     use ::llvm_sys::core::LLVMGetTypeKind;
 
     // SAFETY: the type reference comes from a type this borrows, and reading
     // its kind neither keeps nor changes anything.
-    let kind = unsafe { LLVMGetTypeKind(float.as_type_ref()) };
-    matches!(
-        kind,
-        LLVMTypeKind::LLVMHalfTypeKind | LLVMTypeKind::LLVMBFloatTypeKind
-    )
+    unsafe { LLVMGetTypeKind(float.as_type_ref()) }
 }
 
 /// Whether one narrow float is the one of the two this tree states a format
@@ -1074,14 +1203,9 @@ pub(crate) fn is_narrow_float(float: &::inkwell::types::FloatType<'_>) -> bool {
 /// are told apart here rather than being carried together into a path that
 /// would have to write one of the two formats down.
 pub(crate) fn is_half_float(float: &::inkwell::types::FloatType<'_>) -> bool {
-    use ::inkwell::types::AsTypeRef;
     use ::llvm_sys::LLVMTypeKind;
-    use ::llvm_sys::core::LLVMGetTypeKind;
 
-    // SAFETY: the type reference comes from a type this borrows, and reading
-    // its kind neither keeps nor changes anything.
-    let kind = unsafe { LLVMGetTypeKind(float.as_type_ref()) };
-    matches!(kind, LLVMTypeKind::LLVMHalfTypeKind)
+    matches!(float_kind(float), LLVMTypeKind::LLVMHalfTypeKind)
 }
 
 /// Whether one float is wider than any PolyASM floating register.
@@ -1092,15 +1216,10 @@ pub(crate) fn is_half_float(float: &::inkwell::types::FloatType<'_>) -> bool {
 /// it take the value apart into bits before doing anything, so the halves are
 /// what they read. As with a half, this claims storage and not arithmetic.
 pub(crate) fn is_wide_float(float: &::inkwell::types::FloatType<'_>) -> bool {
-    use ::inkwell::types::AsTypeRef;
     use ::llvm_sys::LLVMTypeKind;
-    use ::llvm_sys::core::LLVMGetTypeKind;
 
-    // SAFETY: the type reference comes from a type this borrows, and reading
-    // its kind neither keeps nor changes anything.
-    let kind = unsafe { LLVMGetTypeKind(float.as_type_ref()) };
     matches!(
-        kind,
+        float_kind(float),
         LLVMTypeKind::LLVMFP128TypeKind | LLVMTypeKind::LLVMPPC_FP128TypeKind
     )
 }

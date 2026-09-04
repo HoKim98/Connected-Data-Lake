@@ -57,3 +57,11 @@ tracing = { workspace = true, optional = true, features = ["attributes"] }
 # here rather than behind a feature because a feature would leave the empty
 # default this crate declares refusing to compile with E0152.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+
+# What a conversion *answers* is one question and two machines answer it, so
+# the fixture that asks it has to hold both. This is the only place the host
+# machine is named here and it is a fixture's dependency alone: nothing this
+# crate ships reaches for it, and an interpreter that needed a host machine to
+# interpret would be no interpreter.
+[dev-dependencies]
+polytime-machine-host = { workspace = true }

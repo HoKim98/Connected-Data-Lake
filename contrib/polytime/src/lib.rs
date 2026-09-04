@@ -487,7 +487,7 @@ impl RuntimeImage {
     /// would be short by exactly that.
     #[inline]
     pub fn memory_bytes(&self) -> u64 {
-        self.header.memory_bytes()
+        self.header.memory_bytes
     }
 
     /// Answers every byte range of the image a store may not write.
@@ -535,11 +535,25 @@ fn refusal(kind: ErrorKind) -> Error {
 /// every work made from this module reads the same relocated bytes and the
 /// same record table. Copying them per work would repeat the decode for every
 /// instance of one guest.
+/// What a caller decides about a stepped run of this module is carried here
+/// rather than defaulted where a body is entered: a backend assembled at the
+/// instance would answer whatever this crate was compiled to prefer, and no
+/// caller could ask a run to shape a body differently.
 #[cfg(feature = "runtime-portable")]
 #[derive(Clone)]
 pub struct RuntimeWorkModule<
     H = ::polytime_machine_host::UnsupportedPortableHost,
 > {
+    /// The backend every record of every work of this module is entered
+    /// through.
+    ///
+    /// Held from the decode onward, because which policy shaped a body is a
+    /// property of the module a caller asked for: two modules read from the
+    /// same bytes under two policies are two different runs, and a backend
+    /// built where the memory is allocated could not tell them apart.
+    #[cfg(feature = "runtime-interpreter")]
+    backend: ::polytime_backend_interpret::InterpretBackend,
+
     /// The host every work of this module reaches for an imported operation.
     host: H,
 
@@ -578,7 +592,49 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
     /// gives it one. That is the no-op standing where a real implementation
     /// has not been named, which is what keeps the absence of a host out of
     /// the type.
+    ///
+    /// What the shape passes decide is this crate's own preference, which is
+    /// the answer a caller that has not stated one asks for.
+    /// [`RuntimeWorkModule::decode_shaped`] is the door for a caller that has.
     pub fn decode(bytes: &[u8]) -> PortableResult<Self> {
+        Ok(Self {
+            #[cfg(feature = "runtime-interpreter")]
+            backend: ::polytime_backend_interpret::InterpretBackend::default(),
+            host: ::polytime_machine_host::UnsupportedPortableHost,
+            image: Self::opened(bytes)?,
+        })
+    }
+
+    /// Reads one `.poly` whose bodies are shaped the way `shape` asks.
+    ///
+    /// The same container and the same checks as [`RuntimeWorkModule::decode`],
+    /// and one difference: the policy the shape passes run under is the
+    /// caller's rather than this crate's. A caller measuring what one pass
+    /// decides needs exactly that difference and nothing else, so the two
+    /// doors share the reading and part only over the backend they carry.
+    #[cfg(feature = "runtime-interpreter")]
+    pub fn decode_shaped(
+        bytes: &[u8],
+        shape: ::polytime_backend_interpret::analysis::ShapeOptions,
+    ) -> PortableResult<Self> {
+        use ::polytime_backend_interpret::{InterpretBackend, InterpretOptions};
+
+        Ok(Self {
+            backend: InterpretBackend::new(InterpretOptions {
+                shape,
+                ..InterpretOptions::default()
+            }),
+            host: ::polytime_machine_host::UnsupportedPortableHost,
+            image: Self::opened(bytes)?,
+        })
+    }
+
+    /// Decodes, links and checks one container, and answers the image.
+    ///
+    /// Shared by both doors so that what makes a container a module is
+    /// answered in one place: a second reading would be a second opinion on
+    /// whether an artifact publishes works.
+    fn opened(bytes: &[u8]) -> PortableResult<::alloc::sync::Arc<RuntimeImage>> {
         let runtime = Runtime::<(), (), (), ()>::default();
         let image = runtime.image(
             bytes,
@@ -595,10 +651,7 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
         ) {
             return Err(refusal(ErrorKind::InvalidModule));
         }
-        Ok(Self {
-            host: ::polytime_machine_host::UnsupportedPortableHost,
-            image: ::alloc::sync::Arc::new(image),
-        })
+        Ok(::alloc::sync::Arc::new(image))
     }
 }
 
@@ -625,9 +678,9 @@ where
     pub fn ids(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
         self.image
             .lifecycle()
-            .map_or(&[][..], Table::works)
+            .map_or(&[][..], |table| table.works.as_slice())
             .iter()
-            .map(Work::id)
+            .map(|work| work.id)
     }
 
     /// Answers this module bound to a host that serves every import.
@@ -645,6 +698,8 @@ where
             return Err(refusal(ErrorKind::UnsupportedSyscall));
         }
         Ok(RuntimeWorkModule {
+            #[cfg(feature = "runtime-interpreter")]
+            backend: self.backend,
             host,
             image: self.image,
         })
@@ -674,8 +729,10 @@ where
             .cloned()
             .ok_or_else(|| refusal(ErrorKind::InvalidModule))?;
         Ok(RuntimeWorkTemplate {
-            heap_alloc: table.heap_alloc(),
-            heap_dealloc: table.heap_dealloc(),
+            #[cfg(feature = "runtime-interpreter")]
+            backend: self.backend.clone(),
+            heap_alloc: table.heap_alloc,
+            heap_dealloc: table.heap_dealloc,
             host: self.host.clone(),
             image: self.image.clone(),
             work,
@@ -691,6 +748,15 @@ where
 #[cfg(feature = "runtime-portable")]
 #[derive(Clone)]
 pub struct RuntimeWorkTemplate<H> {
+    /// The backend every record of every work cut from this template is
+    /// entered through.
+    ///
+    /// Carried from the module rather than assembled here, so every work of
+    /// one module is entered under the one policy that module was read
+    /// under.
+    #[cfg(feature = "runtime-interpreter")]
+    backend: ::polytime_backend_interpret::InterpretBackend,
+
     /// The record the guest's own allocator answers an allocation from.
     heap_alloc: u32,
 
@@ -721,7 +787,7 @@ where
     /// this crate has no opinion on whether a manifest is JSON.
     #[inline]
     pub fn manifest_str(&self) -> Option<&::core::ffi::CStr> {
-        let manifest = self.work.manifest();
+        let manifest = &self.work.manifest;
         if manifest.is_empty() {
             None
         } else {
@@ -735,8 +801,7 @@ where
     /// addresses it by offset from a fixed base: a memory that moved would
     /// invalidate every pointer the guest holds.
     pub fn instantiate(&self) -> PortableResult<RuntimeWork<H>> {
-        let instance =
-            RuntimeInstance::new(self.image.clone(), self.host.clone())?;
+        let instance = RuntimeInstance::new(self)?;
         let width = self.image.linked.pointer_width;
         RuntimeWork::open(
             instance,
@@ -794,28 +859,61 @@ where
 {
     /// Opens one instance over a freshly allocated guest memory.
     ///
-    /// The allocation is exactly the pages the header asks for, because
-    /// [`::polytime_machine_host::fixed::MemoryLayout`] refuses an allocation
-    /// that is not: a guest whose memory is larger than it declares
-    /// addresses bytes its own bounds checks leave out.
-    fn new(
-        image: ::alloc::sync::Arc<RuntimeImage>,
-        host: H,
-    ) -> PortableResult<Self> {
-        let pages = guest_pages(image.memory_bytes())
+    /// The template and not its parts, because everything an instance is
+    /// entered with is the template's answer: the image, the host, and the
+    /// backend the module was read under. Handing the parts over one at a
+    /// time is what let a backend be defaulted here, and a backend assembled
+    /// where the memory is allocated answers this crate's preference rather
+    /// than the caller's.
+    ///
+    /// The window is every page below the boundary and not the pages the
+    /// header declares. The header counts the bytes the image *writes down* —
+    /// its data and its bss — while [`RuntimeWorkModule::decode`] links the
+    /// image against
+    /// [`::polytime_machine_host::portable::memory::stack_base`] and hands the
+    /// guest that address as the ceiling of its heap. A guest allocator
+    /// therefore forms addresses between the two, and a window cut at the
+    /// declared bytes refuses the very first allocation the guest makes. The
+    /// compiled lane already lends the whole span, so cutting it short here
+    /// would be one lane disagreeing with the other about where a guest's
+    /// heap ends.
+    ///
+    /// A declaration that reaches past the boundary is refused rather than
+    /// clamped: the two windows would overlap, and a guest whose linear
+    /// extent covered its own stack has no stack.
+    ///
+    /// The allocation is not cleared, because the span is wider than the
+    /// resident memory this host has and a fill would fault every page of it
+    /// in. A fresh zeroed allocation is already what a cleared one would be,
+    /// and the image is written over its head either way.
+    fn new(template: &RuntimeWorkTemplate<H>) -> PortableResult<Self>
+    where
+        H: Clone,
+    {
+        let image = template.image.clone();
+        let host = template.host.clone();
+        let declared = guest_pages(image.memory_bytes())
             .ok_or_else(|| refusal(ErrorKind::NumericOverflow))?;
+        let Some(pages) =
+            ::polytime_machine_host::portable::memory::max_memory_pages()
+                .filter(|below| *below >= declared)
+        else {
+            return Err(refusal(ErrorKind::InvalidModule));
+        };
         let bytes =
             ::wasm_direct_core::primitive::ShortPrimitive::to_usize(pages)
                 .checked_mul(::polytime_machine_host::fixed::guest_page_bytes())
                 .ok_or_else(|| refusal(ErrorKind::NumericOverflow))?;
         let linear: ::alloc::boxed::Box<[u8]> =
             ::alloc::vec![0_u8; bytes].into_boxed_slice();
-        let memory = ::polytime_machine_host::portable::memory::Memory::new(
-            linear,
-            pages,
-            image.data(),
-            image.read_only(),
-        )?;
+        let memory =
+            ::polytime_machine_host::portable::memory::Memory::preserving(
+                linear,
+                pages,
+                image.data(),
+                image.read_only(),
+                true,
+            )?;
         #[cfg(feature = "runtime-interpreter")]
         let capabilities = {
             let mut capabilities = Capabilities::NATIVE;
@@ -825,7 +923,7 @@ where
         };
         Ok(Self {
             #[cfg(feature = "runtime-interpreter")]
-            backend: ::polytime_backend_interpret::InterpretBackend::default(),
+            backend: template.backend.clone(),
             #[cfg(feature = "runtime-interpreter")]
             capabilities,
             host,
@@ -849,6 +947,20 @@ where
     /// The record ordinal is the one the lifecycle table names, and the
     /// stepping loop indexes bodies by exactly that, so nothing here
     /// translates an ordinal into a program counter and back.
+    ///
+    /// The arguments are landed and the result is read back through the
+    /// entered body's own declared signature, which is
+    /// [`::polytime_core::portable::abi`]'s statement and not one restated
+    /// here. Placing them by position instead would land a float argument in
+    /// an integer register, leave a narrow argument's upper bits on it, accept
+    /// an argument count the body never declared, and read every result out of
+    /// integer register zero whatever bank the body left it in.
+    ///
+    /// The private stack is cleared before the body is entered, and only as
+    /// far down as the last entry reached: the memory lowers its own mark on
+    /// every stack write it serves, so what is zeroed here is exactly what a
+    /// previous call left behind and never the whole window. An entry that
+    /// skipped it would hand one work's stack bytes to the next.
     #[cfg(feature = "runtime-interpreter")]
     fn invoke_record(
         &mut self,
@@ -856,23 +968,21 @@ where
         args: &[u64],
     ) -> PortableResult<u64> {
         let program = self.image.program();
-        if program.function_by_record(record).is_none() {
+        let Some(function) = program.function_by_record(record) else {
             return Err(refusal(ErrorKind::InvalidModule));
-        }
+        };
+        self.memory
+            .reset_stack(None)
+            .map_err(|refused| Error::in_function(refused.kind(), record))?;
         let mut environment =
             ::polytime_machine_host::portable::stepped::Stepped::new(
                 &mut self.memory,
                 &mut self.host,
                 self.capabilities,
             );
-        for (index, value) in args.iter().enumerate() {
-            if environment.place(index, *value).is_err() {
-                return Err(Error::in_function(
-                    ErrorKind::InvalidArgument,
-                    record,
-                ));
-            }
-        }
+        let Ok(result) = environment.initialize(function, args) else {
+            return Err(Error::in_function(ErrorKind::InvalidArgument, record));
+        };
         if self
             .backend
             .perform(
@@ -884,7 +994,9 @@ where
         {
             return Err(Error::in_function(ErrorKind::Trap, record));
         }
-        Ok(environment.register(0).unwrap_or_default())
+        environment
+            .result(result)
+            .map_err(|_refused| Error::in_function(ErrorKind::Trap, record))
     }
 
     /// Refuses, because this build compiled no lane that enters a record.
@@ -898,7 +1010,7 @@ where
         record: u32,
         _args: &[u64],
     ) -> PortableResult<u64> {
-        let _ = &self.image;
+        let _image_held = &self.image;
         Err(Error::in_function(ErrorKind::LaneUnavailable, record))
     }
 }
@@ -1047,14 +1159,14 @@ where
         let (layout, state_phy) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
-                let _ = instance.invoke_record(
+                let _deallocated = instance.invoke_record(
                     work.function(Role::Dealloc),
                     &[u64::from(state_virt)],
                 );
                 return Err(error);
             }
         };
-        let manifest = work.manifest().to_vec();
+        let manifest = work.manifest.to_vec();
         Ok(Self {
             deallocated: false,
             heap_alloc,
@@ -1279,7 +1391,7 @@ where
         if cancelled {
             self.lifecycle = Lifecycle::Trapped { live: false };
             let record = self.work.function(Role::Drop);
-            let _ = self
+            let _dropped = self
                 .instance
                 .invoke_record(record, &[u64::from(self.state_virt)]);
         }
@@ -1288,7 +1400,7 @@ where
             result,
             Err(error) if error.kind() == ErrorKind::TerminationPending
         ) {
-            let _ = self.finalize_host(true);
+            let _finalized = self.finalize_host(true);
         }
         if !self.host_finalized {
             return;
@@ -1296,7 +1408,7 @@ where
         if !self.deallocated {
             self.deallocated = true;
             let record = self.work.function(Role::Dealloc);
-            let _ = self
+            let _deallocated = self
                 .instance
                 .invoke_record(record, &[u64::from(self.state_virt)]);
         }

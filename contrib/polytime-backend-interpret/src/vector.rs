@@ -7,11 +7,32 @@
 //!
 //! # Which steps stand here
 //!
-//! Thirty-six, and the registry says which. A vector row whose operand schema
+//! Fifty-four, and the registry says which. A vector row whose operand schema
 //! the registry leaves unsettled carries no statement of its operands at all,
 //! and a decoder refuses one before a walk sees it, so those are outside this
-//! module. The rest are twelve operations at each of three widths, and
-//! [`named`] is the whole list.
+//! module. Thirty-six of the rest are twelve operations at each of three
+//! widths; thirteen are the vector file's own move and the twelve rows that
+//! carry one lane between a vector register and a scalar file; five are
+//! declared at the narrowest width alone — the four byte-lane order
+//! comparisons and the whole-vector exclusive or — and [`named`] is the whole
+//! list.
+//!
+//! Those five were declared rows this walk answered absent for, which is a
+//! decoder refusal by another road: the registry carried their operands, their
+//! banks and their schema, three machines wrote them, and asking this
+//! interpreter what one computes stopped the run. The census in
+//! `tests/vector.rs` is what said so — no fixture could, because a fixture is
+//! written for a row somebody thought of.
+//!
+//! # What the thirteen cost while nothing walked them
+//!
+//! A lane read or written through the frame window instead of through its own
+//! row is a store of the whole register, a scalar access, and a load of the
+//! whole register back. Teddy's sixteen-lane swizzle reaches its answer that
+//! way, which is on the order of a hundred and twenty-eight memory steps
+//! where an extraction and an insertion are one step each. The rows carried
+//! an operand schema and a bank list the whole time; what was missing was a
+//! walk, and a walk that refuses is green about every answer it never gave.
 //!
 //! # Where each answer comes from
 //!
@@ -46,7 +67,12 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use ::polyasm_format::{access::access, bank::Bank, executable::Opcode};
+use ::polyasm_format::{
+    access::access,
+    bank::Bank,
+    executable::{Opcode, OperandLayout},
+    packed::packed,
+};
 use ::polytime_backend_jit::analysis::{Bodies, steps::Step};
 use ::polytime_core::{Result, environment::Environment};
 use ::wasm_direct_core::{
@@ -54,7 +80,10 @@ use ::wasm_direct_core::{
     primitive::{Primitive, SignedPrimitive, UnsignedPrimitive},
 };
 
-use crate::consts::{ADDRESS_SLOT, VALUE_SLOT};
+use crate::{
+    consts::{ADDRESS_SLOT, VALUE_SLOT},
+    step::{read_slot, write_slot},
+};
 
 /// What one settled vector step does to the registers it names.
 ///
@@ -76,11 +105,30 @@ pub enum Operation {
     /// Every lane answers all of its bits or none, as two lanes agree.
     CompareEqualBytes,
 
+    /// Every lane answers all of its bits or none, as its own byte read as
+    /// signed is below the other's.
+    CompareLessSignedBytes,
+
+    /// Every lane answers all of its bits or none, as its own byte read as
+    /// signed is at or below the other's.
+    CompareLessOrEqualSignedBytes,
+
+    /// Every lane answers all of its bits or none, as its own byte read as
+    /// unsigned is below the other's.
+    CompareLessUnsignedBytes,
+
+    /// Every lane answers all of its bits or none, as its own byte read as
+    /// unsigned is at or below the other's.
+    CompareLessOrEqualUnsignedBytes,
+
     /// Every bit is the conjunction of the two bits above it.
     And,
 
     /// Every bit is the disjunction of the two bits above it.
     Or,
+
+    /// Every bit is the exclusive disjunction of the two bits above it.
+    Xor,
 
     /// Each lane's high bit is gathered into an integer register.
     Bitmask,
@@ -99,6 +147,15 @@ pub enum Operation {
 
     /// Every lane's bits move towards its low end, its own sign above them.
     ShiftRightSigned,
+
+    /// One vector register takes another's bytes, whatever a register holds.
+    Move,
+
+    /// One lane is read out into a register of a scalar file.
+    ExtractLane,
+
+    /// One lane takes a register of a scalar file, the rest unchanged.
+    InsertLane,
 }
 
 /// One vector step: what it does, and how wide the register it names is.
@@ -107,8 +164,14 @@ pub struct Shape {
     /// What the step does.
     operation: Operation,
 
-    /// How many bytes the register it names carries.
-    bytes: usize,
+    /// How many bytes the register it names carries, where the registry says.
+    ///
+    /// Absent at the vector file's own move, which is the one settled row
+    /// that names no width at all: `Vmov` copies whatever a register holds,
+    /// its spelling carries no width and it declares no lane, so there is no
+    /// number here to read. A width written in anyway would be this walk
+    /// deciding that a file of another width may not move its own registers.
+    bytes: Option<usize>,
 }
 
 impl Shape {
@@ -118,9 +181,10 @@ impl Shape {
         self.operation
     }
 
-    /// Answers how many bytes the register this step names carries.
+    /// Answers how many bytes the register this step names carries, where
+    /// the registry declares a number, and nothing where it declares none.
     #[inline]
-    pub const fn bytes(&self) -> usize {
+    pub const fn bytes(&self) -> Option<usize> {
         self.bytes
     }
 }
@@ -134,6 +198,12 @@ impl Shape {
 /// refusal: a vector row with an unsettled operand schema meets the decoder's
 /// refusal first and reaches no walk at all.
 pub fn named(opcode: Opcode) -> Option<Shape> {
+    if let Some(operation) = lanewise(opcode) {
+        return Some(Shape {
+            operation,
+            bytes: crossed(opcode),
+        });
+    }
     let (operation, load) = match opcode {
         Opcode::VectorSplat8X128 => (Operation::Splat, Opcode::VectorLoadX128),
         Opcode::VectorLoadX128 => (Operation::Load, Opcode::VectorLoadX128),
@@ -141,8 +211,23 @@ pub fn named(opcode: Opcode) -> Option<Shape> {
         Opcode::VectorCompareEq8X128 => {
             (Operation::CompareEqualBytes, Opcode::VectorLoadX128)
         }
+        Opcode::VectorCompareSlt8X128 => {
+            (Operation::CompareLessSignedBytes, Opcode::VectorLoadX128)
+        }
+        Opcode::VectorCompareSlteq8X128 => (
+            Operation::CompareLessOrEqualSignedBytes,
+            Opcode::VectorLoadX128,
+        ),
+        Opcode::VectorCompareUlt8X128 => {
+            (Operation::CompareLessUnsignedBytes, Opcode::VectorLoadX128)
+        }
+        Opcode::VectorCompareUlteq8X128 => (
+            Operation::CompareLessOrEqualUnsignedBytes,
+            Opcode::VectorLoadX128,
+        ),
         Opcode::VectorAndX128 => (Operation::And, Opcode::VectorLoadX128),
         Opcode::VectorOrX128 => (Operation::Or, Opcode::VectorLoadX128),
+        Opcode::VectorXorX128 => (Operation::Xor, Opcode::VectorLoadX128),
         Opcode::VectorBitmask8X128 => {
             (Operation::Bitmask, Opcode::VectorLoadX128)
         }
@@ -217,8 +302,187 @@ pub fn named(opcode: Opcode) -> Option<Shape> {
     };
     Some(Shape {
         operation,
-        bytes: usize::from(access(load)?.width),
+        bytes: Some(usize::from(access(load)?.width.bytes())),
     })
+}
+
+/// Answers the step one row that names a lane or the whole file performs.
+///
+/// The thirteen rows whose answer is a register's own bytes rather than an
+/// arithmetic over them: the vector file's move, the six that read one lane
+/// into a scalar file and the six that write one scalar into one lane. Which
+/// scalar file each of those reaches is never decided here — the registry's
+/// bank list says, slot by slot, and [`crate::step::read_slot`] and
+/// [`crate::step::write_slot`] are what ask it.
+fn lanewise(opcode: Opcode) -> Option<Operation> {
+    Some(match opcode {
+        Opcode::Vmov => Operation::Move,
+        Opcode::XExtractV8x16
+        | Opcode::XExtractV16x8
+        | Opcode::XExtractV32x4
+        | Opcode::XExtractV64x2
+        | Opcode::FExtractV32x4
+        | Opcode::FExtractV64x2 => Operation::ExtractLane,
+        Opcode::VInsertX8
+        | Opcode::VInsertX16
+        | Opcode::VInsertX32
+        | Opcode::VInsertX64
+        | Opcode::VInsertF32
+        | Opcode::VInsertF64 => Operation::InsertLane,
+        _ => return None,
+    })
+}
+
+/// Answers how many bytes of register one lane-indexing row crosses.
+///
+/// The lane count times the lane width, both read off
+/// [`::polyasm_format::packed::packed`], because that declaration is where
+/// the registry states a lane's geometry and this crate holds no vector width
+/// of its own. A row declaring no lane crosses no stated number of bytes and
+/// answers nothing, which is what the vector file's own move is.
+fn crossed(opcode: Opcode) -> Option<usize> {
+    let lane = packed(opcode)?;
+    usize::from(lane.lanes).checked_mul(usize::from(lane.bytes))
+}
+
+/// Answers the lane one step's immediate indexes.
+///
+/// Which field of a decoded step carries it is the schema's answer and not
+/// the opcode's: an extraction spells `TwoRegistersU8` and its byte lands in
+/// the signed immediate, an insertion spells `ThreeRegistersU8` and its byte
+/// lands in the unsigned one. A reader that took one field for both would
+/// write lane zero for half of them.
+///
+/// # Why the count is asked here and not left to the slice
+///
+/// An index past the count runs off the register, so the borrow that reads
+/// the lane's bytes would answer nothing for it anyway, and the two refusals
+/// look interchangeable. They are not, and a judge that could not tell them
+/// apart was green for a bound that had been widened: the image naming a lane
+/// its own row does not have is `InvalidData`, and a register the state lent
+/// too few bytes of is `InvalidInput`. Two facts, two kinds, and the one that
+/// answers is the one that is true.
+fn lane_of(step: &Step) -> Result<usize> {
+    let named = match step.opcode.operand_layout() {
+        OperandLayout::TwoRegistersU8 => step.immediate.to_unsigned(),
+        OperandLayout::ThreeRegistersU8 => u64::from(step.aux),
+        OperandLayout::None
+        | OperandLayout::Site
+        | OperandLayout::Target
+        | OperandLayout::Record
+        | OperandLayout::RegistersTarget(_)
+        | OperandLayout::Register
+        | OperandLayout::RegisterIndirect
+        | OperandLayout::RegisterTarget
+        | OperandLayout::RegisterDisplacement
+        | OperandLayout::TwoRegistersTarget
+        | OperandLayout::RegisterImmediate8Target
+        | OperandLayout::RegisterImmediate32Target
+        | OperandLayout::JumpTable
+        | OperandLayout::TwoRegisters
+        | OperandLayout::RegisterI8
+        | OperandLayout::RegisterI16
+        | OperandLayout::RegisterI32
+        | OperandLayout::RegisterI64
+        | OperandLayout::RegisterF64
+        | OperandLayout::PackedRegisters
+        | OperandLayout::PackedU6
+        | OperandLayout::TwoRegistersI8
+        | OperandLayout::TwoRegistersU32
+        | OperandLayout::AccumulateRegisters
+        | OperandLayout::SelectRegisters
+        | OperandLayout::WideMultiply
+        | OperandLayout::CountedCopy
+        | OperandLayout::CountedFill
+        | OperandLayout::CountedCompare
+        | OperandLayout::AddressOffsetLoad
+        | OperandLayout::AddressOffsetStore
+        | OperandLayout::AddressGuardedLoad
+        | OperandLayout::AddressGuardedStore
+        | OperandLayout::U32
+        | OperandLayout::TwoU16
+        | OperandLayout::SyscallId
+        | OperandLayout::RegisterU32
+        | OperandLayout::RegisterU128
+        | OperandLayout::ThreeRegisters
+        | OperandLayout::ThreeRegistersU128
+        | OperandLayout::SixRegisters
+        | OperandLayout::AtomicLoad
+        | OperandLayout::AtomicStore
+        | OperandLayout::Atomic => bail!(
+            InvalidData,
+            "{:?} indexes a lane and carries a schema that states no field \
+             for the index",
+            step.opcode
+        ),
+    };
+    let Some(named) = named.try_to_usize() else {
+        bail!(
+            InvalidData,
+            "a lane index outgrew what this host can name an element by"
+        )
+    };
+    let Some(lane) = packed(step.opcode) else {
+        bail!(
+            InvalidData,
+            "{:?} indexes a lane the registry declares no geometry for",
+            step.opcode
+        )
+    };
+    if named >= usize::from(lane.lanes) {
+        bail!(
+            InvalidData,
+            "{:?} names lane {named} of a register that holds {}",
+            step.opcode,
+            lane.lanes
+        )
+    }
+    Ok(named)
+}
+
+/// Answers where one lane's bytes begin and end inside a register.
+fn lane_span(step: &Step, lane: usize) -> Result<::core::ops::Range<usize>> {
+    let Some(shape) = packed(step.opcode) else {
+        bail!(
+            InvalidData,
+            "{:?} indexes a lane the registry declares no geometry for",
+            step.opcode
+        )
+    };
+    let bytes = usize::from(shape.bytes);
+    let Some(start) = lane.checked_mul(bytes) else {
+        bail!(InvalidData, "a lane begins past what this host can name")
+    };
+    let Some(end) = start.checked_add(bytes) else {
+        bail!(InvalidData, "a lane ends past what this host can name")
+    };
+    Ok(start..end)
+}
+
+/// Answers one lane's bytes widened into the word a scalar register holds.
+///
+/// The widening is the registry's answer and never the lane's width: a lane
+/// as wide as the register it lands in widens nothing and declares no sign,
+/// and the two narrow extractions declare theirs. A reader that chose the
+/// unsigned reading for all of them would answer two hundred and fifty-five
+/// where the row said minus one.
+fn widened(lane: &[u8], signed: Option<bool>) -> Option<u64> {
+    let mut whole = [u8::ZERO; size_of::<u64>()];
+    let cells = whole.get_mut(..lane.len())?;
+    cells.copy_from_slice(lane);
+    let value = u64::from_le_bytes(whole);
+    if !signed.unwrap_or(false) {
+        return Some(value);
+    }
+    let bits = u32::try_from_usize(lane.len())?.checked_mul(u8::BITS)?;
+    let above = u64::BITS.checked_sub(bits)?;
+    Some(
+        value
+            .to_signed()
+            .checked_shl(above)?
+            .checked_shr(above)?
+            .to_unsigned(),
+    )
 }
 
 /// How many lanes one lane order carries, whatever the register is.
@@ -264,22 +528,25 @@ where
 {
     match shape.operation {
         Operation::Splat => {
+            let bytes = filed(environment, shape, step.opcode)?;
             let held = integer(environment, step, first_source())?;
             let [lane, ..] = held.to_le_bytes();
-            let filled = ::alloc::vec![lane; shape.bytes];
+            let filled = ::alloc::vec![lane; bytes];
             place(environment, shape, step, VALUE_SLOT, &filled)
         }
         Operation::Load => {
+            let bytes = filed(environment, shape, step.opcode)?;
             let at = reached(environment, step)?;
-            let read = carried(environment, at, shape.bytes)?;
+            let read = carried(environment, at, bytes)?;
             place(environment, shape, step, VALUE_SLOT, &read)
         }
         Operation::Store => {
+            let bytes = filed(environment, shape, step.opcode)?;
             let at = reached(environment, step)?;
             let held = taken(environment, shape, step, VALUE_SLOT)?;
             let linear = environment.linear();
             let Some(cells) =
-                span(at, shape.bytes).and_then(|reach| linear.get_mut(reach))
+                span(at, bytes).and_then(|reach| linear.get_mut(reach))
             else {
                 bail!(
                     InvalidInput,
@@ -290,10 +557,23 @@ where
             cells.copy_from_slice(&held);
             Ok(())
         }
-        Operation::CompareEqualBytes | Operation::And | Operation::Or => {
+        Operation::And
+        | Operation::CompareEqualBytes
+        | Operation::CompareLessOrEqualSignedBytes
+        | Operation::CompareLessOrEqualUnsignedBytes
+        | Operation::CompareLessSignedBytes
+        | Operation::CompareLessUnsignedBytes
+        | Operation::Or
+        | Operation::Xor => {
             let left = taken(environment, shape, step, first_source())?;
             let right = taken(environment, shape, step, second_source())?;
-            let answer = combined(shape.operation, &left, &right);
+            let Some(answer) = combined(shape.operation, &left, &right) else {
+                bail!(
+                    InvalidData,
+                    "{:?} reached the lane-wise combination and is not one",
+                    shape.operation
+                )
+            };
             place(environment, shape, step, VALUE_SLOT, &answer)
         }
         Operation::Bitmask => {
@@ -334,13 +614,88 @@ where
         | Operation::ShiftRightSigned => {
             let count = integer(environment, step, second_source())?;
             let held = taken(environment, shape, step, first_source())?;
-            let answer = held
+            let Some(answer) = held
                 .iter()
                 .map(|lane| lane_shifted(*lane, count, shape.operation))
-                .collect::<Vec<u8>>();
+                .collect::<Option<Vec<u8>>>()
+            else {
+                bail!(
+                    InvalidData,
+                    "{:?} reached the lane-wise shift and is not one",
+                    shape.operation
+                )
+            };
             place(environment, shape, step, VALUE_SLOT, &answer)
         }
+        Operation::Move => {
+            let held = taken(environment, shape, step, first_source())?;
+            place(environment, shape, step, VALUE_SLOT, &held)
+        }
+        Operation::ExtractLane => {
+            let lane = lane_of(step)?;
+            let reach = lane_span(step, lane)?;
+            let held = taken(environment, shape, step, first_source())?;
+            let Some(cells) = held.get(reach) else {
+                bail!(
+                    InvalidInput,
+                    "{:?} names a lane that runs off the register this \
+                     environment lent",
+                    step.opcode
+                )
+            };
+            let signed =
+                packed(step.opcode).and_then(|lane| lane.signed);
+            let Some(answer) = widened(cells, signed) else {
+                bail!(
+                    InvalidData,
+                    "{:?} reads a lane wider than the register it lands in",
+                    step.opcode
+                )
+            };
+            write_slot(environment, step, VALUE_SLOT, answer)
+        }
+        Operation::InsertLane => {
+            let lane = lane_of(step)?;
+            let reach = lane_span(step, lane)?;
+            let scalar =
+                read_slot(environment, step, second_source())?.to_le_bytes();
+            let mut held = taken(environment, shape, step, first_source())?;
+            let Some(cells) = held.get_mut(reach) else {
+                bail!(
+                    InvalidInput,
+                    "{:?} names a lane that runs off the register this \
+                     environment lent",
+                    step.opcode
+                )
+            };
+            let Some(taken) = scalar.get(..cells.len()) else {
+                bail!(
+                    InvalidData,
+                    "{:?} writes a lane wider than the register it reads",
+                    step.opcode
+                )
+            };
+            cells.copy_from_slice(taken);
+            place(environment, shape, step, VALUE_SLOT, &held)
+        }
     }
+}
+
+/// Answers how many bytes of one register this step crosses.
+///
+/// The registry's number where a row declares one, and the file's own where
+/// no row does. The vector move is the second case and the only one: it
+/// copies whatever a register holds, so the width is the state's fact. Every
+/// other settled row states a width, and [`held`] is where a state that
+/// disagrees with it is turned away.
+fn filed<E>(environment: &mut E, shape: Shape, opcode: Opcode) -> Result<usize>
+where
+    E: Environment + ?Sized,
+{
+    if let Some(bytes) = shape.bytes {
+        return Ok(bytes);
+    }
+    Ok(held(environment, shape, opcode)?.width().get())
 }
 
 /// Refuses a lane order naming fewer lanes than the register holds.
@@ -351,15 +706,20 @@ where
 /// interpreter settling a question the format has left open, which is the one
 /// thing a judge may never do.
 fn settled(shape: Shape, opcode: Opcode) -> Result<()> {
-    if shape.bytes == ordered_lanes() {
+    if shape.bytes == Some(ordered_lanes()) {
         return Ok(());
     }
+    let Some(bytes) = shape.bytes else {
+        bail!(
+            InvalidData,
+            "{opcode:?} orders lanes and the registry states no width for it"
+        )
+    };
     bail!(
         Unsupported,
-        "{opcode:?} orders {} lanes and a lane order names {}; nothing in \
-         this tree writes down which lanes the rest take, and an answer \
+        "{opcode:?} orders {bytes} lanes and a lane order names {}; nothing \
+         in this tree writes down which lanes the rest take, and an answer \
          chosen here would be this walk settling it",
-        shape.bytes,
         ordered_lanes()
     )
 }
@@ -523,12 +883,14 @@ where
              not carry"
         )
     };
-    if file.width().get() != shape.bytes {
+    let Some(bytes) = shape.bytes else {
+        return Ok(file);
+    };
+    if file.width().get() != bytes {
         bail!(
             InvalidInput,
-            "{opcode:?} names a register of {} bytes and this environment \
-             carries a file of {}",
-            shape.bytes,
+            "{opcode:?} names a register of {bytes} bytes and this \
+             environment carries a file of {}",
             file.width().get()
         )
     }
@@ -540,22 +902,72 @@ fn banked(opcode: Opcode, slot: usize) -> Option<Bank> {
     opcode.banks().slots().get(slot).copied().flatten()
 }
 
-/// Answers what one lane-wise combination makes of two registers.
-fn combined(operation: Operation, left: &[u8], right: &[u8]) -> Vec<u8> {
+/// Answers what one lane-wise combination makes of two registers, or nothing
+/// where the operation combines no lanes.
+///
+/// The absence is the point. This answered a disjunction for every operation
+/// but two — a conjunction and an equality were named and the rest of the
+/// enum fell through one arm — so the day a second bitwise row was declared,
+/// this walk would have answered `or` for an exclusive or and every fixture
+/// beside it would have agreed, because no fixture drove the new row. The
+/// match below names all of them, and an operation that is not a lane-wise
+/// combination answers absent rather than the last arm's answer.
+fn combined(
+    operation: Operation,
+    left: &[u8],
+    right: &[u8],
+) -> Option<Vec<u8>> {
     left.iter()
         .zip(right)
-        .map(|(first, second)| match operation {
-            Operation::CompareEqualBytes => {
-                if first == second {
-                    u8::MAX
-                } else {
-                    u8::ZERO
-                }
-            }
-            Operation::And => first & second,
-            _ => first | second,
-        })
+        .map(|(first, second)| lane(operation, *first, *second))
         .collect()
+}
+
+/// Answers what one lane-wise combination makes of two lanes.
+///
+/// The comparisons read their lanes at the width the row names, which is one
+/// byte, and answer the lane filled or empty. A signed comparison reads the
+/// same byte as a signed number: which of the two readings a row asks for is
+/// the row's own, and it is what separates `VectorCompareSlt8X128` from
+/// `VectorCompareUlt8X128` — two rows whose answers differ for exactly the
+/// lanes whose top bit is set.
+fn lane(operation: Operation, first: u8, second: u8) -> Option<u8> {
+    let answer = match operation {
+        Operation::And => first & second,
+        Operation::Or => first | second,
+        Operation::Xor => first ^ second,
+        Operation::CompareEqualBytes => filled(first == second),
+        Operation::CompareLessSignedBytes => {
+            filled(first.to_signed() < second.to_signed())
+        }
+        Operation::CompareLessOrEqualSignedBytes => {
+            filled(first.to_signed() <= second.to_signed())
+        }
+        Operation::CompareLessUnsignedBytes => filled(first < second),
+        Operation::CompareLessOrEqualUnsignedBytes => filled(first <= second),
+        Operation::Bitmask
+        | Operation::ExtractLane
+        | Operation::InsertLane
+        | Operation::Load
+        | Operation::Move
+        | Operation::ShiftLeft
+        | Operation::ShiftRightSigned
+        | Operation::ShiftRightUnsigned
+        | Operation::Shuffle
+        | Operation::Splat
+        | Operation::Store
+        | Operation::Swizzle => return None,
+    };
+    Some(answer)
+}
+
+/// Answers the lane one comparison leaves: all of its bits, or none of them.
+///
+/// Which is what the silicon every machine in this tree emits onto answers,
+/// and it is why a comparison's answer is a mask a later step selects with
+/// rather than a one or a zero.
+fn filled(held: bool) -> u8 {
+    if held { u8::MAX } else { u8::ZERO }
 }
 
 /// Answers the high bit of every lane, the lowest lane in the lowest bit.
@@ -615,23 +1027,32 @@ fn shuffled(left: &[u8], right: &[u8], order: u128) -> Vec<u8> {
         .collect()
 }
 
-/// Answers what one shift makes of one lane.
+/// Answers what one shift makes of one lane, or nothing where the operation
+/// shifts nothing.
 ///
 /// The count rides whole in an integer register and is never narrowed to fit:
 /// a count at or above the bits one lane carries leaves none of that lane's
 /// own bits behind it, so the unsigned directions answer a cleared lane and
 /// the signed one answers the lane's sign throughout. That is the arithmetic
 /// the direction's own statement makes and not a rule chosen here.
-fn lane_shifted(lane: u8, count: u64, operation: Operation) -> u8 {
+///
+/// The absence is the point, and it is the same absence [`combined`] exists
+/// for. This answered an *arithmetic* shift right for every operation but two
+/// — the two shifting directions were named and the other eighteen fell
+/// through one arm — so a row that reached here without being a shift would
+/// have had its lanes shifted signed, and no fixture would have disagreed
+/// because none drives it. Every operation is named below and one that shifts
+/// nothing answers absent rather than the last arm's answer.
+fn lane_shifted(lane: u8, count: u64, operation: Operation) -> Option<u8> {
     let amount = u32::try_from(count).ok();
-    match operation {
+    let answer = match operation {
         Operation::ShiftLeft => amount
             .and_then(|by| lane.checked_shl(by))
             .unwrap_or(u8::ZERO),
         Operation::ShiftRightUnsigned => amount
             .and_then(|by| lane.checked_shr(by))
             .unwrap_or(u8::ZERO),
-        _ => {
+        Operation::ShiftRightSigned => {
             let signed = lane.to_signed();
             let emptied = u8::BITS
                 .checked_sub(u32::ONE)
@@ -642,5 +1063,23 @@ fn lane_shifted(lane: u8, count: u64, operation: Operation) -> u8 {
                 .unwrap_or(emptied)
                 .to_unsigned()
         }
-    }
+        Operation::And
+        | Operation::Bitmask
+        | Operation::CompareEqualBytes
+        | Operation::CompareLessOrEqualSignedBytes
+        | Operation::CompareLessOrEqualUnsignedBytes
+        | Operation::CompareLessSignedBytes
+        | Operation::CompareLessUnsignedBytes
+        | Operation::ExtractLane
+        | Operation::InsertLane
+        | Operation::Load
+        | Operation::Move
+        | Operation::Or
+        | Operation::Shuffle
+        | Operation::Splat
+        | Operation::Store
+        | Operation::Swizzle
+        | Operation::Xor => return None,
+    };
+    Some(answer)
 }

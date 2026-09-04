@@ -24,7 +24,8 @@
 use ::polyasm_format::{executable::Opcode, ir::Program};
 use ::polytime_frontend_c::{CFrontend, CxxFrontend, Frontend, Options};
 use ::wasm_direct_core::primitive::{
-    Primitive, ShortPrimitive, SignedPrimitive, UnsignedPrimitive,
+    FloatPrimitive, Primitive, ShortPrimitive, SignedPrimitive,
+    UnsignedPrimitive,
 };
 
 /// The registers one run carries.
@@ -156,13 +157,14 @@ impl ClampedFromFloat for u64 {
 /// the narrowing is the language's and this harness only performs it. It is
 /// isolated in one named function so the one place this file rounds a
 /// floating value reads as rounding.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "a double reaching a float holds the value rounded to float"
-)]
+///
+/// [`Primitive::to_f32_rounded`] is the spelling, not a cast. It names the
+/// rounding in the call, which a cast leaves for the reader to know, and it is
+/// already what the two register moves below reach for, so a cast here would
+/// have been a second spelling of one conversion.
 #[inline]
 fn narrowed_to_single(value: f64) -> f32 {
-    value as f32
+    value.to_f32_rounded()
 }
 
 pub const REGISTERS: usize = 32;
@@ -174,7 +176,12 @@ pub const MEMORY: u64 = 1 << 20;
 pub const STACK: u64 = MEMORY - 4096;
 
 /// The register the stack pointer is.
-pub const STACK_POINTER: usize = 30;
+///
+/// Read off the format and never written again. Which register carries the
+/// stack pointer is a statement of the calling convention, and a fixture
+/// carrying its own copy would agree with itself while the lowering it is the
+/// second opinion for read something else.
+pub use ::polyasm_format::executable::STACK_POINTER;
 
 /// One run of a program.
 pub struct Machine<'a, P: Program + ?Sized> {

@@ -10,6 +10,7 @@
 use polyasm_format::{
     executable::Opcode,
     ir::{STEP_REGISTERS, Step},
+    width::{Width, condition, operand_precision, precision},
 };
 use polytime_core::{
     capability::{Arch, Ground, Instructions, Ordering},
@@ -739,6 +740,237 @@ fn every_float_row_this_machine_claims_becomes_ptx_the_assembler_accepts() {
     );
 }
 
+/// A float select tests its condition at the width the format states, and
+/// never at one this machine picked.
+///
+/// `ptxas` cannot answer this: `setp.ne.u32` against a narrowed copy and
+/// `setp.ne.u64` against the register itself are both PTX it accepts, and the
+/// test above that assembles every float row went green through the whole
+/// time this machine narrowed a condition the format reads whole. So the
+/// assertion is on the spelling and on which register reaches the compare.
+///
+/// The width each row is expected at is **written out here** and read from
+/// the format separately, and the two are asserted against each other. A
+/// first draft of this test took its expectation from
+/// [`::polyasm_format::width::condition`] alone and stayed green through a
+/// mutation that narrowed both the format and this machine together: an
+/// expectation derived from the rule under test agrees with that rule however
+/// the rule changes. Written out, the number is a third statement, and a
+/// change to either the format or the machine parts it from one of them.
+///
+/// The narrowing instruction is asserted absent as well as the compare being
+/// wide. Emitting `cvt.u32.u64` and then ignoring its answer would leave this
+/// machine right about the value and wrong about what it costs, and the two
+/// are separate claims.
+#[test]
+fn a_float_select_tests_its_condition_at_the_width_the_format_states() {
+    for (opcode, at) in [
+        (Opcode::FSelect32, Width::Whole),
+        (Opcode::FSelect64, Width::Whole),
+    ] {
+        assert_eq!(
+            condition(opcode),
+            Some(at),
+            "the format and this fixture state different condition widths \
+             for {opcode:?}, and one of the two has moved"
+        );
+        let text = body(&[step(opcode, [1, 2, 3, 4, 0, 0], 0)]);
+        let compare = match at {
+            Width::Low => "setp.ne.u32",
+            Width::Whole => "setp.ne.u64",
+        };
+        assert!(
+            text.contains(compare),
+            "{opcode:?} reads its condition at {at:?}, so the predicate is \
+             `{compare}`, and this machine wrote:\n{text}"
+        );
+        assert_eq!(
+            text.contains("cvt.u32.u64"),
+            at.is_narrowed(),
+            "{opcode:?} reads its condition at {at:?} and this machine \
+             cut it to a width that is not that one:\n{text}"
+        );
+    }
+}
+
+/// A float select answers at the precision the format states, and never at
+/// one this machine picked.
+///
+/// The condition test above is about which of two values travels. This is
+/// about the rest of the answer: `selp.f32` writes a `%f` register, which is
+/// thirty-two bits and reaches the guest's slot with nothing above it, and
+/// `selp.f64` writes a `%fd`, which is the whole of one.
+/// [`::polyasm_format::width::Width::answered`] states that a narrow answer
+/// leaves zeroes above it in every bank, and
+/// [`::polyasm_format::width::precision`] says which rows are narrow.
+/// `ptxas` accepts both spellings, so the test above that assembles every
+/// float row cannot tell them apart.
+///
+/// This machine held its own table of the two files, read off the opcode's
+/// name, as three others did; `polytime-machine-host` held none and blended
+/// whole slots at both spellings, which is the value a judge running it
+/// against the interpreter reads back as `0xaaaa_bbbb` above the answer.
+///
+/// The file each spelling is expected in is **written out here** and read
+/// from the format separately, for the reason the condition test gives.
+#[test]
+fn a_float_select_answers_at_the_precision_the_format_states() {
+    for (opcode, answered, chosen, prefix) in [
+        (Opcode::FSelect32, Width::Low, "selp.f32", "%f1"),
+        (Opcode::FSelect64, Width::Whole, "selp.f64", "%fd1"),
+    ] {
+        assert_eq!(
+            precision(opcode),
+            Some(answered),
+            "the format and this fixture state different precisions for \
+             {opcode:?}, and one of the two has moved"
+        );
+        let text = body(&[step(opcode, [1, 2, 3, 4, 0, 0], 0)]);
+        assert!(
+            text.contains(chosen),
+            "{opcode:?} answers at {answered:?}, so the select is `{chosen}`, \
+             and this machine wrote:\n{text}"
+        );
+        assert!(
+            text.contains(prefix),
+            "{opcode:?} answers at {answered:?}, so its destination is \
+             `{prefix}`, and this machine wrote:\n{text}"
+        );
+        let other = match answered {
+            Width::Low => "selp.f64",
+            Width::Whole => "selp.f32",
+        };
+        assert!(
+            !text.contains(other),
+            "{opcode:?} answers at {answered:?} and this machine also wrote \
+             `{other}`:\n{text}"
+        );
+    }
+}
+
+/// Every shape this machine writes a float row as names the two widths the
+/// registry states for that row.
+///
+/// The crossing `polytime-machine-dpu` carries, over this machine's own
+/// table. Two tables state each float row's widths and they were never held
+/// together: [`::polyasm_format::width::precision`] and
+/// [`::polyasm_format::width::operand_precision`] over there, and
+/// `float::shape`'s `Width::Single` against `Width::Double` here, written out
+/// row by row for the PTX type suffix. The select above reads one pair of
+/// rows against the format; this reads every one of them.
+///
+/// What it catches is the mutation neither the assembler nor the list beside
+/// it can see. `Fadd32` and `Fadd64` assemble equally well as `add.f32` and
+/// `add.f64`, and [`FLOAT_ROWS`] names both rows whichever file each got, so
+/// two rows written at each other's file leave every other fixture in this
+/// file green. Here they are two disagreements with the registry.
+///
+/// The move is the one row that states no file of its own. That is the
+/// registry's own sentence — `crate::place::moves` says the row carries a
+/// slot's bits and computes no value — so what is asserted for it is that the
+/// format calls it whole on both sides and this machine spells it without a
+/// file.
+#[test]
+fn every_float_shape_names_the_two_widths_the_registry_states() {
+    use polytime_machine_gpu::float::{Shape, Width as File, accessed, shape};
+
+    fn tested(file: File) -> Width {
+        match file {
+            File::Single => Width::Low,
+            File::Double => Width::Whole,
+        }
+    }
+
+    let mut crossed = 0_usize;
+    for opcode in (0..=u16::MAX).filter_map(Opcode::from_tag) {
+        let Some(held) = shape(opcode) else {
+            continue;
+        };
+        crossed += 1;
+        let (reads, writes) = match held {
+            Shape::Binary { width, .. }
+            | Shape::Select { width, .. }
+            | Shape::Unary { width, .. } => (Some(width), Some(width)),
+            Shape::Bitcast { to_float, width } => {
+                if to_float {
+                    (None, Some(width))
+                } else {
+                    (Some(width), None)
+                }
+            }
+            Shape::Compare { width, .. } => (Some(width), None),
+            Shape::Constant { width } => (None, Some(width)),
+            Shape::Convert { into, from, .. } => (Some(from), Some(into)),
+            Shape::FromInteger { into, .. } => (None, Some(into)),
+            Shape::ToInteger { from, .. } => (Some(from), None),
+            Shape::Move => {
+                assert_eq!(
+                    (operand_precision(opcode), precision(opcode)),
+                    (Some(Width::Whole), Some(Width::Whole)),
+                    "{opcode:?} is spelled here without a file because it \
+                     carries a slot's bits, and the registry states \
+                     something narrower on one of its two sides"
+                );
+                continue;
+            }
+        };
+        assert_eq!(
+            reads.map(tested),
+            operand_precision(opcode),
+            "{opcode:?} is written reading a file the registry does not \
+             state it reads at"
+        );
+        assert_eq!(
+            writes.map(tested),
+            precision(opcode),
+            "{opcode:?} is written answering a file the registry does not \
+             state it answers at"
+        );
+    }
+    let mut moved = 0_usize;
+    for opcode in (0..=u16::MAX).filter_map(Opcode::from_tag) {
+        let Some(file) = accessed(opcode) else {
+            continue;
+        };
+        moved += 1;
+        let stated = match (precision(opcode), operand_precision(opcode)) {
+            (Some(written), None) => written,
+            (None, Some(read)) => read,
+            answered => panic!(
+                "{opcode:?} moves a float between a register and memory, so \
+                 the registry states a width on exactly one of its two \
+                 sides, and it states {answered:?}"
+            ),
+        };
+        assert_eq!(
+            tested(file),
+            stated,
+            "{opcode:?} is written at a file the registry does not state for \
+             the side of it that names a register"
+        );
+    }
+
+    let unread: Vec<String> = FLOAT_ROWS
+        .iter()
+        .filter(|(opcode, _)| {
+            shape(*opcode).is_none() && accessed(*opcode).is_none()
+        })
+        .map(|(opcode, _)| format!("{opcode:?}"))
+        .collect();
+    assert!(
+        unread.is_empty(),
+        "these rows stand in the list beside this machine's tables and \
+         neither table shapes them: {unread:#?}"
+    );
+    println!("float_crossing\tshaped={crossed}\taccessed={moved}");
+    assert_eq!(
+        (crossed, moved),
+        (63, 16),
+        "the two tables this machine shapes float rows with are not the size \
+         this crossing covers"
+    );
+}
+
 /// A float constant is placed as the bit pattern, not as a decimal number.
 ///
 /// The failure this guards is one a machine reaches on its own: `FConst32`
@@ -1406,5 +1638,75 @@ fn a_resolved_address_that_numbers_a_step_is_no_landing() {
         !landed(&[resolved], 1),
         "an address a relocation resolved was read as a transfer, so a label \
          stands at step one that nothing reaches",
+    );
+}
+
+/// A frame that preserves a bank reserves the extent and not the packed word.
+///
+/// `PushFrameSave` declares one unsigned word carrying two numbers, the frame
+/// extent in its low half and the callee-saved bank above it, and
+/// [`::polyasm_format::saved::carried`] is what packs them. A machine that
+/// hands the whole word to its stack pointer subtracts a register mask from
+/// it and reserves a frame tens of thousands of bytes wider than the body
+/// asked for, and nothing about the emitted text looks wrong: it is one
+/// `sub.s64` of a number, and only the number is different.
+///
+/// This machine halved the word itself, by taking the first two bytes of the
+/// four a little-endian `u32` is written in. That answer agrees with
+/// [`::polyasm_format::saved::extent`] on this host and says so nowhere; it
+/// is a second statement of a packing the format owns, in a machine that has
+/// no business stating a byte order at all, and the four other machines in
+/// this tree that once carried the same private halving each call the format
+/// now. This one was missed and nothing here could tell, because every
+/// fixture beside this one opens a frame that preserves nothing, where the
+/// bank is empty and both readings answer the extent.
+///
+/// So the word is packed by the format's own writer and the two halves are
+/// made as far apart as they go: every register a body may preserve, above a
+/// small extent. The extent has to reach the text and the word must not.
+#[test]
+fn a_frame_that_preserves_a_bank_reserves_the_extent_and_not_the_packed_word()
+{
+    const EXTENT: u32 = 64;
+
+    let word = ::polyasm_format::saved::carried(
+        EXTENT,
+        ::polyasm_format::saved::every(),
+    )
+    .expect("the extent and the bank each fit their half");
+    assert_ne!(
+        word, EXTENT,
+        "the bank this fixture packs is empty, so the two readings it is \
+         here to tell apart answer the same number",
+    );
+
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let machine = GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
+        .expect("the machine takes the buffer");
+    let steps = [Step {
+        opcode: Opcode::PushFrameSave,
+        registers: ::polyasm_format::register::named([0; STEP_REGISTERS]),
+        immediate: 0,
+        auxiliary: word,
+        mask: 0,
+        target: None,
+        callee: None,
+        pc: 0,
+    }];
+    let emits = selected(&machine, &steps);
+    let mut bytes = vec![0_u8; SELECTION_BYTES];
+    let written = Emitter::finish(&machine, &emits, &mut bytes)
+        .expect("the selection is written");
+    bytes.truncate(written);
+    let body = String::from_utf8(bytes).expect("it is text");
+
+    assert!(
+        body.contains(&format!(", {EXTENT};")),
+        "the frame this machine cut is not the extent the row names: {body}"
+    );
+    assert!(
+        !body.contains(&format!(", {word};")),
+        "this machine subtracted the packed word from its stack pointer, so \
+         the frame it reserved holds the callee-saved bank as bytes: {body}"
     );
 }

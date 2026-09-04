@@ -78,30 +78,22 @@ fn plain() -> Box<Fixture> {
 
 /// Directs one machine with the body every fixture here is written from.
 ///
-/// One directive of each kind whose spelling turns on its opcode tag: a
+/// One directive of each kind whose spelling once turned on an opcode tag: a
 /// constant into the integer file, one into the wide float file, a move in
-/// each of the two files, an arithmetic step and a return. A machine that
-/// read a tag as a family would place the same register numbers in the wrong
-/// bank and the container would still decode, which is why the assertion
-/// downstream is on the bytes.
+/// each of the two files, an arithmetic step and a return. Each is now the
+/// row's own method, so a family cannot be answered by the wrong bank at all;
+/// what the round trip below still has to prove is that the same six rows
+/// come back out.
 fn body(machine: &mut Fixture) {
     Emitter::open(machine, 0).expect("a record opened");
-    Emitter::emit_const(machine, u32::from(Opcode::Xconst64.tag()), 0, 9)
+    Emitter::emit_Xconst64(machine, 0, 9)
         .expect("an integer constant is placed");
-    Emitter::emit_const(
-        machine,
-        u32::from(Opcode::FConst64.tag()),
-        2,
-        u128::from(f64::to_bits(1.5)),
-    )
-    .expect("a float constant is placed");
-    Emitter::emit_move(machine, u32::from(Opcode::Xmov.tag()), 1, 0)
-        .expect("an integer move is written");
-    Emitter::emit_move(machine, u32::from(Opcode::Fmov.tag()), 3, 2)
-        .expect("a float move is written");
-    Emitter::emit_binary(machine, u32::from(Opcode::Xadd64.tag()), 1, 0, 0)
-        .expect("a sum is written");
-    Emitter::emit_return(machine).expect("a return is written");
+    Emitter::emit_FConst64(machine, 2, f64::to_bits(1.5).cast_signed())
+        .expect("a float constant is placed");
+    Emitter::emit_Xmov(machine, 1, 0).expect("an integer move is written");
+    Emitter::emit_Fmov(machine, 3, 2).expect("a float move is written");
+    Emitter::emit_Xadd64(machine, 1, 0, 0).expect("a sum is written");
+    Emitter::emit_Ret(machine).expect("a return is written");
     Emitter::close(machine).expect("a record closed");
 }
 
@@ -163,30 +155,28 @@ fn loaded(bytes: &[u8]) -> Decoded {
 
 /// Directs one machine with one instruction a decoder read off the file.
 ///
-/// The opcode is handed back as the tag it came in as, so the machine makes
-/// the same spelling decision it made the first time from the same input. An
-/// opcode outside the body this fixture writes is a decoder answering
-/// something the emitter never wrote, which fails here by name.
+/// Each row the decoder answers is directed by that row's own method, so the
+/// machine makes the same spelling decision it made the first time from the
+/// same input and no tag crosses back into it. An opcode outside the body
+/// this fixture writes is a decoder answering something the emitter never
+/// wrote, which fails here by name.
 fn direct(machine: &mut Fixture, step: &Instruction) {
-    let tag = u32::from(step.opcode.tag());
     let answer = match step.opcode {
-        Opcode::Xconst64 | Opcode::FConst64 => Emitter::emit_const(
-            machine,
-            tag,
-            step.regs[0],
-            u128::from(i64::cast_unsigned(step.immediate)),
-        ),
-        Opcode::Xmov | Opcode::Fmov => {
-            Emitter::emit_move(machine, tag, step.regs[0], step.regs[1])
+        Opcode::Xconst64 => {
+            Emitter::emit_Xconst64(machine, step.regs[0], step.immediate)
         }
-        Opcode::Xadd64 => Emitter::emit_binary(
+        Opcode::FConst64 => {
+            Emitter::emit_FConst64(machine, step.regs[0], step.immediate)
+        }
+        Opcode::Xmov => Emitter::emit_Xmov(machine, step.regs[0], step.regs[1]),
+        Opcode::Fmov => Emitter::emit_Fmov(machine, step.regs[0], step.regs[1]),
+        Opcode::Xadd64 => Emitter::emit_Xadd64(
             machine,
-            tag,
             step.regs[0],
             step.regs[1],
             step.regs[2],
         ),
-        Opcode::Ret => Emitter::emit_return(machine),
+        Opcode::Ret => Emitter::emit_Ret(machine),
         other => panic!("this fixture writes no {other:?}"),
     };
     answer.expect("the directive the file spells is one this machine writes");

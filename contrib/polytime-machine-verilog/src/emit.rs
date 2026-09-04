@@ -12,7 +12,10 @@
 //! and read a cycle later rather than decoded by a second block that a single
 //! pass could not reach back into.
 
-use ::polyasm_format::executable::Opcode;
+use ::polyasm_format::{
+    executable::Opcode,
+    width::{Extension, Width, extension, width},
+};
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::{bail, error};
 
@@ -34,50 +37,431 @@ fn admits(registers: u32, register: u8) -> Result<()> {
     Ok(())
 }
 
-/// Answers the Verilog operator one PolyASM step is spelled with.
+/// One Verilog operator, named by what it computes.
 ///
-/// The tag is read through the format that published it, so this names an
-/// operator for an opcode and never an opcode of its own.
-fn operator(operation: u32) -> Result<(&'static str, bool)> {
-    Ok(match named(operation)? {
-        Opcode::Xadd32 | Opcode::Xadd64 => (" + ", false),
-        Opcode::Xsub32 | Opcode::Xsub64 => (" - ", false),
-        Opcode::XMul32 | Opcode::XMul64 => (" * ", false),
-        Opcode::XBand32 | Opcode::XBand64 => (" & ", false),
-        Opcode::XBor32 | Opcode::XBor64 => (" | ", false),
-        Opcode::XBxor32 | Opcode::XBxor64 => (" ^ ", false),
-        Opcode::Xshl32 | Opcode::Xshl64 => (" << ", false),
-        Opcode::Xshr32U | Opcode::Xshr64U => (" >> ", false),
-        Opcode::XDiv32U | Opcode::XDiv64U => (" / ", false),
-        Opcode::XRem32U | Opcode::XRem64U => (" % ", false),
-        Opcode::Xeq32 | Opcode::Xeq64 => (" == ", true),
-        Opcode::Xneq32 | Opcode::Xneq64 => (" != ", true),
-        Opcode::Xult32 | Opcode::Xult64 => (" < ", true),
-        Opcode::Xulteq32 | Opcode::Xulteq64 => (" <= ", true),
+/// The characters live here and nowhere else. Every shape below names an
+/// operator by identity and asks this for the text, which is what keeps the
+/// half of this design that writes the module and the half that evaluates it
+/// beside it reading one statement. They did not: the evaluation matched the
+/// emitter's *display string* against literals, so the meaning of a row was
+/// read out of its spelling. A row respelled -- a space moved, `>>>` written
+/// `>>> ` -- would still emit correct Verilog and leave the evaluation with
+/// no arm, and the row would answer "this design performs no arithmetic
+/// here", which every census in this crate reads as a row the design has not
+/// got. Spelling is what a name is written as; it is never where a name
+/// comes from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Operator {
+    Add,
+    Subtract,
+    Multiply,
+    And,
+    Or,
+    Xor,
+    Divide,
+    Remainder,
+    ShiftLeft,
+    ShiftRight,
+    ShiftRightArithmetic,
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+}
+
+impl Operator {
+    /// Returns the characters Verilog spells this operator with.
+    const fn text(self) -> &'static str {
+        match self {
+            Self::Add => " + ",
+            Self::Subtract => " - ",
+            Self::Multiply => " * ",
+            Self::And => " & ",
+            Self::Or => " | ",
+            Self::Xor => " ^ ",
+            Self::Divide => " / ",
+            Self::Remainder => " % ",
+            Self::ShiftLeft => " << ",
+            Self::ShiftRight => " >> ",
+            Self::ShiftRightArithmetic => " >>> ",
+            Self::Equal => " == ",
+            Self::NotEqual => " != ",
+            Self::Less => " < ",
+            Self::LessOrEqual => " <= ",
+            Self::Greater => " > ",
+            Self::GreaterOrEqual => " >= ",
+        }
+    }
+}
+
+/// The rows a plain infix expression at the row's width answers.
+///
+/// Each shape below carries only the operators that shape admits, so a
+/// combination this design has no arithmetic for is one the type cannot hold
+/// and not one a wildcard answers for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Infix {
+    Add,
+    Subtract,
+    Multiply,
+    And,
+    Or,
+    Xor,
+    Divide,
+    Remainder,
+}
+
+impl Infix {
+    /// Returns the operator this row is written with.
+    const fn operator(self) -> Operator {
+        match self {
+            Self::Add => Operator::Add,
+            Self::Subtract => Operator::Subtract,
+            Self::Multiply => Operator::Multiply,
+            Self::And => Operator::And,
+            Self::Or => Operator::Or,
+            Self::Xor => Operator::Xor,
+            Self::Divide => Operator::Divide,
+            Self::Remainder => Operator::Remainder,
+        }
+    }
+}
+
+/// Which half of a division a row keeps.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Ratio {
+    Quotient,
+    Residue,
+}
+
+impl Ratio {
+    /// Returns the operator this row is written with.
+    const fn operator(self) -> Operator {
+        match self {
+            Self::Quotient => Operator::Divide,
+            Self::Residue => Operator::Remainder,
+        }
+    }
+}
+
+/// Which way a shift or a rotation moves.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Direction {
+    Left,
+    Right,
+}
+
+impl Direction {
+    /// Returns the shift operator this direction is written with.
+    const fn operator(self) -> Operator {
+        match self {
+            Self::Left => Operator::ShiftLeft,
+            Self::Right => Operator::ShiftRight,
+        }
+    }
+
+    /// Returns the way back, which is the second shift a rotation is.
+    const fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
+/// The four unsigned comparisons this design writes a relation for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Comparison {
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+}
+
+impl Comparison {
+    /// Returns the operator this comparison is written with.
+    const fn operator(self) -> Operator {
+        match self {
+            Self::Equal => Operator::Equal,
+            Self::NotEqual => Operator::NotEqual,
+            Self::Less => Operator::Less,
+            Self::LessOrEqual => Operator::LessOrEqual,
+        }
+    }
+}
+
+/// The two orderings a signed relation asks.
+///
+/// Equality reads no sign, so the signed family has two rows where the
+/// unsigned one has four. The type says so, rather than an arm answering the
+/// other two with something.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Order {
+    Less,
+    LessOrEqual,
+}
+
+impl Order {
+    /// Returns the operator this ordering is written with.
+    const fn operator(self) -> Operator {
+        match self {
+            Self::Less => Operator::Less,
+            Self::LessOrEqual => Operator::LessOrEqual,
+        }
+    }
+}
+
+/// Which of two operands a choice keeps.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Extreme {
+    Minimum,
+    Maximum,
+}
+
+impl Extreme {
+    /// Returns the comparison this choice is decided by.
+    const fn operator(self) -> Operator {
+        match self {
+            Self::Minimum => Operator::Less,
+            Self::Maximum => Operator::Greater,
+        }
+    }
+}
+
+/// The five shapes that read one operand and no second.
+///
+/// Which spellings these are is stated once, by [`Spelling::unary`]. Both the
+/// directive that writes them and the evaluation that performs them ask that
+/// call and then match this closed set, so neither reaches a wildcard and
+/// neither can answer a two-operand row as though it were one of these.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Unary {
+    /// `-left`, at the row's width, filled above.
+    Negate,
+
+    /// `~left`, at the row's width, filled above.
+    Not,
+
+    /// `($signed(left) < 0) ? -left : left`.
+    Absolute,
+
+    /// A priority chain over the operand's bits, `true` from the top down.
+    Scan(bool),
+
+    /// The sum of the operand's bits, which is a population count.
+    Population,
+}
+
+/// What shape of Verilog expression one arithmetic row is written as.
+///
+/// Signedness is not part of a Verilog operator: it belongs to the operands,
+/// so a signed row differs from its unsigned twin in how the operands are
+/// written and not in the character between them. Three shapes beyond a plain
+/// infix are needed because Verilog answers them directly and nothing else
+/// does: a shift whose count PolyASM reads modulo the width, a choice between
+/// the two operands, and a rotation, which is two shifts and an or.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Spelling {
+    /// `left op right`, at the row's width, filled above.
+    Plain(Infix),
+
+    /// `$signed(left) op $signed(right)`, at the row's width, filled above.
+    Signed(Ratio),
+
+    /// `left op count`, the count cut to the bits the width admits.
+    Shift(Direction),
+
+    /// `$signed(left) >>> count`, which is what makes the shift arithmetic.
+    ///
+    /// It carries no direction: an arithmetic shift only moves right, because
+    /// moving left fills from the bottom and the sign is at the top.
+    SignedShift,
+
+    /// `(left op right) ? 1 : 0`, over unsigned operands.
+    Relation(Comparison),
+
+    /// `($signed(left) op $signed(right)) ? 1 : 0`.
+    SignedRelation(Order),
+
+    /// `(left op right) ? left : right`, over unsigned operands.
+    ///
+    /// The comparison is what a minimum and a maximum differ in, and the two
+    /// arms are always the operands in that order, so which of the two the
+    /// row is says which comparison is written.
+    Choice(Extreme),
+
+    /// `($signed(left) op $signed(right)) ? left : right`.
+    ///
+    /// The arms stay unsigned: it is which operand is chosen that the sign
+    /// decides, and not what the chosen bits are.
+    SignedChoice(Extreme),
+
+    /// `(left way count) | (left back (bits - count))`.
+    ///
+    /// A rotation left is a shift left over a shift right and a rotation
+    /// right is the mirror, so one direction states both shifts and the
+    /// second is [`Direction::opposite`] rather than a second thing written
+    /// down. A count of zero makes that second shift move by the whole width,
+    /// which empties it, and the first shift then answers the operand back,
+    /// which is what a rotation by nothing means.
+    Rotate(Direction),
+
+    /// `-left`, at the row's width, filled above.
+    Negate,
+
+    /// `~left`, at the row's width, filled above.
+    Not,
+
+    /// `($signed(left) < 0) ? -left : left`.
+    Absolute,
+
+    /// A priority chain over the operand's bits, answering the index of the
+    /// first set one and the width where none is.
+    ///
+    /// `true` walks from the top bit down, which is a count of leading
+    /// zeroes; `false` walks from the bottom up, which is a count of trailing
+    /// ones' absence. Verilog has no operator for either, and the chain is
+    /// what synthesis turns into a priority encoder, so the design states it
+    /// rather than reaching for a system function a synthesiser need not have.
+    Scan(bool),
+
+    /// `(condition != 0) ? when_true : when_false`, every operand read at the
+    /// row's width.
+    ///
+    /// It reads three operands and is neither the one-operand shape nor the
+    /// two-operand one, which is why the directive that carries it is its own
+    /// and the two that carry the others refuse it by name.
+    Conditional,
+
+    /// `left * right + addend`, at the row's width.
+    Accumulate,
+
+    /// The sum of the operand's bits, which is a population count.
+    ///
+    /// Written as an addition of one-bit selects rather than `$countones`,
+    /// which is a SystemVerilog system function and not something every
+    /// simulator or synthesiser answers. The sum sits in an assignment whose
+    /// left side is the register file's own width, so every term is widened
+    /// to that width before it is added and the total cannot wrap.
+    Population,
+}
+
+impl Spelling {
+    /// Answers the one-operand shape this spelling is, where it is one.
+    ///
+    /// Which spellings read a single operand is the whole of what separates a
+    /// one-operand directive from a two-operand one here, and it is stated
+    /// only in this call. A caller that asks gets the shape itself rather
+    /// than a yes, so what it matches next is a closed set of five and not
+    /// the whole spelling table with a wildcard under it.
+    const fn unary(self) -> Option<Unary> {
+        match self {
+            Self::Negate => Some(Unary::Negate),
+            Self::Not => Some(Unary::Not),
+            Self::Absolute => Some(Unary::Absolute),
+            Self::Scan(leading) => Some(Unary::Scan(leading)),
+            Self::Population => Some(Unary::Population),
+            Self::Plain(_)
+            | Self::Signed(_)
+            | Self::Shift(_)
+            | Self::SignedShift
+            | Self::Relation(_)
+            | Self::SignedRelation(_)
+            | Self::Choice(_)
+            | Self::SignedChoice(_)
+            | Self::Rotate(_)
+            | Self::Conditional
+            | Self::Accumulate => None,
+        }
+    }
+}
+
+/// Answers the Verilog expression one PolyASM step is spelled with.
+///
+/// The tag is read through the format that published it, so this names a
+/// spelling for an opcode and never an opcode of its own.
+fn spelling(opcode: Opcode) -> Result<Spelling> {
+    Ok(match opcode {
+        Opcode::Xadd32 | Opcode::Xadd64 => Spelling::Plain(Infix::Add),
+        Opcode::Xsub32 | Opcode::Xsub64 => Spelling::Plain(Infix::Subtract),
+        Opcode::XMul32 | Opcode::XMul64 => Spelling::Plain(Infix::Multiply),
+        Opcode::XBand32 | Opcode::XBand64 => Spelling::Plain(Infix::And),
+        Opcode::XBor32 | Opcode::XBor64 => Spelling::Plain(Infix::Or),
+        Opcode::XBxor32 | Opcode::XBxor64 => Spelling::Plain(Infix::Xor),
+        Opcode::Xshl32
+        | Opcode::Xshl64
+        | Opcode::Xshl32U6
+        | Opcode::Xshl64U6 => Spelling::Shift(Direction::Left),
+        Opcode::Xshr32U
+        | Opcode::Xshr64U
+        | Opcode::Xshr32UU6
+        | Opcode::Xshr64UU6 => Spelling::Shift(Direction::Right),
+        Opcode::Xshr32S
+        | Opcode::Xshr64S
+        | Opcode::Xshr32SU6
+        | Opcode::Xshr64SU6 => Spelling::SignedShift,
+        Opcode::Xrotl32 | Opcode::Xrotl64 => Spelling::Rotate(Direction::Left),
+        Opcode::Xrotr32 | Opcode::Xrotr64 => Spelling::Rotate(Direction::Right),
+        Opcode::XDiv32U | Opcode::XDiv64U => Spelling::Plain(Infix::Divide),
+        Opcode::XRem32U | Opcode::XRem64U => Spelling::Plain(Infix::Remainder),
+        Opcode::XDiv32S | Opcode::XDiv64S => Spelling::Signed(Ratio::Quotient),
+        Opcode::XRem32S | Opcode::XRem64S => Spelling::Signed(Ratio::Residue),
+        Opcode::Xeq32 | Opcode::Xeq64 => Spelling::Relation(Comparison::Equal),
+        Opcode::Xneq32 | Opcode::Xneq64 => {
+            Spelling::Relation(Comparison::NotEqual)
+        }
+        Opcode::Xult32 | Opcode::Xult64 => Spelling::Relation(Comparison::Less),
+        Opcode::Xulteq32 | Opcode::Xulteq64 => {
+            Spelling::Relation(Comparison::LessOrEqual)
+        }
+        Opcode::Xslt32 | Opcode::Xslt64 => {
+            Spelling::SignedRelation(Order::Less)
+        }
+        Opcode::Xslteq32 | Opcode::Xslteq64 => {
+            Spelling::SignedRelation(Order::LessOrEqual)
+        }
+        Opcode::Xmin32U | Opcode::Xmin64U => Spelling::Choice(Extreme::Minimum),
+        Opcode::Xmax32U | Opcode::Xmax64U => Spelling::Choice(Extreme::Maximum),
+        Opcode::Xmin32S | Opcode::Xmin64S => {
+            Spelling::SignedChoice(Extreme::Minimum)
+        }
+        Opcode::Xmax32S | Opcode::Xmax64S => {
+            Spelling::SignedChoice(Extreme::Maximum)
+        }
+        Opcode::Xneg32 | Opcode::Xneg64 => Spelling::Negate,
+        Opcode::XBnot32 | Opcode::XBnot64 => Spelling::Not,
+        Opcode::XAbs32 | Opcode::XAbs64 => Spelling::Absolute,
+        Opcode::Xclz32 | Opcode::Xclz64 => Spelling::Scan(true),
+        Opcode::Xctz32 | Opcode::Xctz64 => Spelling::Scan(false),
+        Opcode::Xpopcnt32 | Opcode::Xpopcnt64 => Spelling::Population,
+        Opcode::XSelect32 | Opcode::XSelect64 => Spelling::Conditional,
+        Opcode::Xmadd32 | Opcode::Xmadd64 => Spelling::Accumulate,
         Opcode::Xadd32U8
         | Opcode::Xadd32U32
         | Opcode::Xadd64U8
-        | Opcode::Xadd64U32 => (" + ", false),
+        | Opcode::Xadd64U32 => Spelling::Plain(Infix::Add),
         Opcode::Xsub32U8
         | Opcode::Xsub32U32
         | Opcode::Xsub64U8
-        | Opcode::Xsub64U32 => (" - ", false),
+        | Opcode::Xsub64U32 => Spelling::Plain(Infix::Subtract),
         Opcode::Xmul32S8
         | Opcode::Xmul32S32
         | Opcode::Xmul64S8
-        | Opcode::Xmul64S32 => (" * ", false),
+        | Opcode::Xmul64S32 => Spelling::Plain(Infix::Multiply),
         Opcode::Xband32S8
         | Opcode::Xband32S32
         | Opcode::Xband64S8
-        | Opcode::Xband64S32 => (" & ", false),
+        | Opcode::Xband64S32 => Spelling::Plain(Infix::And),
         Opcode::Xbor32S8
         | Opcode::Xbor32S32
         | Opcode::Xbor64S8
-        | Opcode::Xbor64S32 => (" | ", false),
+        | Opcode::Xbor64S32 => Spelling::Plain(Infix::Or),
         Opcode::Xbxor32S8
         | Opcode::Xbxor32S32
         | Opcode::Xbxor64S8
-        | Opcode::Xbxor64S32 => (" ^ ", false),
+        | Opcode::Xbxor64S32 => Spelling::Plain(Infix::Xor),
         opcode => bail!(Unsupported, "this design cannot spell {opcode:?}"),
     })
 }
@@ -87,14 +471,14 @@ fn operator(operation: u32) -> Result<(&'static str, bool)> {
 /// Signedness is not part of the operator in Verilog: it is a property of
 /// the operands, so the comparator wraps them in `$signed` instead and the
 /// operator stays the same either way.
-const fn relational(relation: Relation) -> &'static str {
+const fn relational(relation: Relation) -> Operator {
     match relation {
-        Relation::Equal | Relation::Zero => " == ",
-        Relation::Greater => " > ",
-        Relation::GreaterOrEqual => " >= ",
-        Relation::Less => " < ",
-        Relation::LessOrEqual => " <= ",
-        Relation::NotEqual | Relation::NotZero => " != ",
+        Relation::Equal | Relation::Zero => Operator::Equal,
+        Relation::Greater => Operator::Greater,
+        Relation::GreaterOrEqual => Operator::GreaterOrEqual,
+        Relation::Less => Operator::Less,
+        Relation::LessOrEqual => Operator::LessOrEqual,
+        Relation::NotEqual | Relation::NotZero => Operator::NotEqual,
     }
 }
 
@@ -141,6 +525,187 @@ pub(crate) fn named(operation: u32) -> Result<Opcode> {
         .ok()
         .and_then(Opcode::from_tag)
         .ok_or_else(|| error!(Unsupported, "no opcode is tagged {operation}"))
+}
+
+/// Answers what one arithmetic row leaves in its destination register.
+///
+/// This is the design's *other* half. The text written above is what the
+/// hardware computes and this is what the evaluation beside it computes on
+/// one clock edge. Two separate readings of the instruction set leave a row
+/// the emitter names an operator for and the evaluation has no arm for, which
+/// reaches the hardware as an arm nothing beside it runs. Both read
+/// [`spelling`] here, so a row spelled is a row performed, and the census
+/// that counts the difference has nothing left to count for the rows in that
+/// table.
+///
+/// That the two share a table does not make the arithmetic self-confirming.
+/// What the emitted text computes is settled by a simulator, in
+/// `tests/simulate.rs`, against a statement of PolyASM's meaning written
+/// there and nowhere near here.
+///
+/// The six extensions are read the same way and from the same place. They
+/// carry no [`Spelling`] because they are not arithmetic, and until the
+/// registry stated how many low bits each one reads this half had no way to
+/// perform them that was not a second reading of the opcode's name: the
+/// design spelled all six and the evaluation beside it refused all six, so
+/// what the hardware answered for them was checked by nothing. Both halves
+/// ask [`extension`] now.
+///
+/// `right` is absent for the three one-operand rows and required by every
+/// other, so a two-operand row reached without one answers absent rather than
+/// reading a number nothing supplied.
+///
+/// The three answers are three different things and each has its own place. A
+/// row this design writes no arithmetic for answers `Ok(None)`, and the
+/// caller is what names it. A row whose *operands* have no answer, which is
+/// every division by a divisor the width reads as zero, answers `Err`, and
+/// the kind is not `Unsupported`, because a refusal spelled that way is read
+/// everywhere in this tree as a target lacking the row. It does not lack it.
+pub fn performed(
+    opcode: Opcode,
+    left: u64,
+    right: Option<u64>,
+    addend: Option<u64>,
+) -> Result<Option<u64>> {
+    if let Some(reads) = extension(opcode) {
+        return Ok(Some(reads.extended(left)));
+    }
+    let (Some(at), Ok(named)) = (width(opcode), spelling(opcode)) else {
+        return Ok(None);
+    };
+    let first = at.narrowed(left);
+    let signed = at.signed(left);
+    if let Some(one) = named.unary() {
+        return Ok(Some(match one {
+            Unary::Not => at.narrowed(!first),
+            Unary::Negate => at.narrowed(first.wrapping_neg()),
+            Unary::Absolute if signed < 0 => at.narrowed(first.wrapping_neg()),
+            Unary::Absolute => first,
+            Unary::Scan(true) => u64::from(
+                first
+                    .leading_zeros()
+                    .saturating_sub(u64::BITS.saturating_sub(at.bits())),
+            ),
+            Unary::Scan(false) => {
+                u64::from(Ord::min(first.trailing_zeros(), at.bits()))
+            }
+            Unary::Population => u64::from(first.count_ones()),
+        }));
+    }
+    let Some(whole) = right else {
+        return Ok(None);
+    };
+    let second = at.narrowed(whole);
+    let other = at.signed(whole);
+    let moved = at.shift_count(whole);
+    let held = |taken: bool| u64::from(taken);
+    Ok(Some(match named {
+        Spelling::Negate
+        | Spelling::Not
+        | Spelling::Absolute
+        | Spelling::Scan(_)
+        | Spelling::Population => {
+            return Ok(None);
+        }
+        Spelling::Conditional => {
+            let Some(carried) = addend else {
+                return Ok(None);
+            };
+            if at.truth(left) {
+                second
+            } else {
+                at.narrowed(carried)
+            }
+        }
+        Spelling::Accumulate => {
+            let Some(carried) = addend else {
+                return Ok(None);
+            };
+            at.narrowed(
+                first
+                    .wrapping_mul(second)
+                    .wrapping_add(at.narrowed(carried)),
+            )
+        }
+        Spelling::Plain(Infix::Add) => at.narrowed(first.wrapping_add(second)),
+        Spelling::Plain(Infix::Subtract) => {
+            at.narrowed(first.wrapping_sub(second))
+        }
+        Spelling::Plain(Infix::Multiply) => {
+            at.narrowed(first.wrapping_mul(second))
+        }
+        Spelling::Plain(Infix::And) => first & second,
+        Spelling::Plain(Infix::Or) => first | second,
+        Spelling::Plain(Infix::Xor) => first ^ second,
+        Spelling::Plain(Infix::Divide) => {
+            first.wrapping_div(divisor(at, whole)?)
+        }
+        Spelling::Plain(Infix::Remainder) => {
+            first.wrapping_rem(divisor(at, whole)?)
+        }
+        Spelling::Signed(Ratio::Quotient) => at.narrowed(
+            signed
+                .wrapping_div(at.signed(divisor(at, whole)?))
+                .cast_unsigned(),
+        ),
+        Spelling::Signed(Ratio::Residue) => at.narrowed(
+            signed
+                .wrapping_rem(at.signed(divisor(at, whole)?))
+                .cast_unsigned(),
+        ),
+        Spelling::Shift(Direction::Left) => {
+            at.narrowed(first.wrapping_shl(moved))
+        }
+        Spelling::Shift(Direction::Right) => first.wrapping_shr(moved),
+        Spelling::SignedShift => {
+            at.narrowed(signed.wrapping_shr(moved).cast_unsigned())
+        }
+        Spelling::Rotate(Direction::Left) => at.narrowed(
+            first.wrapping_shl(moved)
+                | first.wrapping_shr(at.bits().wrapping_sub(moved)),
+        ),
+        Spelling::Rotate(Direction::Right) => at.narrowed(
+            first.wrapping_shr(moved)
+                | first.wrapping_shl(at.bits().wrapping_sub(moved)),
+        ),
+        Spelling::Relation(Comparison::Equal) => held(first == second),
+        Spelling::Relation(Comparison::NotEqual) => held(first != second),
+        Spelling::Relation(Comparison::Less) => held(first < second),
+        Spelling::Relation(Comparison::LessOrEqual) => held(first <= second),
+        Spelling::SignedRelation(Order::Less) => held(signed < other),
+        Spelling::SignedRelation(Order::LessOrEqual) => held(signed <= other),
+        Spelling::Choice(Extreme::Minimum) => Ord::min(first, second),
+        Spelling::Choice(Extreme::Maximum) => Ord::max(first, second),
+        Spelling::SignedChoice(Extreme::Minimum) => {
+            if signed < other {
+                first
+            } else {
+                second
+            }
+        }
+        Spelling::SignedChoice(Extreme::Maximum) => {
+            if signed > other {
+                first
+            } else {
+                second
+            }
+        }
+    }))
+}
+
+/// Answers the divisor a division of one width names, or refuses.
+///
+/// [`Width::divisor`] is the format's statement that a division by zero has
+/// no answer in PolyASM. The refusal is spelled here once so the four
+/// division rows cannot disagree about it, and it names the divisor rather
+/// than the row, because the row is not the thing that is wrong.
+fn divisor(at: Width, named: u64) -> Result<u64> {
+    at.divisor(named).ok_or_else(|| {
+        error!(
+            InvalidData,
+            "a division names a divisor the width it reads at makes zero"
+        )
+    })
 }
 
 /// Writes one comparison operand, narrowed and signed the way its tag asks.
@@ -391,24 +956,138 @@ pub fn binary(
     admits(registers, into)?;
     admits(registers, left)?;
     admits(registers, right)?;
-    let (operator, comparison) = operator(operation)?;
+    let opcode = named(operation)?;
+    let spelling = spelling(opcode)?;
+    let at = operand_width(opcode)?;
     arm(sink, options, position)?;
     sink.indent(ARM + 1)?;
     sink.register(into)?;
     sink.text(" <= ")?;
-    if comparison {
-        sink.text("(")?;
-    }
-    sink.register(left)?;
-    sink.text(operator)?;
-    sink.register(right)?;
-    if comparison {
-        sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+    match spelling {
+        Spelling::Negate
+        | Spelling::Not
+        | Spelling::Absolute
+        | Spelling::Scan(_)
+        | Spelling::Population => bail!(
+            Unsupported,
+            "{opcode:?} reads one operand and this directive names two"
+        ),
+        Spelling::Conditional | Spelling::Accumulate => bail!(
+            Unsupported,
+            "{opcode:?} reads three operands and this directive names two"
+        ),
+        Spelling::Plain(row) => {
+            fill(sink, at)?;
+            operand(sink, left, at, false)?;
+            sink.text(row.operator().text())?;
+            operand(sink, right, at, false)?;
+            fill_end(sink, at)?;
+        }
+        Spelling::Signed(half) => {
+            fill(sink, at)?;
+            operand(sink, left, at, true)?;
+            sink.text(half.operator().text())?;
+            operand(sink, right, at, true)?;
+            fill_end(sink, at)?;
+        }
+        Spelling::Shift(way) => {
+            fill(sink, at)?;
+            operand(sink, left, at, false)?;
+            sink.text(way.operator().text())?;
+            count(sink, right, at)?;
+            fill_end(sink, at)?;
+        }
+        Spelling::SignedShift => {
+            fill(sink, at)?;
+            operand(sink, left, at, true)?;
+            sink.text(Operator::ShiftRightArithmetic.text())?;
+            count(sink, right, at)?;
+            fill_end(sink, at)?;
+        }
+        Spelling::Relation(comparison) => {
+            sink.text("(")?;
+            operand(sink, left, at, false)?;
+            sink.text(comparison.operator().text())?;
+            operand(sink, right, at, false)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+        Spelling::SignedRelation(order) => {
+            sink.text("(")?;
+            operand(sink, left, at, true)?;
+            sink.text(order.operator().text())?;
+            operand(sink, right, at, true)?;
+            sink.text(") ? {{(XLEN-1){1'b0}}, 1'b1} : {XLEN{1'b0}}")?;
+        }
+        Spelling::Choice(extreme) => {
+            fill(sink, at)?;
+            chosen(sink, left, right, at, extreme, false)?;
+            fill_end(sink, at)?;
+        }
+        Spelling::SignedChoice(extreme) => {
+            fill(sink, at)?;
+            chosen(sink, left, right, at, extreme, true)?;
+            fill_end(sink, at)?;
+        }
+        Spelling::Rotate(way) => {
+            fill(sink, at)?;
+            rotated(sink, left, right, at, way)?;
+            fill_end(sink, at)?;
+        }
     }
     sink.text(";")?;
     sink.newline()?;
     transfer(sink, options, ARM + 1, position + 1)?;
     arm_end(sink)
+}
+
+/// Writes the ternary a minimum or a maximum is.
+///
+/// The comparison decides and the arms are the operands themselves, never
+/// their signed readings: `$signed` states how to *compare* two words and
+/// what is written back is the word.
+fn chosen(
+    sink: &mut Sink<'_>,
+    left: u8,
+    right: u8,
+    at: Width,
+    extreme: Extreme,
+    signed: bool,
+) -> Result<()> {
+    sink.text("(")?;
+    operand(sink, left, at, signed)?;
+    sink.text(extreme.operator().text())?;
+    operand(sink, right, at, signed)?;
+    sink.text(") ? ")?;
+    operand(sink, left, at, false)?;
+    sink.text(" : ")?;
+    operand(sink, right, at, false)
+}
+
+/// Writes the pair of shifts a rotation is.
+///
+/// The second shift moves by the width less the count, so a count of zero
+/// moves it off the end of the operand and leaves the first shift, which
+/// moved by nothing, holding the whole answer. The width is the format's and
+/// not a number written here, which is what keeps the two families apart.
+fn rotated(
+    sink: &mut Sink<'_>,
+    left: u8,
+    right: u8,
+    at: Width,
+    way: Direction,
+) -> Result<()> {
+    sink.text("(")?;
+    operand(sink, left, at, false)?;
+    sink.text(way.operator().text())?;
+    count(sink, right, at)?;
+    sink.text(") | (")?;
+    operand(sink, left, at, false)?;
+    sink.text(way.opposite().operator().text())?;
+    sink.text("(")?;
+    sink.decimal(u64::from(at.bits()))?;
+    sink.text(" - ")?;
+    count(sink, right, at)?;
+    sink.text("))")
 }
 
 /// Writes the arm one unary step becomes.
@@ -428,22 +1107,44 @@ pub fn unary(
     sink.indent(ARM + 1)?;
     sink.register(into)?;
     sink.text(" <= ")?;
-    match opcode {
-        Opcode::Xneg32 | Opcode::Xneg64 => {
-            sink.text("-")?;
-            sink.register(from)?;
+    match extension(opcode) {
+        Some(reads) => extended(sink, from, reads)?,
+        None => {
+            let at = operand_width(opcode)?;
+            match spelling(opcode)?.unary() {
+                Some(Unary::Negate) => {
+                    fill(sink, at)?;
+                    sink.text("-")?;
+                    operand(sink, from, at, false)?;
+                    fill_end(sink, at)?;
+                }
+                Some(Unary::Not) => {
+                    fill(sink, at)?;
+                    sink.text("~")?;
+                    operand(sink, from, at, false)?;
+                    fill_end(sink, at)?;
+                }
+                Some(Unary::Absolute) => {
+                    fill(sink, at)?;
+                    sink.text("(")?;
+                    operand(sink, from, at, true)?;
+                    sink.text(" < 0) ? -")?;
+                    operand(sink, from, at, false)?;
+                    sink.text(" : ")?;
+                    operand(sink, from, at, false)?;
+                    fill_end(sink, at)?;
+                }
+                Some(Unary::Scan(leading)) => {
+                    scanned(sink, from, at, leading)?;
+                }
+                Some(Unary::Population) => population(sink, from, at)?,
+                None => bail!(
+                    Unsupported,
+                    "{opcode:?} reads two operands and this directive names \
+                     one"
+                ),
+            }
         }
-        Opcode::XBnot32 | Opcode::XBnot64 => {
-            sink.text("~")?;
-            sink.register(from)?;
-        }
-        Opcode::Zext8 | Opcode::Zext16 | Opcode::Zext32 => {
-            extended(sink, from, kept(opcode), false)?
-        }
-        Opcode::Sext8 | Opcode::Sext16 | Opcode::Sext32 => {
-            extended(sink, from, kept(opcode), true)?
-        }
-        opcode => bail!(Unsupported, "this design cannot spell {opcode:?}"),
     }
     sink.text(";")?;
     sink.newline()?;
@@ -451,29 +1152,271 @@ pub fn unary(
     arm_end(sink)
 }
 
-/// Answers how many bits one extension keeps.
-fn kept(opcode: Opcode) -> u32 {
-    match opcode {
-        Opcode::Zext8 | Opcode::Sext8 => 8,
-        Opcode::Zext16 | Opcode::Sext16 => 16,
-        _ => 32,
-    }
+/// Writes the one arm a conditional move is.
+///
+/// `x[into] <= (condition != 0) ? when_true : when_false`, every operand read
+/// at the row's width and the answer filled above at a narrow one.
+///
+/// **The condition is read at the row's width**, which
+/// [`Width::truth`] states: `XSelect32` asks its low word and `XSelect64` the
+/// whole register. Three machines each answered that for themselves and no
+/// two agreed, so this one reads it from the format and states nothing of its
+/// own.
+pub fn conditional_move(
+    sink: &mut Sink<'_>,
+    options: &VerilogMachineOptions,
+    position: u32,
+    registers: u32,
+    operation: u32,
+    into: u8,
+    condition: u8,
+    when_true: u8,
+    when_false: u8,
+) -> Result<()> {
+    admits(registers, into)?;
+    admits(registers, condition)?;
+    admits(registers, when_true)?;
+    admits(registers, when_false)?;
+    let opcode = named(operation)?;
+    let at = operand_width(opcode)?;
+    arm(sink, options, position)?;
+    sink.indent(ARM + 1)?;
+    sink.register(into)?;
+    sink.text(" <= ")?;
+    fill(sink, at)?;
+    sink.text("(")?;
+    operand(sink, condition, at, false)?;
+    sink.text(" != 0) ? ")?;
+    operand(sink, when_true, at, false)?;
+    sink.text(" : ")?;
+    operand(sink, when_false, at, false)?;
+    fill_end(sink, at)?;
+    sink.text(";")?;
+    sink.newline()?;
+    transfer(sink, options, ARM + 1, position + 1)?;
+    arm_end(sink)
 }
 
-/// Writes one extension of the low `bits` of a register.
-fn extended(
+/// Writes the one arm a fused multiply-add is.
+///
+/// `x[into] <= left * right + addend`, at the row's width and filled above at
+/// a narrow one. The product and the sum are inside one fill, so a
+/// thirty-two-bit row loses whatever leaves its low word at the multiply and
+/// again at the add, which is what taking the operation at the width means
+/// everywhere else in this design.
+pub fn multiply_add(
+    sink: &mut Sink<'_>,
+    options: &VerilogMachineOptions,
+    position: u32,
+    registers: u32,
+    operation: u32,
+    into: u8,
+    left: u8,
+    right: u8,
+    addend: u8,
+) -> Result<()> {
+    admits(registers, into)?;
+    admits(registers, left)?;
+    admits(registers, right)?;
+    admits(registers, addend)?;
+    let opcode = named(operation)?;
+    let at = operand_width(opcode)?;
+    arm(sink, options, position)?;
+    sink.indent(ARM + 1)?;
+    sink.register(into)?;
+    sink.text(" <= ")?;
+    fill(sink, at)?;
+    operand(sink, left, at, false)?;
+    sink.text(" * ")?;
+    operand(sink, right, at, false)?;
+    sink.text(" + ")?;
+    operand(sink, addend, at, false)?;
+    fill_end(sink, at)?;
+    sink.text(";")?;
+    sink.newline()?;
+    transfer(sink, options, ARM + 1, position + 1)?;
+    arm_end(sink)
+}
+
+/// Writes the priority chain one bit scan is spelled with.
+///
+/// `x[2][0] ? 0 : x[2][1] ? 1 : ... : <bits>` counts trailing zeroes, and the
+/// same chain walked from the top bit down counts leading ones. The tail is
+/// the width itself, which is what a scan of a register with no bit set
+/// answers, and it is the one answer a chain built by walking the bits cannot
+/// reach any other way.
+///
+/// The chain stops at the bits the row's width admits, so a thirty-two-bit
+/// scan never looks at bit thirty-two and answers thirty-two where its low
+/// word is empty, whatever the half above it holds. The answer is a count and
+/// not a value at the row's width: it fits in a register at either width and
+/// no fill is opened around it.
+fn scanned(
     sink: &mut Sink<'_>,
     from: u8,
-    bits: u32,
-    signed: bool,
+    at: Width,
+    leading: bool,
 ) -> Result<()> {
-    sink.text("{{(XLEN-")?;
-    sink.decimal(u64::from(bits))?;
-    sink.text("){")?;
-    if signed {
+    let bits = at.bits();
+    sink.text("(")?;
+    for step in 0..bits {
+        let bit = if leading {
+            bits.saturating_sub(step).saturating_sub(1)
+        } else {
+            step
+        };
         sink.register(from)?;
         sink.text("[")?;
-        sink.decimal(u64::from(bits) - 1)?;
+        sink.decimal(u64::from(bit))?;
+        sink.text("] ? ")?;
+        sink.decimal(u64::from(step))?;
+        sink.text(" : ")?;
+    }
+    sink.decimal(u64::from(bits))?;
+    sink.text(")")
+}
+
+/// Writes the sum of one operand's bits, which is its population count.
+///
+/// Every term is a one-bit select and the sum is context-determined by the
+/// assignment it sits in, so the addition happens at the file's width and a
+/// count of sixty-four cannot wrap the way it would in a six-bit sum.
+fn population(sink: &mut Sink<'_>, from: u8, at: Width) -> Result<()> {
+    sink.text("(")?;
+    for bit in 0..at.bits() {
+        if bit != 0 {
+            sink.text(" + ")?;
+        }
+        sink.register(from)?;
+        sink.text("[")?;
+        sink.decimal(u64::from(bit))?;
+        sink.text("]")?;
+    }
+    sink.text(")")
+}
+
+/// Answers at what width one row reads its operands, or refuses.
+///
+/// The registry owns the answer. A row this design writes arithmetic for and
+/// the format states no width about is a row nothing here can spell without
+/// guessing one, and a guess is what wrote every thirty-two-bit family at the
+/// file's width.
+fn operand_width(opcode: Opcode) -> Result<Width> {
+    let Some(answer) = width(opcode) else {
+        bail!(
+            Unsupported,
+            "the format states no operand width for {opcode:?}, and this \
+             design will not choose one"
+        )
+    };
+    Ok(answer)
+}
+
+/// Writes one operand, cut to the width the row reads it at.
+///
+/// A row at the file's width is the register and nothing more. A narrower one
+/// is its low bits, and the count comes from the format rather than from a
+/// number written here.
+///
+/// `signed` wraps the operand in `$signed`, which is the only place
+/// signedness lives in Verilog: a signed divide and an unsigned one are the
+/// same `/` over differently read operands, and a design that wrote the
+/// operator twice would be stating the difference in the wrong place.
+fn operand(
+    sink: &mut Sink<'_>,
+    register: u8,
+    at: Width,
+    signed: bool,
+) -> Result<()> {
+    if signed {
+        sink.text("$signed(")?;
+    }
+    sink.register(register)?;
+    if at.is_narrowed() {
+        sink.text("[")?;
+        sink.decimal(u64::from(at.bits()) - 1)?;
+        sink.text(":0]")?;
+    }
+    if signed {
+        sink.text(")")?;
+    }
+    Ok(())
+}
+
+/// Writes one shift count, cut to the bits the row's width admits.
+///
+/// [`Width::shift_count`] is the format's answer that a count is read modulo
+/// the width, and a slice of the low bits is that same mask spelled as
+/// hardware: a thirty-two-bit row keeps five bits and a whole one keeps six,
+/// which is what [`Width::bits`] being a power of two says. Without it
+/// Verilog would take the count at face value and shift the operand to zero
+/// wherever PolyASM says the row moves by nothing at all.
+fn count(sink: &mut Sink<'_>, register: u8, at: Width) -> Result<()> {
+    sink.register(register)?;
+    sink.text("[")?;
+    sink.decimal(u64::from(at.bits().trailing_zeros()) - 1)?;
+    sink.text(":0]")
+}
+
+/// Writes the shift distance one folded shift moves by.
+///
+/// [`count`] cuts a register down to the bits the width admits by slicing it.
+/// A literal cannot be sliced, so the cut is performed instead of spelled,
+/// and [`Width::shift_count`] is what performs it: the format's own statement
+/// that a distance is taken modulo the width, which the interpreter and
+/// pulley were already doing and nothing had written down. Cutting it here
+/// rather than masking the number by hand is what keeps this design and the
+/// software beside it answering one thing for a shift by the width itself.
+fn counted_constant(sink: &mut Sink<'_>, at: Width, count: i64) -> Result<()> {
+    sink.sized_decimal(
+        at.bits().trailing_zeros(),
+        u64::from(at.shift_count(count.cast_unsigned())),
+    )
+}
+
+/// Opens the fill a narrowed result is written into.
+///
+/// The operation inside is self-determined at the width the concatenation
+/// gives it, which is what makes a carry out of the top of a narrowed row
+/// disappear the way PolyASM says it does. Writing the operation at the
+/// file's width instead would keep that carry and answer a different number.
+fn fill(sink: &mut Sink<'_>, at: Width) -> Result<()> {
+    if !at.is_narrowed() {
+        return Ok(());
+    }
+    sink.text("{{(XLEN-")?;
+    sink.decimal(u64::from(at.bits()))?;
+    sink.text("){1'b0}}, (")
+}
+
+/// Closes the fill [`fill`] opened.
+///
+/// A row at the file's width opens no fill and closes none, so it carries no
+/// parentheses at all. A design that wrote a pair around every whole-width
+/// row states the narrowing in the one place it does not apply.
+fn fill_end(sink: &mut Sink<'_>, at: Width) -> Result<()> {
+    if !at.is_narrowed() {
+        return Ok(());
+    }
+    sink.text(")}")
+}
+
+/// Writes one extension of the low bits of a register.
+///
+/// How many bits those are and whether the highest of them fills the register
+/// above itself are both [`Extension`]'s, and this design states neither. It
+/// carried a private `kept` that read the count off the opcode's spelling,
+/// the way five other machines in this tree did, and a spelling is not a
+/// statement: the registry says it now and every one of the six asks it.
+fn extended(sink: &mut Sink<'_>, from: u8, reads: Extension) -> Result<()> {
+    let bits = u64::from(reads.bits());
+    sink.text("{{(XLEN-")?;
+    sink.decimal(bits)?;
+    sink.text("){")?;
+    if reads.is_signed() {
+        sink.register(from)?;
+        sink.text("[")?;
+        sink.decimal(bits.saturating_sub(1))?;
         sink.text("]")?;
     } else {
         sink.text("1'b0")?;
@@ -481,7 +1424,7 @@ fn extended(
     sink.text("}}, ")?;
     sink.register(from)?;
     sink.text("[")?;
-    sink.decimal(u64::from(bits) - 1)?;
+    sink.decimal(bits.saturating_sub(1))?;
     sink.text(":0]}")
 }
 
@@ -673,7 +1616,7 @@ pub fn branch(
     sink.indent(ARM + 1)?;
     sink.text("pc <= (")?;
     compared(sink, options, left, shape.bits, shape.signed)?;
-    sink.text(relational(shape.relation))?;
+    sink.text(relational(shape.relation).text())?;
     match shape.right {
         Right::Second => {
             compared(sink, options, right, shape.bits, shape.signed)?;
@@ -717,21 +1660,62 @@ pub fn binary_constant(
 ) -> Result<()> {
     admits(registers, into)?;
     admits(registers, left)?;
-    let (operator, comparison) = operator(operation)?;
-    if comparison {
-        bail!(
-            Unsupported,
-            "a comparison carries no folded constant in this design"
-        )
-    }
-    let width = options.register_bits;
+    let opcode = named(operation)?;
+    let at = operand_width(opcode)?;
+    let bits = if at.is_narrowed() {
+        at.bits()
+    } else {
+        options.register_bits
+    };
     arm(sink, options, position)?;
     sink.indent(ARM + 1)?;
     sink.register(into)?;
     sink.text(" <= ")?;
-    sink.register(left)?;
-    sink.text(operator)?;
-    sink.sized_hexadecimal(width, masked(immediate.cast_unsigned(), width))?;
+    match spelling(opcode)? {
+        Spelling::Plain(row) => {
+            fill(sink, at)?;
+            operand(sink, left, at, false)?;
+            sink.text(row.operator().text())?;
+            sink.sized_hexadecimal(
+                bits,
+                masked(immediate.cast_unsigned(), bits),
+            )?;
+            fill_end(sink, at)?;
+        }
+        Spelling::Shift(way) => {
+            fill(sink, at)?;
+            operand(sink, left, at, false)?;
+            sink.text(way.operator().text())?;
+            counted_constant(sink, at, immediate)?;
+            fill_end(sink, at)?;
+        }
+        Spelling::SignedShift => {
+            fill(sink, at)?;
+            operand(sink, left, at, true)?;
+            sink.text(Operator::ShiftRightArithmetic.text())?;
+            counted_constant(sink, at, immediate)?;
+            fill_end(sink, at)?;
+        }
+        Spelling::Signed(_)
+        | Spelling::Relation(_)
+        | Spelling::SignedRelation(_)
+        | Spelling::Choice(_)
+        | Spelling::SignedChoice(_)
+        | Spelling::Rotate(_)
+        | Spelling::Negate
+        | Spelling::Not
+        | Spelling::Absolute
+        | Spelling::Scan(_)
+        | Spelling::Population
+        | Spelling::Conditional
+        | Spelling::Accumulate => bail!(
+            Unsupported,
+            "{opcode:?} folds no constant in this design: a plain infix row \
+             and a shift read their right operand as a literal, and a \
+             comparison, a choice and a rotation each read it as something \
+             else"
+        ),
+    }
     sink.text(";")?;
     sink.newline()?;
     transfer(sink, options, ARM + 1, position + 1)?;

@@ -54,6 +54,7 @@
 use ::polyasm_format::{
     access::{Value, access},
     executable::Opcode,
+    width::{Width as Tested, condition, precision},
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
@@ -79,6 +80,26 @@ pub enum Width {
 }
 
 impl Width {
+    /// Answers which of the two files one row writes its answer into, and
+    /// nothing where the row writes no floating register.
+    ///
+    /// [`::polyasm_format::width::precision`] is the floating bank's own
+    /// table and this is the one place that reading crosses into this
+    /// machine's spelling of the two files. Every row below that named
+    /// [`Width::Single`] or [`Width::Double`] out of its own reading of the
+    /// opcode's name was writing the format's answer down a second time, and
+    /// a second statement of a table is the thing this tree keeps finding
+    /// wrong: the same question answered privately in five machines left the
+    /// half above a `FSelect32`'s answer holding a different value on each of
+    /// them.
+    #[inline]
+    pub fn answering(opcode: Opcode) -> Option<Self> {
+        Some(match precision(opcode)? {
+            Tested::Low => Self::Single,
+            Tested::Whole => Self::Double,
+        })
+    }
+
     /// Answers how many hexadecimal digits one literal of this width spells.
     ///
     /// PTX takes a floating literal as the *exact* bit pattern and requires
@@ -203,6 +224,13 @@ pub enum Shape {
     Select {
         /// The file the destination and both sources name.
         width: Width,
+
+        /// How much of the integer register the condition is, which
+        /// [`::polyasm_format::width::condition`] answers and this machine
+        /// does not decide. It is a separate field from `width` because it is
+        /// a separate fact: `width` is the precision of the three float slots
+        /// and says nothing about the integer one between them.
+        tested: Tested,
     },
 
     /// One float register into one integer register.
@@ -281,11 +309,9 @@ pub fn shape(opcode: Opcode) -> Option<Shape> {
             width: Width::Double,
         }),
         Opcode::Fmov => Some(Shape::Move),
-        Opcode::FSelect32 => Some(Shape::Select {
-            width: Width::Single,
-        }),
-        Opcode::FSelect64 => Some(Shape::Select {
-            width: Width::Double,
+        Opcode::FSelect32 | Opcode::FSelect64 => Some(Shape::Select {
+            width: Width::answering(opcode)?,
+            tested: condition(opcode)?,
         }),
         Opcode::F32FromF64 => Some(Shape::Convert {
             mnemonic: "cvt.rn.f32.f64",
@@ -399,11 +425,16 @@ pub fn declare(sink: &mut Sink<'_>, registers: u32) -> Result<()> {
 /// function assumes: a comparison writes the integer file from its first
 /// slot and reads the float file from the two after it, and a select reads
 /// the integer file from its *second*.
+///
+/// `constant` is absent for every shape but [`Shape::Constant`], because
+/// every other shape reads none. It was a bare number, which meant the caller
+/// had to have one for a row that places nothing, and what it had was the
+/// step's immediate field read for a row that carries no immediate.
 pub fn lower(
     sink: &mut Sink<'_>,
     shape: Shape,
     registers: [u8; FLOAT_SLOTS],
-    constant: u64,
+    constant: Option<u64>,
 ) -> Result<()> {
     let [first, second, third, fourth] = registers;
     match shape {
@@ -482,12 +513,18 @@ pub fn lower(
             sink.text(";")?;
             sink.newline()
         }
-        Shape::Select { width } => {
+        Shape::Select { width, tested } => {
             sink.indent(BODY)?;
-            sink.text("setp.ne.u32 ")?;
+            sink.text(match tested {
+                Tested::Low => "setp.ne.u32 ",
+                Tested::Whole => "setp.ne.u64 ",
+            })?;
             sink.predicate(0)?;
             sink.text(", ")?;
-            sink.text(BITS)?;
+            match tested {
+                Tested::Low => sink.text(BITS)?,
+                Tested::Whole => sink.register(second)?,
+            }
             sink.text(", 0;")?;
             sink.newline()?;
             sink.indent(BODY)?;
@@ -503,12 +540,18 @@ pub fn lower(
             sink.newline()
         }
         Shape::Constant { width } => {
+            let Some(placed) = constant else {
+                bail!(
+                    InvalidData,
+                    "a float constant is directed with no value to place"
+                )
+            };
             sink.indent(BODY)?;
             sink.text(width.placed())?;
             sink.float(width, first)?;
             sink.text(", ")?;
             sink.text(width.marker())?;
-            sink.hexadecimal(constant, width.digits())?;
+            sink.hexadecimal(placed, width.digits())?;
             sink.text(";")?;
             sink.newline()
         }
@@ -533,14 +576,28 @@ pub fn lower(
     }
 }
 
-/// Writes the condition a [`Shape::Select`] reads, ahead of the select.
+/// Cuts a [`Shape::Select`]'s condition down to the width it is read at,
+/// ahead of the select, and writes nothing where no cut is needed.
 ///
-/// The format reads a select's condition at thirty-two bits at both widths,
-/// and this machine's integer file is sixty-four wide, so the narrowing is an
-/// instruction and not a spelling. It is written separately from
-/// [`lower`] because it names the *integer* slot, and folding it in would
-/// have made every shape carry an integer operand it does not have.
-pub fn condition(sink: &mut Sink<'_>, register: u8) -> Result<()> {
+/// This machine's integer file is sixty-four wide, so a condition the format
+/// reads whole is tested where it already sits and only a narrowed one costs
+/// an instruction. Which of the two a row asks for is
+/// [`::polyasm_format::width::condition`]'s answer and arrives in
+/// [`Shape::Select`]'s own field; this once cut at thirty-two bits for every
+/// row and said here that the format asked for it, and the format said
+/// nothing about either float row at all.
+///
+/// It is written apart from [`lower`] because it names the *integer* slot,
+/// and folding it in would have made every shape carry an integer operand it
+/// does not have.
+pub fn narrowed(
+    sink: &mut Sink<'_>,
+    tested: Tested,
+    register: u8,
+) -> Result<()> {
+    if !tested.is_narrowed() {
+        return Ok(());
+    }
     sink.indent(BODY)?;
     sink.text("cvt.u32.u64 ")?;
     sink.text(BITS)?;

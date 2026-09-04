@@ -43,6 +43,8 @@
 //!   where they are. `Capabilities` says as much by carrying `VECTOR128` and
 //!   neither wider flag, and only a walk reading the two together hears it.
 
+#![feature(macro_metavar_expr_concat)]
+
 use ::polyasm_format::{
     access::{Access, AddressFamily, Value, access},
     bank::Bank,
@@ -60,6 +62,10 @@ use ::polytime_machine_wasm::{
     consts::{ADDRESSED_BYTES, VECTOR_BYTES},
 };
 use ::wasm_direct_core::error::ErrorKind;
+
+mod common;
+
+use crate::common::Operands;
 
 /// The guest register file this walk directs.
 ///
@@ -198,6 +204,7 @@ fn refused_though_integer() -> Vec<Opcode> {
                 || addresses_what_this_module_cannot(*opcode)
                 || runs_beside_something(*opcode)
                 || reads_a_site_no_module_holds(*opcode)
+                || compares_two_runs_of_bytes(*opcode)
                 || has_no_instruction_at_all(*opcode)
         })
         .collect()
@@ -248,7 +255,8 @@ fn addressed(opcode: Opcode) -> Option<Access> {
 /// spelling. An access of another address width names an offset this module's
 /// memory index does not take.
 fn addresses_at_a_width_this_module_does_not_index(opcode: Opcode) -> bool {
-    addressed(opcode).is_some_and(|shape| shape.address_bytes != ADDRESSED_BYTES)
+    addressed(opcode)
+        .is_some_and(|shape| shape.address_bytes != ADDRESSED_BYTES)
 }
 
 /// A guarded access carries a bound beside the address, and WebAssembly
@@ -329,6 +337,25 @@ fn reads_a_site_no_module_holds(opcode: Opcode) -> bool {
 /// multiply and a shift; a bit mask is a comparison and a negate. Naming them
 /// here says the target has no instruction, which is the claim, and says
 /// nothing about whether one could be built.
+/// WebAssembly moves and fills a run of bytes and compares none.
+///
+/// The four counted-run rows are one column of the registry and do not answer
+/// together here. `memory.copy` and `memory.fill` are single instructions, so
+/// [`Opcode::MemoryCopy`], [`Opcode::MemoryMove`] and [`Opcode::MemorySet`]
+/// are spelled and are on the other side of this line; `memory.copy` is
+/// defined to read the whole source before writing the destination, which is
+/// what the move promises, so the two rows differing only in that promise
+/// reach one instruction.
+///
+/// The comparison has none. It is a loop over the two runs in any spelling,
+/// and writing that loop here is exactly the byte loop these rows exist to
+/// remove, so the row is refused and the guest keeps whatever body it already
+/// had. That this stands alone is the point: the count is what says a
+/// counted run was left in software on this target.
+fn compares_two_runs_of_bytes(opcode: Opcode) -> bool {
+    matches!(opcode, Opcode::MemoryCompare)
+}
+
 fn has_no_instruction_at_all(opcode: Opcode) -> bool {
     matches!(
         opcode,
@@ -385,7 +412,6 @@ fn refused_though_vector() -> Vec<Opcode> {
         .filter(|opcode| {
             carries_a_bound_this_module_does_not_take(*opcode)
                 || permutes_more_than_one_vector(*opcode)
-                || has_no_instruction_in_the_proposal(*opcode)
                 || is_wider_than_one_vector_register(*opcode)
         })
         .collect()
@@ -434,32 +460,6 @@ fn permutes_more_than_one_vector(opcode: Opcode) -> bool {
     matches!(
         opcode,
         Opcode::VectorShuffle8X256 | Opcode::VectorShuffle8X512
-    )
-}
-
-/// The packed steps `simd128` has no instruction for.
-///
-/// Each is expressible out of the instructions the proposal does have, and
-/// each expansion is a decision about how many instructions a step costs that
-/// belongs to whatever chose the step. A byte-lane multiply is two widening
-/// multiplies, two narrowing packs and a shuffle; an unsigned doubleword
-/// comparison is a signed one with both operands' top bits flipped; a fused
-/// multiply-add is the relaxed-simd proposal and not this one.
-fn has_no_instruction_in_the_proposal(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::VMulI8x16
-            | Opcode::Vult64x2
-            | Opcode::Vulteq64x2
-            | Opcode::Vnarrow64x2S
-            | Opcode::Vnarrow64x2U
-            | Opcode::Vunarrow64x2U
-            | Opcode::VF64x2FromI64x2S
-            | Opcode::VF64x2FromI64x2U
-            | Opcode::VI64x2FromF64x2S
-            | Opcode::VI64x2FromF64x2U
-            | Opcode::Vfma32x4
-            | Opcode::Vfma64x2
     )
 }
 
@@ -512,7 +512,7 @@ fn every_opcode_in_the_registry_is_answered_and_none_of_them_is_a_panic() {
     let machine = Walked::new(policy(true));
     let opcodes = registry();
     assert!(
-        opcodes.len() > 600,
+        opcodes.len() > 500,
         "the registry walk found {} opcodes, which is fewer than the \
          registry holds; the tag space is not being walked",
         opcodes.len(),
@@ -718,7 +718,7 @@ fn the_vector_opcodes_this_target_refuses_are_the_ones_named_here() {
         .filter(|opcode| spells(&machine, *opcode))
         .count();
     assert!(
-        spelled > 190,
+        spelled > 40,
         "only {spelled} vector steps are spelled, so the groups above are a \
          census of a machine that writes a handful of them",
     );
@@ -767,16 +767,15 @@ fn the_census_of_this_machine_is_this() {
             spelled(&vectors),
             counted(&vectors, carries_a_bound_this_module_does_not_take),
             counted(&vectors, permutes_more_than_one_vector),
-            counted(&vectors, has_no_instruction_in_the_proposal),
             counted(&vectors, is_wider_than_one_vector_register),
         ),
-        (235, 197, 2, 2, 12, 22),
+        (68, 42, 2, 2, 22),
         "the vector census",
     );
     assert_eq!(
-        2 + 2 + 12 + 22,
+        2 + 2 + 22,
         vectors.len() - spelled(&vectors),
-        "the four vector groups divide the refusals and share none of them",
+        "the three vector groups divide the refusals and share none of them",
     );
 
     let integers: Vec<Opcode> = rows
@@ -790,10 +789,7 @@ fn the_census_of_this_machine_is_this() {
             floats.len(),
             spelled(&floats),
             counted(&floats, addresses_what_this_module_cannot),
-            counted(
-                &floats,
-                addresses_at_a_width_this_module_does_not_index
-            ),
+            counted(&floats, addresses_at_a_width_this_module_does_not_index),
             counted(&floats, carries_a_bound_this_module_checks_itself),
             counted(&floats, orders_the_value_the_other_way),
         ),
@@ -809,19 +805,20 @@ fn the_census_of_this_machine_is_this() {
             counted(&integers, addresses_what_this_module_cannot),
             counted(&integers, runs_beside_something),
             counted(&integers, reads_a_site_no_module_holds),
+            counted(&integers, compares_two_runs_of_bytes),
             counted(&integers, has_no_instruction_at_all),
         ),
-        (363, 200, 5, 2, 47, 99, 2, 6),
+        (374, 205, 5, 2, 52, 99, 2, 1, 6),
         "the integer census",
     );
     assert_eq!(
-        5 + 2 + 47 + 99 + 2 + 6,
+        5 + 2 + 52 + 99 + 2 + 1 + 6,
         integers
             .iter()
             .filter(|opcode| absent(&machine, **opcode))
             .count(),
-        "the six integer groups divide the target's refusals and share none \
-         of them",
+        "the seven integer groups divide the target's refusals and share \
+         none of them",
     );
     assert_eq!(
         integers
@@ -836,14 +833,11 @@ fn the_census_of_this_machine_is_this() {
     );
     assert_eq!(
         (
-            counted(
-                &integers,
-                addresses_at_a_width_this_module_does_not_index
-            ),
+            counted(&integers, addresses_at_a_width_this_module_does_not_index),
             counted(&integers, carries_a_bound_this_module_checks_itself),
             counted(&integers, orders_the_value_the_other_way),
         ),
-        (20, 30, 7),
+        (22, 33, 8),
         "the three refusals the address group holds, each on its own",
     );
     assert_eq!(
@@ -964,97 +958,54 @@ fn what_this_machine_claims_is_what_it_spells() {
     }
 }
 
-/// Puts one opcode to one directive, on a module of its own.
+/// The landings a jump table is handed, which is the one this walk marks.
+const ARMS: [u32; 1] = [0];
+
+/// The operands every ask below hands whichever row it names.
+///
+/// The registers are inside [`REGISTERS`] and distinct, and the lane, the
+/// constants and the landing are the ones every walk in this file uses, so
+/// nothing below is refused for an operand this walk chose badly.
+fn carried() -> Operands {
+    Operands {
+        registers: SLOTS,
+        immediate: IMMEDIATE,
+        word: 1,
+        byte: 1,
+        displacement: 1,
+        mask: MASK,
+        target: 0,
+        site: 0,
+        preserved: 0,
+        arms: &ARMS,
+    }
+}
+
+/// Puts one opcode to the method its own row carries, on a module of its own.
 ///
 /// A module per ask, because a directive that wrote something left the arena
 /// holding it and the record open over it, so the next ask would be answered
 /// by the room that is left rather than by the opcode it names.
-fn directed(
-    simd: bool,
-    opcode: Opcode,
-    act: fn(&mut Walked, u32) -> Result<()>,
-) -> Result<()> {
+///
+/// There is no list of directives to walk any more, and that is the point:
+/// the trait holds one method per row and none that takes a tag, so a row
+/// naming the vector file has exactly one place it could be written and this
+/// is that place. `common::directed` reads the registry to reach it, so a row
+/// added to the registry is asked here without an edit.
+fn directed(simd: bool, opcode: Opcode) -> Result<()> {
     let mut machine = Box::new(Walked::new(policy(simd)));
     Emitter::open(&mut machine, 0)?;
-    act(&mut machine, u32::from(opcode.tag()))
+    common::directed(&mut machine, u32::from(opcode.tag()), carried())
 }
-
-/// One named directive of the road below, and the way to put an opcode to it.
-///
-/// A name and a function together, so a walk reports which of the sixteen
-/// wrote something and leaves a reader nothing to look for.
-type Directive = (&'static str, fn(&mut Walked, u32) -> Result<()>);
-
-/// Every directive that carries a PolyASM opcode tag, named.
-///
-/// The whole surface of the road [`Emitter::select`] is not on. A walk above
-/// this machine reaches it through these and through nothing else, each is
-/// handed the tag the step named, and each is therefore a place the
-/// registry's own bank declaration has to be asked. The directives carrying
-/// no tag are left out because there is no opcode in them to ask about.
-///
-/// The registers are inside [`REGISTERS`] and distinct, and the lane and the
-/// mask are the ones every walk in this file uses, so nothing here is refused
-/// for an operand this list chose badly.
-const DIRECTIVES: [Directive; 16] = [
-    ("emit_const", |machine, operation| {
-        Emitter::emit_const(machine, operation, 1, 1)
-    }),
-    ("emit_move", |machine, operation| {
-        Emitter::emit_move(machine, operation, 1, 2)
-    }),
-    ("emit_select", |machine, operation| {
-        Emitter::emit_select(machine, operation, 1, 2, 3, 4)
-    }),
-    ("emit_binary", |machine, operation| {
-        Emitter::emit_binary(machine, operation, 1, 2, 3)
-    }),
-    ("emit_binary_constant", |machine, operation| {
-        Emitter::emit_binary_constant(machine, operation, 1, 2, IMMEDIATE)
-    }),
-    ("emit_unary", |machine, operation| {
-        Emitter::emit_unary(machine, operation, 1, 2)
-    }),
-    ("emit_multiply_add", |machine, operation| {
-        Emitter::emit_multiply_add(machine, operation, 1, 2, 3, 4)
-    }),
-    ("emit_multiply_wide", |machine, operation| {
-        Emitter::emit_multiply_wide(machine, operation, 1, 2, 3, 4)
-    }),
-    ("emit_add_wide", |machine, operation| {
-        Emitter::emit_add_wide(machine, operation, 1, 2, 3, 4, 5, 6)
-    }),
-    ("emit_load", |machine, operation| {
-        Emitter::emit_load(machine, operation, 1, 2, IMMEDIATE)
-    }),
-    ("emit_store", |machine, operation| {
-        Emitter::emit_store(machine, operation, 1, 2, IMMEDIATE)
-    }),
-    ("emit_branch", |machine, operation| {
-        Emitter::emit_branch(machine, operation, 1, 2, IMMEDIATE, 0)
-    }),
-    ("emit_atomic", |machine, operation| {
-        Emitter::emit_atomic(machine, operation, 1, 2, IMMEDIATE, 3)
-    }),
-    ("emit_vector", |machine, operation| {
-        Emitter::emit_vector(machine, operation, 1, 2, 3)
-    }),
-    ("emit_shuffle", |machine, operation| {
-        Emitter::emit_shuffle(machine, operation, 1, 2, 3, MASK)
-    }),
-    ("emit_lane", |machine, operation| {
-        Emitter::emit_lane(machine, operation, 1, 2, 3, 0)
-    }),
-];
 
 /// Not one directive writes a step naming the file this module declares none
 /// of.
 ///
 /// The census above walks [`Emitter::select`] and [`Emitter::finish`], which
 /// is one of the two roads into this machine, and [`crate::select::banked`]
-/// stands at its head. The other road is this list: a walk holding a program
-/// hands directives straight to the machine and never passes through a
-/// selection, so nothing the census asserts says anything about it.
+/// stands at its head. The other road is one method per row: a walk holding a
+/// program calls the row's own method and never passes through a selection,
+/// so nothing the census asserts says anything about it.
 ///
 /// A directive road covered by `Assembler::global` refusing to name a `v128`
 /// global is covered only for the lowerings that read or write one, which is
@@ -1071,14 +1022,12 @@ fn no_directive_writes_a_step_naming_the_file_this_module_has_none_of() {
             continue;
         }
         walked += 1;
-        for (name, act) in DIRECTIVES {
-            if directed(false, opcode, act).is_ok() {
-                admitted.push((opcode, name));
-            }
+        if directed(false, opcode).is_ok() {
+            admitted.push((opcode, "the row's own method"));
         }
     }
     assert!(
-        walked > 200,
+        walked > 60,
         "only {walked} opcodes name the vector file, and the registry holds \
          far more; the bank reading is wrong",
     );
@@ -1090,16 +1039,16 @@ fn no_directive_writes_a_step_naming_the_file_this_module_has_none_of() {
     );
 }
 
-/// Every directive refuses a step naming a file this walk's module declares,
-/// for the target and never for the shape of the operands this list chose.
+/// The directive road spells the vector rows that carry an operand schema.
 ///
-/// The other half of the claim above. A road covered by every directive
-/// answering `Err` for its own reasons would pass that test while asking
-/// nothing, so this reads the same sixteen directives with the vector bank
-/// *declared* and asserts that the road spells vector steps: a hundred and
-/// ninety-seven of the two hundred and thirty-five rows are one instruction
-/// each on the selection road, and a directive road that wrote none of them
-/// would make the test above vacuous.
+/// The other half of the claim above. A road where every row answered `Err`
+/// for its own reasons would pass that test while asking nothing, so this
+/// reads the same rows with the vector bank *declared* and asserts that the
+/// road spells vector steps.
+///
+/// The number is the registry's and not this machine's: every vector row the
+/// registry holds carries an operand list and therefore a method, and every
+/// one of those this target has an instruction for is written here.
 #[test]
 fn the_directive_road_spells_the_vector_steps_the_selection_road_spells() {
     let mut spelled = 0_usize;
@@ -1107,17 +1056,14 @@ fn the_directive_road_spells_the_vector_steps_the_selection_road_spells() {
         if !names(opcode, Bank::Vector) {
             continue;
         }
-        if DIRECTIVES
-            .into_iter()
-            .any(|(_, act)| directed(true, opcode, act).is_ok())
-        {
+        if directed(true, opcode).is_ok() {
             spelled += 1;
         }
     }
     assert!(
-        spelled > 150,
-        "the directive road spells {spelled} of the vector steps, so the \
-         walk beside this one is asserting that a road nobody can reach \
-         writes nothing",
+        spelled > 30,
+        "the directive road spells {spelled} of the vector steps a schema \
+         reaches, so the walk beside this one is asserting that a road \
+         nobody can reach writes nothing",
     );
 }

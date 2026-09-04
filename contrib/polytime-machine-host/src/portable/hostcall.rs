@@ -66,9 +66,12 @@ pub trait PortableHost {
         memory: &mut dyn PortableGuestMemory,
         site: Option<Site>,
     ) -> Result<u64> {
+        let Some(operation) = transfer_syscall(ID) else {
+            return Err(failure(ErrorKind::UnsupportedSyscall, site));
+        };
         let request =
-            transfer_request::<ID>(endpoint, remote_offset, offset, len);
-        let buffer = unsafe { transfer_buffer::<ID>(bytes, len) };
+            transfer_request(operation, endpoint, remote_offset, offset, len);
+        let buffer = unsafe { transfer_buffer(operation, bytes, len) };
         self.transfer(request, buffer, memory, site)
     }
 
@@ -90,22 +93,28 @@ pub trait PortableHost {
                 operation,
                 remote_offset,
                 ..
-            } => {
-                let id = match operation {
-                    Syscall::EdmaRead => Id::EdmaRead,
-                    _ => Id::EdmaWrite,
-                };
-                (id, [*endpoint, *remote_offset, offset, len], 4)
-            }
+            } => match operation {
+                Syscall::EdmaRead | Syscall::EdmaWrite => (
+                    transfer_id(*operation),
+                    [*endpoint, *remote_offset, offset, len],
+                    usize::from(operation.arity()),
+                ),
+                Syscall::EpipeReceive | Syscall::EpipeSend => {
+                    return Err(failure(ErrorKind::InvalidArgument, site));
+                }
+            },
             SyscallRequest::Epipe {
                 operation, pipe, ..
-            } => {
-                let id = match operation {
-                    Syscall::EpipeReceive => Id::EpipeReceive,
-                    _ => Id::EpipeSend,
-                };
-                (id, [*pipe, offset, len, 0], 3)
-            }
+            } => match operation {
+                Syscall::EpipeReceive | Syscall::EpipeSend => (
+                    transfer_id(*operation),
+                    [*pipe, offset, len, 0],
+                    usize::from(operation.arity()),
+                ),
+                Syscall::EdmaRead | Syscall::EdmaWrite => {
+                    return Err(failure(ErrorKind::InvalidArgument, site));
+                }
+            },
         };
         let args = args
             .get(..arity)
@@ -114,55 +123,79 @@ pub trait PortableHost {
     }
 }
 
+/// Returns whether `operation` fills guest memory instead of reading it.
+///
+/// The direction is stated here once. Every buffer this module hands a host
+/// asks this, so a transfer cannot be built read-only on one path and
+/// writable on another.
 #[inline]
-pub const fn transfer_writes(id: u8) -> bool {
-    matches!(
-        transfer_syscall(id),
-        Syscall::EdmaRead | Syscall::EpipeReceive
-    )
+pub const fn transfer_writes_guest(operation: Syscall) -> bool {
+    matches!(operation, Syscall::EdmaRead | Syscall::EpipeReceive)
 }
 
+/// Returns the transfer operation a stable syscall ID names, if it names one.
+///
+/// The byte is decoded by [`Id::from_byte`], which is generated from the one
+/// numeric table in `polyasm-format`. Spelling the numbers again here is how
+/// a renumbered operation reaches the host as its neighbour, so the numbers
+/// appear nowhere in this crate; only the identities do. An ID outside the
+/// transfer family is absent rather than the nearest member of it.
 #[inline]
-const fn transfer_syscall(id: u8) -> Syscall {
-    match id {
-        0 => Syscall::EdmaRead,
-        1 => Syscall::EdmaWrite,
-        2 => Syscall::EpipeReceive,
-        _ => Syscall::EpipeSend,
+const fn transfer_syscall(id: u8) -> Option<Syscall> {
+    match Id::from_byte(id) {
+        Some(Id::EdmaRead) => Some(Syscall::EdmaRead),
+        Some(Id::EdmaWrite) => Some(Syscall::EdmaWrite),
+        Some(Id::EpipeReceive) => Some(Syscall::EpipeReceive),
+        Some(Id::EpipeSend) => Some(Syscall::EpipeSend),
+        Some(_) | None => None,
+    }
+}
+
+/// Returns the stable syscall ID naming `operation`.
+///
+/// Total over the transfer family, so the reverse direction states no numbers
+/// either and cannot answer one operation with another.
+#[inline]
+const fn transfer_id(operation: Syscall) -> Id {
+    match operation {
+        Syscall::EdmaRead => Id::EdmaRead,
+        Syscall::EdmaWrite => Id::EdmaWrite,
+        Syscall::EpipeReceive => Id::EpipeReceive,
+        Syscall::EpipeSend => Id::EpipeSend,
     }
 }
 
 #[inline(always)]
-fn transfer_request<const ID: u8>(
+fn transfer_request(
+    operation: Syscall,
     endpoint: u64,
     remote_offset: u64,
     offset: usize,
     len: usize,
 ) -> SyscallRequest {
     let memory = offset..offset.saturating_add(len);
-    let operation = transfer_syscall(ID);
-    if ID < 2 {
-        SyscallRequest::Edma {
+    match operation {
+        Syscall::EdmaRead | Syscall::EdmaWrite => SyscallRequest::Edma {
             endpoint,
             memory,
             operation,
             remote_offset,
-        }
-    } else {
-        SyscallRequest::Epipe {
+        },
+        Syscall::EpipeReceive | Syscall::EpipeSend => SyscallRequest::Epipe {
             memory,
             operation,
             pipe: endpoint,
-        }
+        },
     }
 }
 
 #[inline(always)]
-unsafe fn transfer_buffer<'memory, const ID: u8>(
+unsafe fn transfer_buffer<'memory>(
+    operation: Syscall,
     bytes: *mut u8,
     len: usize,
 ) -> SyscallBuffer<'memory> {
-    if transfer_writes(ID) {
+    if transfer_writes_guest(operation) {
         SyscallBuffer::GuestWrite(unsafe {
             ::core::slice::from_raw_parts_mut(bytes, len)
         })
@@ -253,9 +286,9 @@ pub struct HostAdapter<H> {
 }
 
 impl<H> HostAdapter<H> {
-    /// Creates a numeric host-call adapter.
+    /// Answers the numeric host-call surface of the provider handed over.
     #[inline]
-    pub const fn new(host: H) -> Self {
+    pub const fn adapting(host: H) -> Self {
         Self { host }
     }
 
@@ -357,9 +390,12 @@ where
         _memory: &mut dyn PortableGuestMemory,
         site: Option<Site>,
     ) -> Result<u64> {
+        let Some(operation) = transfer_syscall(ID) else {
+            return Err(failure(ErrorKind::UnsupportedSyscall, site));
+        };
         let request =
-            transfer_request::<ID>(endpoint, remote_offset, offset, len);
-        let buffer = unsafe { transfer_buffer::<ID>(bytes, len) };
+            transfer_request(operation, endpoint, remote_offset, offset, len);
+        let buffer = unsafe { transfer_buffer(operation, bytes, len) };
         let transferred = self.host.syscall(request, buffer, site)?;
         if transferred > u64::from_usize(len) {
             return Err(failure(ErrorKind::InvalidArgument, site));
@@ -403,7 +439,7 @@ pub fn call_host<H>(
 where
     H: Host + ?Sized,
 {
-    let transfer = Transfer::new(id, args, memory.len(), site)?;
+    let transfer = Transfer::try_described(id, args, memory.len(), site)?;
     let range = transfer.request.memory();
     let len = range.len();
     let transferred = if transfer.guest_writes {
@@ -457,7 +493,12 @@ struct Transfer {
 }
 
 impl Transfer {
-    fn new(
+    /// Answers the transfer one call describes, or why it describes none.
+    ///
+    /// Two things are checked and the name says both are: that the identifier
+    /// names a syscall this build describes, and that the call carries as
+    /// many arguments as that description declares.
+    fn try_described(
         id: Id,
         args: &[u64],
         memory_len: usize,
@@ -601,8 +642,8 @@ mod tests {
             host
         }
 
-        let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
-        let mut adapter = work_host(HostAdapter::new(RecordingHost::default()));
+        let mut memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut adapter = work_host(HostAdapter::adapting(RecordingHost::default()));
 
         assert!(Host::supports_portable(&adapter, Id::EpipeSend));
         assert!(PortableHost::supports(&adapter, Id::EpipeSend));
@@ -612,7 +653,7 @@ mod tests {
                 Id::EpipeSend,
                 &[7, 16, 3],
                 &mut memory,
-                Some(Site::new(2, 3)),
+                Some(Site { function: 2, pc: 3 }),
             )
             .unwrap(),
             3
@@ -622,8 +663,8 @@ mod tests {
 
     #[test]
     fn core_calls_preserve_direction_and_zero_copy_memory() {
-        let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
-        let mut adapter = HostAdapter::new(RecordingHost::default());
+        let mut memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut adapter = HostAdapter::adapting(RecordingHost::default());
 
         assert_eq!(
             adapter
@@ -631,13 +672,13 @@ mod tests {
                     Id::EdmaRead,
                     &[4, 8, 16, 3],
                     &mut memory,
-                    Some(Site::new(2, 3))
+                    Some(Site { function: 2, pc: 3 })
                 )
                 .unwrap(),
             3
         );
         assert_eq!(
-            memory.read(16, 3, Some(Site::new(2, 3))).unwrap(),
+            memory.read(16, 3, Some(Site { function: 2, pc: 3 })).unwrap(),
             &[0x5a; 3]
         );
         assert!(adapter.host().write);
@@ -646,23 +687,91 @@ mod tests {
                 Id::EpipeSend,
                 &[7, 16, 3],
                 &mut memory,
-                Some(Site::new(2, 4)),
+                Some(Site { function: 2, pc: 4 }),
             )
             .unwrap();
         assert!(adapter.host().read);
     }
 
     #[test]
+    fn the_transfer_family_is_the_format_table_and_nothing_beside_it() {
+        for byte in 0..=u8::MAX {
+            let named = Id::from_byte(byte).filter(|id| supports_host(*id));
+            assert_eq!(transfer_syscall(byte).map(transfer_id), named);
+        }
+        assert!(transfer_writes_guest(Syscall::EdmaRead));
+        assert!(transfer_writes_guest(Syscall::EpipeReceive));
+        assert!(!transfer_writes_guest(Syscall::EdmaWrite));
+        assert!(!transfer_writes_guest(Syscall::EpipeSend));
+    }
+
+    #[test]
+    fn an_id_outside_the_family_refuses_instead_of_its_neighbour() {
+        let mut memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut adapter = HostAdapter::adapting(RecordingHost::default());
+        let site = Some(Site {
+            function: 14,
+            pc: 15,
+        });
+        let bytes = memory.write(16, 3, site).unwrap().as_mut_ptr();
+
+        assert_eq!(
+            adapter
+                .transfer_admitted::<{ Id::RuntimeWake.to_byte() }>(
+                    7,
+                    8,
+                    16,
+                    bytes,
+                    3,
+                    &mut memory,
+                    site,
+                )
+                .unwrap_err()
+                .kind(),
+            ErrorKind::UnsupportedSyscall
+        );
+        assert!(!adapter.host().read);
+        assert!(!adapter.host().write);
+    }
+
+    #[test]
+    fn a_request_whose_shape_disagrees_with_its_operation_refuses() {
+        let mut memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut host = UnsupportedPortableHost;
+
+        assert_eq!(
+            PortableHost::transfer(
+                &mut host,
+                SyscallRequest::Edma {
+                    endpoint: 7,
+                    memory: 16..19,
+                    operation: Syscall::EpipeSend,
+                    remote_offset: 8,
+                },
+                SyscallBuffer::GuestRead(&[]),
+                &mut memory,
+                Some(Site {
+                    function: 12,
+                    pc: 13,
+                }),
+            )
+            .unwrap_err()
+            .kind(),
+            ErrorKind::InvalidArgument
+        );
+    }
+
+    #[test]
     fn unsupported_bad_ranges_and_host_overflow_fail_closed() {
-        let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
-        let mut adapter = HostAdapter::new(RecordingHost {
+        let mut memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut adapter = HostAdapter::adapting(RecordingHost {
             overflow: true,
             ..RecordingHost::default()
         });
 
         assert_eq!(
             adapter
-                .call(Id::RuntimeWake, &[0], &mut memory, Some(Site::new(8, 9)))
+                .call(Id::RuntimeWake, &[0], &mut memory, Some(Site { function: 8, pc: 9 }))
                 .unwrap_err()
                 .kind(),
             ErrorKind::UnsupportedSyscall
@@ -673,7 +782,10 @@ mod tests {
                     Id::EpipeReceive,
                     &[1, u64::from_usize(PAGE_SIZE), 1],
                     &mut memory,
-                    Some(Site::new(8, 10)),
+                    Some(Site {
+                        function: 8,
+                        pc: 10,
+                    }),
                 )
                 .unwrap_err()
                 .kind(),
@@ -685,7 +797,10 @@ mod tests {
                     Id::EpipeSend,
                     &[1, 0, 1],
                     &mut memory,
-                    Some(Site::new(8, 11))
+                    Some(Site {
+                        function: 8,
+                        pc: 11,
+                    })
                 )
                 .unwrap_err()
                 .kind(),

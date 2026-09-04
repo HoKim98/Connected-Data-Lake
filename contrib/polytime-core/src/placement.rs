@@ -56,7 +56,7 @@ use ::polyasm_format::{
 };
 use ::wasm_direct_core::primitive::ShortPrimitive;
 
-use crate::capability::{Capabilities, Ground, Instructions};
+use crate::capability::{Capabilities, Instructions};
 
 ::bitflags::bitflags! {
     /// What one record's own steps ask for.
@@ -76,29 +76,28 @@ use crate::capability::{Capabilities, Ground, Instructions};
 
         /// Some step is an atomic one.
         ///
-        /// **Nothing sets this and nothing reads it.** It is named because an
-        /// atomic is a demand a machine can fail to meet, and both the walk
-        /// that would set it and the test in [`Demands::met_by`] that would
-        /// read it are absent. Folding the flags into a set is what made the
-        /// gap visible, and naming it here is what keeps its absence from
-        /// reading as a record that asks for no atomic.
+        /// Raised off the registry's own memory column: an opcode whose
+        /// [`::polyasm_format::access::Access::atomic`] names an operation is
+        /// indivisible, and the fence is here too although it addresses
+        /// nothing, because a machine with no atomic lane has nothing to
+        /// order with it either.
+        ///
+        /// Nothing set this and nothing read it once, and the walk and the
+        /// test were both absent, so a record of nothing but atomics was
+        /// placed on a machine that refuses every one of them and the refusal
+        /// arrived one directive later. What it is tested against is
+        /// [`crate::capability::Instructions::ATOMIC`], which had to be named
+        /// before this could be read at all.
         const ATOMIC = 1 << 2;
 
-        /// Some step is a bulk memory one.
-        ///
-        /// The one member with no test in [`Demands::met_by`], and
-        /// deliberately: a machine without a bulk instruction still runs the
-        /// record, as the loop the backend expands it into.
-        const BULK_MEMORY = 1 << 3;
-
         /// Some step divides.
-        const DIVIDE = 1 << 4;
+        const DIVIDE = 1 << 3;
 
         /// Some step reaches the host.
-        const HOST_CALL = 1 << 5;
+        const HOST_CALL = 1 << 4;
 
         /// Some step enters a record a register named.
-        const INDIRECT_CALL = 1 << 6;
+        const INDIRECT_CALL = 1 << 5;
     }
 }
 
@@ -156,12 +155,6 @@ impl Demands {
     /// that refuses it one directive later, which turns a placement from a
     /// proof into an attempt.
     ///
-    /// [`Needs::BULK_MEMORY`] is the one member with no test, and
-    /// deliberately: a machine without a bulk instruction still runs the
-    /// record, as the loop the backend expands it into. Every other member
-    /// names something with no expansion at all, save [`Needs::ATOMIC`],
-    /// which its own documentation answers for.
-    ///
     /// [`Demands::requested`] is not read here and must not become read here.
     /// It is what the image asked for, and an image is bytes: a machine chosen
     /// because the bytes said so is a machine chosen by whoever last edited
@@ -186,9 +179,12 @@ impl Demands {
         {
             return false;
         }
-        if self.needs.contains(Needs::HOST_CALL)
-            && matches!(capabilities.ground, Ground::Bare)
+        if self.needs.contains(Needs::ATOMIC)
+            && !capabilities.instructions.contains(Instructions::ATOMIC)
         {
+            return false;
+        }
+        if self.needs.contains(Needs::HOST_CALL) && capabilities.bare() {
             return false;
         }
         if let Some(design) = capabilities.design {
@@ -203,7 +199,14 @@ impl Demands {
         }
         let mut at = 0;
         while at < capabilities.requires.len() {
-            if matches!(capabilities.requires[at], Role::Loops)
+            let asks_for_loops = match capabilities.requires[at] {
+                Role::Bounds => false,
+                Role::Cost => false,
+                Role::Fuel => false,
+                Role::Loops => true,
+                Role::Noop => false,
+            };
+            if asks_for_loops
                 && !self.proven.contains(Attributes::BOUNDED_LOOPS)
             {
                 return false;
@@ -437,6 +440,54 @@ impl<P: Program + ?Sized, T: Placement<P> + ?Sized> Placement<P> for &mut T {
         from: usize,
     ) -> Placed {
         (**self).machine_for(program, record, demands, offers, from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Answers the demands of a record that asks for one thing.
+    fn asking(needs: Needs) -> Demands {
+        Demands {
+            needs,
+            ..Demands::NONE
+        }
+    }
+
+    /// Answers a machine that spells everything but what `without` names.
+    fn spelling(without: Instructions) -> Capabilities {
+        Capabilities {
+            instructions: Capabilities::NATIVE.instructions.difference(without),
+            ..Capabilities::NATIVE
+        }
+    }
+
+    /// A record of indivisible steps does not reach a machine with no atomic.
+    ///
+    /// The gate this demand had none of. Both halves are asserted, because a
+    /// test that only showed the refusal would pass against a reader that
+    /// refuses every record, and it is the difference between the two answers
+    /// that is the gate.
+    #[test]
+    fn a_record_of_atomics_is_refused_by_a_machine_that_spells_none() {
+        let record = asking(Needs::ATOMIC);
+
+        assert!(
+            !record.met_by(&spelling(Instructions::ATOMIC)),
+            "a record of indivisible steps reached a machine with no atomic",
+        );
+        assert!(
+            record.met_by(&spelling(Instructions::empty())),
+            "a record of indivisible steps was kept from a machine that \
+             spells them",
+        );
+    }
+
+    /// A record that asks for nothing reaches every machine.
+    #[test]
+    fn a_record_that_asks_for_nothing_reaches_a_machine_that_spells_little() {
+        assert!(Demands::NONE.met_by(&spelling(Instructions::all())));
     }
 }
 

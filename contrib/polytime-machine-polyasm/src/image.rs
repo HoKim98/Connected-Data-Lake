@@ -54,10 +54,10 @@ use ::polyasm_format::{
     Header, encode_container,
     executable::{
         self, CallingConvention, Function, Image, InstructionRecord,
-        InstructionStream, Linkage, Opcode, Relocation, RelocationKind,
-        RelocationTarget,
+        InstructionStream, Linkage, Opcode, OperandSite, Relocation,
+        RelocationKind, RelocationTarget,
     },
-    syscall::{self, Descriptor, PointerWidth},
+    syscall::{self, Descriptor},
 };
 use ::polytime_core::{Result, capability::Capabilities};
 use ::wasm_direct_core::error::bail;
@@ -169,30 +169,17 @@ pub fn envelope(built: &Image, memory_bytes: u64) -> Result<Vec<u8>> {
             "an image carries more records than a container"
         )
     };
-    let header =
-        Header::new(memory_bytes, built.entry(), functions, NO_SOURCES);
+    let header = Header {
+        entry: built.entry(),
+        function_count: functions,
+        memory_bytes,
+        source_count: NO_SOURCES,
+    };
     match encode_container(header, &[], ::core::slice::from_ref(&section)) {
         Err(error) => {
             bail!(InvalidData, "the container does not encode: {error}")
         }
         Ok(bytes) => Ok(bytes),
-    }
-}
-
-/// Answers the slot width one capability's pointer size names.
-///
-/// The closed syscall table states no scalar for an address slot, so an image
-/// writer has to say which width it is writing, and the capability the machine
-/// publishes is the one statement of that in this crate.
-fn pointer_width(bits: u32) -> Result<PointerWidth> {
-    match u8::try_from(bits)
-        .ok()
-        .and_then(|bits| PointerWidth::try_from(bits).ok())
-    {
-        Some(width) => Ok(width),
-        None => {
-            bail!(InvalidInput, "pointer width {bits} names no PolyASM target")
-        }
     }
 }
 
@@ -218,7 +205,7 @@ pub fn image<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     for ordinal in 0..declared {
         built.push_function(record(machine, options, ordinal)?);
     }
-    let width = pointer_width(Capabilities::POLYASM64.pointer_width)?;
+    let width = Capabilities::POLYASM64.pointer_width;
     for descriptor in hosts(machine)? {
         built.push_function(Function::syscall(
             descriptor.name(),
@@ -289,21 +276,12 @@ fn record<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     let mut records = Vec::with_capacity(frames.len());
     for frame in frames {
         let operands = machine.operands(frame).to_vec();
-        match InstructionRecord::new(
-            frame.opcode,
-            frame.advance,
-            frame.operand_offset,
+        records.push(InstructionRecord {
+            advance: frame.advance,
+            opcode: frame.opcode,
+            operand_offset: frame.operand_offset,
             operands,
-        ) {
-            Err(error) => bail!(
-                InvalidData,
-                "{:?} carries {} operand bytes, which the instruction set \
-                 does not frame: {error}",
-                frame.opcode,
-                frame.operand_len
-            ),
-            Ok(record) => records.push(record),
-        }
+        });
     }
     let stream = match InstructionStream::new(&records) {
         Err(error) => {
@@ -330,13 +308,11 @@ fn record<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
 /// record's first instruction would be worse than one that stops, and an
 /// empty body is not a body the format accepts.
 fn refusal() -> Result<InstructionStream> {
-    let Ok(record) = InstructionRecord::new(
-        Opcode::Trap,
-        OPERAND_OFFSET,
-        OPERAND_OFFSET,
-        Vec::new(),
-    ) else {
-        bail!(InvalidData, "a refusal does not frame")
+    let record = InstructionRecord {
+        advance: OPERAND_OFFSET,
+        opcode: Opcode::Trap,
+        operand_offset: OPERAND_OFFSET,
+        operands: Vec::new(),
     };
     match InstructionStream::new(&[record]) {
         Err(error) => bail!(InvalidData, "a refusal does not frame: {error}"),
@@ -371,51 +347,80 @@ fn relocations<
     };
     let mut placed = Vec::new();
     for (index, frame) in frames.iter().enumerate() {
-        let Some(offset) = stream.operand_wire_offset(index, 0) else {
-            bail!(InvalidData, "a relocation names no emitted operand")
-        };
-        match frame.opcode {
-            Opcode::Call => {
-                let Some(called) =
-                    machine.relocations().iter().find(|called| {
-                        called.within == ordinal && called.at == frame.operands
-                    })
-                else {
-                    bail!(
-                        InvalidData,
-                        "a call is written with no record noted against it"
-                    )
-                };
-                let mut spelling = [0_u8; RECORD_NAME_BYTES];
-                let name = record_name(called.record, &mut spelling)?;
-                placed.push(Relocation::new(
-                    offset,
-                    frame.pc,
-                    RelocationKind::PcRelative32,
-                    RelocationTarget::Function,
-                    name,
-                    0,
-                    called.record,
-                    0,
-                ));
-            }
-            Opcode::CallIndirectHost => {
-                let descriptor = host(machine.operands(frame))?;
-                placed.push(Relocation::new(
-                    offset,
-                    frame.pc,
-                    RelocationKind::HostCall8,
-                    RelocationTarget::Syscall,
-                    descriptor.name(),
-                    0,
-                    u32::from(descriptor.id().to_byte()),
-                    0,
-                ));
-            }
-            _ => {}
+        if let Some(registers) = called_registers(frame.opcode) {
+            let Some(offset) = stream.operand_wire_offset(OperandSite {
+                instruction: index,
+                operand: registers,
+            }) else {
+                bail!(InvalidData, "a relocation names no emitted operand")
+            };
+            let Some(called) = machine.relocations().iter().find(|called| {
+                called.within == ordinal && called.at == frame.operands
+            }) else {
+                bail!(
+                    InvalidData,
+                    "a call is written with no record noted against it"
+                )
+            };
+            let mut spelling = [0_u8; RECORD_NAME_BYTES];
+            let name = record_name(called.record, &mut spelling)?;
+            placed.push(Relocation {
+                addend: 0,
+                kind: RelocationKind::PcRelative32,
+                name: name.into(),
+                offset,
+                place_offset: frame.pc,
+                target: RelocationTarget::Function,
+                target_index: called.record,
+                target_offset: 0,
+            });
+            continue;
+        }
+        if frame.opcode == Opcode::CallIndirectHost {
+            let Some(offset) = stream.operand_wire_offset(OperandSite {
+                instruction: index,
+                operand: 0,
+            }) else {
+                bail!(InvalidData, "a relocation names no emitted operand")
+            };
+            let descriptor = host(machine.operands(frame))?;
+            placed.push(Relocation {
+                addend: 0,
+                kind: RelocationKind::HostCall8,
+                name: descriptor.name().into(),
+                offset,
+                place_offset: frame.pc,
+                target: RelocationTarget::Syscall,
+                target_index: u32::from(descriptor.id().to_byte()),
+                target_offset: 0,
+            });
         }
     }
     Ok(placed)
+}
+
+/// Answers how many register bytes stand before one call's distance, or
+/// [`None`] where the instruction is no direct call.
+///
+/// The five rows are named because the registry does not separate them from
+/// `Jump`, which carries the same `Target` schema and reaches a step of this
+/// very record rather than another record. That is the one thing a name has
+/// to say here. How many registers stand before the distance is *not* named:
+/// it is `RegistersTarget(n)`'s own `n`, read off the schema, so a call row
+/// that changes how many arguments it passes moves this with it.
+fn called_registers(opcode: Opcode) -> Option<usize> {
+    match opcode {
+        Opcode::Call => Some(0),
+        Opcode::Call1 | Opcode::Call2 | Opcode::Call3 | Opcode::Call4 => {
+            match opcode.operand_layout() {
+                executable::OperandLayout::RegistersTarget(registers) => {
+                    Some(usize::from(registers))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Answers every host call the written instructions reach, in name order.

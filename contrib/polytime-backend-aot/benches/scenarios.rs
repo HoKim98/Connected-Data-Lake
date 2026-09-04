@@ -82,7 +82,7 @@ fn scenarios(criterion: &mut Criterion) {
         let program = chain(*records);
         group.bench_function(format!("records-{records}"), |bencher| {
             bencher.iter(|| {
-                let _ = Reacher::reach::<(), _>(
+                let _measured = Reacher::reach::<(), _>(
                     &backend,
                     &program,
                     Reach::Loaded,

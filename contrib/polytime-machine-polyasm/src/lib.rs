@@ -57,6 +57,7 @@
 
 #![feature(const_convert)]
 #![feature(const_trait_impl)]
+#![feature(macro_metavar_expr_concat)]
 #![no_std]
 
 extern crate alloc;
@@ -70,6 +71,7 @@ pub mod emit;
 pub mod identity;
 pub mod image;
 pub mod options;
+pub(crate) mod rows;
 pub mod select;
 
 pub use ::polytime_core::{

@@ -25,12 +25,12 @@
 //! table sits), and all three are derived rather than read, because they are
 //! decisions this crate makes and not facts the program stated.
 
-use crate::consts::TABLE_ARMS;
-
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
+    decode::{Fields, decoded},
     error::{Error, ErrorKind},
-    ir::{Program, Record, Step as IrStep},
+    ir::{Program, Record, Site},
+    operands::OpCode,
     result::Result as FormatResult,
 };
 use ::polytime_core::Result;
@@ -39,7 +39,9 @@ use ::wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive},
 };
 
-use crate::analysis::steps::{Bodies, Body, Step};
+use crate::analysis::steps::{
+    Bodies, Body, Step, Window, local_target, program_target,
+};
 
 impl Bodies {
     /// Reads one program out of whatever implements the trait.
@@ -48,6 +50,45 @@ impl Bodies {
     /// [`Program::record`] is indexed by. An ordinal that names no record is
     /// skipped rather than refused: a program with a gap in its numbering is
     /// one this crate can still shape.
+    ///
+    /// # A step begins blank and its own row fills it
+    ///
+    /// [`Program::at`] hands over one row, and a row states exactly the
+    /// operands its schema names. So a step opens with every operand field
+    /// empty and [`read`] writes the ones this row states, which is the same
+    /// order [`Bodies::open`] reads bytes in: that door also starts a step at
+    /// no registers, no immediate and no landing, and lets the schema decide
+    /// what is filled. A field neither door fills holds the same nothing on
+    /// both sides, which is what makes the two answer one form.
+    ///
+    /// The three arena indices are the exception and are written straight
+    /// after, out of what the row carried beside itself — a wide immediate
+    /// and a jump table go to arenas rather than into the step, and where
+    /// they went is not known until they are in.
+    ///
+    /// A row whose schema names no landing keeps none, and the one row that
+    /// makes that a statement rather than a formality is `Xpcadd`: it reads
+    /// `(target)` and the number is a relocated address, so a door that took
+    /// it for a landing would open every such step as a transfer to the first
+    /// step of its own record. [`crate::schema::Schema::names_a_landing`] is
+    /// the crate's one answer to that and is asked here and in
+    /// [`Program::at`] both, so the two doors cannot part over it.
+    ///
+    /// # The counter is the one thing this door cannot read
+    ///
+    /// One row of five hundred and twenty-eight states its own counter:
+    /// `Trap`, whose schema names `(pc)` because a refusal has to name the
+    /// place it is written. The other five hundred and twenty-seven do not,
+    /// and no method of [`Program`] answers a per-step counter — [`Record`]
+    /// carries the counter a record *begins* at and how far the whole of it
+    /// advances, and nothing between. So a step opened through this door
+    /// carries the counter its row states and no other, and a machine reading
+    /// [`Step::pc`] off it is reading what the trait said rather than what
+    /// the image did.
+    ///
+    /// That is a question about the trait and not about this crate, and it is
+    /// the one thing that separates the two doors on a program that came from
+    /// an image. It stands with `polyasm-format`.
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "open_bodies_from_ir",
         level = tracing::Level::INFO,
@@ -56,64 +97,70 @@ impl Bodies {
     ))]
     pub fn from_ir(program: &(impl Program + ?Sized)) -> Result<Self> {
         let mut opened = Self::empty(program.entry(), program.constants());
-        let mut arms = [None; TABLE_ARMS];
         let mut calls: Vec<(u32, u32)> = Vec::new();
         for ordinal in 0..program.records() {
             let Some(record) = program.record(ordinal) else {
                 continue;
             };
             let first = opened.step_count()?;
-            let steps = program.steps(ordinal);
+            let steps = program.length(ordinal);
             let name = opened.push_name(program.record_name(ordinal))?;
+            let held = Window {
+                first,
+                count: steps,
+            };
             for index in 0..steps {
-                let Some(step) = program.step(ordinal, index) else {
+                let site = Site {
+                    record: ordinal,
+                    index,
+                };
+                let Some(opcode) = program.at(site) else {
                     bail!(
                         InvalidData,
                         "a record ends before the count it answered"
                     )
                 };
-                let written = program.table(ordinal, index, &mut arms);
-                if written == TABLE_ARMS {
-                    bail!(
-                        InvalidData,
-                        "a jump table carries more arms than one read holds"
-                    )
-                }
-                for arm in arms.iter_mut().take(written) {
-                    *arm = program_target(*arm, first, steps);
-                }
-                let Some(spelled) = arms.get(..written) else {
-                    bail!(
-                        InvalidData,
-                        "a jump table outran the read that holds it"
-                    )
+                let mut carried = Carried {
+                    mask: 0,
+                    arms: &[],
+                    callee: None,
                 };
-                let table = opened.push_table(spelled)?;
-                let mask = opened
-                    .push_mask(step.opcode, program.mask(ordinal, index))?;
-                if let Some(callee) = program.callee(ordinal, index) {
-                    calls.push((opened.step_count()?, callee));
+                let mut step = Step {
+                    opcode: opcode.opcode(),
+                    regs: Default::default(),
+                    immediate: 0,
+                    aux: 0,
+                    target: None,
+                    address: 0,
+                    table: 0,
+                    table_len: 0,
+                    mask: 0,
+                    live: true,
+                    landed: false,
+                    pc: 0,
+                };
+                self::read(&mut step, &mut carried, held, &opcode)?;
+                if let Some(counter) = program.counter(site) {
+                    step.pc = counter;
                 }
-                let Some(table_len) = u32::try_from_usize(written) else {
+                if !crate::schema::schema(step.opcode).names_a_landing {
+                    step.target = None;
+                }
+                let Some(table_len) = u32::try_from_usize(carried.arms.len())
+                else {
                     bail!(
                         OutOfMemory,
                         "a jump table carries more arms than the numbering \
                          can name"
                     )
                 };
-                opened.push_step(Step {
-                    opcode: step.opcode,
-                    regs: widened(step.registers),
-                    immediate: step.immediate,
-                    aux: step.auxiliary,
-                    target: program_target(step.target, first, steps),
-                    table,
-                    table_len,
-                    mask,
-                    live: true,
-                    landed: false,
-                    pc: step.pc,
-                })?;
+                step.table = opened.push_table(carried.arms)?;
+                step.table_len = table_len;
+                step.mask = opened.push_mask(step.opcode, carried.mask)?;
+                if let Some(callee) = carried.callee {
+                    calls.push((opened.step_count()?, callee));
+                }
+                opened.push_step(step)?;
             }
             let Some(count) = opened
                 .step_count()?
@@ -136,6 +183,7 @@ impl Bodies {
                 pc: record.pc,
                 code_size: record.code_size,
                 frame_elided: false,
+                answers: record.answers,
             })?;
         }
         for (at, callee) in calls {
@@ -183,29 +231,25 @@ impl Bodies {
     }
 }
 
-impl Bodies {
-    /// Answers the record one step enters, by the *name* the image gave it.
-    ///
-    /// A transfer here is a program-wide step index, so a call names
-    /// the callee's first step and this is the lookup back to the record that
-    /// owns it. A call landing anywhere but a body's own first step answers
-    /// `None`, because entering a body part-way through is a jump.
-    ///
-    /// A name and not a position, and [`Bodies::from_ir`] reads it back
-    /// through [`Bodies::body_named`] for that reason. The two are the same
-    /// number only while an image numbers its records densely from zero, and
-    /// the whole of the defect this pair of lookups was split over is that
-    /// one function answered both questions.
-    fn entered(&self, step: &Step) -> Option<u32> {
-        if !::polyasm_format::transfer::calls_direct(step.opcode) {
-            return None;
-        }
-        let target = step.target?;
-        self.bodies()
-            .iter()
-            .find(|held| held.first == target)
-            .map(|held| held.record)
+/// Answers the record a direct call enters, and nothing for any other row.
+///
+/// The guard is the whole of what this adds to [`Bodies::entered`], and it is
+/// here rather than there because "does this row call at all" is the caller's
+/// question: the resolution answers where a call goes, and a row that makes
+/// no call has nowhere for it to go rather than a broken destination. Both
+/// readers of a callee ask through this, so the guard is stated once as well.
+///
+/// The record is the **name** the image gave it, which is what a call carries
+/// and what [`Body::record`] holds — never the position it sits at.
+/// [`Bodies::from_ir`] resolves it back through [`Bodies::body_named`] for
+/// that reason: the two are the same number only while an image numbers its
+/// records densely from zero, and one function answering both questions is
+/// the whole of the defect that pair of lookups was split over.
+fn called(bodies: &Bodies, step: &Step) -> Option<u32> {
+    if !::polyasm_format::transfer::calls_direct(step.opcode) {
+        return None;
     }
+    bodies.entered(step).ok()
 }
 
 impl Program for Bodies {
@@ -229,6 +273,7 @@ impl Program for Bodies {
             steps: body.count,
             pc: body.pc,
             code_size: body.code_size,
+            answers: body.answers,
         })
     }
 
@@ -239,47 +284,113 @@ impl Program for Bodies {
         ::core::str::from_utf8(self.name(body)).unwrap_or("")
     }
 
-    fn steps(&self, record: u32) -> u32 {
+    fn length(&self, record: u32) -> u32 {
         self.body_at(record).map_or(0, |body| body.count)
     }
 
-    fn step(&self, record: u32, index: u32) -> Option<IrStep> {
-        let body = self.body_at(record)?;
-        if index >= body.count {
+    /// Answers one row, operands and all, out of the step held at a site.
+    ///
+    /// The arena lends its jump table straight through, which is the whole of
+    /// why [`Bodies::table`] holds arms record-local: an `OpCode` borrows for
+    /// exactly one row, so whatever it hands over has to already be in the
+    /// numbering the trait states landings in. Rebasing here would make new
+    /// values and `&self` has nowhere to put them.
+    ///
+    /// One landing field serves both a transfer's target and a call's record,
+    /// because [`Fields`] carries one number for the two sources.
+    /// [`Bodies::entered`] answers the record and is asked first, so a
+    /// self-recursive call — whose target sits inside its own body and would
+    /// rebase into a perfectly plausible step ordinal — is read as the call
+    /// it is. Which of the two a row wants is the row's own schema's answer
+    /// and is never asked here.
+    ///
+    /// **A row that names a landing this arena cannot resolve is refused.**
+    /// Fifty-two rows read it and four hundred and seventy-six do not; what
+    /// one of the latter is handed is never looked at, for the same reason
+    /// [`Step::mask`] holds an arena length for a row that carries no wide
+    /// immediate. [`Fields::landing`] now carries the absence itself, so the
+    /// refusal here and the refusal the format makes on the read are the same
+    /// statement made twice rather than a number invented once.
+    ///
+    /// **The relocated address is its own field and no longer the landing.**
+    /// [`Step::address`] is handed over as it stands, the way an immediate is,
+    /// because nothing here resolves it: both doors read it out of the bytes a
+    /// linker wrote. It needs no refusal for the same reason — a decoder that
+    /// walked a row always has the number, and a row that names none never
+    /// looks.
+    ///
+    /// `None` where the site names no step, and also where the registry
+    /// refuses to assemble the row — an operand the arena holds that does not
+    /// fit the width its row declares for it. The trait answers one `Option`
+    /// for both, so a caller sees a step it cannot have rather than a wrong
+    /// one.
+    fn at(&self, site: Site) -> Option<OpCode<'_>> {
+        let body = self.body_at(site.record)?;
+        if site.index >= body.count {
             return None;
         }
-        let step = self
-            .steps()
-            .get(body.first.checked_add(index)?.to_usize())?;
-        Some(IrStep {
+        let held = Window {
+            first: body.first,
+            count: body.count,
+        };
+        let at = body.first.checked_add(site.index)?.to_usize();
+        let step = self.steps().get(at)?;
+        let landing = self::called(self, step)
+            .or_else(|| self::local_target(step.target, held));
+        if crate::schema::schema(step.opcode).names_a_landing
+            && landing.is_none()
+        {
+            return None;
+        }
+        self::decoded(&Fields {
             opcode: step.opcode,
-            registers: narrowed(step.regs),
+            registers: step.regs,
             immediate: step.immediate,
             auxiliary: step.aux,
-            mask: Bodies::mask_of(self, step),
-            target: if ::polyasm_format::transfer::calls_direct(step.opcode) {
-                None
-            } else {
-                local_target(step.target, body.first, body.count)
-            },
-            callee: self.entered(step),
-            pc: step.pc,
+            mask: self.mask_of(step),
+            landing,
+            address: step.address,
+            arms: self.table(step),
+            site: step.pc,
         })
+        .ok()
     }
 
     /// Answers the record one call step enters.
     ///
-    /// A delegation, so this and the `callee` a step carries are one
-    /// resolution read two ways. Two walks of the body table would be two
-    /// statements of what a call enters, and a machine reading one while a
-    /// plugin read the other would be told two things about one step.
-    fn callee(&self, record: u32, index: u32) -> Option<u32> {
-        let body = self.body_at(record)?;
-        if index >= body.count {
+    /// A delegation, so this and the callee a step carries are one resolution
+    /// read two ways. Two walks of the body table would be two statements of
+    /// what a call enters, and a machine reading one while a plugin read the
+    /// other would be told two things about one step.
+    fn callee(&self, site: Site) -> Option<u32> {
+        let body = self.body_at(site.record)?;
+        if site.index >= body.count {
             return None;
         }
-        let at = body.first.checked_add(index)?.to_usize();
-        self.entered(self.steps().get(at)?)
+        let at = body.first.checked_add(site.index)?.to_usize();
+        self::called(self, self.steps().get(at)?)
+    }
+
+    /// Answers the counter the image gave one step.
+    ///
+    /// [`Step::pc`] straight, and no sum over the rows before it. This arena
+    /// reads its counters out of the encoded frames and keeps them on the
+    /// steps, so the number a body's fifth step answers here is the number the
+    /// guest was written against — not [`Record::pc`] plus anything, which is
+    /// a figure no walk over rows can reach because how far one step advances
+    /// the counter is a field of the frame and not a property of the opcode.
+    ///
+    /// The passes do not move it. Dropping every step around one leaves this
+    /// answering where the guest put it, which is what a refusal has to name,
+    /// and it is why the field is read here rather than derived from a
+    /// position in the arena that every pass changes.
+    fn counter(&self, site: Site) -> Option<u32> {
+        let body = self.body_at(site.record)?;
+        if site.index >= body.count {
+            return None;
+        }
+        let at = body.first.checked_add(site.index)?.to_usize();
+        Some(self.steps().get(at)?.pc)
     }
 
     /// Writes one step back over the one at that index.
@@ -290,45 +401,42 @@ impl Program for Bodies {
     /// through a door meant for rewriting one instruction.
     ///
     /// The target is rebased, because the one handed in is an index into the
-    /// record and the one held is an index into the flat array. A direct call
-    /// keeps the destination it holds, since the trait drops a callee
-    /// rather than carrying it in [`IrStep::target`]; and a replacement that
-    /// turns some other step into a direct call is refused, because there is
-    /// no field on the step for the record it would enter and a call whose
-    /// destination is inherited from a branch reaches the wrong body.
-    fn replace_step(
+    /// record and the one held is an index into the flat array.
+    ///
+    /// Which field of a step each operand lands in is read off the row's own
+    /// **sources**, one arm per source and none per row, so a row added to
+    /// the registry is written back without a word here. Three sources have
+    /// no field to land in and every one of them refuses rather than being
+    /// dropped: a wide constant and a table's landings live in arenas this
+    /// door does not reach, and a record is what a call enters rather than
+    /// something a step holds — a replacement that turned some other step
+    /// into a call would inherit a branch's destination and reach the wrong
+    /// body.
+    fn replace(
         &mut self,
-        record: u32,
-        index: u32,
-        step: IrStep,
+        site: Site,
+        opcode: &OpCode<'_>,
     ) -> FormatResult<()> {
-        let Some(body) = self.body_at(record) else {
+        let Some(body) = self.body_at(site.record) else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
-        if index >= body.count {
+        if site.index >= body.count {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
-        let (first, count) = (body.first, body.count);
-        let Some(at) = first.checked_add(index).map(ShortPrimitive::to_usize)
+        let window = Window {
+            first: body.first,
+            count: body.count,
+        };
+        let Some(at) =
+            body.first.checked_add(site.index).map(ShortPrimitive::to_usize)
         else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
         let Some(held) = self.steps_mut().get_mut(at) else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
-        let calls = ::polyasm_format::transfer::calls_direct(step.opcode);
-        if calls && !::polyasm_format::transfer::calls_direct(held.opcode) {
-            return Err(Error::module(ErrorKind::InvalidSection));
-        }
-        held.opcode = step.opcode;
-        held.regs = widened(step.registers);
-        held.immediate = step.immediate;
-        held.aux = step.auxiliary;
-        if !calls {
-            held.target = program_target(step.target, first, count);
-        }
-        held.pc = step.pc;
-        Ok(())
+        held.opcode = opcode.opcode();
+        self::written(held, window, opcode)
     }
 
     /// Refuses to stage an insertion.
@@ -341,9 +449,8 @@ impl Program for Bodies {
     /// and a plugin that cannot is told so here rather than being half-applied.
     fn stage(
         &mut self,
-        _record: u32,
-        _index: u32,
-        _step: IrStep,
+        _site: Site,
+        _opcode: &OpCode<'_>,
     ) -> FormatResult<()> {
         Err(Error::module(ErrorKind::InvalidSection))
     }
@@ -353,120 +460,221 @@ impl Program for Bodies {
         Ok(())
     }
 
-    fn table(
-        &self,
-        record: u32,
-        index: u32,
-        arms: &mut [Option<u32>],
-    ) -> usize {
-        let Some(body) = self.body_at(record) else {
-            return 0;
-        };
-        if index >= body.count {
-            return 0;
-        }
-        let Some(step) = body
-            .first
-            .checked_add(index)
-            .and_then(|at| self.steps().get(at.to_usize()))
-        else {
-            return 0;
-        };
-        let read = Bodies::table(self, step);
-        let written = read.len().min(arms.len());
-        for (slot, arm) in arms.iter_mut().zip(read).take(written) {
-            *slot = local_target(*arm, body.first, body.count);
-        }
-        written
-    }
-
-    /// Answers the wide immediate one step carries, out of the mask arena.
-    ///
-    /// A delegation to [`Bodies::mask_of`], so this and the accessor a walk
-    /// reaches through are one reading of the arena. Answering zero stood
-    /// here while nothing kept the value, and every machine below saw a byte
-    /// shuffle whose mask made all sixteen output lanes read the first
-    /// source's first lane, which is a mask and not an absence.
-    #[inline]
-    fn mask(&self, record: u32, index: u32) -> u128 {
-        let Some(body) = self.body_at(record) else {
-            return 0;
-        };
-        if index >= body.count {
-            return 0;
-        }
-        let Some(step) = body
-            .first
-            .checked_add(index)
-            .and_then(|at| self.steps().get(at.to_usize()))
-        else {
-            return 0;
-        };
-        Bodies::mask_of(self, step)
-    }
-
     #[inline]
     fn constants(&self) -> &[u8] {
         self.data()
     }
 }
 
-/// Rebases a program-wide step index onto the record that holds it.
+/// What one row hands over that a [`Step`] has no field for.
 ///
-/// This crate holds every target as an index into one flat array of steps,
-/// and [`IrStep::target`] is an index *into the record*, so a target leaving
-/// this type has the record's own start subtracted. Handing the flat index
-/// straight through names a step of some other record, and every pass that
-/// follows a branch through the trait follows it somewhere else entirely.
-///
-/// Anything that cannot be rebased answers `None`: no target at all, one
-/// below the record's start, or one at or past its last step. Those are the
-/// same three refusals `polytime-core` makes when it builds its own view of a
-/// program, and the two have to agree or one program read two ways would
-/// disagree with itself.
-fn local_target(target: Option<u32>, first: u32, count: u32) -> Option<u32> {
-    let local = target?.checked_sub(first)?;
-    (local < count).then_some(local)
+/// Three sources, and every one of them lands in an arena or in a second
+/// resolution rather than in the step itself: a wide immediate, a jump
+/// table's arms, and the record a direct call enters. Named fields and not a
+/// tuple, because two of the three are numbers and the third is a slice, and
+/// the wide immediate and the callee would otherwise be told apart by
+/// position alone.
+struct Carried<'a> {
+    /// The hundred-and-twenty-eight-bit immediate the row names.
+    ///
+    /// What a row that names none leaves here is never stored:
+    /// [`Bodies::push_mask`] asks the registry before it pushes, exactly as
+    /// [`Bodies::mask_of`] asks it before it indexes.
+    mask: u128,
+
+    /// The landings a jump table holds, record-local.
+    ///
+    /// Borrowed from the program being read, and pushed into this arena in
+    /// the numbering it arrives in, because that is the numbering
+    /// [`Bodies::table`] holds and the numbering [`Program::at`] lends back.
+    arms: &'a [Option<u32>],
+
+    /// The record a direct call enters, absent where the row is no call.
+    ///
+    /// An ordinal and not a step, so it cannot be resolved until every body
+    /// is in: a call names a record and the record's first step is not known
+    /// while the record is still being read.
+    callee: Option<u32>,
 }
 
-/// Rebases a record-local step index into the flat array this crate holds.
+/// Reads one operand into the field of a step, or the arena, that holds it.
 ///
-/// The inverse of [`local_target`], for the direction where the trait is read
-/// and never answered. A local index at or past the record's own step count
-/// names no step of that record, so it answers `None` rather than the step of
-/// whichever record happens to follow it.
-fn program_target(local: Option<u32>, first: u32, count: u32) -> Option<u32> {
-    let local = local?;
-    (local < count).then_some(())?;
-    first.checked_add(local)
+/// The source column of [`::polyasm_format::signature`], read the way in.
+/// One rule per source and none per row, so a row joining the registry is
+/// read without a word here.
+///
+/// Every source lands somewhere and none is dropped. That is what separates
+/// this from [`written_operand`], which refuses three of them: a plugin
+/// rewriting one instruction in place may not reach the arenas or turn a step
+/// into a call, and a door reading a whole program has to carry all three or
+/// it is reading a different program from the one it was handed.
+///
+/// `(address)` and `(target)` land in the same field of a step and are read
+/// two different ways, which is the whole reason the format split them. A
+/// target is a displacement and is rebased against the record that spells it;
+/// an address is what a linker already resolved and is carried through
+/// untouched. Rebasing one would turn `Xpcadd`'s address into a step ordinal
+/// of its own body, and the rebasing refuses loudly for an address that lands
+/// outside the record — so the row that took a record's address was read as a
+/// transfer to somewhere or refused outright, depending only on how far away
+/// the linker had put it.
+macro_rules! read_operand {
+    ($held:ident $carried:ident $window:ident $c:ident $p:ident
+        (register $slot:literal)) => {
+        $held.regs[$slot] = $c.$p;
+    };
+    ($held:ident $carried:ident $window:ident $c:ident $p:ident (signed)) => {
+        $held.immediate = i64::from($c.$p);
+    };
+    ($held:ident $carried:ident $window:ident $c:ident $p:ident
+        (unsigned)) => {
+        $held.aux = u32::from($c.$p);
+    };
+    ($held:ident $carried:ident $window:ident $c:ident $p:ident (pc)) => {
+        $held.pc = $c.$p;
+    };
+    ($held:ident $carried:ident $window:ident $c:ident $p:ident (target)) => {
+        let Some(landing) = self::program_target(Some($c.$p), $window) else {
+            bail!(
+                InvalidData,
+                "a transfer lands outside the record that makes it"
+            )
+        };
+        $held.target = Some(landing);
+    };
+    ($held:ident $carried:ident $window:ident $c:ident $p:ident (address)) => {
+        $held.address = $c.$p;
+    };
+    ($held:ident $carried:ident $window:ident $c:ident $p:ident (record)) => {
+        $carried.callee = Some($c.$p);
+    };
+    ($held:ident $carried:ident $window:ident $c:ident $p:ident (wide)) => {
+        $carried.mask = $c.$p;
+    };
+    ($held:ident $carried:ident $window:ident $c:ident $p:ident (arms)) => {
+        $carried.arms = $c.$p;
+    };
 }
 
-/// Answers a register array the trait's width in this crate's width.
-///
-/// The trait carries [`::polyasm_format::ir::STEP_REGISTERS`] and this crate
-/// carries six. Where the two agree this is a copy; where they do not, the
-/// registers past the narrower one are dropped, and a step that named one is
-/// refused by the walk rather than silently renamed.
-fn widened(
-    registers: [::polyasm_format::register::Register;
-        ::polyasm_format::ir::STEP_REGISTERS],
-) -> [u8; 6] {
-    let mut answer = [0_u8; 6];
-    for (into, from) in answer.iter_mut().zip(registers.iter()) {
-        *into = from.number();
-    }
-    answer
+/// Reads one row's operands, off that row's own signature.
+macro_rules! read_row {
+    ([$held:ident $carried:ident $window:ident $c:ident] $name:ident
+        [$($banks:tt)*]
+        [$($attribute:tt)*]
+        [$($parameter:ident: $kind:ty = $source:tt),*]) => {{
+        $(read_operand!($held $carried $window $c $parameter $source);)*
+        Ok(())
+    }};
 }
 
-/// Answers this crate's register array in the trait's width.
-fn narrowed(
-    registers: [u8; 6],
-) -> [::polyasm_format::register::Register; ::polyasm_format::ir::STEP_REGISTERS]
-{
-    let mut answer = [::polyasm_format::register::Register::ZERO;
-        ::polyasm_format::ir::STEP_REGISTERS];
-    for (into, from) in answer.iter_mut().zip(registers.iter()) {
-        *into = ::polyasm_format::register::Register::new(*from);
-    }
-    answer
+/// Reads every row of the registry, one match arm each.
+macro_rules! reading {
+    ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
+        => $banks:expr => $immediate:expr
+        $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
+        /// Reads one instruction into a fresh step and what stands beside it.
+        ///
+        /// One arm per registry row and no `_`, so a row added to the
+        /// registry is a compile error here rather than a step opened with
+        /// every operand of the row it names left blank.
+        fn read<'a>(
+            held: &mut Step,
+            carried: &mut Carried<'a>,
+            window: Window,
+            opcode: &OpCode<'a>,
+        ) -> Result<()> {
+            match opcode {
+                $(OpCode::$name(_row) =>
+                    ::polyasm_format::operand_signature! {
+                        [read_row] [held carried window _row] [$banks]
+                        $name $layout $(($named))?
+                        $([$family $($declared)*])?
+                    },)+
+            }
+        }
+    };
 }
+
+::polyasm_format::opcode_registry!(reading);
+
+/// Writes one instruction's operands over the step held at a site.
+///
+/// One arm per **source** and none per row. `polyasm-format` says which field
+/// of a decoded step each operand was read into, and this says which field of
+/// a held step it is written back to, so a row joining the registry is
+/// written back without a word here.
+///
+/// Three sources refuse rather than being dropped. A wide constant and a
+/// table's landings live in arenas this door does not reach, and a record is
+/// what a call *enters* rather than something a step holds: a replacement
+/// that turned some other step into a call would inherit a branch's
+/// destination and reach the wrong body. Dropping any of the three would let
+/// a plugin believe it had rewritten a shuffle's mask while the mask stood.
+macro_rules! written_operand {
+    ($held:ident $window:ident $c:ident $p:ident (register $slot:literal)) => {
+        $held.regs[$slot] = $c.$p;
+    };
+    ($held:ident $window:ident $c:ident $p:ident (signed)) => {
+        $held.immediate = i64::from($c.$p);
+    };
+    ($held:ident $window:ident $c:ident $p:ident (unsigned)) => {
+        $held.aux = u32::from($c.$p);
+    };
+    ($held:ident $window:ident $c:ident $p:ident (pc)) => {
+        $held.pc = $c.$p;
+    };
+    ($held:ident $window:ident $c:ident $p:ident (target)) => {
+        $held.target = self::program_target(Some($c.$p), $window);
+    };
+    ($held:ident $window:ident $c:ident $p:ident (address)) => {
+        $held.address = $c.$p;
+    };
+    ($held:ident $window:ident $c:ident $p:ident (record)) => {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    };
+    ($held:ident $window:ident $c:ident $p:ident (wide)) => {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    };
+    ($held:ident $window:ident $c:ident $p:ident (arms)) => {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    };
+}
+
+/// Writes one row's operands, read off that row's own signature.
+macro_rules! written_row {
+    ([$held:ident $window:ident $c:ident] $name:ident [$($banks:tt)*]
+        [$($attribute:tt)*]
+        [$($parameter:ident: $kind:ty = $source:tt),*]) => {{
+        $(written_operand!($held $window $c $parameter $source);)*
+        Ok(())
+    }};
+}
+
+/// Writes every row of the registry, one match arm each.
+macro_rules! writing {
+    ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
+        => $banks:expr => $immediate:expr
+        $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
+        /// Writes one instruction over the step held at a site.
+        ///
+        /// One arm per registry row and no `_`, so a row added to the
+        /// registry is a compile error here rather than a replacement that
+        /// silently changed nothing.
+        fn written(
+            held: &mut Step,
+            window: Window,
+            opcode: &OpCode<'_>,
+        ) -> FormatResult<()> {
+            match opcode {
+                $(OpCode::$name(_carried) =>
+                    ::polyasm_format::operand_signature! {
+                        [written_row] [held window _carried] [$banks]
+                        $name $layout $(($named))?
+                        $([$family $($declared)*])?
+                    },)+
+            }
+        }
+    };
+}
+
+::polyasm_format::opcode_registry!(writing);

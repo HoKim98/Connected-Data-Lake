@@ -35,14 +35,14 @@ pub struct ExecutableContainer {
 pub fn decode(bytes: &[u8]) -> Result<ExecutableContainer> {
     let view = decode_container(bytes).map_err(|_| invalid())?;
     let header = view.header();
-    if header.memory_bytes() == 0 {
+    if header.memory_bytes == 0 {
         return Err(invalid());
     }
 
     let domain = ::polyasm::decode(bytes)
         .ok()
         .map(|module| module.sections().to_vec());
-    let section_only = (header.source_count() == 0)
+    let section_only = (header.source_count == 0)
         .then(|| decode_sections(view.payload()).ok())
         .flatten();
     let sections = match (domain, section_only) {
@@ -110,8 +110,18 @@ mod tests {
             vec![AbiParam::normal(ScalarType::I32)],
             1,
             InstructionStream::new(&[
-                InstructionRecord::new(Opcode::Xone, 2, 1, vec![0]).unwrap(),
-                InstructionRecord::new(Opcode::Ret, 1, 1, vec![]).unwrap(),
+                InstructionRecord {
+                    advance: 2,
+                    opcode: Opcode::Xone,
+                    operand_offset: 1,
+                    operands: vec![0],
+                },
+                InstructionRecord {
+                    advance: 1,
+                    opcode: Opcode::Ret,
+                    operand_offset: 1,
+                    operands: vec![],
+                },
             ])
             .unwrap(),
             Vec::new(),
@@ -135,7 +145,7 @@ mod tests {
         module.push_section(executable_section());
         let decoded = decode(&::polyasm::encode(&module).unwrap()).unwrap();
 
-        assert_eq!(decoded.header.function_count(), 1);
+        assert_eq!(decoded.header.function_count, 1);
         assert_eq!(decoded.sections, module.sections());
     }
 
@@ -143,14 +153,19 @@ mod tests {
     fn accepts_transitional_section_only_payloads_without_guessing() {
         let section = executable_section();
         let bytes = encode_container(
-            Header::new(1, Some(0), 1, 0),
+            Header {
+                memory_bytes: 1,
+                entry: Some(0),
+                function_count: 1,
+                source_count: 0,
+            },
             &[],
             ::core::slice::from_ref(&section),
         )
         .unwrap();
         let decoded = decode(&bytes).unwrap();
 
-        assert_eq!(decoded.header.function_count(), 1);
+        assert_eq!(decoded.header.function_count, 1);
         assert_eq!(decoded.sections, [section]);
     }
 
@@ -158,7 +173,12 @@ mod tests {
     fn rejects_section_only_payloads_claiming_absent_sources() {
         let section = executable_section();
         let bytes = encode_container(
-            Header::new(1, Some(0), 1, 1),
+            Header {
+                memory_bytes: 1,
+                entry: Some(0),
+                function_count: 1,
+                source_count: 1,
+            },
             &[],
             ::core::slice::from_ref(&section),
         )

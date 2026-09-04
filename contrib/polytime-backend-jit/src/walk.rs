@@ -16,21 +16,28 @@ use alloc::vec::Vec;
 
 use crate::analysis::{
     Bodies, passes,
-    steps::{Body, Step},
+    steps::{self, Body, Step, Window},
 };
 use ::polyasm_format::{
     access::Direction,
     bank::{Bank, Banks},
+    compose::{self, Fused},
     executable::{Opcode, OperandLayout, REGISTER_SET_WIDTH},
+    fault::Fault,
+    frame::{self, Frame},
+    immediate::{self, Immediate},
     ir::{Attributes, Program},
+    place::Placement,
+    saved,
 };
 use ::polytime_core::{
     Result,
     capability::{Capabilities, Instructions},
     environment::Environment,
-    machine::{Emitter, Machine, Promoted},
+    machine::{Emitter, Machine, Promoted, Trapped},
     placement::{Demands, Needs, Placed},
     plugin::{Guard, Refusal},
+    portable::site::Site,
 };
 use ::wasm_direct_core::{
     error::bail,
@@ -40,12 +47,24 @@ use ::wasm_direct_core::{
     },
 };
 
+/// The rows this walk directs that no step of a body spells.
+///
+/// Five, and they are the whole of what [`direct`] may hand a machine
+/// beyond the body's own steps: a constant it materialised, the two halves
+/// of a frame it folded, and the test and the transfer a jump table
+/// becomes. Re-exported here rather than read out of `crate::consts` by a
+/// caller, because the choice is this walk's and the module that owns a
+/// subject is where its constant is read from.
+pub use crate::consts::{
+    FRAME_CLOSED, FRAME_OPENED, MATERIALISED_CONSTANT, TABLE_ARM_TEST,
+    TABLE_DEFAULT,
+};
 use crate::{
     consts::{
-        ARGUMENT_WINDOW, MATERIALISED_CONSTANT, NO_FRAME_BYTES, RESIDENT_BANK,
-        SAVES_NOTHING, VECTOR_OPERANDS,
+        ARGUMENT_WINDOW, NO_FRAME_BYTES, RESIDENT_BANK, SAVES_NOTHING,
+        VECTOR_OPERANDS,
     },
-    options::JitOptions,
+    rows::{self, Issue, counted_rows},
 };
 
 /// What one surviving step is directed as.
@@ -60,14 +79,38 @@ pub enum Shape {
     /// rather than expanded here: preserving a register means storing it in
     /// the frame, only the machine knows where its frame is, and a walk that
     /// expanded it would have to write a register the step never names.
-    FrameOpen(u32, u32),
+    FrameOpen(Framed),
     /// The frame closes by this many bytes, restoring this register set.
-    FrameClose(u32, u32),
+    FrameClose(Framed),
     /// The frame pointer goes into a register.
     FramePointer,
+    /// The return address goes into a register.
+    ///
+    /// [`Shape::FramePointer`]'s twin, and it stood inside [`Shape::Move`]
+    /// until this. Both rows name **one** register and read a place the guest
+    /// never wrote — the frame pointer in one and the link register in the
+    /// other — which is why
+    /// [`::polyasm_format::place::moves`] excludes them both by name and
+    /// admits exactly the three that carry one of the guest's own registers
+    /// into another of the same file.
+    ///
+    /// Held as a move, the second slot of a one-register row decoded as zero
+    /// and every reading of the shape read it. [`traffic`] survived it by
+    /// accident: it asks [`::polyasm_format::bank::banks`] which slots hold a
+    /// register at all and the unnamed slot answers none, so the read set came
+    /// out empty. [`known`] asks nothing of the kind — it indexes the register
+    /// array straight — so the shape answered that this row *carries* whatever
+    /// register zero was holding. Where that was a stack offset, the walk
+    /// believed the return address was one and would fold an addressing mode
+    /// against it.
+    ReturnAddress,
     /// A constant goes into a register.
     Constant,
-    /// A register goes into another.
+    /// A register goes into another of the same file.
+    ///
+    /// [`::polyasm_format::place::moves`]'s three rows and no list here. The
+    /// set this named by hand was neither a subset nor a superset of that one:
+    /// it left `Fmov` out and took `XmovLr` in.
     Move,
     /// One of two registers goes into a third, chosen by a fourth.
     ///
@@ -95,6 +138,15 @@ pub enum Shape {
     Load,
     /// The linear memory is written.
     Store,
+    /// A counted run of the linear memory is moved, filled or compared.
+    ///
+    /// Named apart from [`Self::Load`] and [`Self::Store`] because the
+    /// registry's memory column states an overlap promise for these rows that
+    /// no single access carries, and because their length is a register rather
+    /// than a width the row spells. Which of the four a step is stays the
+    /// row's own answer: the shape says only that the step moves a run, and
+    /// the row it is directed as says the rest.
+    MemoryRun,
     /// The next fetch is named unconditionally.
     Jump,
     /// An index names which of a table's arms the next fetch is.
@@ -111,7 +163,7 @@ pub enum Shape {
     /// into, because no machine is asked for a fused step it may not have:
     /// what a walk hands over is the pair every machine answers, and
     /// one that has a single instruction for both is free to fold them back.
-    MultiplyAdd(Opcode, Opcode),
+    MultiplyAdd(Fused),
     /// Two operands answer a product, added into the register written.
     ///
     /// What [`Self::MultiplyAdd`] becomes where the step writes the very
@@ -163,6 +215,19 @@ pub enum Shape {
     /// beside the step, the way a jump table's arms are, because a wide
     /// immediate is the one operand a step cannot hold by value.
     Shuffle,
+    /// One lane of a vector register and one register of a scalar file, one
+    /// way or the other.
+    ///
+    /// Apart from [`Self::Vector`] for the reason [`Self::Shuffle`] is: the
+    /// lane index is half of what the step does and no vector directive
+    /// carries one. Apart from [`Self::Shuffle`] because the index is one
+    /// byte of the step's own immediate rather than a wide constant beside
+    /// it, and because the registers are not three vectors.
+    ///
+    /// Which way it goes is not carried here. The registry says, slot by
+    /// slot, which file each register belongs to, and a machine that had to
+    /// be told would be reading a name this walk had read for it.
+    Lane,
     /// A comparison names the next fetch.
     Branch,
     /// Another record is entered, after the registers it names are placed.
@@ -183,103 +248,119 @@ pub enum Shape {
     /// The body refuses to go on.
     Trap,
     /// The check would not admit this site, so it becomes a refusal.
+    ///
+    /// It carries no reason, because the reason has a reader already: the
+    /// guard is told which of its own tests declined, through
+    /// [`::polytime_core::plugin::Guard::refuse`], at the site that declined.
+    /// What the *guest* is shown is a different question with a different
+    /// vocabulary, and every one of these sites answers it the same way —
+    /// this backend does not support the site. That answer used to be written
+    /// as the number one.
     Refused,
 }
 
 impl Shape {
     /// Answers how many directives this shape is.
+    ///
+    /// Every shape is named and there is no `_` arm. This is the number
+    /// `extent` promises and `reach` produces, so a shape that expands into
+    /// two directives while a catch-all answered one would make the counter
+    /// and the walk disagree — and the disagreement would surface as a buffer
+    /// one directive short, in whichever machine happened to be driven first.
+    /// The judgement beside this crate holds the two counts equal over every
+    /// body of a real guest; this is the same claim made where the compiler
+    /// can hold it.
     #[inline]
     pub const fn directives(&self) -> u32 {
         match self {
             Self::Folded => 0,
-            Self::BinaryMaterialised(_) | Self::MultiplyAdd(_, _) => 2,
+            Self::BinaryMaterialised(_) | Self::MultiplyAdd(_) => 2,
             Self::Table(arms) => *arms,
-            _ => 1,
+            Self::AddWide
+            | Self::Atomic
+            | Self::Binary
+            | Self::BinaryConstant
+            | Self::Branch
+            | Self::Call(_)
+            | Self::CallIndirect
+            | Self::Constant
+            | Self::Fence
+            | Self::FrameClose(_)
+            | Self::FrameOpen(_)
+            | Self::FramePointer
+            | Self::HostCall
+            | Self::Jump
+            | Self::Lane
+            | Self::Load
+            | Self::MemoryRun
+            | Self::Move
+            | Self::MultiplyAccumulate
+            | Self::MultiplyWide
+            | Self::Refused
+            | Self::ReturnAddress
+            | Self::Return
+            | Self::Select
+            | Self::Shuffle
+            | Self::Store
+            | Self::Trap
+            | Self::Unary
+            | Self::Vector => 1,
         }
     }
 }
 
-/// Answers the register-operand form one immediate-carrying step has.
-const fn widened(opcode: Opcode) -> Option<Opcode> {
-    Some(match opcode {
-        Opcode::Xadd32U8 | Opcode::Xadd32U32 => Opcode::Xadd32,
-        Opcode::Xadd64U8 | Opcode::Xadd64U32 => Opcode::Xadd64,
-        Opcode::Xsub32U8 | Opcode::Xsub32U32 => Opcode::Xsub32,
-        Opcode::Xsub64U8 | Opcode::Xsub64U32 => Opcode::Xsub64,
-        Opcode::Xband32S8 | Opcode::Xband32S32 => Opcode::XBand32,
-        Opcode::Xband64S8 | Opcode::Xband64S32 => Opcode::XBand64,
-        Opcode::Xbor32S8 | Opcode::Xbor32S32 => Opcode::XBor32,
-        Opcode::Xbor64S8 | Opcode::Xbor64S32 => Opcode::XBor64,
-        Opcode::Xbxor32S8 | Opcode::Xbxor32S32 => Opcode::XBxor32,
-        Opcode::Xbxor64S8 | Opcode::Xbxor64S32 => Opcode::XBxor64,
-        Opcode::Xmul32S8 | Opcode::Xmul32S32 => Opcode::XMul32,
-        Opcode::Xmul64S8 | Opcode::Xmul64S32 => Opcode::XMul64,
-        Opcode::Xshl32U6 => Opcode::Xshl32,
-        Opcode::Xshr32SU6 => Opcode::Xshr32S,
-        Opcode::Xshr32UU6 => Opcode::Xshr32U,
-        Opcode::Xshl64U6 => Opcode::Xshl64,
-        Opcode::Xshr64SU6 => Opcode::Xshr64S,
-        Opcode::Xshr64UU6 => Opcode::Xshr64U,
-        _ => return None,
-    })
+/// How far one frame directive moves the frame, and what it preserves.
+///
+/// Named fields and not a pair of `u32`. The extent is a count of bytes and
+/// the bank is a bit set over the callee-saved registers, they are the same
+/// type, and a site building the pair the other way round reserves a register
+/// mask's worth of frame and promises to preserve a byte count — which is
+/// what [`::polyasm_format::saved::extent`] exists because somebody did.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Framed {
+    /// How many bytes the frame moves by.
+    pub bytes: u32,
+    /// The callee-saved bank this directive moves between file and frame.
+    pub preserved: u32,
 }
 
 /// Answers whether one step combines its left operand with a constant.
+///
+/// Four schemas, and the same four [`immediate_of`] reads a constant out of:
+/// two registers beside a byte, a signed byte or a word, and the packed form
+/// whose third slot is a shift amount rather than a register. This stood as
+/// thirty names and all thirty carry one of the four; the six rows of those
+/// schemas the list did not name are the lane extracts, and every one of them
+/// is claimed as a lane two arms above this is reached.
 const fn combines_constant(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::Xadd32U8
-            | Opcode::Xadd32U32
-            | Opcode::Xadd64U8
-            | Opcode::Xadd64U32
-            | Opcode::Xsub32U8
-            | Opcode::Xsub32U32
-            | Opcode::Xsub64U8
-            | Opcode::Xsub64U32
-            | Opcode::Xband32S8
-            | Opcode::Xband32S32
-            | Opcode::Xband64S8
-            | Opcode::Xband64S32
-            | Opcode::Xbor32S8
-            | Opcode::Xbor32S32
-            | Opcode::Xbor64S8
-            | Opcode::Xbor64S32
-            | Opcode::Xbxor32S8
-            | Opcode::Xbxor32S32
-            | Opcode::Xbxor64S8
-            | Opcode::Xbxor64S32
-            | Opcode::Xmul32S8
-            | Opcode::Xmul32S32
-            | Opcode::Xmul64S8
-            | Opcode::Xmul64S32
-            | Opcode::Xshl32U6
-            | Opcode::Xshr32SU6
-            | Opcode::Xshr32UU6
-            | Opcode::Xshl64U6
-            | Opcode::Xshr64SU6
-            | Opcode::Xshr64UU6
-    )
+    crate::schema::schema(opcode).combines_constant
 }
 
 /// Answers the constant one immediate-carrying step combines.
 ///
-/// The schema does not carry the signedness: `Xadd64U32` and `Xband64S32`
-/// are both `TwoRegistersU32` and both decode into the same unsigned field,
-/// and only the opcode says whether the thirty-two bits in it mean a number
-/// up to four thousand million or one that can be negative. Reading the
-/// field and not the opcode turns every negative mask into a positive one,
-/// so the opcodes are named here one at a time rather than the layout.
+/// Two registry columns and no opcode name. This named eighteen opcodes one
+/// at a time on the ground that the schema does not carry the signedness,
+/// which is true and is not the whole of it: the registry states the
+/// signedness in a **column of its own**, beside the schema, and
+/// [`::polyasm_format::immediate::immediate`] is that column. The two
+/// together answer every row.
 ///
-/// A `PackedU6` step carries no immediate field at all: its shift amount is
-/// the third six-bit slot of the one packed operand word, which the decoder
-/// leaves in the third register slot. Reading `immediate` for one of those
-/// answers zero and turns every shift into a shift by nothing, so those
-/// opcodes are named here too and read from where their amount really is.
+/// * `PackedU6` carries no immediate field at all. Its shift amount is the
+///   third six-bit slot of the packed operand word, which the decoder leaves in
+///   the third register slot, and reading `immediate` for one of those turns
+///   every shift into a shift by nothing. Six rows.
+/// * `TwoRegistersU32` decodes into the unsigned word, and whether those
+///   thirty-two bits mean a number up to four thousand million or one that can
+///   be negative is the immediate column's answer. Reading the field and not
+///   the column turns every negative mask into a positive one. Twelve rows,
+///   eight of them signed.
+/// * Every other schema answers the step's own immediate, which is where the
+///   decoder puts an operand whether it is signed or not.
 ///
-/// Every other shape answers the step's own immediate, which is where the
-/// decoder puts a one-byte operand whether it is signed or not. A reader that
-/// looked in the auxiliary word for those answers zero, because nothing ever
-/// wrote it, and every `U8` and `I8` step becomes a step by nothing.
+/// Six and twelve are eighteen, which is exactly the count that stood here as
+/// names, with no row over and none short — and unlike the names, the two
+/// columns are what the registry will still be saying after the next row
+/// joins it.
 ///
 /// Public because this is the one statement of where an arithmetic step's
 /// constant lives, and it is read twice: once here, on the way to a machine,
@@ -287,202 +368,113 @@ const fn combines_constant(opcode: Opcode) -> bool {
 /// second copy of it stood in the interpreter and disagreed with this one at
 /// two shapes, which no round trip through the decoder could tell apart.
 pub fn immediate_of(step: &Step) -> i64 {
-    match step.opcode {
-        Opcode::Xband32S32
-        | Opcode::Xband64S32
-        | Opcode::Xbor32S32
-        | Opcode::Xbor64S32
-        | Opcode::Xbxor32S32
-        | Opcode::Xbxor64S32 => step.aux.to_signed().to_i64(),
-        Opcode::Xmul32S32 | Opcode::Xmul64S32 => step.aux.to_signed().to_i64(),
-        Opcode::Xadd32U32
-        | Opcode::Xadd64U32
-        | Opcode::Xsub32U32
-        | Opcode::Xsub64U32 => step.aux.to_i64(),
-        Opcode::Xshl32U6
-        | Opcode::Xshr32SU6
-        | Opcode::Xshr32UU6
-        | Opcode::Xshl64U6
-        | Opcode::Xshr64SU6
-        | Opcode::Xshr64UU6 => i64::from(step.regs[2]),
+    match step.opcode.operand_layout() {
+        OperandLayout::PackedU6 => i64::from(step.regs[2]),
+        OperandLayout::TwoRegistersU32 => {
+            match immediate::immediate(step.opcode) {
+                Some(Immediate::Signed) => step.aux.to_signed().to_i64(),
+                Some(Immediate::Unsigned) | None => step.aux.to_i64(),
+            }
+        }
         _ => step.immediate,
     }
 }
 
-/// Answers whether one branch's constant can be negative.
+/// Answers the value one constant-placing step names, where this can name it.
 ///
-/// The schema names the width and the opcode names the sign, so this is the
-/// half the schema cannot answer. Every `I8` and `I32` form is here; every
-/// `U8` and `U32` one is not.
-const fn branch_signed(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::BrIfXeq32I8
-            | Opcode::BrIfXeq32I32
-            | Opcode::BrIfXneq32I8
-            | Opcode::BrIfXneq32I32
-            | Opcode::BrIfXslt32I8
-            | Opcode::BrIfXslt32I32
-            | Opcode::BrIfXsgt32I8
-            | Opcode::BrIfXsgt32I32
-            | Opcode::BrIfXslteq32I8
-            | Opcode::BrIfXslteq32I32
-            | Opcode::BrIfXsgteq32I8
-            | Opcode::BrIfXsgteq32I32
-            | Opcode::BrIfXeq64I8
-            | Opcode::BrIfXeq64I32
-            | Opcode::BrIfXneq64I8
-            | Opcode::BrIfXneq64I32
-            | Opcode::BrIfXslt64I8
-            | Opcode::BrIfXslt64I32
-            | Opcode::BrIfXsgt64I8
-            | Opcode::BrIfXsgt64I32
-            | Opcode::BrIfXslteq64I8
-            | Opcode::BrIfXslteq64I32
-            | Opcode::BrIfXsgteq64I8
-            | Opcode::BrIfXsgteq64I32
-    )
-}
-
-/// Answers the constant one branch compares against.
+/// [`::polyasm_format::place::placement`] says **where** the value is written
+/// down, and this reads the field it names. Three places and three readings:
+/// a value carried in the opcode is the number the registry states, a value a
+/// relocation resolved is in the field a branch would spend on a landing, and
+/// everything else is in the row's own immediate at the width its schema
+/// declares.
 ///
-/// The schema answers the width and nothing else: `BrIfXslt64I32` and
-/// `BrIfXult64U32` are both `RegisterImmediate32Target` and both decode into
-/// the same unsigned field. Reading the field and not the opcode turns every
-/// comparison against a negative number into one against four thousand
-/// million. A branch whose schema carries no constant compares against none.
-fn branch_immediate_of(step: &Step) -> i64 {
-    match step.opcode.operand_layout() {
-        OperandLayout::RegisterImmediate8Target => {
-            if branch_signed(step.opcode) {
-                lowest_byte_of_word(step.aux).to_signed().to_i64()
-            } else {
-                step.aux.to_i64()
-            }
-        }
-        OperandLayout::RegisterImmediate32Target => {
-            if branch_signed(step.opcode) {
-                step.aux.to_signed().to_i64()
-            } else {
-                step.aux.to_i64()
-            }
-        }
-        _ => 0,
-    }
-}
-
-/// The lowest byte of a 32-bit operand field.
+/// This named `Xzero` and `Xone` and reported the registry as having no
+/// column that answers them. It has one. It also had one for `Xpcadd`, whose
+/// value is an address a relocation resolved and which this was reading out
+/// of the immediate field — the exact mistake that column exists to stop.
 ///
-/// A step whose schema is `RegisterImmediate8Target` stores its byte-wide
-/// immediate in the same 32-bit auxiliary field the word-wide forms use, so
-/// the other three bytes are dropped here where that is visible rather than
-/// by a cast that never says it truncates.
-#[inline]
-const fn lowest_byte_of_word(value: u32) -> u8 {
-    let [first, ..] = value.to_le_bytes();
-    first
-}
-
-/// Answers the value one constant-placing step names.
-///
-/// `Xzero` and `Xone` carry theirs in the opcode and nowhere else (their schema
-/// is one register and no immediate), so reading the immediate field answers
-/// zero for both and turns every `Xone` into an `Xzero`.
-///
-/// The two float constants read different fields for the same reason every
-/// other schema does: `FConst32` is `RegisterU32` and decodes into the
-/// auxiliary word, while `FConst64` is `RegisterI64` and decodes into the
-/// immediate. Reading the immediate for the narrow one answers zero, which is
-/// a float the guest never named.
-fn constant_of(step: &Step) -> u64 {
-    match step.opcode {
-        Opcode::Xzero => 0,
-        Opcode::Xone => 1,
-        Opcode::FConst32 => u64::from(step.aux),
-        _ => step.immediate.to_unsigned(),
+/// The absence is the vector constant. Its value is a hundred and twenty-eight
+/// bits and lives in the mask arena rather than in the step, so there is no
+/// number to answer with here; a zero would say the guest named one.
+fn constant_of(step: &Step) -> Option<u64> {
+    match ::polyasm_format::place::placement(step.opcode)? {
+        Placement::Opcode(value) => u64::try_from(value).ok(),
+        Placement::Relocation => Some(u64::from(step.address)),
+        Placement::Immediate => match step.opcode.operand_layout() {
+            OperandLayout::RegisterU32 => Some(u64::from(step.aux)),
+            OperandLayout::RegisterI8
+            | OperandLayout::RegisterI16
+            | OperandLayout::RegisterI32
+            | OperandLayout::RegisterI64
+            | OperandLayout::RegisterF64 => Some(step.immediate.to_unsigned()),
+            OperandLayout::RegisterU128
+            | OperandLayout::None
+            | OperandLayout::Site
+            | OperandLayout::Target
+            | OperandLayout::Record
+            | OperandLayout::RegistersTarget(_)
+            | OperandLayout::Register
+            | OperandLayout::RegisterTarget
+            | OperandLayout::RegisterDisplacement
+            | OperandLayout::TwoRegistersTarget
+            | OperandLayout::RegisterImmediate8Target
+            | OperandLayout::RegisterImmediate32Target
+            | OperandLayout::JumpTable
+            | OperandLayout::TwoRegisters
+            | OperandLayout::PackedRegisters
+            | OperandLayout::PackedU6
+            | OperandLayout::TwoRegistersU8
+            | OperandLayout::TwoRegistersI8
+            | OperandLayout::TwoRegistersU32
+            | OperandLayout::RegisterIndirect
+            | OperandLayout::SelectRegisters
+            | OperandLayout::AccumulateRegisters
+            | OperandLayout::WideMultiply
+            | OperandLayout::CountedCopy
+            | OperandLayout::CountedFill
+            | OperandLayout::CountedCompare
+            | OperandLayout::AddressOffsetLoad
+            | OperandLayout::AddressOffsetStore
+            | OperandLayout::AddressGuardedLoad
+            | OperandLayout::AddressGuardedStore
+            | OperandLayout::AddressIndexedLoad
+            | OperandLayout::AddressIndexedStore
+            | OperandLayout::U32
+            | OperandLayout::TwoU16
+            | OperandLayout::SyscallId
+            | OperandLayout::ThreeRegisters
+            | OperandLayout::ThreeRegistersU8
+            | OperandLayout::ThreeRegistersU128
+            | OperandLayout::SixRegisters
+            | OperandLayout::AtomicLoad
+            | OperandLayout::AtomicStore
+            | OperandLayout::Atomic => None,
+        },
     }
 }
 
 /// Answers whether one step reads one register and writes another.
 ///
-/// Widened for the same reason [`combines`] is: a count of set bits, a byte
-/// order reversal and a float root are one-operand steps whatever the target
-/// makes of them, and which of them a machine has an instruction for is that
-/// machine's answer to give.
+/// The schema and nothing else. Two register slots and no immediate **is**
+/// one-register-in-one-register-out, whatever the row computes with them: a
+/// count of set bits, a byte order reversal, a float root and a bitcast are
+/// one shape and four operations, and which of them a machine has an
+/// instruction for is that machine's answer and not this one's.
+///
+/// This stood as seventy opcode names, and every one of them carries
+/// `TwoRegisters` — nothing in the list said anything the schema did not.
+/// What the list did say was who it had forgotten: the registry carries
+/// seventy-five rows of that schema, and of the five unnamed, one (`Vmov`) is
+/// claimed as a move a few arms above and **four were reaching the refusal at
+/// the end of this walk** — `Xbmask32`, `Xbmask64`, `VectorBitmask8X256` and
+/// `VectorBitmask8X512`. The last two are the siblings of a row the list does
+/// name, which is what a list written from one example looks like from the
+/// outside: the family is there, one member of it is remembered, and the
+/// backend refuses the record on the others while its message reads as though
+/// somebody decided to.
 const fn writes_first(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::Xmov
-            | Opcode::Fmov
-            | Opcode::Zext8
-            | Opcode::Zext16
-            | Opcode::Zext32
-            | Opcode::Sext8
-            | Opcode::Sext16
-            | Opcode::Sext32
-            | Opcode::XBnot32
-            | Opcode::XBnot64
-            | Opcode::Xneg32
-            | Opcode::Xneg64
-            | Opcode::XAbs32
-            | Opcode::XAbs64
-            | Opcode::Xclz32
-            | Opcode::Xclz64
-            | Opcode::Xctz32
-            | Opcode::Xctz64
-            | Opcode::Xpopcnt32
-            | Opcode::Xpopcnt64
-            | Opcode::Bswap32
-            | Opcode::Bswap64
-            | Opcode::Fabs32
-            | Opcode::Fabs64
-            | Opcode::Fneg32
-            | Opcode::Fneg64
-            | Opcode::Fceil32
-            | Opcode::Fceil64
-            | Opcode::Ffloor32
-            | Opcode::Ffloor64
-            | Opcode::Ftrunc32
-            | Opcode::Ftrunc64
-            | Opcode::Fnearest32
-            | Opcode::Fnearest64
-            | Opcode::Fsqrt32
-            | Opcode::Fsqrt64
-            | Opcode::F32FromF64
-            | Opcode::F64FromF32
-            | Opcode::F32FromX32S
-            | Opcode::F32FromX32U
-            | Opcode::F32FromX64S
-            | Opcode::F32FromX64U
-            | Opcode::F64FromX32S
-            | Opcode::F64FromX32U
-            | Opcode::F64FromX64S
-            | Opcode::F64FromX64U
-            | Opcode::X32FromF32S
-            | Opcode::X32FromF32U
-            | Opcode::X32FromF64S
-            | Opcode::X32FromF64U
-            | Opcode::X64FromF32S
-            | Opcode::X64FromF32U
-            | Opcode::X64FromF64S
-            | Opcode::X64FromF64U
-            | Opcode::X32FromF32SSat
-            | Opcode::X32FromF32USat
-            | Opcode::X32FromF64SSat
-            | Opcode::X32FromF64USat
-            | Opcode::X64FromF32SSat
-            | Opcode::X64FromF32USat
-            | Opcode::X64FromF64SSat
-            | Opcode::X64FromF64USat
-            | Opcode::BitcastIntFromFloat32
-            | Opcode::BitcastIntFromFloat64
-            | Opcode::BitcastFloatFromInt32
-            | Opcode::BitcastFloatFromInt64
-            | Opcode::VectorBitmask8X128
-            | Opcode::VectorSplat8X128
-            | Opcode::VectorSplat8X256
-            | Opcode::VectorSplat8X512
-    )
+    crate::schema::schema(opcode).unary
 }
 
 /// Answers whether one step reads two whole vectors and writes a third.
@@ -509,9 +501,26 @@ const fn writes_first(opcode: Opcode) -> bool {
 /// sixteen-byte mask, which is a value this directive has nowhere to carry;
 /// that one is [`Shape::Shuffle`], and it is told apart by its operand schema
 /// and never by its files.
+/// Answers whether one step carries one lane between a vector register and a
+/// scalar file.
+///
+/// Read off the registry's own lane declaration and never off a list beside
+/// it. That declaration is the only place a lane's count and width are
+/// stated, so a row that joins it is directed here without anything going
+/// short, and a row that leaves it stops being directed here for the same
+/// reason.
+///
+/// A row that indexes a lane and one that does not are told apart by nothing
+/// else at all: `VInsertX8` and `VInsertX64` share an operand schema and a
+/// bank list, and the only difference between them is the geometry this
+/// reads.
+fn lane_indexing(opcode: Opcode) -> bool {
+    ::polyasm_format::packed::packed(opcode).is_some()
+}
+
 fn vectorial(opcode: Opcode) -> bool {
     let banks = opcode.banks();
-    matches!(opcode.operand_layout(), OperandLayout::ThreeRegisters)
+    crate::schema::schema(opcode).three_registers
         && banks.named() == VECTOR_OPERANDS
         && banks
             .slots()
@@ -528,84 +537,27 @@ fn vectorial(opcode: Opcode) -> bool {
 /// as an add is, and the machine that cannot spell one refuses it by name.
 /// Leaving them out of this list would be a backend deciding what
 /// silicon can do, which is the one thing it may not do.
+///
+/// Two schemas and one fault, where seventy-four names stood. The schemas are
+/// the two three-register forms, and the fault is the one thing about a row
+/// that the shape cannot say: `Xadd32UoverflowTrap` carries the schema, the
+/// banks, the immediate column and the access column of `Xadd32` exactly, and
+/// differs only in refusing on a carry out of the top bit. A plain binary
+/// shape would drop that refusal, so it is asked of
+/// [`::polyasm_format::fault::fault`] and named as the kind it is.
+///
+/// Only `Overflow` is turned away. The eight divides fault too, with `Zero`,
+/// and they stay — a divide that refuses on a zero divisor is what every
+/// target's own divide instruction already does, while an overflow-trapping
+/// add is a plain add with a check somebody has to write around it. The kinds
+/// are three and not a flag because that is exactly the difference a reader
+/// has to act on.
 const fn combines(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::Xadd32
-            | Opcode::Xadd64
-            | Opcode::Xsub32
-            | Opcode::Xsub64
-            | Opcode::XMul32
-            | Opcode::XMul64
-            | Opcode::XMulHi64S
-            | Opcode::XMulHi64U
-            | Opcode::XDiv32S
-            | Opcode::XDiv32U
-            | Opcode::XDiv64S
-            | Opcode::XDiv64U
-            | Opcode::XRem32S
-            | Opcode::XRem32U
-            | Opcode::XRem64S
-            | Opcode::XRem64U
-            | Opcode::XBand32
-            | Opcode::XBand64
-            | Opcode::XBor32
-            | Opcode::XBor64
-            | Opcode::XBxor32
-            | Opcode::XBxor64
-            | Opcode::Xshl32
-            | Opcode::Xshl64
-            | Opcode::Xshr32S
-            | Opcode::Xshr32U
-            | Opcode::Xshr64S
-            | Opcode::Xshr64U
-            | Opcode::Xrotl32
-            | Opcode::Xrotl64
-            | Opcode::Xrotr32
-            | Opcode::Xrotr64
-            | Opcode::Xmin32S
-            | Opcode::Xmin32U
-            | Opcode::Xmin64S
-            | Opcode::Xmin64U
-            | Opcode::Xmax32S
-            | Opcode::Xmax32U
-            | Opcode::Xmax64S
-            | Opcode::Xmax64U
-            | Opcode::Xeq32
-            | Opcode::Xeq64
-            | Opcode::Xneq32
-            | Opcode::Xneq64
-            | Opcode::Xult32
-            | Opcode::Xult64
-            | Opcode::Xulteq32
-            | Opcode::Xulteq64
-            | Opcode::Xslt32
-            | Opcode::Xslt64
-            | Opcode::Xslteq32
-            | Opcode::Xslteq64
-            | Opcode::Fadd32
-            | Opcode::Fadd64
-            | Opcode::Fsub32
-            | Opcode::Fsub64
-            | Opcode::Fmul32
-            | Opcode::Fmul64
-            | Opcode::Fdiv32
-            | Opcode::Fdiv64
-            | Opcode::Fminimum32
-            | Opcode::Fminimum64
-            | Opcode::Fmaximum32
-            | Opcode::Fmaximum64
-            | Opcode::FCopySign32
-            | Opcode::FCopySign64
-            | Opcode::Feq32
-            | Opcode::Feq64
-            | Opcode::Fneq32
-            | Opcode::Fneq64
-            | Opcode::Flt32
-            | Opcode::Flt64
-            | Opcode::Flteq32
-            | Opcode::Flteq64
-    )
+    crate::schema::schema(opcode).combines
+        && !matches!(
+            ::polyasm_format::fault::fault(opcode),
+            Some(Fault::Overflow)
+        )
 }
 
 /// Answers whether one step places a constant in a register.
@@ -615,19 +567,14 @@ const fn combines(opcode: Opcode) -> bool {
 /// reader's question and not the decoder's), so the number is written down by
 /// the time a walk sees it. Directing it as anything else
 /// would make a walk resolve a relocation that is resolved.
+///
+/// The registry's own answer, which is nine names plus the one this stood
+/// nine names to leave out. `Vconst128` places a constant, this did not say
+/// so, and the row reached the refusal at the end of the walk with a message
+/// that reads as a decision — the same shape as the four bitmasks, found the
+/// same way.
 const fn constant(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::Xzero
-            | Opcode::Xone
-            | Opcode::Xconst8
-            | Opcode::Xconst16
-            | Opcode::Xconst32
-            | Opcode::Xconst64
-            | Opcode::Xpcadd
-            | Opcode::FConst32
-            | Opcode::FConst64
-    )
+    ::polyasm_format::place::places_constant(opcode)
 }
 
 /// Answers what every surviving step of one body is directed as.
@@ -636,10 +583,15 @@ const fn constant(opcode: Opcode) -> bool {
 /// reservation after it open the frame once, and a release and the pop after
 /// it close it once. Folding them here is what keeps a machine from having to
 /// guess whether a push it is given will be followed by a reservation.
+///
+/// It names no [`JitOptions`]. What a step is directed as is the step's, the
+/// check's and the machine's answer; the one thing a policy decides here is
+/// the code a refused site is closed with, and that is read where the refusal
+/// is issued rather than where the shape is chosen. A parameter nothing reads
+/// is a parameter that states a dependency the function does not have.
 pub fn plan<G>(
     bodies: &Bodies,
     body: &Body,
-    options: &JitOptions,
     plugin: &G,
     capabilities: &Capabilities,
     plan: &mut Vec<(u32, Shape)>,
@@ -673,8 +625,7 @@ where
             .and_then(|index| bodies.steps().get(index.to_usize()));
         let shape = shape_of::<G>(
             step,
-            previous,
-            next,
+            Neighbours { previous, next },
             plugin,
             capabilities,
             body.record,
@@ -684,17 +635,106 @@ where
     Ok(())
 }
 
+/// Answers which way one step moves the frame, by how much, and what bank it
+/// preserves; nothing for a step that moves no frame.
+///
+/// One reading for both roads that need it. The compiler's own direction
+/// walks it through [`shape_of`] below, and the interpreter beside this crate
+/// walks it to run the two rows nothing ran; before this they were two
+/// readings, and one of them ran the rows and the other refused them.
+///
+/// Which rows pack a bank into their word is the operand schema's own answer:
+/// `TwoU16` is a word read as two halves and `U32` is a whole extent, and the
+/// registry declares which each frame row carries. A row that halves arrives
+/// already halved, the extent in the immediate and the bank in `aux`; every
+/// other frame row carries an extent alone where its schema says and preserves
+/// nothing.
+pub fn framed(step: &Step) -> Result<Option<Moves>> {
+    let Some(direction) = frame::frame(step.opcode) else {
+        return Ok(None);
+    };
+    if !crate::schema::schema(step.opcode).halved_word {
+        return Ok(Some(Moves {
+            direction,
+            framed: Framed {
+                bytes: step.aux,
+                preserved: SAVES_NOTHING,
+            },
+        }));
+    }
+    let Ok(bytes) = u32::try_from(step.immediate) else {
+        bail!(
+            InvalidData,
+            "{:?} names a frame extent of {}, which is no count of bytes",
+            step.opcode,
+            step.immediate
+        )
+    };
+    if !saved::preservable(step.aux) {
+        bail!(
+            InvalidData,
+            "{:?} promises to preserve {:#x}, which names a register no body \
+             may keep a value in across a call",
+            step.opcode,
+            step.aux
+        )
+    }
+    Ok(Some(Moves {
+        direction,
+        framed: Framed {
+            bytes,
+            preserved: step.aux,
+        },
+    }))
+}
+
+/// Which way one frame row moves the frame, and by how much.
+///
+/// Three values where a tuple stood, two of them `u32`. The direction was
+/// safe because `Frame` is its own type; the extent and the bank were not,
+/// and the caller read them by position out of a triple built two hundred
+/// lines away. The interpreter beside this crate reads the same answer.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Moves {
+    /// Whether the frame is reserved or released.
+    pub direction: Frame,
+    /// How far it moves and what it preserves.
+    pub framed: Framed,
+}
+
+/// The two live steps standing either side of the one being shaped.
+///
+/// A pair with names because the two are the same type, and a function taking
+/// them one after the other accepts them in the wrong order without a word.
+/// Nothing about `Option<&Step>` says which end of a body it came from, so
+/// the only thing between "the step before" and "the step after" was the
+/// order somebody typed them in — and every folding decision below reads one
+/// against the other, so a swap turns each of those decisions around and
+/// compiles.
+#[derive(Copy, Clone, Debug)]
+struct Neighbours<'a> {
+    /// The live step directly before this one, where the body has one.
+    previous: Option<&'a Step>,
+    /// The live step directly after this one, where the body has one.
+    next: Option<&'a Step>,
+}
+
 /// Answers what one step is directed as.
 ///
-/// `PushFrameSave` and `PopFrameRestore` are the two opcodes whose frame
-/// width rides in the immediate and whose saved bank rides in `aux`, because
-/// the wire format packs their one `u32` operand as two `u16` halves. Every
-/// other frame opcode carries its width where the schema says, so the pair is
-/// named here rather than read off the layout.
+/// Which way a frame row moves the frame, how far, and what it preserves is
+/// [`framed`]'s answer and is not read again here.
+///
+/// An access is held to **every** permission its direction names, and the
+/// registry names three directions. This asked `admits_access` where the
+/// direction was `Read` and `admits_write` everywhere else, which is two
+/// answers to three questions: a read-modify-write touches the cell both ways
+/// and was never held to the read permission at all, so a guard that admitted
+/// writes in a range and refused reads outside it let every atomic accumulate
+/// read wherever it liked. Two `bool`s read off the three, and the refusal
+/// names which half was declined.
 fn shape_of<G>(
     step: &Step,
-    previous: Option<&Step>,
-    next: Option<&Step>,
+    beside: Neighbours<'_>,
     plugin: &G,
     capabilities: &Capabilities,
     record: u32,
@@ -702,53 +742,75 @@ fn shape_of<G>(
 where
     G: Guard + ?Sized,
 {
-    if !plugin.admits_opcode(u32::from(step.opcode.tag())) {
-        plugin.refuse(record, step.pc, Refusal::Opcode)?;
+    let Neighbours { previous, next } = beside;
+    if !plugin.admits_opcode(step.opcode) {
+        plugin.refuse(
+            Site {
+                function: record,
+                pc: step.pc,
+            },
+            Refusal::Opcode,
+        )?;
         return Ok(Shape::Refused);
     }
     if let Some(access) = passes::access(step.opcode) {
-        let width = u32::from(access.width);
-        let reads = matches!(access.direction, Direction::Read);
-        let admitted = if reads {
-            plugin.admits_access(step.immediate, width)
-        } else {
-            plugin.admits_write(step.immediate, width)
-        };
-        if !admitted {
+        let reads = !matches!(access.direction, Direction::Write);
+        let writes = !matches!(access.direction, Direction::Read);
+        if reads && !plugin.admits_access(step.immediate, access.width) {
             plugin.refuse(
-                record,
-                step.pc,
-                if reads {
-                    Refusal::Access
-                } else {
-                    Refusal::Write
+                Site {
+                    function: record,
+                    pc: step.pc,
                 },
+                Refusal::Access,
             )?;
             return Ok(Shape::Refused);
         }
-        return Ok(if reads { Shape::Load } else { Shape::Store });
+        if writes && !plugin.admits_write(step.immediate, access.width) {
+            plugin.refuse(
+                Site {
+                    function: record,
+                    pc: step.pc,
+                },
+                Refusal::Write,
+            )?;
+            return Ok(Shape::Refused);
+        }
+        return Ok(match access.direction {
+            Direction::Read => Shape::Load,
+            Direction::Write | Direction::ReadModifyWrite => Shape::Store,
+        });
     }
     if let Some(access) = passes::vector_access(step.opcode) {
-        let width = u32::from(access.width);
-        let reads = matches!(access.direction, Direction::Read);
-        let admitted = if reads {
-            plugin.admits_access(step.immediate, width)
-        } else {
-            plugin.admits_write(step.immediate, width)
-        };
-        if !admitted {
+        let reads = !matches!(access.direction, Direction::Write);
+        let writes = !matches!(access.direction, Direction::Read);
+        if reads && !plugin.admits_access(step.immediate, access.width) {
             plugin.refuse(
-                record,
-                step.pc,
-                if reads {
-                    Refusal::Access
-                } else {
-                    Refusal::Write
+                Site {
+                    function: record,
+                    pc: step.pc,
                 },
+                Refusal::Access,
             )?;
             return Ok(Shape::Refused);
         }
-        return Ok(if reads { Shape::Load } else { Shape::Store });
+        if writes && !plugin.admits_write(step.immediate, access.width) {
+            plugin.refuse(
+                Site {
+                    function: record,
+                    pc: step.pc,
+                },
+                Refusal::Write,
+            )?;
+            return Ok(Shape::Refused);
+        }
+        return Ok(match access.direction {
+            Direction::Read => Shape::Load,
+            Direction::Write | Direction::ReadModifyWrite => Shape::Store,
+        });
+    }
+    if ::polyasm_format::access::run(step.opcode).is_some() {
+        return Ok(Shape::MemoryRun);
     }
     Ok(match step.opcode {
         Opcode::Nop => Shape::Folded,
@@ -756,34 +818,39 @@ where
             if next.is_some_and(|next| next.opcode == Opcode::StackAlloc32) {
                 Shape::Folded
             } else {
-                Shape::FrameOpen(NO_FRAME_BYTES, SAVES_NOTHING)
+                Shape::FrameOpen(Framed {
+                    bytes: NO_FRAME_BYTES,
+                    preserved: SAVES_NOTHING,
+                })
             }
         }
-        Opcode::StackAlloc32 => Shape::FrameOpen(step.aux, SAVES_NOTHING),
-        Opcode::StackFree32 => Shape::FrameClose(step.aux, SAVES_NOTHING),
         Opcode::PopFrame => {
             if previous
                 .is_some_and(|previous| previous.opcode == Opcode::StackFree32)
             {
                 Shape::Folded
             } else {
-                Shape::FrameClose(NO_FRAME_BYTES, SAVES_NOTHING)
+                Shape::FrameClose(Framed {
+                    bytes: NO_FRAME_BYTES,
+                    preserved: SAVES_NOTHING,
+                })
             }
         }
-        Opcode::PushFrameSave => {
-            let Ok(bytes) = u32::try_from(step.immediate) else {
-                bail!(InvalidData, "a frame save names a negative frame width")
-            };
-            Shape::FrameOpen(bytes, step.aux)
-        }
-        Opcode::PopFrameRestore => {
-            let Ok(bytes) = u32::try_from(step.immediate) else {
+        Opcode::StackAlloc32
+        | Opcode::StackFree32
+        | Opcode::PushFrameSave
+        | Opcode::PopFrameRestore => {
+            let Some(moves) = framed(step)? else {
                 bail!(
                     InvalidData,
-                    "a frame restore names a negative frame width"
+                    "{:?} is a frame row the registry does not call one",
+                    step.opcode
                 )
             };
-            Shape::FrameClose(bytes, step.aux)
+            match moves.direction {
+                Frame::Reserve => Shape::FrameOpen(moves.framed),
+                Frame::Release => Shape::FrameClose(moves.framed),
+            }
         }
         Opcode::XmovFp => Shape::FramePointer,
         Opcode::Jump => Shape::Jump,
@@ -795,29 +862,48 @@ where
         }
         Opcode::AtomicFence => Shape::Fence,
         opcode
-            if matches!(opcode.operand_layout(), OperandLayout::Atomic)
-                && ::polyasm_format::access::access(opcode)
-                    .is_some_and(|shape| shape.atomic.is_some()) =>
+            if ::polyasm_format::access::access(opcode)
+                .is_some_and(|shape| shape.atomic.is_some()) =>
         {
             Shape::Atomic
         }
-        Opcode::Xwidemul64S | Opcode::Xwidemul64U => Shape::MultiplyWide,
+        opcode if crate::schema::schema(opcode).wide_multiply => {
+            Shape::MultiplyWide
+        }
         Opcode::Xadd128 | Opcode::Xsub128 => Shape::AddWide,
-        Opcode::Xmadd32 | Opcode::Xmadd64 => {
+        opcode if crate::schema::schema(opcode).accumulates => {
             if step.regs[0] == step.regs[3] {
                 Shape::MultiplyAccumulate
-            } else if step.opcode == Opcode::Xmadd32 {
-                Shape::MultiplyAdd(Opcode::XMul32, Opcode::Xadd32)
             } else {
-                Shape::MultiplyAdd(Opcode::XMul64, Opcode::Xadd64)
+                let Some(pair) = compose::fused(opcode) else {
+                    plugin.refuse(
+                        Site {
+                            function: record,
+                            pc: step.pc,
+                        },
+                        Refusal::Shape,
+                    )?;
+                    bail!(
+                        Unsupported,
+                        "no multiply and add answer the accumulate spelled {}",
+                        opcode.tag()
+                    )
+                };
+                Shape::MultiplyAdd(pair)
             }
         }
         opcode if ::polyasm_format::transfer::calls_direct(opcode) => {
             match opcode.operand_layout() {
-                OperandLayout::Target => Shape::Call(0),
+                OperandLayout::Record => Shape::Call(0),
                 OperandLayout::RegistersTarget(named) => Shape::Call(named),
                 _ => {
-                    plugin.refuse(record, step.pc, Refusal::Shape)?;
+                    plugin.refuse(
+                        Site {
+                            function: record,
+                            pc: step.pc,
+                        },
+                        Refusal::Shape,
+                    )?;
                     bail!(
                         Unsupported,
                         "a direct call is spelled {} and carries no schema a \
@@ -832,19 +918,11 @@ where
         Opcode::Ret => Shape::Return,
         Opcode::Trap => Shape::Trap,
         opcode if constant(opcode) => Shape::Constant,
-        Opcode::Xmov | Opcode::Vmov | Opcode::XmovLr => Shape::Move,
-        Opcode::XSelect32
-        | Opcode::XSelect64
-        | Opcode::FSelect32
-        | Opcode::FSelect64 => Shape::Select,
-        opcode
-            if matches!(
-                opcode.operand_layout(),
-                OperandLayout::ThreeRegistersU128
-            ) =>
-        {
-            Shape::Shuffle
-        }
+        Opcode::XmovLr => Shape::ReturnAddress,
+        opcode if ::polyasm_format::place::moves(opcode) => Shape::Move,
+        opcode if crate::schema::schema(opcode).selects => Shape::Select,
+        opcode if crate::schema::schema(opcode).shuffle => Shape::Shuffle,
+        opcode if lane_indexing(opcode) => Shape::Lane,
         opcode if vectorial(opcode) => Shape::Vector,
         opcode if writes_first(opcode) => Shape::Unary,
         opcode if combines(opcode) => Shape::Binary,
@@ -856,7 +934,13 @@ where
                 {
                     Shape::BinaryConstant
                 } else if step.regs[0] == step.regs[1] {
-                    plugin.refuse(record, step.pc, Refusal::Shape)?;
+                    plugin.refuse(
+                        Site {
+                            function: record,
+                            pc: step.pc,
+                        },
+                        Refusal::Shape,
+                    )?;
                     bail!(
                         Unsupported,
                         "this machine folds no immediate, and a step that \
@@ -864,8 +948,14 @@ where
                          to put one"
                     )
                 } else {
-                    let Some(widened) = widened(opcode) else {
-                        plugin.refuse(record, step.pc, Refusal::Shape)?;
+                    let Some(widened) = compose::register_form(opcode) else {
+                        plugin.refuse(
+                        Site {
+                            function: record,
+                            pc: step.pc,
+                        },
+                        Refusal::Shape,
+                    )?;
                         bail!(
                             Unsupported,
                             "no register-operand form answers {}",
@@ -874,10 +964,16 @@ where
                     };
                     Shape::BinaryMaterialised(widened)
                 }
-            } else if step.branches() {
+            } else if ::polyasm_format::transfer::branches(step.opcode) {
                 Shape::Branch
             } else {
-                plugin.refuse(record, step.pc, Refusal::Shape)?;
+                plugin.refuse(
+                    Site {
+                        function: record,
+                        pc: step.pc,
+                    },
+                    Refusal::Shape,
+                )?;
                 bail!(
                     Unsupported,
                     "this backend directs no step spelled {}",
@@ -904,13 +1000,12 @@ where
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "direct_record",
     level = tracing::Level::INFO,
-    skip(bodies, body, options, plugin, machine, scratch),
+    skip(bodies, body, plugin, machine, scratch),
     err(Display),
 ))]
 pub fn direct<M, G>(
     bodies: &Bodies,
     body: &Body,
-    options: &JitOptions,
     plugin: &G,
     machine: &mut M,
     scratch: &mut Vec<(u32, Shape)>,
@@ -922,7 +1017,7 @@ where
     G: Guard + ?Sized,
 {
     let capabilities = machine.capabilities();
-    plan::<G>(bodies, body, options, plugin, &capabilities, scratch)?;
+    plan::<G>(bodies, body, plugin, &capabilities, scratch)?;
     let mut ordinals = Vec::new();
     let mut ordinal = 0_u32;
     for (index, shape) in scratch.iter() {
@@ -930,7 +1025,7 @@ where
         ordinal += shape.directives();
     }
     let named = |target: Option<u32>| -> Result<u32> {
-        let resolved = bodies.live_at(target);
+        let resolved = bodies.live_within(target);
         let Some((_, ordinal)) = resolved.and_then(|resolved| {
             ordinals.iter().find(|(index, _)| *index == resolved)
         }) else {
@@ -973,7 +1068,10 @@ where
             machine.live(
                 arriving.get(position).copied().unwrap_or(EVERY_REGISTER),
             );
-            machine.joined(joined.get(position).copied().unwrap_or(true));
+            match joined.get(position).copied().unwrap_or(true) {
+                true => machine.joined(),
+                false => machine.entered_once(),
+            }
             machine.counted(narrow.get(position).copied().unwrap_or_default());
             machine.emit_label(ordinal)?;
             directives += 1;
@@ -982,90 +1080,108 @@ where
         machine.reaching(
             arriving.get(position).copied().unwrap_or(EVERY_REGISTER),
         );
-        machine.at_cell(at_cell.get(position).copied().unwrap_or(false));
-        machine.chained(chained.get(position).copied().unwrap_or(true));
-        let operation = u32::from(step.opcode.tag());
+        match at_cell.get(position).copied().unwrap_or(false) {
+            true => machine.at_cell(),
+            false => machine.off_cell(),
+        }
+        match chained.get(position).copied().unwrap_or(true) {
+            true => machine.on_chain(),
+            false => machine.off_chain(),
+        }
+        let spelled = Issue {
+            opcode: step.opcode,
+            registers: step.regs,
+            immediate: step.immediate,
+            aux: step.aux,
+            wide: Some(bodies.mask_of(step)),
+            site: step.pc,
+            target: if step.reads_target()
+                && !::polyasm_format::transfer::calls(step.opcode)
+            {
+                Some(named(step.target)?)
+            } else {
+                None
+            },
+            record: None,
+            address: step.address,
+        };
         match shape {
             Shape::Folded => {}
-            Shape::FrameOpen(bytes, saved) => {
-                machine.emit_frame_open(*bytes, *saved)?
-            }
-            Shape::FrameClose(bytes, saved) => {
-                machine.emit_frame_close(*bytes, *saved)?
-            }
-            Shape::FramePointer => machine.emit_frame_pointer(step.regs[0])?,
-            Shape::Constant => {
-                machine.emit_const(
-                    operation,
-                    step.regs[0],
-                    u128::from(constant_of(step)),
-                )?;
-            }
-            Shape::Move => {
-                machine.emit_move(operation, step.regs[0], step.regs[1])?
-            }
-            Shape::Select => machine.emit_select(
-                operation,
-                step.regs[0],
-                step.regs[1],
-                step.regs[2],
-                step.regs[3],
+            Shape::FrameOpen(framed) => rows::issue(
+                machine,
+                &Issue {
+                    opcode: FRAME_OPENED,
+                    immediate: i64::from(framed.bytes),
+                    aux: framed.preserved,
+                    wide: None,
+                    target: None,
+                    ..spelled
+                },
             )?,
-            Shape::Unary => {
-                machine.emit_unary(operation, step.regs[0], step.regs[1])?;
-            }
-            Shape::Vector => machine.emit_vector(
-                operation,
-                step.regs[0],
-                step.regs[1],
-                step.regs[2],
-            )?,
-            Shape::Shuffle => machine.emit_shuffle(
-                operation,
-                step.regs[0],
-                step.regs[1],
-                step.regs[2],
-                bodies.mask_of(step),
-            )?,
-            Shape::Binary => machine.emit_binary(
-                operation,
-                step.regs[0],
-                step.regs[1],
-                step.regs[2],
-            )?,
-            Shape::BinaryConstant => machine.emit_binary_constant(
-                operation,
-                step.regs[0],
-                step.regs[1],
-                immediate_of(step),
+            Shape::FrameClose(framed) => rows::issue(
+                machine,
+                &Issue {
+                    opcode: FRAME_CLOSED,
+                    immediate: i64::from(framed.bytes),
+                    aux: framed.preserved,
+                    wide: None,
+                    target: None,
+                    ..spelled
+                },
             )?,
             Shape::BinaryMaterialised(widened) => {
-                machine.emit_const(
-                    u32::from(MATERIALISED_CONSTANT.tag()),
-                    step.regs[0],
-                    u128::from(immediate_of(step).to_unsigned()),
+                rows::issue(
+                    machine,
+                    &Issue {
+                        opcode: MATERIALISED_CONSTANT,
+                        immediate: immediate_of(step),
+                        wide: None,
+                        target: None,
+                        ..spelled
+                    },
                 )?;
-                machine.emit_binary(
-                    u32::from(widened.tag()),
-                    step.regs[0],
-                    step.regs[1],
-                    step.regs[0],
+                let mut registers = spelled.registers;
+                registers[2] = step.regs[0];
+                rows::issue(
+                    machine,
+                    &Issue {
+                        opcode: *widened,
+                        registers,
+                        wide: None,
+                        target: None,
+                        ..spelled
+                    },
                 )?;
             }
-            Shape::Load => machine.emit_load(
-                operation,
-                step.regs[0],
-                step.regs[1],
-                step.immediate,
-            )?,
-            Shape::Store => machine.emit_store(
-                operation,
-                step.regs[0],
-                step.regs[1],
-                step.immediate,
-            )?,
-            Shape::Jump => machine.emit_jump(named(step.target)?)?,
+            Shape::MultiplyAdd(pair) => {
+                rows::issue(
+                    machine,
+                    &Issue {
+                        opcode: pair.computes,
+                        wide: None,
+                        target: None,
+                        ..spelled
+                    },
+                )?;
+                let mut registers = spelled.registers;
+                registers[1] = step.regs[0];
+                registers[2] = step.regs[3];
+                rows::issue(
+                    machine,
+                    &Issue {
+                        opcode: pair.accumulates,
+                        registers,
+                        wide: None,
+                        target: None,
+                        ..spelled
+                    },
+                )?;
+            }
             Shape::Table(_) => {
+                let held = Window {
+                    first: body.first,
+                    count: body.count,
+                };
                 let arms = bodies.table(step);
                 let Some((last, rest)) = arms.split_last() else {
                     bail!(InvalidData, "a table names no arm to reach")
@@ -1077,81 +1193,33 @@ where
                             "a table carries more arms than an index names"
                         )
                     };
-                    machine.emit_branch(
-                        u32::from(Opcode::BrIfXeq32I32.tag()),
-                        step.regs[0],
-                        step.regs[0],
-                        i64::from(value),
-                        named(*arm)?,
+                    rows::issue(
+                        machine,
+                        &Issue {
+                            opcode: TABLE_ARM_TEST,
+                            aux: value,
+                            wide: None,
+                            target: Some(named(steps::program_target(
+                                *arm, held,
+                            ))?),
+                            ..spelled
+                        },
                     )?;
                 }
-                machine.emit_jump(named(*last)?)?;
-            }
-            Shape::Fence => {
-                machine.emit_atomic(operation, 0, 0, 0, 0)?;
-            }
-            Shape::Atomic => {
-                machine.emit_atomic(
-                    operation,
-                    step.regs[0],
-                    step.regs[1],
-                    step.immediate,
-                    step.regs[2],
+                rows::issue(
+                    machine,
+                    &Issue {
+                        opcode: TABLE_DEFAULT,
+                        wide: None,
+                        target: Some(named(steps::program_target(
+                            *last, held,
+                        ))?),
+                        ..spelled
+                    },
                 )?;
             }
-            Shape::MultiplyWide => machine.emit_multiply_wide(
-                operation,
-                step.regs[0],
-                step.regs[1],
-                step.regs[2],
-                step.regs[3],
-            )?,
-            Shape::AddWide => machine.emit_add_wide(
-                operation,
-                step.regs[0],
-                step.regs[1],
-                step.regs[2],
-                step.regs[3],
-                step.regs[4],
-                step.regs[5],
-            )?,
-            Shape::MultiplyAccumulate => machine.emit_multiply_add(
-                operation,
-                step.regs[0],
-                step.regs[1],
-                step.regs[2],
-                step.regs[3],
-            )?,
-            Shape::MultiplyAdd(multiply, add) => {
-                machine.emit_binary(
-                    u32::from(multiply.tag()),
-                    step.regs[0],
-                    step.regs[1],
-                    step.regs[2],
-                )?;
-                machine.emit_binary(
-                    u32::from(add.tag()),
-                    step.regs[0],
-                    step.regs[0],
-                    step.regs[3],
-                )?;
-            }
-            Shape::Branch => machine.emit_branch(
-                operation,
-                step.regs[0],
-                step.regs[1],
-                branch_immediate_of(step),
-                named(step.target)?,
-            )?,
-            Shape::Call(carried) => {
-                let record = entered(bodies, step)?;
-                let Some(arguments) = step.regs.get(..usize::from(*carried))
-                else {
-                    bail!(
-                        InvalidData,
-                        "a call names more registers than a step holds"
-                    )
-                };
+            Shape::Call(_) => {
+                let record = bodies.entered(step)?;
                 match placed.get(record.to_usize()) {
                     Some(&elsewhere @ Placed::Machine(there))
                         if there != here =>
@@ -1160,18 +1228,44 @@ where
                     }
                     Some(&Placed::Interpreted) => machine
                         .emit_call_foreign(record, Placed::Interpreted)?,
-                    _ => machine.emit_call(record, arguments)?,
+                    None | Some(&Placed::Machine(_)) => rows::issue(
+                        machine,
+                        &Issue {
+                            record: Some(record),
+                            ..spelled
+                        },
+                    )?,
                 }
             }
-            Shape::CallIndirect => {
-                machine.emit_call_indirect(step.regs[0])?;
-            }
-            Shape::HostCall => machine.emit_host_call(step.aux)?,
-            Shape::Return => machine.emit_return()?,
-            Shape::Trap => machine.emit_trap(options.refusal, step.pc)?,
-            Shape::Refused => {
-                machine.emit_trap(options.refusal, step.pc)?;
-            }
+            Shape::Refused => machine.emit_trap(Trapped {
+                refusal: ::polyasm_format::fault::Refusal::Unsupported,
+                site: step.pc,
+            })?,
+            Shape::FramePointer
+            | Shape::ReturnAddress
+            | Shape::Constant
+            | Shape::Move
+            | Shape::Select
+            | Shape::Unary
+            | Shape::Vector
+            | Shape::Shuffle
+            | Shape::Lane
+            | Shape::Binary
+            | Shape::BinaryConstant
+            | Shape::Load
+            | Shape::Store
+            | Shape::MemoryRun
+            | Shape::Jump
+            | Shape::Fence
+            | Shape::Atomic
+            | Shape::MultiplyWide
+            | Shape::AddWide
+            | Shape::MultiplyAccumulate
+            | Shape::Branch
+            | Shape::CallIndirect
+            | Shape::HostCall
+            | Shape::Return
+            | Shape::Trap => rows::issue(machine, &spelled)?,
         }
         directives += shape.directives();
     }
@@ -1209,7 +1303,17 @@ const LIVENESS_ROUNDS: usize = 64;
 /// * [`Shape::Refused`] ends a body the same way a trap does.
 /// * [`Shape::Call`], [`Shape::CallIndirect`] and [`Shape::HostCall`] leave the
 ///   body. What the entered side reads is its own business and no part of this
-///   plan, so the file is current before every one of them.
+///   plan, so the file is current before every one of them. Narrowing the first
+///   of the three is measured and reverted: `Call1` through `Call4` name the
+///   registers the entered side is handed, and answering a call with those
+///   alone took 2,826 file stores out of the image, took the write-back of
+///   guest register 2 out of the filling loop of `.guest.record.4912`, and made
+///   `malloc-0-uninit-1000-x` 4.9% *slower* against a band of 0.07%. The two
+///   hot bodies of that work were the same or smaller and one of them byte for
+///   byte identical, absolute image placement was measured at 0.12% and 0.37%
+///   on two arms carrying identical bodies, and the front-end and translation
+///   miss rates did not separate the arms. So the stores are not the cost and
+///   removing them is not the win; whatever pays for them is not named yet.
 /// * [`Shape::FrameOpen`] and [`Shape::FrameClose`] move the callee-saved bank
 ///   between the file and the frame. The set they move is carried as a bit set
 ///   the machine expands, so naming it here would be a second statement of a
@@ -1229,8 +1333,8 @@ const fn surrenders(shape: &Shape) -> bool {
             | Shape::Call(_)
             | Shape::CallIndirect
             | Shape::Fence
-            | Shape::FrameClose(_, _)
-            | Shape::FrameOpen(_, _)
+            | Shape::FrameClose(_)
+            | Shape::FrameOpen(_)
             | Shape::HostCall
             | Shape::MultiplyWide
             | Shape::Refused
@@ -1247,19 +1351,60 @@ const fn surrenders(shape: &Shape) -> bool {
 /// register past the end of the file, answers nothing as well: `held` refuses
 /// such a step, and answering zero here keeps the shift inside the width
 /// whatever order the two run in.
+///
+/// Every bank is named and there is no `_` arm. [`Bank`] is the registry's
+/// enum, not this crate's, and a file added to it would fall to a catch-all
+/// here answering "no integer bit" — which is the right answer for a fourth
+/// file and the wrong one the day the registry splits the integer file in
+/// two. Named, that day is a compile error rather than a register cache
+/// quietly holding half of what it should.
 #[inline]
-fn integer_bit(step: &Step, slot: usize, width: usize) -> u32 {
-    let banks: Banks = step.opcode.banks();
+fn integer_bit(naming: Naming<'_>, slot: usize) -> u32 {
+    let banks: Banks = naming.step.opcode.banks();
     let named = banks.slots().get(slot).copied().flatten();
-    let Some(register) = step.regs.get(slot).copied() else {
+    let Some(register) = naming.step.regs.get(slot).copied() else {
         return 0;
     };
     match named {
-        Some(Bank::Integer) if usize::from(register) < width => {
+        Some(Bank::Integer) if usize::from(register) < naming.file => {
             1_u32 << u32::from(register)
         }
-        _ => 0,
+        Some(Bank::Integer) | Some(Bank::Float) | Some(Bank::Vector) | None => {
+            0
+        }
     }
+}
+
+/// Which integer registers one step reads and which it writes.
+///
+/// Named fields and not a pair of `u32`. Both halves are bit sets over the
+/// same file, so nothing about the types tells them apart, and every caller
+/// read them by position — two of them as `.0` and `.1`, which is the
+/// positional read at its plainest. A caller taking the writes for the reads
+/// builds a liveness set that says a register the step overwrote is still
+/// carrying its old value, and no compiler anywhere says a word.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Traffic {
+    /// The registers the step reads.
+    reads: u32,
+    /// The registers the step writes.
+    writes: u32,
+}
+
+/// One step held against the register file a machine answers.
+///
+/// The step and the file's width travel together because they are asked
+/// together at every site and neither is a property of the other. It is a
+/// pair with names for the reason [`Neighbours`] is: the width and the slot
+/// index are both `usize`, they stood next to each other in this function's
+/// parameter list, and a call handing them over the other way round asks for
+/// the bit of slot sixty-four in a file two registers wide — and compiles.
+#[derive(Copy, Clone, Debug)]
+struct Naming<'a> {
+    /// The step whose slots are being read.
+    step: &'a Step,
+    /// How many registers the machine's integer file holds.
+    file: usize,
 }
 
 /// Answers the integer registers one step reads and the ones it writes.
@@ -1268,27 +1413,78 @@ fn integer_bit(step: &Step, slot: usize, width: usize) -> u32 {
 /// shapes: whatever slot a shape hands a machine as the register it writes is
 /// the slot named as written here. A shape [`surrenders`] answers for is never
 /// asked.
-fn traffic(shape: &Shape, step: &Step, width: usize) -> (u32, u32) {
-    let bit = |slot: usize| integer_bit(step, slot, width);
+///
+/// Every shape is named and there is no `_` arm. A catch-all here answered
+/// `(EVERY_REGISTER, 0)`, and the half of that which is safe is the reading
+/// half: surrendering the reads costs an optimisation, while **claiming a
+/// shape writes nothing costs correctness** — a shape added tomorrow that
+/// writes a register would have every later reader believe the old value
+/// survived it, and the catch-all would have said so without anybody writing
+/// it down. Named, the shape that joins is a compile error here.
+fn traffic(shape: &Shape, step: &Step, width: usize) -> Traffic {
+    let bit = |slot: usize| integer_bit(Naming { step, file: width }, slot);
     match shape {
-        Shape::Folded | Shape::Jump => (0, 0),
-        Shape::Constant | Shape::FramePointer => (0, bit(0)),
+        Shape::Folded | Shape::Jump => Traffic {
+            reads: 0,
+            writes: 0,
+        },
+        Shape::Constant | Shape::FramePointer | Shape::ReturnAddress => {
+            Traffic {
+                reads: 0,
+                writes: bit(0),
+            }
+        }
         Shape::Move
         | Shape::Unary
         | Shape::BinaryConstant
         | Shape::BinaryMaterialised(_)
-        | Shape::Load => (bit(1), bit(0)),
-        Shape::Binary | Shape::Vector | Shape::Shuffle => {
-            (bit(1) | bit(2), bit(0))
+        | Shape::Load => Traffic {
+            reads: bit(1),
+            writes: bit(0),
+        },
+        Shape::Binary | Shape::Vector | Shape::Shuffle | Shape::Lane => {
+            Traffic {
+                reads: bit(1) | bit(2),
+                writes: bit(0),
+            }
         }
-        Shape::Select => (bit(1) | bit(2) | bit(3), bit(0)),
-        Shape::MultiplyAdd(_, _) => (bit(1) | bit(2) | bit(3), bit(0)),
-        Shape::MultiplyAccumulate => {
-            (bit(0) | bit(1) | bit(2) | bit(3), bit(0))
-        }
-        Shape::Store => (bit(0) | bit(1), 0),
-        Shape::Branch => (bit(0) | bit(1), 0),
-        _ => (EVERY_REGISTER, 0),
+        Shape::Select => Traffic {
+            reads: bit(1) | bit(2) | bit(3),
+            writes: bit(0),
+        },
+        Shape::MultiplyAdd(_) => Traffic {
+            reads: bit(1) | bit(2) | bit(3),
+            writes: bit(0),
+        },
+        Shape::MultiplyAccumulate => Traffic {
+            reads: bit(0) | bit(1) | bit(2) | bit(3),
+            writes: bit(0),
+        },
+        Shape::Store => Traffic {
+            reads: bit(0) | bit(1),
+            writes: 0,
+        },
+        Shape::Branch => Traffic {
+            reads: bit(0) | bit(1),
+            writes: 0,
+        },
+        Shape::AddWide
+        | Shape::Atomic
+        | Shape::Call(_)
+        | Shape::CallIndirect
+        | Shape::Fence
+        | Shape::FrameClose(_)
+        | Shape::FrameOpen(_)
+        | Shape::HostCall
+        | Shape::MemoryRun
+        | Shape::MultiplyWide
+        | Shape::Refused
+        | Shape::Return
+        | Shape::Table(_)
+        | Shape::Trap => Traffic {
+            reads: EVERY_REGISTER,
+            writes: 0,
+        },
     }
 }
 
@@ -1327,16 +1523,19 @@ fn liveness(
         let Some(step) = bodies.steps().get(index.to_usize()) else {
             bail!(InvalidData, "a planned step names nothing in the arena")
         };
-        let (reads, writes) = match surrenders(shape) {
-            true => (EVERY_REGISTER, 0),
+        let moved = match surrenders(shape) {
+            true => Traffic {
+                reads: EVERY_REGISTER,
+                writes: 0,
+            },
             false => self::traffic(shape, step, width),
         };
-        read.push(reads);
-        written.push(writes);
+        read.push(moved.reads);
+        written.push(moved.writes);
     }
 
     let at = |target: Option<u32>| -> Option<usize> {
-        let resolved = bodies.live_at(target)?;
+        let resolved = bodies.live_within(target)?;
         indices.binary_search(&resolved).ok()
     };
 
@@ -1468,12 +1667,15 @@ fn chained(
         let Some(step) = bodies.steps().get(index.to_usize()) else {
             bail!(InvalidData, "a planned step names nothing in the arena")
         };
-        let (reads, writes) = match surrenders(shape) {
-            true => (EVERY_REGISTER, 0),
+        let moved = match surrenders(shape) {
+            true => Traffic {
+                reads: EVERY_REGISTER,
+                writes: 0,
+            },
             false => self::traffic(shape, step, width),
         };
-        read.push(reads);
-        written.push(writes);
+        read.push(moved.reads);
+        written.push(moved.writes);
     }
 
     let mut next = Vec::new();
@@ -1513,30 +1715,6 @@ fn chained(
     Ok(())
 }
 
-/// Answers the record one call enters.
-///
-/// The body is found by the range the target sits inside, not by matching a
-/// first step: an empty body's first live step is the next body's, so
-/// matching on it answers whichever body the search reached first. Landing
-/// anywhere but a body's own first step is refused rather than entered,
-/// because a call is a transfer to a whole body and nothing else.
-fn entered(bodies: &Bodies, step: &Step) -> Result<u32> {
-    let Some(target) = bodies.live_at(step.target) else {
-        bail!(InvalidData, "a call names nothing that survived")
-    };
-    let Some(body) = bodies
-        .bodies()
-        .iter()
-        .find(|body| Bodies::range(body).contains(&target.to_usize()))
-    else {
-        bail!(InvalidData, "a call reaches outside every body")
-    };
-    if bodies.live_at(Some(body.first)) != Some(target) {
-        bail!(InvalidData, "a call reaches into the middle of a body")
-    }
-    Ok(body.record)
-}
-
 /// Answers what one record asks of whatever runs it.
 ///
 /// Every field is read off the steps that survived the passes, so what comes
@@ -1552,6 +1730,22 @@ fn entered(bodies: &Bodies, step: &Step) -> Result<u32> {
 /// prepared to state. A build that assembled no plugin states nothing, so no
 /// machine demanding a condition takes any record, which is why turning checks
 /// off turns offloading off rather than turning verification off.
+///
+/// Every register file is named where the needs are read. This asked "is any
+/// slot a vector" and then "is any slot a float", which is two answers for
+/// three files: a fourth would have set neither need, and a record wanting a
+/// unit no machine was told about goes to whichever machine takes it. Named,
+/// a file added to the registry is a compile error here. The vector answer
+/// still wins over the float one, which is what the two tests said in the
+/// order they were written, so nothing about the answer moves.
+///
+/// The divide need is [`::polyasm_format::fault::fault`]'s answer and no
+/// longer eight names written out here. Those eight were a second copy of the
+/// registry's own `Fault::Zero` family, kept in step by hand: a ninth divide
+/// added to the format would have carried its fault declaration and still gone
+/// to a machine that spells no divide, because nothing held this list to that
+/// one. The format's judge already states the family is exactly these eight,
+/// so the read is the declaration and the copy is gone.
 pub fn demands<G>(
     bodies: &Bodies,
     body: &Body,
@@ -1573,33 +1767,26 @@ where
         }
         answer.steps += 1;
         if let Some(access) = passes::access(step.opcode) {
-            let width = u32::from(access.width);
+            let width = u32::from(access.width.bytes());
             if width > answer.widest_access {
                 answer.widest_access = width;
             }
         }
-        if step
-            .opcode
-            .banks()
-            .slots()
-            .iter()
-            .flatten()
-            .any(|bank| matches!(bank, Bank::Vector))
-        {
-            answer.needs |= Needs::VECTOR;
-        } else if step.opcode.tag() >= Opcode::Fload32BeO32.tag() {
-            answer.needs |= Needs::FLOATING;
+        let mut named = Needs::empty();
+        for bank in step.opcode.banks().slots().iter().flatten() {
+            named |= match bank {
+                Bank::Vector => Needs::VECTOR,
+                Bank::Float => Needs::FLOATING,
+                Bank::Integer => Needs::empty(),
+            };
         }
+        answer.needs |= match named.contains(Needs::VECTOR) {
+            true => Needs::VECTOR,
+            false => named,
+        };
         if matches!(
-            step.opcode,
-            Opcode::XDiv32S
-                | Opcode::XDiv32U
-                | Opcode::XDiv64S
-                | Opcode::XDiv64U
-                | Opcode::XRem32S
-                | Opcode::XRem32U
-                | Opcode::XRem64S
-                | Opcode::XRem64U
+            ::polyasm_format::fault::fault(step.opcode),
+            Some(Fault::Zero)
         ) {
             answer.needs |= Needs::DIVIDE;
         }
@@ -1608,6 +1795,12 @@ where
         }
         if matches!(step.opcode, Opcode::CallIndirect) {
             answer.needs |= Needs::INDIRECT_CALL;
+        }
+        if step.opcode == Opcode::AtomicFence
+            || ::polyasm_format::access::access(step.opcode)
+                .is_some_and(|shape| shape.atomic.is_some())
+        {
+            answer.needs |= Needs::ATOMIC;
         }
     }
     answer
@@ -1639,7 +1832,13 @@ where
         .filter(|(bank, _)| bank.is_some())
         .any(|(_, register)| usize::from(*register) >= registers)
     {
-        plugin.refuse(record, step.pc, Refusal::File)?;
+        plugin.refuse(
+            Site {
+                function: record,
+                pc: step.pc,
+            },
+            Refusal::File,
+        )?;
         bail!(
             InvalidInput,
             "a step names a register past the end of the file this machine \
@@ -1657,21 +1856,35 @@ where
 /// hand.
 #[derive(Copy, Clone, Debug)]
 pub struct Counting {
-    capabilities: Capabilities,
-    directives: u32,
-    linear: [u8; 0],
-    registers: [u64; REGISTER_SET_WIDTH],
-    widest: u32,
-    records: u32,
-    opened: u32,
+    /// What the machine being counted for can spell.
+    pub capabilities: Capabilities,
+    /// How many directives are counted so far.
+    pub directives: u32,
+    /// The guest memory a counter hands out, which is none.
+    pub linear: [u8; 0],
+    /// The register file a counter hands out, which nothing reads.
+    pub registers: [u64; REGISTER_SET_WIDTH],
+    /// The most directives any one record has taken.
+    pub widest: u32,
+    /// How many records are opened.
+    pub records: u32,
+    /// How many directives the record now open has taken.
+    pub opened: u32,
 }
 
-impl Counting {
-    /// Reads a counter that answers what `capabilities` says.
+impl Default for Counting {
+    /// A counter that has counted nothing, for a machine that spells nothing.
+    ///
+    /// Written out rather than derived because the register file is wider
+    /// than the array lengths `Default` is written for. Every field is named,
+    /// which is the whole of why this stands where a `new` did: a caller
+    /// choosing what its counter can spell writes that field and nothing
+    /// else, and the fields it does not write are the ones a counter starts
+    /// empty of.
     #[inline]
-    pub const fn new(capabilities: Capabilities) -> Self {
+    fn default() -> Self {
         Self {
-            capabilities,
+            capabilities: Capabilities::default(),
             directives: 0,
             linear: [],
             registers: [0; REGISTER_SET_WIDTH],
@@ -1680,7 +1893,9 @@ impl Counting {
             opened: 0,
         }
     }
+}
 
+impl Counting {
     /// Answers how many records are opened.
     #[inline]
     pub const fn records(&self) -> u32 {
@@ -1740,6 +1955,12 @@ impl Environment for Counting {
     }
 }
 
+/// Every row of the registry, counted as one directive.
+///
+/// The method names are the registry's own spelling behind `emit_`, which is
+/// not snake case and is not meant to be: reading `emit_Xadd32` as the row
+/// `Xadd32` is the one way to read it.
+#[allow(non_snake_case)]
 impl Emitter for Counting {
     /// Nothing, because this machine has not been given a selection yet.
     ///
@@ -1757,6 +1978,8 @@ impl Emitter for Counting {
     /// depend on this type rather than on the program being counted.
     const REGISTERS: usize = REGISTER_SET_WIDTH;
 
+    ::polyasm_format::opcode_registry!(counted_rows);
+
     #[inline]
     fn open(&mut self, _record: u32) -> Result<()> {
         self.opened = 0;
@@ -1772,136 +1995,24 @@ impl Emitter for Counting {
         Ok(self.opened.to_usize())
     }
 
-    #[inline]
-    fn emit_const(
-        &mut self,
-        _operation: u32,
-        _register: u8,
-        _value: u128,
-    ) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_move(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _from: u8,
-    ) -> Result<()> {
-        self.one()
-    }
-
-    /// Counts the one directive a widening multiply is.
+    /// Refuses, because a counter selects no instruction.
     ///
-    /// Overridden for the same reason the two below are: the trait's default
-    /// refuses, and a counter that refused would say a walk stops where a
-    /// machine with the step goes on.
+    /// The walk this counts issues directives and never asks for a selection,
+    /// so nothing reaches here; a body answering a count would say
+    /// instructions come out of a machine that writes none.
     #[inline]
-    fn emit_multiply_wide(
-        &mut self,
-        _operation: u32,
-        _low: u8,
-        _high: u8,
-        _left: u8,
-        _right: u8,
-    ) -> Result<()> {
-        self.one()
+    fn select(
+        &self,
+        _opcode: &::polyasm_format::operands::OpCode<'_>,
+        _into: &mut [Self::Emit],
+    ) -> Result<usize> {
+        bail!(Unsupported, "a counter selects no instruction")
     }
 
-    /// Counts the one directive a fused multiply-add is.
-    ///
-    /// Overridden rather than inherited for the same reason the select below
-    /// is: the trait's default refuses, and a counter that refused would say
-    /// a walk stops where a machine with the step goes on.
+    /// Refuses, for the reason [`Emitter::select`] does here.
     #[inline]
-    fn emit_multiply_add(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _left: u8,
-        _right: u8,
-        _addend: u8,
-    ) -> Result<()> {
-        self.one()
-    }
-
-    /// Counts the one directive a select is.
-    ///
-    /// Overridden rather than inherited: the trait's default refuses, and a
-    /// counter that refused would answer that a walk stops where a machine
-    /// with a conditional move goes on.
-    #[inline]
-    fn emit_select(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _condition: u8,
-        _when_true: u8,
-        _when_false: u8,
-    ) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_binary(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _left: u8,
-        _right: u8,
-    ) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_binary_constant(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _left: u8,
-        _immediate: i64,
-    ) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_load(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _base: u8,
-        _offset: i64,
-    ) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_store(
-        &mut self,
-        _operation: u32,
-        _from: u8,
-        _base: u8,
-        _offset: i64,
-    ) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_jump(&mut self, _target: u32) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_branch(
-        &mut self,
-        _operation: u32,
-        _left: u8,
-        _right: u8,
-        _immediate: i64,
-        _target: u32,
-    ) -> Result<()> {
-        self.one()
+    fn finish(&self, _emits: &[Self::Emit], _into: &mut [u8]) -> Result<usize> {
+        bail!(Unsupported, "a counter writes no byte")
     }
 
     #[inline]
@@ -1910,125 +2021,16 @@ impl Emitter for Counting {
     }
 
     #[inline]
-    fn emit_frame_pointer(&mut self, _into: u8) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_call(&mut self, _record: u32, _arguments: &[u8]) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_call_indirect(&mut self, _register: u8) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_host_call(&mut self, _ordinal: u32) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_frame_open(&mut self, _bytes: u32, _saved: u32) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_frame_close(&mut self, _bytes: u32, _saved: u32) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_unary(
+    fn emit_call_foreign(
         &mut self,
-        _operation: u32,
-        _into: u8,
-        _from: u8,
+        _record: u32,
+        _machine: Placed,
     ) -> Result<()> {
         self.one()
     }
 
     #[inline]
-    fn emit_memory(
-        &mut self,
-        _helper: u32,
-        _destination: u8,
-        _source: u8,
-        _count: u8,
-    ) -> Result<()> {
-        self.one()
-    }
-
-    /// Answers what any machine of this capability would answer.
-    #[inline]
-    fn emit_memory_constant(
-        &mut self,
-        _helper: u32,
-        _destination: u8,
-        _source: u8,
-        bytes: u64,
-    ) -> Result<bool> {
-        self.one()?;
-        Ok(self.capabilities.expands_copy(bytes))
-    }
-
-    #[inline]
-    fn emit_vector(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _left: u8,
-        _right: u8,
-    ) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_atomic(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _base: u8,
-        _offset: i64,
-        _operand: u8,
-    ) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_add_wide(
-        &mut self,
-        _operation: u32,
-        _low: u8,
-        _high: u8,
-        _left_low: u8,
-        _left_high: u8,
-        _right_low: u8,
-        _right_high: u8,
-    ) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_shuffle(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _left: u8,
-        _right: u8,
-        _mask: u128,
-    ) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_trap(&mut self, _kind: u32, _pc: u32) -> Result<()> {
-        self.one()
-    }
-
-    #[inline]
-    fn emit_return(&mut self) -> Result<()> {
+    fn emit_trap(&mut self, _trapped: Trapped) -> Result<()> {
         self.one()
     }
 }
@@ -2076,10 +2078,10 @@ const fn foreign(shape: &Shape) -> bool {
 /// bounded list, and a frame opening or closing reads the stack pointer
 /// without letting it out, which is why those two answer nothing at all.
 fn escapes_through(shape: &Shape, step: &Step, width: usize) -> u32 {
-    let bit = |slot: usize| integer_bit(step, slot, width);
+    let bit = |slot: usize| integer_bit(Naming { step, file: width }, slot);
     match shape {
-        Shape::FrameOpen(_, _)
-        | Shape::FrameClose(_, _)
+        Shape::FrameOpen(_)
+        | Shape::FrameClose(_)
         | Shape::Fence
         | Shape::Refused
         | Shape::Return
@@ -2101,12 +2103,32 @@ fn escapes_through(shape: &Shape, step: &Step, width: usize) -> u32 {
             for slot in 0..ARGUMENT_WINDOW {
                 named |= match u32::try_from_usize(slot) {
                     Some(register) if slot < width => 1_u32 << register,
-                    _ => 0,
+                    Some(_) | None => 0,
                 };
             }
             named
         }
-        _ => traffic(shape, step, width).0,
+        Shape::Atomic
+        | Shape::Binary
+        | Shape::BinaryConstant
+        | Shape::BinaryMaterialised(_)
+        | Shape::Branch
+        | Shape::Constant
+        | Shape::Folded
+        | Shape::FramePointer
+        | Shape::Jump
+        | Shape::Lane
+        | Shape::Load
+        | Shape::MemoryRun
+        | Shape::Move
+        | Shape::MultiplyAccumulate
+        | Shape::MultiplyAdd(_)
+        | Shape::ReturnAddress
+        | Shape::Select
+        | Shape::Shuffle
+        | Shape::Store
+        | Shape::Unary
+        | Shape::Vector => traffic(shape, step, width).reads,
     }
 }
 
@@ -2117,7 +2139,7 @@ fn escapes_through(shape: &Shape, step: &Step, width: usize) -> u32 {
 /// callee's answer, and no promoted access is reachable from one, so nothing
 /// a promotion rests on can read what it left.
 fn writes_of(shape: &Shape, step: &Step, width: usize) -> u32 {
-    let bit = |slot: usize| integer_bit(step, slot, width);
+    let bit = |slot: usize| integer_bit(Naming { step, file: width }, slot);
     match shape {
         Shape::AddWide | Shape::MultiplyWide => bit(0) | bit(1),
         Shape::Fence
@@ -2129,15 +2151,34 @@ fn writes_of(shape: &Shape, step: &Step, width: usize) -> u32 {
         | Shape::Call(_)
         | Shape::CallIndirect
         | Shape::HostCall => 0,
-        Shape::FrameOpen(_, _) | Shape::FrameClose(_, _) => {
+        Shape::FrameOpen(_) | Shape::FrameClose(_) => {
             match ::polyasm_format::executable::STACK_POINTER.try_to_u8() {
                 Some(register) if usize::from(register) < width => {
                     1_u32 << u32::from(register)
                 }
-                _ => 0,
+                Some(_) | None => 0,
             }
         }
-        _ => traffic(shape, step, width).1,
+        Shape::Binary
+        | Shape::BinaryConstant
+        | Shape::BinaryMaterialised(_)
+        | Shape::Branch
+        | Shape::Constant
+        | Shape::Folded
+        | Shape::FramePointer
+        | Shape::Jump
+        | Shape::Lane
+        | Shape::Load
+        | Shape::MemoryRun
+        | Shape::Move
+        | Shape::MultiplyAccumulate
+        | Shape::MultiplyAdd(_)
+        | Shape::ReturnAddress
+        | Shape::Select
+        | Shape::Shuffle
+        | Shape::Store
+        | Shape::Unary
+        | Shape::Vector => traffic(shape, step, width).writes,
     }
 }
 
@@ -2147,6 +2188,14 @@ fn writes_of(shape: &Shape, step: &Step, width: usize) -> u32 {
 /// step index and this answers the position that index was planned at, so a
 /// reachability question is asked in the same numbering everything else here
 /// uses.
+///
+/// Every shape is named and there is no `_` arm, for the reason [`traffic`]
+/// has none and a sharper one: a catch-all here says "reaches the next step
+/// and nowhere else", which is the one answer a shape that *transfers* must
+/// not be given. A transferring shape added tomorrow would take that answer
+/// silently, and every set built on top of it — reachability, liveness, the
+/// registers a machine is told it may use — would be built on a graph missing
+/// an edge.
 fn successors(
     bodies: &Bodies,
     plan: &[(u32, Shape)],
@@ -2162,7 +2211,7 @@ fn successors(
         bail!(InvalidData, "a planned step names nothing in the arena")
     };
     let at = |target: Option<u32>| -> Option<usize> {
-        let resolved = bodies.live_at(target)?;
+        let resolved = bodies.live_within(target)?;
         indices.binary_search(&resolved).ok()
     };
     match shape {
@@ -2173,8 +2222,11 @@ fn successors(
             }
         }
         Shape::Table(_) => {
+            let held = bodies.owning(*index);
             for arm in bodies.table(step) {
-                if let Some(there) = at(*arm) {
+                let flat =
+                    held.and_then(|held| steps::program_target(*arm, held));
+                if let Some(there) = at(flat) {
                     into.push(there);
                 }
             }
@@ -2187,7 +2239,33 @@ fn successors(
                 into.push(position + 1);
             }
         }
-        _ => {
+        Shape::AddWide
+        | Shape::Atomic
+        | Shape::Binary
+        | Shape::BinaryConstant
+        | Shape::BinaryMaterialised(_)
+        | Shape::Call(_)
+        | Shape::CallIndirect
+        | Shape::Constant
+        | Shape::Fence
+        | Shape::Folded
+        | Shape::FrameClose(_)
+        | Shape::FrameOpen(_)
+        | Shape::FramePointer
+        | Shape::HostCall
+        | Shape::Lane
+        | Shape::Load
+        | Shape::MemoryRun
+        | Shape::Move
+        | Shape::MultiplyAccumulate
+        | Shape::MultiplyAdd(_)
+        | Shape::MultiplyWide
+        | Shape::ReturnAddress
+        | Shape::Select
+        | Shape::Shuffle
+        | Shape::Store
+        | Shape::Unary
+        | Shape::Vector => {
             if position + 1 < plan.len() {
                 into.push(position + 1);
             }
@@ -2342,7 +2420,7 @@ fn narrowed(
         let carried = match self::surrenders(shape) {
             true => 0,
             false => {
-                let (_, writes) = self::traffic(shape, step, width);
+                let writes = self::traffic(shape, step, width).writes;
                 match self::widening(shape, step) {
                     true => (arriving & !writes) | writes,
                     false => arriving & !writes,
@@ -2457,6 +2535,26 @@ struct Reached {
 /// point settled on, while the accesses are read off them. One spelling
 /// because the two readings have to agree; two would be two chances to
 /// disagree.
+///
+/// **`known` is a file and not a register set.** It is indexed by integer
+/// register, and the slot reading below asks
+/// [`::polyasm_format::bank::banks`] which file each slot names before it
+/// indexes — exactly as [`integer_bit`] does, and for the reason that reading
+/// was the one that survived: a slot naming a vector register, a float
+/// register, or no register at all decodes as a small number that is a
+/// perfectly good index into this array. Without the question, a float move's
+/// second slot answered whatever the *integer* register of that number was
+/// holding, and a one-register row answered integer register zero's value for
+/// a slot it never named.
+///
+/// **Every shape is named and there is no catch-all**, which is
+/// [`traffic`]'s rule and was not this one's. The two answer the same
+/// question from two sides — what a step reads and writes, and what it leaves
+/// behind — and only one of them was arranged so that a shape joining the
+/// enum is a compile error. `Shape::ReturnAddress` is the proof it mattered: a
+/// catch-all here would have taken it silently and answered `Known::Nothing`,
+/// which is the right answer, and nobody would have been asked. The next
+/// shape's right answer will not be the one nothing chose.
 fn carries(
     shape: &Shape,
     step: &Step,
@@ -2464,6 +2562,11 @@ fn carries(
     known: &[Known],
 ) -> Known {
     let carried = |slot: usize| -> Known {
+        let banks: Banks = step.opcode.banks();
+        let named = banks.slots().get(slot).copied().flatten();
+        if !matches!(named, Some(Bank::Integer)) {
+            return Known::Nothing;
+        }
         step.regs
             .get(slot)
             .copied()
@@ -2472,13 +2575,18 @@ fn carries(
             .unwrap_or(Known::Nothing)
     };
     match shape {
-        Shape::FrameOpen(_, _) => Known::Stack(0),
-        Shape::FrameClose(_, _) => Known::Nothing,
+        Shape::FrameOpen(_) => Known::Stack(0),
+        Shape::FrameClose(_) => Known::Nothing,
         Shape::FramePointer => Known::Stack(frame_bytes),
-        Shape::Constant => match i64::try_from(self::constant_of(step)) {
-            Ok(value) => Known::Number(value),
-            Err(_) => Known::Nothing,
-        },
+        Shape::ReturnAddress => Known::Nothing,
+        Shape::Constant => {
+            match self::constant_of(step)
+                .and_then(|value| i64::try_from(value).ok())
+            {
+                Some(value) => Known::Number(value),
+                None => Known::Nothing,
+            }
+        }
         Shape::Move => carried(1),
         Shape::Unary => match step.opcode {
             Opcode::Zext32 => match carried(1) {
@@ -2526,7 +2634,30 @@ fn carries(
             },
             _ => Known::Nothing,
         },
-        _ => Known::Nothing,
+        Shape::Folded
+        | Shape::Select
+        | Shape::BinaryMaterialised(_)
+        | Shape::Load
+        | Shape::Store
+        | Shape::MemoryRun
+        | Shape::Jump
+        | Shape::Table(_)
+        | Shape::MultiplyAdd(_)
+        | Shape::MultiplyAccumulate
+        | Shape::MultiplyWide
+        | Shape::AddWide
+        | Shape::Fence
+        | Shape::Atomic
+        | Shape::Vector
+        | Shape::Shuffle
+        | Shape::Lane
+        | Shape::Branch
+        | Shape::Call(_)
+        | Shape::CallIndirect
+        | Shape::HostCall
+        | Shape::Return
+        | Shape::Trap
+        | Shape::Refused => Known::Nothing,
     }
 }
 
@@ -2664,8 +2795,8 @@ fn touching(
         if self::foreign(shape) || self::surrenders(shape) {
             continue;
         }
-        let (reads, writes) = self::traffic(shape, step, width);
-        named |= reads | writes;
+        let moved = self::traffic(shape, step, width);
+        named |= moved.reads | moved.writes;
     }
     Ok(named.count_ones())
 }
@@ -2732,10 +2863,11 @@ fn residents(
         if self::surrenders(shape) {
             continue;
         }
-        let (reads, writes) = self::traffic(shape, step, width);
+        let moved = self::traffic(shape, step, width);
         for register in 0..width {
-            let named = u32::try_from_usize(register)
-                .is_some_and(|slot| (reads | writes) & (1_u32 << slot) != 0);
+            let named = u32::try_from_usize(register).is_some_and(|slot| {
+                (moved.reads | moved.writes) & (1_u32 << slot) != 0
+            });
             if let (true, Some(count)) = (named, counts.get_mut(register)) {
                 *count += 1;
             }
@@ -2848,11 +2980,11 @@ fn promotable(
         if bodies.steps().get(index.to_usize()).is_none() {
             bail!(InvalidData, "a planned step names nothing in the arena")
         }
-        if let Shape::FrameOpen(bytes, saved) = shape {
+        if let Shape::FrameOpen(framed) = shape {
             opened += 1;
-            frame_width = *bytes;
-            frame_bytes = i64::from(*bytes);
-            preserved = *saved;
+            frame_width = framed.bytes;
+            frame_bytes = i64::from(framed.bytes);
+            preserved = framed.preserved;
         }
     }
     if opened != 1 || frame_bytes <= 0 {
@@ -2905,7 +3037,7 @@ fn promotable(
                     base,
                     displacement: step.immediate,
                     offset: begins,
-                    bytes: access.width,
+                    bytes: access.width.bytes(),
                     writes: !matches!(access.direction, Direction::Read),
                     integer: matches!(
                         access.value,
@@ -3015,7 +3147,7 @@ fn promotable(
     let mut seen = Vec::new();
     let mut sources = Vec::new();
     for (position, (_, shape)) in plan.iter().enumerate() {
-        if matches!(shape, Shape::FrameClose(_, _)) {
+        if matches!(shape, Shape::FrameClose(_)) {
             sources.push(position);
         }
     }

@@ -20,10 +20,13 @@ use ::wasm_direct_core::{
 };
 
 pub use crate::consts::{
-    DISPLACEMENT_BYTES, FILE, FLOAT_MASK, FLOAT_OPERAND, FLOAT_SCRATCH,
+    DISPLACEMENT_BYTES, FILE, FLOAT_MASK,
+    FLOAT_OPERAND, FLOAT_SCRATCH,
     FLOATING_BANK_OFFSET, FRAME, GUEST_STACK_POINTER, HELD, HELD_PRESERVED,
-    HELD_VOLATILE, HOST_CALL_ORDINAL, INDIRECT_ARGUMENT, MEMORY, SCRATCH,
-    STACK, VECTOR_BANK_OFFSET, VECTOR_BYTES, WORD_BYTES,
+    HELD_VOLATILE, HOST_CALL_ORDINAL, INDIRECT_ARGUMENT, MEMORY, NO_OPERATION,
+    RUN_ADDRESS, RUN_COUNT, RUN_DESTINATION, RUN_ORIGIN, RUN_SOURCE,
+    RUN_STRIDE, RUN_VALUE,
+    SCRATCH, STACK, VECTOR_BANK_OFFSET, VECTOR_BYTES, WORD_BYTES,
 };
 
 /// One packed operation this host performs over a whole vector.
@@ -43,10 +46,32 @@ pub enum Packed {
     /// Each byte lane answers all ones where the two agree and zero where
     /// they do not.
     CompareEqualBytes,
+    /// Each byte lane answers all ones where the first read as a signed byte
+    /// is above the second, and zero elsewhere.
+    ///
+    /// The only lane-wise order comparison this silicon spells at byte width,
+    /// and it spells one direction. The other three the ISA carries are this
+    /// step with its operands the other way round, its answer complemented,
+    /// or both.
+    CompareGreaterSignedBytes,
+    /// Each byte lane answers the smaller of the two read as unsigned bytes.
+    ///
+    /// What stands in for the unsigned order comparison that does not exist
+    /// at this width: a lane holds the smaller of the two, so holding the
+    /// answer against either operand with [`Packed::CompareEqualBytes`]
+    /// answers which one it came from, and that is the comparison.
+    MinimumUnsignedBytes,
     /// The bitwise and of the two whole vectors.
     And,
     /// The bitwise or of the two whole vectors.
     Or,
+    /// The bitwise exclusive or of the two whole vectors.
+    ///
+    /// What complements a lane mask: every lane of a comparison's answer is
+    /// all ones or all zeroes, so an exclusive or against a vector of all
+    /// ones turns one into the other. A comparison this silicon spells in the
+    /// opposite direction from the one the ISA asks for is written that way.
+    Xor,
     /// Each byte lane is taken from the lane the second vector's matching
     /// lane names, and zeroed where that lane has its high bit set.
     SwizzleBytes,
@@ -91,8 +116,11 @@ impl Packed {
     const fn tail(self) -> &'static [u8] {
         match self {
             Self::CompareEqualBytes => &[0x0f, 0x74],
+            Self::CompareGreaterSignedBytes => &[0x0f, 0x64],
+            Self::MinimumUnsignedBytes => &[0x0f, 0xda],
             Self::And => &[0x0f, 0xdb],
             Self::Or => &[0x0f, 0xeb],
+            Self::Xor => &[0x0f, 0xef],
             Self::SwizzleBytes => &[0x0f, 0x38, 0x00],
             Self::AndNot => &[0x0f, 0xdf],
             Self::CopyWhole => &[0x0f, 0x6f],
@@ -191,6 +219,32 @@ pub enum Kind {
     /// One host register a record holds for its whole length is taken back
     /// off this host's own stack at each of the record's exits.
     Restored = 20,
+    /// The gap written ahead of a landing so the landing begins at the head of
+    /// an aligned window of instruction bytes.
+    ///
+    /// Apart from every kind above because it is the one entry that carries no
+    /// work at all: a reader counting what a record does has to be able to
+    /// leave it out, and a reader asking what a seated landing cost has to be
+    /// able to find it. It belongs to the step *before* the landing, so a
+    /// transfer aiming at the landing passes over it and the bytes are
+    /// decoded only by the edge that falls in.
+    Seated = 21,
+    /// The guest linear memory is copied or filled, a whole range at a time.
+    ///
+    /// Apart from [`Self::MemoryLoad`] and [`Self::MemoryStore`] because it is
+    /// both and neither: one instruction reads and writes a range whose length
+    /// is in a register, so a reader counting loads would count one of these
+    /// as a single load of a single byte and lose the rest of the range. It is
+    /// what a reader asking whether a body copies memory without a loop looks
+    /// for, and there is no other way to find it.
+    MemoryRun = 22,
+    /// The direction a counted run of memory walks its range in is set.
+    ///
+    /// Apart from [`Self::Arithmetic`], which writes the flags a comparison is
+    /// read through: this writes the one flag no comparison sets and no branch
+    /// reads, and it is the only instruction here whose whole effect is on the
+    /// instruction after it rather than on a register.
+    Direction = 23,
 }
 
 /// One indivisible read-modify-write this host performs in one instruction.
@@ -418,6 +472,24 @@ pub struct Width {
     pub signed: bool,
 }
 
+/// The one register an accumulator-pair instruction names, and the guest
+/// register its answer is written down under.
+///
+/// The pair itself is the encoding's own and is named nowhere: a multiply
+/// reads the accumulator and writes the accumulator and the register above
+/// it, and a divide reads both and writes both. What is left to say is the
+/// other operand, and beside it the guest register the map attributes the
+/// answer to. Both are a register number, so a call passing them in the
+/// wrong order would be the same program — which is the whole reason they
+/// arrive named rather than in a row.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct AccumulatorPair {
+    /// The host register holding the operand the encoding does not imply.
+    pub source: u8,
+    /// The guest register the answer is written down under.
+    pub guest: u8,
+}
+
 /// Host instructions written into a caller's slice, and the map of them.
 #[derive(Debug)]
 pub struct Assembler<'a> {
@@ -430,7 +502,12 @@ pub struct Assembler<'a> {
 
 impl<'a> Assembler<'a> {
     /// Lends this assembler the room it writes into.
-    pub fn new(code: &'a mut [u8], map: &'a mut [Entry]) -> Self {
+    ///
+    /// Named for the room and not for the making. `new` says nothing about
+    /// which slice is the code and which is the map, and the two are told
+    /// apart here only because their element types differ; a name that says
+    /// what the value is standing on carries that where the types would not.
+    pub fn writing_into(code: &'a mut [u8], map: &'a mut [Entry]) -> Self {
         Self {
             code,
             map,
@@ -678,6 +755,68 @@ impl<'a> Assembler<'a> {
         self.modrm(0b10, reg, 0b100)?;
         self.sib(0, index, base)?;
         self.immediate32(displacement)
+    }
+
+    /// Writes the gap that puts the next instruction at the head of a window
+    /// of `window` bytes.
+    ///
+    /// Nothing is written where the next instruction already begins at a
+    /// window head, which is every instruction when the window is
+    /// [`crate::consts::UNSEATED_WINDOW`]: a caller that asks for that width
+    /// gets the emission it would have got had it never asked.
+    ///
+    /// What was written is read back off the map, as one entry of
+    /// [`Kind::Seated`], rather than answered here. A caller that wrote no gap
+    /// and a caller that wrote one both go on to emit the landing, so an
+    /// answer neither of them reads would be an answer that only a
+    /// `#[must_use]` obliges them to spell away.
+    ///
+    /// The offsets this counts are the ones inside the buffer the caller lent,
+    /// so the seating holds at the addresses the code eventually stands at
+    /// only where whoever places the buffer places it at a multiple of the
+    /// same window. That is the caller's half of the bargain and it cannot be
+    /// checked from here, because nothing in this buffer knows where it will
+    /// be laid down.
+    ///
+    /// A window that is not a power of two is refused rather than rounded: the
+    /// remainder is taken with a mask, and a mask is what a width that is not
+    /// a power of two has no answer for.
+    pub fn seat(&mut self, window: usize) -> Result<()> {
+        if !window.is_power_of_two() {
+            bail!(
+                InvalidInput,
+                "a window of {window} bytes seats no address, because the \
+                 head of a window is found by masking and a width that is \
+                 not a power of two has no mask"
+            )
+        }
+        let Some(mask) = window.checked_sub(1) else {
+            bail!(InvalidInput, "a window of no bytes has no head to seat at")
+        };
+        let at = self.here();
+        let over = at.to_usize() & mask;
+        if over == 0 {
+            return Ok(());
+        }
+        let Some(mut left) = window.checked_sub(over) else {
+            bail!(InvalidData, "a window narrower than the offset inside it")
+        };
+        let Some(widest) = NO_OPERATION.len().checked_sub(1) else {
+            bail!(InvalidData, "no instruction that occupies bytes and waits")
+        };
+        while left > 0 {
+            let taken = left.min(widest);
+            let Some(bytes) = NO_OPERATION.get(taken) else {
+                bail!(InvalidData, "no instruction of {taken} bytes that waits")
+            };
+            self.put(bytes)?;
+            let Some(rest) = left.checked_sub(taken) else {
+                bail!(InvalidData, "a gap shorter than what fills it")
+            };
+            left = rest;
+        }
+        self.close(at, Kind::Seated, None)?;
+        Ok(())
     }
 
     /// Pushes the frame a body is entered with.
@@ -1329,6 +1468,91 @@ impl<'a> Assembler<'a> {
         self.close(at, Kind::Arithmetic, None)
     }
 
+    /// Copies a whole range of guest memory, in one instruction and no loop.
+    ///
+    /// `rep movsb`. It names none of its operands: the range's length is read
+    /// out of [`RUN_COUNT`], the range is read through [`RUN_SOURCE`] and
+    /// written through [`RUN_DESTINATION`], and all three are moved by the
+    /// instruction itself. That is why this takes no arguments, and why the
+    /// caller's whole job is to have put the three addresses where the
+    /// encoding says they are.
+    ///
+    /// No operand-size prefix and no REX: the unit is the byte, and the count
+    /// and the two pointers are already the full width of a register in this
+    /// mode. A count of zero copies nothing, which is what a guest asking for
+    /// an empty copy means, so nothing here tests for it.
+    #[inline]
+    pub fn copy_bytes(&mut self) -> Result<u32> {
+        let at = self.here();
+        self.put(&[0xf3, 0xa4])?;
+        self.close(at, Kind::MemoryRun, None)
+    }
+
+    /// Fills a whole range of guest memory, in one instruction and no loop.
+    ///
+    /// `rep stosb`, the pair to [`Self::copy_bytes`] with the load replaced by
+    /// the low byte of [`RUN_VALUE`]. It reads no source pointer at all,
+    /// which is why a fill leaves [`RUN_SOURCE`] alone and pays nothing to
+    /// carry the base of guest memory across itself.
+    #[inline]
+    pub fn fill_bytes(&mut self) -> Result<u32> {
+        let at = self.here();
+        self.put(&[0xf3, 0xaa])?;
+        self.close(at, Kind::MemoryRun, None)
+    }
+
+    /// Compares two whole ranges of guest memory, in one instruction and no
+    /// loop.
+    ///
+    /// `repe cmpsb`. It reads through [`RUN_SOURCE`] and [`RUN_DESTINATION`]
+    /// and counts down [`RUN_COUNT`] exactly as [`Self::copy_bytes`] does,
+    /// and stops early at the first pair that differs, which is the whole
+    /// reason it exists: the flags it leaves are the comparison of that pair,
+    /// in the direction `RUN_SOURCE` minus `RUN_DESTINATION`.
+    ///
+    /// It answers nothing by itself. A caller wanting the number the guest
+    /// asked for reads those flags twice, once each way, which is what
+    /// [`Self::set`] is for; leaving that here would fix the answer's width
+    /// and its register in the encoder, and both belong to the caller.
+    ///
+    /// A count of zero compares nothing and leaves the equal flags standing,
+    /// which is the answer a guest comparing two empty ranges asked for, so
+    /// nothing here tests for it.
+    #[inline]
+    pub fn compare_bytes(&mut self) -> Result<u32> {
+        let at = self.here();
+        self.put(&[0xf3, 0xa6])?;
+        self.close(at, Kind::MemoryRun, None)
+    }
+
+    /// Makes the counted run after this one walk its range from the top down.
+    ///
+    /// `std`. Overlapping ranges are the whole reason it exists: a move whose
+    /// destination is above its source has to write the last byte first, or
+    /// the bytes it has yet to read are the bytes it has already written.
+    ///
+    /// It must be paired with [`Self::ascending`] on every path that leaves
+    /// the step, because this host's calling convention says the flag is clear
+    /// at every call and every return, and a body that left it set would hand
+    /// a backwards copy to code that never asked for one.
+    #[inline]
+    pub fn descending(&mut self) -> Result<u32> {
+        let at = self.here();
+        self.put(&[0xfd])?;
+        self.close(at, Kind::Direction, None)
+    }
+
+    /// Makes the counted run after this one walk its range from the bottom up,
+    /// which is also the state every entry and every exit is made in.
+    ///
+    /// `cld`.
+    #[inline]
+    pub fn ascending(&mut self) -> Result<u32> {
+        let at = self.here();
+        self.put(&[0xfc])?;
+        self.close(at, Kind::Direction, None)
+    }
+
     /// Gathers the high bit of every byte lane into a general register.
     ///
     /// The one step that reads the vector file and writes the integer one, so
@@ -1373,22 +1597,97 @@ impl<'a> Assembler<'a> {
     /// Writes the whole of one general register over the high half of a
     /// vector one, leaving the low half as it found it.
     ///
-    /// The second of the two steps. The immediate byte is the half being
-    /// written and is always one: the low half is what
-    /// [`Self::vector_from_bits`] wrote, and writing it again here would
-    /// undo that.
+    /// The second of the two steps. The lane written is always the high one:
+    /// the low half is what [`Self::vector_from_bits`] wrote, and writing it
+    /// again here would undo that. It is [`Self::vector_lane_write`] at the
+    /// word pair's own width and not a second spelling of it, because two
+    /// spellings of one instruction are two things that can part.
     pub fn vector_high_from_bits(
         &mut self,
         vector: u8,
         host: u8,
         guest: u8,
     ) -> Result<u32> {
+        self.vector_lane_write(vector, host, 1, WORD_BYTES, guest)
+    }
+
+    /// Reads one lane of a vector host register into a general one.
+    ///
+    /// `pextrb`, `pextrw`, `pextrd` and `pextrq`, told apart by how many
+    /// bytes one lane carries and by nothing else. The four share one
+    /// encoding shape, and which of them a row names is
+    /// [`::polyasm_format::packed::Lane`]'s answer rather than anything read
+    /// off the opcode's spelling.
+    ///
+    /// Every one of the four fills the register above the lane with zeroes,
+    /// which is what the registry declares for all four rows that reach here:
+    /// the narrow two say so outright and the wide two land a lane that fills
+    /// the width the row is spelled at. A register destination is written as
+    /// a whole doubleword or quadword, so a lane narrower than that arrives
+    /// with nothing of the register's former contents above it.
+    pub fn vector_lane_read(
+        &mut self,
+        destination: u8,
+        vector: u8,
+        lane: u8,
+        bytes: u8,
+        guest: u8,
+    ) -> Result<u32> {
+        let (wide, tail) = match bytes {
+            1 => (false, [0x0f, 0x3a, 0x14]),
+            2 => (false, [0x0f, 0x3a, 0x15]),
+            4 => (false, [0x0f, 0x3a, 0x16]),
+            8 => (true, [0x0f, 0x3a, 0x16]),
+            other => bail!(
+                Unsupported,
+                "this machine reads no lane {other} bytes wide"
+            ),
+        };
         let at = self.here();
         self.packed()?;
-        self.rex(true, vector, 0, host)?;
-        self.put(&[0x0f, 0x3a, 0x22])?;
+        self.rex(wide, vector, 0, destination)?;
+        self.put(&tail)?;
+        self.modrm(0b11, vector, destination)?;
+        self.put(&[lane])?;
+        self.close(at, Kind::Move, Some(guest))
+    }
+
+    /// Writes one general register over one lane of a vector one.
+    ///
+    /// `pinsrb`, `pinsrw`, `pinsrd` and `pinsrq`, the writing half of
+    /// [`Self::vector_lane_read`] and told apart the same way. The half-word
+    /// form carries a two-byte opcode where the other three carry three, so
+    /// the tail is a slice rather than a fixed array: it is one instruction
+    /// of this silicon whose encoding predates the rest of the family, and
+    /// padding it to the others' length would name a different instruction.
+    ///
+    /// Every lane of the register but the one named is left as it was found,
+    /// which is the whole of what an insertion means and the reason this is
+    /// one instruction rather than a read, a mask and a disjunction.
+    pub fn vector_lane_write(
+        &mut self,
+        vector: u8,
+        host: u8,
+        lane: u8,
+        bytes: u8,
+        guest: u8,
+    ) -> Result<u32> {
+        let (wide, tail): (bool, &[u8]) = match bytes {
+            1 => (false, &[0x0f, 0x3a, 0x20]),
+            2 => (false, &[0x0f, 0xc4]),
+            4 => (false, &[0x0f, 0x3a, 0x22]),
+            8 => (true, &[0x0f, 0x3a, 0x22]),
+            other => bail!(
+                Unsupported,
+                "this machine writes no lane {other} bytes wide"
+            ),
+        };
+        let at = self.here();
+        self.packed()?;
+        self.rex(wide, vector, 0, host)?;
+        self.put(tail)?;
         self.modrm(0b11, vector, host)?;
-        self.put(&[1])?;
+        self.put(&[lane])?;
         self.close(at, Kind::Move, Some(guest))
     }
 
@@ -1429,9 +1728,24 @@ impl<'a> Assembler<'a> {
 
     /// Writes one floating guest register back into its bank.
     ///
-    /// A single-precision store reaches the low half of the slot alone, which
-    /// is where the bank keeps one, and leaves the half above it as it is
-    /// found, the same rule the legacy lowering's narrow write followed.
+    /// A single-precision store instruction reaches the low half of the slot
+    /// alone and leaves the half above it as it is found, so a narrow write is
+    /// followed by [`Assembler::float_file_empty_above`] and the pair of them
+    /// define the whole slot.
+    /// [`::polyasm_format::width::Width::answered`] is what asks for that: a
+    /// row defines every bit of the register it writes, in every bank, and an
+    /// answer narrower than the register is filled with zeroes above itself.
+    ///
+    /// The fill stands here rather than at each caller because every caller
+    /// wanted it. A judge running this machine and the interpreter over all
+    /// fifty-five rows of the floating bank found thirteen of them leaving
+    /// this file's own poison above a single-precision answer — every narrow
+    /// row this machine spells but `FSelect32`, which had been corrected one
+    /// row at a time. One row at a time is what put the other thirteen out of
+    /// reach of the correction.
+    ///
+    /// The two instructions are two entries in the map and not one, so a
+    /// reader walking the map still finds one instruction per entry.
     pub fn float_file_store(
         &mut self,
         float: u8,
@@ -1447,6 +1761,56 @@ impl<'a> Assembler<'a> {
             FILE,
             FLOATING_BANK_OFFSET + i32::from(guest) * i32::from(WORD_BYTES),
         )?;
+        let entry = self.close(at, Kind::FileStore, Some(guest))?;
+        if !wide {
+            self.float_file_empty_above(guest)?;
+        }
+        Ok(entry)
+    }
+
+    /// Empties the part of one floating guest register's slot that sits above
+    /// a single-precision answer.
+    ///
+    /// A doubleword immediate straight to memory, so no host register is taken
+    /// and the integer cache neither spills nor refreshes for it. The
+    /// alternative was to hold the answer's own register empty above the value
+    /// before every narrow instruction, which this silicon does not promise:
+    /// a scalar single-precision arithmetic instruction writes the low
+    /// doubleword of the register it names and leaves the rest of it as it
+    /// found it, so what stands above the answer is whatever the last step to
+    /// touch that register left, and no one place could say what that was.
+    ///
+    /// The displacement is the slot's own plus the bytes a narrow answer
+    /// occupies, which is half a slot: the bank keeps one word per floating
+    /// register and single precision fills half of one.
+    pub fn float_file_empty_above(&mut self, guest: u8) -> Result<u32> {
+        let word = i32::from(WORD_BYTES);
+        let Some(kept) = word.checked_div(2) else {
+            bail!(InvalidInput, "a floating slot of no bytes at all")
+        };
+        let Some(above) = word.checked_sub(kept) else {
+            bail!(InvalidInput, "a narrow answer wider than the slot holding it")
+        };
+        let reached = i32::try_from(::core::mem::size_of::<i32>())
+            .unwrap_or_default();
+        if above != reached {
+            bail!(
+                Unsupported,
+                "the half above a narrow floating answer is {above} bytes and \
+                 an immediate move reaches {reached}"
+            )
+        }
+        let at = self.here();
+        self.rex(false, 0, 0, FILE)?;
+        self.put(&[0xc7])?;
+        self.based(
+            0,
+            FILE,
+            FLOATING_BANK_OFFSET
+                + i32::from(guest) * word
+                + kept,
+        )?;
+        self.immediate32(0)?;
         self.close(at, Kind::FileStore, Some(guest))
     }
 
@@ -1866,45 +2230,122 @@ impl<'a> Assembler<'a> {
         self.close(at, Kind::Constant, Some(guest))
     }
 
-    /// Multiplies the accumulator by one register into the whole pair.
+    /// Multiplies the accumulator by one four-byte register, unsigned, into
+    /// the whole pair.
     ///
     /// Neither operand nor answer is named: the encoding reads the
     /// accumulator, writes the accumulator with the low half and the register
     /// above it with the high half, and the only thing this instruction says
-    /// is which register the other operand is and whether the product is
-    /// signed.
-    pub fn multiply_wide(
+    /// is which register the other operand is.
+    #[inline]
+    pub fn multiply_unsigned_doubleword(
         &mut self,
-        source: u8,
-        signed: bool,
-        wide: bool,
-        guest: u8,
+        pair: AccumulatorPair,
     ) -> Result<u32> {
         let at = self.here();
-        self.rex(wide, 0, 0, source)?;
+        self.rex(false, 0, 0, pair.source)?;
         self.put(&[0xf7])?;
-        self.modrm(0b11, if signed { 5 } else { 4 }, source)?;
-        self.close(at, Kind::Arithmetic, Some(guest))
+        self.modrm(0b11, 4, pair.source)?;
+        self.close(at, Kind::Arithmetic, Some(pair.guest))
     }
 
-    /// Divides the accumulator pair by one register.
+    /// Multiplies the accumulator by one eight-byte register, unsigned, into
+    /// the whole pair.
+    #[inline]
+    pub fn multiply_unsigned_quadword(
+        &mut self,
+        pair: AccumulatorPair,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(true, 0, 0, pair.source)?;
+        self.put(&[0xf7])?;
+        self.modrm(0b11, 4, pair.source)?;
+        self.close(at, Kind::Arithmetic, Some(pair.guest))
+    }
+
+    /// Multiplies the accumulator by one four-byte register, signed, into the
+    /// whole pair.
+    #[inline]
+    pub fn multiply_signed_doubleword(
+        &mut self,
+        pair: AccumulatorPair,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(false, 0, 0, pair.source)?;
+        self.put(&[0xf7])?;
+        self.modrm(0b11, 5, pair.source)?;
+        self.close(at, Kind::Arithmetic, Some(pair.guest))
+    }
+
+    /// Multiplies the accumulator by one eight-byte register, signed, into the
+    /// whole pair.
+    #[inline]
+    pub fn multiply_signed_quadword(
+        &mut self,
+        pair: AccumulatorPair,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(true, 0, 0, pair.source)?;
+        self.put(&[0xf7])?;
+        self.modrm(0b11, 5, pair.source)?;
+        self.close(at, Kind::Arithmetic, Some(pair.guest))
+    }
+
+    /// Divides the accumulator pair by one four-byte register, unsigned.
     ///
     /// The quotient lands in the accumulator and the remainder in the register
     /// above it, both of which are the encoding's own and neither of which
     /// this names: the caller reads them back through the same two fixed
     /// registers it filled.
-    pub fn divide(
+    #[inline]
+    pub fn divide_unsigned_doubleword(
         &mut self,
-        divisor: u8,
-        signed: bool,
-        wide: bool,
-        guest: u8,
+        pair: AccumulatorPair,
     ) -> Result<u32> {
         let at = self.here();
-        self.rex(wide, 0, 0, divisor)?;
+        self.rex(false, 0, 0, pair.source)?;
         self.put(&[0xf7])?;
-        self.modrm(0b11, if signed { 7 } else { 6 }, divisor)?;
-        self.close(at, Kind::Arithmetic, Some(guest))
+        self.modrm(0b11, 6, pair.source)?;
+        self.close(at, Kind::Arithmetic, Some(pair.guest))
+    }
+
+    /// Divides the accumulator pair by one eight-byte register, unsigned.
+    #[inline]
+    pub fn divide_unsigned_quadword(
+        &mut self,
+        pair: AccumulatorPair,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(true, 0, 0, pair.source)?;
+        self.put(&[0xf7])?;
+        self.modrm(0b11, 6, pair.source)?;
+        self.close(at, Kind::Arithmetic, Some(pair.guest))
+    }
+
+    /// Divides the accumulator pair by one four-byte register, signed.
+    #[inline]
+    pub fn divide_signed_doubleword(
+        &mut self,
+        pair: AccumulatorPair,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(false, 0, 0, pair.source)?;
+        self.put(&[0xf7])?;
+        self.modrm(0b11, 7, pair.source)?;
+        self.close(at, Kind::Arithmetic, Some(pair.guest))
+    }
+
+    /// Divides the accumulator pair by one eight-byte register, signed.
+    #[inline]
+    pub fn divide_signed_quadword(
+        &mut self,
+        pair: AccumulatorPair,
+    ) -> Result<u32> {
+        let at = self.here();
+        self.rex(true, 0, 0, pair.source)?;
+        self.put(&[0xf7])?;
+        self.modrm(0b11, 7, pair.source)?;
+        self.close(at, Kind::Arithmetic, Some(pair.guest))
     }
 
     /// Compares one register against itself.
@@ -1985,11 +2426,5 @@ impl<'a> Assembler<'a> {
         let at = self.here();
         self.put(&[0x0f, 0x0b])?;
         self.close(at, Kind::Trap, None)
-    }
-
-    /// Refuses a step this assembler has no instruction for.
-    #[inline]
-    pub fn refuse(&self) -> Result<()> {
-        bail!(Unsupported, "this machine spells no such step")
     }
 }

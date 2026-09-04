@@ -186,8 +186,28 @@ fn refused_though_integer() -> Vec<Opcode> {
                 || has_no_instruction_at_all(*opcode)
                 || is_gated_behind_a_policy(*opcode)
                 || needs_more_registers_than_this_file_leaves(*opcode)
+                || moves_a_run_this_target_counts_no_instruction_for(*opcode)
         })
         .collect()
+}
+
+/// eBPF moves no run of bytes whose length is in a register.
+///
+/// The four bulk rows, and the refusal is the target's and not this road's.
+/// A verifier admits only a program whose every memory access it can bound
+/// before it runs, and a run counted by a register is exactly the access it
+/// cannot: there is no repeated string move in the instruction set and the
+/// loop that would stand for one is bounded by a value the verifier has no
+/// range for. That is the same claim
+/// [`::polytime_machine_ebpf`] makes of itself by leaving
+/// `Instructions::BULK_MEMORY` out of its capabilities, so a record carrying
+/// one of these rows is never placed here in the first place; this names the
+/// refusal for the census that walks every row regardless of placement.
+///
+/// Read off [`Opcode::bulk`] and not written out as four names, so a fifth
+/// bulk row joins this group by existing rather than by being remembered.
+fn moves_a_run_this_target_counts_no_instruction_for(opcode: Opcode) -> bool {
+    opcode.bulk().is_some()
 }
 
 /// eBPF's call replaces the caller and its branches reach a fixed
@@ -523,7 +543,7 @@ fn the_census_of_this_machine_is_this() {
             written(&vectors),
             missing(&vectors),
         ),
-        (685, 87, 0, 87, 235, 0, 235),
+        (701, 87, 0, 87, 240, 0, 240),
         "the census of the two files this target has not got",
     );
     assert_eq!(
@@ -546,12 +566,13 @@ fn the_census_of_this_machine_is_this() {
             counted(has_no_instruction_at_all),
             counted(is_gated_behind_a_policy),
             counted(needs_more_registers_than_this_file_leaves),
+            counted(moves_a_run_this_target_counts_no_instruction_for),
         ),
-        (685, 322, 363, 167, 3, 5, 57, 87, 28, 4, 2),
+        (701, 327, 374, 168, 3, 5, 63, 87, 28, 4, 2, 4),
         "the eBPF census",
     );
     assert_eq!(
-        3 + 5 + 57 + 87 + 28 + 4 + 2,
+        3 + 5 + 63 + 87 + 28 + 4 + 2 + 4,
         integers
             .iter()
             .filter(|opcode| absent(&machine, **opcode))

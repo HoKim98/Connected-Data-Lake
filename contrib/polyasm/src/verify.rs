@@ -200,19 +200,19 @@ fn verify_debug_variables(
         }
     }
     for variable in function.debug_variables() {
-        if variable.name().is_empty()
-            || usize::try_from(variable.scope())
+        if variable.name.is_empty()
+            || usize::try_from(variable.scope)
                 .ok()
                 .is_none_or(|scope| scope >= function.debug_scopes().len())
-            || variable.register().is_some_and(|register| {
+            || variable.register.is_some_and(|register| {
                 usize::from(register) >= function.registers().len()
             })
-            || variable.ranges().is_empty()
+            || variable.ranges.is_empty()
         {
             return Err(error(0));
         }
         let mut previous_end = None;
-        for range in variable.ranges() {
+        for range in &variable.ranges {
             if range.start >= range.end
                 || range.end > code_len
                 || previous_end.is_some_and(|end| range.start < end)
@@ -289,7 +289,7 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
                 || function
                     .always_scopes()
                     .iter()
-                    .any(|scope| scope.capabilities() != 0))
+                    .any(|scope| scope.capabilities != 0))
         {
             return Err(error(ErrorKind::InvalidCall));
         }
@@ -408,11 +408,11 @@ fn verify_always_scopes(
     };
     let root = scopes[0];
     if !matches!(
-        root.kind(),
+        root.kind,
         AlwaysScopeKind::Closure | AlwaysScopeKind::Function
-    ) || root.block().is_some()
-        || root.instruction().is_some()
-        || root.capabilities() & !crate::ALWAYS_CAPABILITY_MASK != 0
+    ) || root.block.is_some()
+        || root.instruction.is_some()
+        || root.capabilities & !crate::ALWAYS_CAPABILITY_MASK != 0
     {
         return Err(error(0));
     }
@@ -426,25 +426,25 @@ fn verify_always_scopes(
                 .get(scope_index)
                 .copied()
                 .ok_or_else(|| error(instruction))?;
-            if scope.kind() != AlwaysScopeKind::Statement
-                || scope.block() != u32::try_from(block).ok()
-                || scope.instruction() != Some(instruction)
-                || scope.capabilities() & !crate::ALWAYS_CAPABILITY_MASK != 0
+            if scope.kind != AlwaysScopeKind::Statement
+                || scope.block != u32::try_from(block).ok()
+                || scope.instruction != Some(instruction)
+                || scope.capabilities & !crate::ALWAYS_CAPABILITY_MASK != 0
             {
-                return Err(error(scope.instruction().unwrap_or(instruction)));
+                return Err(error(scope.instruction.unwrap_or(instruction)));
             }
             scope_index += 1;
         }
     }
     for scope in scopes.get(scope_index..).unwrap_or_default() {
         let Some(range) = scope.range() else {
-            return Err(error(scope.instruction().unwrap_or_default()));
+            return Err(error(scope.instruction.unwrap_or_default()));
         };
         if range.start >= range.end
             || u32::try_from(function.code().len())
                 .ok()
                 .is_none_or(|length| range.end > length)
-            || scope.capabilities() & !crate::ALWAYS_CAPABILITY_MASK != 0
+            || scope.capabilities & !crate::ALWAYS_CAPABILITY_MASK != 0
             || required_ranges.last().is_some_and(
                 |previous: &::core::ops::Range<u32>| {
                     previous.start > range.start
@@ -481,16 +481,21 @@ pub fn always_scopes(
         return None;
     }
     let counts = always_statement_counts(function)?;
-    let mut scopes = vec![AlwaysScope::root(kind, capabilities)];
+    let mut scopes = vec![AlwaysScope {
+        block: None,
+        capabilities,
+        instruction: None,
+        kind,
+    }];
     for (block, &statements) in counts.iter().enumerate() {
         let block = u32::try_from(block).ok()?;
         for instruction in 0..statements {
-            scopes.push(AlwaysScope::new(
-                AlwaysScopeKind::Statement,
-                block,
-                instruction,
+            scopes.push(AlwaysScope {
+                block: Some(block),
                 capabilities,
-            ));
+                instruction: Some(instruction),
+                kind: AlwaysScopeKind::Statement,
+            });
         }
     }
     Some(scopes)
@@ -898,14 +903,14 @@ fn encoded_payload_len(module: &Module) -> Option<usize> {
         );
         for variable in function.debug_variables() {
             add!(DEBUG_VARIABLE_HEADER_SIZE);
-            add!(variable.name().len());
+            add!(variable.name.len());
             add!(
                 variable
-                    .projections()
+                    .projections
                     .len()
                     .checked_mul(DEBUG_PROJECTION_SIZE)?
             );
-            add!(variable.ranges().len().checked_mul(DEBUG_RANGE_SIZE)?);
+            add!(variable.ranges.len().checked_mul(DEBUG_RANGE_SIZE)?);
         }
     }
     Some(length)
@@ -1092,8 +1097,19 @@ mod tests {
             )),
             Some(0)
         );
-        let mut table = Table::new(0, 0);
-        table.push(Work::new(7, 0, 0, 0, 0, 0, vec![]));
+        let table = Table {
+            heap_alloc: 0,
+            heap_dealloc: 0,
+            works: vec![Work {
+                alloc: 0,
+                dealloc: 0,
+                drop: 0,
+                id: 7,
+                manifest: vec![],
+                poll: 0,
+                start: 0,
+            }],
+        };
         assert!(module.push_section(work::encode(&table).unwrap()).is_some());
         module.set_entry(None);
         module

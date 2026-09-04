@@ -1,7 +1,7 @@
 mod callable;
 mod function;
 
-use core::{cmp::Ordering, marker::PhantomData};
+use core::{cmp::Ordering, marker::PhantomData, num::NonZeroU64};
 
 use crate::consts::NANOSECONDS_PER_SECOND;
 
@@ -417,35 +417,19 @@ impl<T: Property, Arch: Architecture> Proof<T, Arch> {
 /// An exact static execution schedule measured in clock cycles.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ClockSchedule {
-    cycles: u64,
-    clock_hz: u64,
+    /// The target clock rate.
+    ///
+    /// Non-zero in the type rather than checked by a constructor: a
+    /// zero-frequency clock establishes no static timing, and a schedule that
+    /// could hold one would owe every reader of it a refusal path for a
+    /// figure the reader cannot repair.
+    pub clock_hz: NonZeroU64,
+
+    /// The statically bounded cycle count.
+    pub cycles: u64,
 }
 
 impl ClockSchedule {
-    /// Creates a valid `cycles / clock_hz` schedule.
-    ///
-    /// A zero-frequency clock cannot establish static timing and is rejected.
-    #[inline]
-    pub const fn new(cycles: u64, clock_hz: u64) -> Option<Self> {
-        if clock_hz == 0 {
-            None
-        } else {
-            Some(Self { cycles, clock_hz })
-        }
-    }
-
-    /// Returns the target clock rate.
-    #[inline]
-    pub const fn clock_hz(&self) -> u64 {
-        self.clock_hz
-    }
-
-    /// Returns the statically bounded cycle count.
-    #[inline]
-    pub const fn cycles(&self) -> u64 {
-        self.cycles
-    }
-
     /// Returns the conservative whole-nanosecond execution bound.
     ///
     /// Exact comparison remains rational; this conversion is only intended for
@@ -457,7 +441,7 @@ impl ClockSchedule {
         else {
             return None;
         };
-        checked_ceil_div(numerator, u128::from(self.clock_hz))
+        checked_ceil_div(numerator, u128::from(self.clock_hz.get()))
     }
 }
 
@@ -743,23 +727,20 @@ const fn compare_schedules(
     rhs: ClockSchedule,
 ) -> Option<(Ordering, ClockDelta)> {
     let Some(lhs_scaled) =
-        u128::from(lhs.cycles).checked_mul(u128::from(rhs.clock_hz))
+        u128::from(lhs.cycles).checked_mul(u128::from(rhs.clock_hz.get()))
     else {
         return None;
     };
     let Some(rhs_scaled) =
-        u128::from(rhs.cycles).checked_mul(u128::from(lhs.clock_hz))
+        u128::from(rhs.cycles).checked_mul(u128::from(lhs.clock_hz.get()))
     else {
         return None;
     };
-    let Some(denominator) =
-        u128::from(lhs.clock_hz).checked_mul(u128::from(rhs.clock_hz))
+    let Some(denominator) = u128::from(lhs.clock_hz.get())
+        .checked_mul(u128::from(rhs.clock_hz.get()))
     else {
         return None;
     };
-    if denominator == 0 {
-        return None;
-    }
     let ordering = if lhs_scaled < rhs_scaled {
         Ordering::Less
     } else if lhs_scaled > rhs_scaled {
@@ -795,7 +776,7 @@ const fn greatest_common_divisor(mut lhs: u128, mut rhs: u128) -> u128 {
 
 #[cfg(test)]
 mod tests {
-    use core::cmp::Ordering;
+    use core::{cmp::Ordering, num::NonZeroU64};
 
     use crate::property::{
         Always, ClockChoice, ClockEq, ClockOrd, ClockSchedule,
@@ -815,41 +796,53 @@ mod tests {
     // SAFETY: This test token models a concrete compiler rejection.
     unsafe impl CompilerNegativeEvidence<StaticMemory, arch::Polyasm> for Rejected {}
 
-    /// Builds a schedule proof from literal cycles and hertz, for tests only.
+    /// Builds a schedule proof from a literal schedule, for tests only.
     ///
     /// `const` so the proofs below can be built at compile time, which is what
-    /// lets the comparison test run entirely in const evaluation. It panics
-    /// on an invalid clock, with no `None` to answer: a fixture that is
-    /// wrong should fail to compile, not quietly produce a proof nobody
-    /// checked.
+    /// lets the comparison test run entirely in const evaluation. The
+    /// schedule is written by the caller as a named literal, so the cycle
+    /// count and the clock rate cannot arrive in each other's place.
     const fn proof<Arch: super::Architecture>(
-        cycles: u64,
-        clock_hz: u64,
+        schedule: ClockSchedule,
     ) -> StaticClockProof<Arch> {
-        let schedule = match ClockSchedule::new(cycles, clock_hz) {
-            Some(schedule) => schedule,
-            None => panic!("invalid test clock"),
-        };
         // SAFETY: Test evidence represents the literal schedule above.
         let property = unsafe { Proof::<StaticClock, Arch>::new_unchecked() };
         // SAFETY: Both values describe the same literal test schedule.
         unsafe { StaticClockProof::new_unchecked(property, schedule) }
     }
 
+    /// The clock rate [`FAST`] runs at.
+    const MHZ_300: NonZeroU64 = NonZeroU64::new(300_000_000).unwrap();
+
+    /// The clock rate [`SLOW`] runs at.
+    const MHZ_200: NonZeroU64 = NonZeroU64::new(200_000_000).unwrap();
+
+    /// The clock rate [`EQUIVALENT`] runs at.
+    const MHZ_100: NonZeroU64 = NonZeroU64::new(100_000_000).unwrap();
+
     /// Three cycles at 300 MHz, so ten nanoseconds. Equal in time to
     /// [`EQUIVALENT`] while differing in both cycles and clock, which is the
     /// case a comparison on cycles alone would get wrong.
-    const FAST: StaticClockProof<arch::Fpga> = proof(3, 300_000_000);
+    const FAST: StaticClockProof<arch::Fpga> = proof(ClockSchedule {
+        clock_hz: MHZ_300,
+        cycles: 3,
+    });
 
     /// One cycle at 100 MHz, also ten nanoseconds, and on a different
     /// architecture, so equality has to hold with `LhsArch` and `RhsArch`
     /// differing.
-    const EQUIVALENT: StaticClockProof<arch::Xdp> = proof(1, 100_000_000);
+    const EQUIVALENT: StaticClockProof<arch::Xdp> = proof(ClockSchedule {
+        clock_hz: MHZ_100,
+        cycles: 1,
+    });
 
     /// Three cycles at 200 MHz, fifteen nanoseconds. The same cycle count as
     /// [`FAST`] at a different clock, which is the case a comparison on clock
     /// alone would get wrong.
-    const SLOW: StaticClockProof<arch::Wasm32> = proof(3, 200_000_000);
+    const SLOW: StaticClockProof<arch::Wasm32> = proof(ClockSchedule {
+        clock_hz: MHZ_200,
+        cycles: 3,
+    });
 
     /// That this is a `const` at all is the assertion: a comparison that could
     /// not settle during const evaluation would fail to build rather than
@@ -966,15 +959,21 @@ mod tests {
         require::<Rejected>()
     };
 
-    /// Both edges of [`checked_ceil_div`] in one test: a zero clock is refused
-    /// rather than faulting, and one cycle at three hertz rounds up to
-    /// 333_333_334 nanoseconds rather than down. The second is the case
-    /// that decides whether a schedule can claim a deadline it misses.
+    /// The edge of [`checked_ceil_div`]: one cycle at three hertz rounds up
+    /// to 333_333_334 nanoseconds rather than down, which is the case that
+    /// decides whether a schedule can claim a deadline it misses.
+    ///
+    /// The zero clock this test used to refuse is gone from the question:
+    /// [`ClockSchedule::clock_hz`] is a [`NonZeroU64`], so there is no
+    /// schedule to build and no refusal to check.
     #[test]
-    fn rejects_zero_frequency_and_rounds_cost_only_at_boundary() {
-        assert_eq!(ClockSchedule::new(1, 0), None);
+    fn rounds_cost_up_only_at_the_boundary() {
         assert_eq!(
-            ClockSchedule::new(1, 3).unwrap().nanoseconds_ceil(),
+            ClockSchedule {
+                clock_hz: NonZeroU64::new(3).unwrap(),
+                cycles: 1,
+            }
+            .nanoseconds_ceil(),
             Some(333_333_334)
         );
     }

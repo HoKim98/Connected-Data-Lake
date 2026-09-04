@@ -64,7 +64,7 @@ struct Line(String);
 impl Visit for Line {
     /// Appends one field's own rendering.
     fn record_debug(&mut self, _: &Field, value: &dyn Debug) {
-        let _ = write!(self.0, "{value:?}");
+        let _recorded = write!(self.0, "{value:?}");
     }
 }
 
@@ -91,8 +91,9 @@ impl Subscriber for Report {
         let mut line = Line(String::new());
         event.record(&mut line);
         let mut stream = ::std::io::stderr().lock();
-        let _ = writeln!(stream, "{}: {}", event.metadata().level(), line.0);
-        let _ = stream.flush();
+        let _written =
+            writeln!(stream, "{}: {}", event.metadata().level(), line.0);
+        let _flushed = stream.flush();
     }
 
     /// Enters nothing.

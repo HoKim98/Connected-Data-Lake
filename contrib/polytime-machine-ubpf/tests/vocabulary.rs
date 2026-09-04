@@ -34,7 +34,9 @@ use ::polytime_machine_ebpf::{
 };
 use ::polytime_machine_ubpf::{
     consts::{CLASS, MODE, OPERATION},
-    run::{Shape, atomic, operate, shape, swapped, taken, widened},
+    run::{
+        Shape, atomic, extended, operate, shape, swapped, taken, widened,
+    },
 };
 
 /// The disassembler the instruction set is read out of.
@@ -191,11 +193,12 @@ fn runs(insn: Insn) -> bool {
         Shape::Transfer {
             operation, wide, ..
         } => taken(operation, wide, 0, 0).is_ok(),
-        Shape::Swap { bits, big } => swapped(0, bits, big).is_ok(),
+        Shape::Swap { bits, order } => swapped(0, bits, order).is_ok(),
+        Shape::Extend { bits, wide } => extended(0, bits, wide).is_ok(),
         Shape::Atomic { .. } => atomic(insn.immediate).is_ok(),
         Shape::Continuation => false,
         Shape::Call
-        | Shape::HostCall
+        | Shape::HostCall { .. }
         | Shape::Leave
         | Shape::Load { .. }
         | Shape::Store { .. }
@@ -214,19 +217,41 @@ fn swept() -> Vec<(u8, Insn)> {
 /// The opcode bytes eBPF holds and this runtime refuses, and the reason for
 /// each.
 ///
-/// Six, one family, and not a step PolyASM's registry names, so the encoder
-/// beside this runtime writes none of them and only a program from somewhere
-/// else carries one.
+/// Six, one family, and not a step PolyASM's registry names, so the
+/// encoder beside this runtime writes none of them and only a program from
+/// somewhere else carries one.
 ///
-/// They are the packet accesses, `BPF_ABS` and `BPF_IND` at four, two and one
-/// bytes: `0x20`, `0x28`, `0x30`, `0x40`, `0x48` and `0x50`. Every one of them
-/// reads a socket buffer, which is a memory the kernel puts under a filter
-/// program and nothing puts under this one.
+/// All six are the packet accesses, `BPF_ABS` and `BPF_IND` at four, two and
+/// one bytes: `0x20`, `0x28`, `0x30`, `0x40`, `0x48` and `0x50`. Every one of
+/// them reads a socket buffer, which is a memory the kernel puts under a
+/// filter program and nothing puts under this one.
 ///
-/// # Why this family stays refused and is not a gap
+/// # The seventh left, and it was never a word this runtime lacked
+///
+/// `0x8d` stood here as "the call through a register", and that sentence was
+/// wrong about the instruction set rather than about this runtime. Upstream
+/// spells the word `call %r2` and spells `0x85` `call 5`, and its two
+/// fixtures are the same program: `callx.data` and `call_unwind_fail.data`
+/// both set `r1` to minus one, call helper five, write two into `r0` and
+/// exit, and both expect two. One carries the helper number in the
+/// immediate and the other in a register, and nothing else separates them.
+/// So the source bit of a call selects where the number is read from,
+/// exactly as it does for an arithmetic step's second operand, and the word
+/// is a host call this runtime performs.
+///
+/// It reached this list by a true reading and a false conclusion. The
+/// decoder read a call's source-register bit nowhere at all, so `callx`
+/// classified as a call of the host by the *immediate*, which is zero in
+/// that word; a run of it then stopped because helper zero is not served
+/// here, and the stop was written down as a word the set holds and this
+/// runtime has not got. The register is now read, and what stops
+/// `callx.data` is the helper number it names and not the word carrying it.
+///
+/// # Why the family that stays is refused and is not a gap
 ///
 /// Teaching the runtime a word closes the other kind of entry, and it closed
-/// the five this list once carried. These six stay, because there is no word
+/// the five this list once carried and the sixth just named. These six stay,
+/// because there is no word
 /// to teach: the
 /// operand a packet access names is not an address at all. `BPF_ABS` reads
 /// byte `imm` of the socket buffer and `BPF_IND` reads byte `src + imm` of

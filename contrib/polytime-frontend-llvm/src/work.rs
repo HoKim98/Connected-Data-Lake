@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, HashMap};
 use ::polyasm_format::{
     Section,
     executable::{AbiParam, Extension, Purpose, ScalarType},
-    work::{Role, Table, Work, compiler_id, encode, verify_functions},
+    work::{
+        Role, Symbol, Table, Work, compiler_id, encode, verify_functions,
+    },
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
@@ -131,7 +133,6 @@ pub fn section(
         return Ok(None);
     }
 
-    let mut table = Table::new(heap_alloc, heap_dealloc);
     let mut built = Vec::new();
     let mut seen = BTreeMap::new();
     for (label, roles) in &found {
@@ -148,7 +149,8 @@ pub fn section(
         let Some((namespace, name)) = label.split_once("::") else {
             bail!(Unsupported, "the work {label} names no namespace");
         };
-        let id = compiler_id(namespace, name);
+        let symbol = Symbol { namespace, name };
+        let id = compiler_id(symbol);
         if let Some(other) = seen.insert(id, label.clone())
             && &other != label
         {
@@ -157,17 +159,25 @@ pub fn section(
                 "the works {other} and {label} share one identity"
             );
         }
-        let Some(manifest) = manifest(namespace, name) else {
+        let Some(manifest) = manifest(symbol) else {
             bail!(InvalidData, "the work {label} names a manifest with a NUL");
         };
-        built.push(Work::new(
-            id, *alloc, *start, *poll, *drop, *dealloc, manifest,
-        ));
+        built.push(Work {
+            alloc: *alloc,
+            dealloc: *dealloc,
+            drop: *drop,
+            id,
+            manifest,
+            poll: *poll,
+            start: *start,
+        });
     }
-    built.sort_by_key(Work::id);
-    for work in built {
-        table.push(work);
-    }
+    built.sort_by_key(|work| work.id);
+    let table = Table {
+        heap_alloc,
+        heap_dealloc,
+        works: built,
+    };
 
     let count = index_of.len();
     let Ok(count) = u32::try_from(count) else {
@@ -191,7 +201,8 @@ pub fn section(
 ///
 /// The wire form is NUL-terminated and may carry no NUL of its own, so a
 /// label containing one has no manifest, and never a truncated one.
-fn manifest(namespace: &str, name: &str) -> Option<Vec<u8>> {
+fn manifest(symbol: Symbol<'_>) -> Option<Vec<u8>> {
+    let Symbol { namespace, name } = symbol;
     let mut bytes = format!("{namespace}::{name}").into_bytes();
     if bytes.contains(&0) {
         return None;

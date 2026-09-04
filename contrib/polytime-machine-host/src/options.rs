@@ -119,6 +119,21 @@ pub struct NativeMachineOptions {
     /// Turning it off empties the cache at the branch, which is what a landing
     /// does, and every read after one costs a load. The two answers differ in
     /// the emitted body and in nothing else, so one build measures both.
+    ///
+    /// The default is on and it is on by measurement, taken for the first time
+    /// with the emitter named: the binary was certified against a tree that
+    /// did not move while it was being linked, md5
+    /// `82cd5b2956a3d37ebf81399997674a48` over the 2,252 sources the compiler
+    /// calls its own, and both arms were lowered from one source by it, at
+    /// 8,527,152 bytes on and 8,609,072 off. On `regex-stage-2` of
+    /// `demo-guest-yield`, across two passes on the sibling pair 20 and 44
+    /// pinned together, it is 305,182 ns on against 311,822 ns off, which is
+    /// **2.18% added to the turn** by taking it off. All eight rows survived
+    /// the band rule, the widest band is 0.71% of its own median, and the
+    /// 6,640 ns between the arms is more than twice the 3,160 ns either arm
+    /// spans against itself, so the difference is larger than the floor it
+    /// was taken on. It is the widest of the four on-by-default handles on
+    /// this body by a factor of two and a half.
     #[arg(
         long = "machine-native-hold-across-branch",
         env = "POLYTIME_MACHINE_NATIVE_HOLD_ACROSS_BRANCH",
@@ -187,15 +202,36 @@ pub struct NativeMachineOptions {
     /// answer zero and the whole answer file is byte-identical to the one
     /// this off produces.
     ///
-    /// The gate is what turned the default on, and it is on by measurement.
-    /// The family that paid stops paying: `malloc-64-uninit-1000-x` is 86.581,
-    /// 88.083 and 86.510 µs with it off against 87.098, 86.963 and 86.625 µs
-    /// with it on, which is the 6.5% gone and 0.4% left in its place, on a
-    /// load average that fell from 4.05 to 3.20 across the run. The family
-    /// that was paid keeps being paid: `copy-8-1000-x` is 3.2450, 3.2680 and
-    /// 4.1475 µs off against 2.9164, 3.7301 and 3.0794 µs on, which is 8.8%
-    /// off the turn by the mean of the three pairs and 10.1% by the median of
-    /// the three differences.
+    /// The gate is what turned the default on. The readings that turned it on
+    /// were these: `malloc-64-uninit-1000-x` at 86.581, 88.083 and 86.510 µs
+    /// with it off against 87.098, 86.963 and 86.625 µs with it on, read as
+    /// the 6.5% gone and 0.4% left in its place, on a load average that fell
+    /// from 4.05 to 3.20 across the run; and `copy-8-1000-x` at 3.2450, 3.2680
+    /// and 4.1475 µs off against 2.9164, 3.7301 and 3.0794 µs on, read as 8.8%
+    /// off the turn by the mean of the three pairs and 10.1% by their median.
+    ///
+    /// **Both of those signs are now known to be wrong.** All seven bodies
+    /// were read again in one alternating pair of passes on one certified
+    /// binary, on a settled load of 3.52 and 3.94 with the sibling pair 20 and
+    /// 44 pinned whole. `copy-8-1000-x` is 2,978.1 ns on against 2,900.6 ns
+    /// off, which is 2.67% *against* this rather than 8.8% for it, with 77.5
+    /// ns between the arms against the 3.9 ns either arm spans against itself
+    /// — nineteen times its own floor, and the tightest reading in that table.
+    /// `malloc-64-uninit-1000-x` inverts the other way, 0.23% for this instead
+    /// of 0.4% against it. The reason the older pair pointed the other way is
+    /// named in the next paragraph and was already written on this page:
+    /// `copy-8-1000-x` ran in two modes there, one round of each answer
+    /// sitting about 28% above the other two. This page recorded that its
+    /// number rested on a body running in two modes and then quoted the number
+    /// anyway. On a floor where that mode did not appear — a round to round
+    /// spread of 3.9 ns, which is 0.13% — the sign is the other one.
+    ///
+    /// What survives that is the shape and not the family assignment. The sign
+    /// does still differ from body to body: four bodies read for this and one
+    /// against it, and two cannot be told apart at all. So there is no one
+    /// right default here either, and this one is kept by the four rather than
+    /// by the account. Which bodies sit in which family is not settled,
+    /// because the two the account named are the two that inverted.
     ///
     /// What that second measurement also shows, and what is *not* named, is
     /// that `copy-8-1000-x` runs in two modes here. Every one of its six
@@ -206,6 +242,21 @@ pub struct NativeMachineOptions {
     /// process and not to the emission: each round is a fresh one with its own
     /// environment, and this host places a body differently for it. Naming
     /// that mode is what would turn the 8.8% into a number with one reading.
+    ///
+    /// A third family is now read, and it is the one that says nothing. On
+    /// `regex-stage-2`, taken with the emitter certified against a still tree
+    /// — binary md5 `82cd5b2956a3d37ebf81399997674a48`, both arms lowered
+    /// from one source by it at 8,527,152 bytes on and 8,674,608 off — it is
+    /// 305,283 ns on against 306,883 ns off across two passes on the sibling
+    /// pair 20 and 44. That is 0.52%, and the 1,600 ns between the arms is
+    /// the same size as the 1,590 ns either arm spans against itself, so this
+    /// body cannot tell them apart at all. Which is what the chain reading
+    /// above predicts: `regex-stage-2` is neither the family that pays nor
+    /// the family that is paid, and a handle whose whole account is which
+    /// family a body belongs to has to answer nothing on a body that belongs
+    /// to neither. The three other on-by-default handles all separate on this
+    /// same body in the same two passes, so the silence is this handle's and
+    /// not the body's.
     ///
     /// The two answers differ in the emitted body and in nothing else, so one
     /// build measures both.
@@ -356,8 +407,46 @@ pub struct NativeMachineOptions {
     /// the write-back is real and it wants agreement between the edges, and
     /// not the absence of one.
     ///
-    /// The two differ in the emitted body and in nothing else, so one build
-    /// measures both.
+    /// So this is the one handle here whose *selection* cannot stand, and it
+    /// is left standing anyway, named rather than measured. The boilerplate
+    /// the other handles carry — two answers, one build, two bodies — is what
+    /// is false about this one: on this guest the two answers are one body.
+    /// Re-taken on a binary certified against a still tree, md5
+    /// `82cd5b2956a3d37ebf81399997674a48` over the 2,252 sources the compiler
+    /// names as its own, both answers emit 8,527,152 bytes reading
+    /// `40bc9425ef2505af15f4847a8f60b08c`, and the relocatable they were each
+    /// linked from reads the same as well, so the sameness is the machine's
+    /// and not the linker's. In the same fourteen lowerings the control moves
+    /// — [`Self::counted_extension`] emits 8,457,520 against 8,527,152 — and
+    /// the other five handles each emit two images, so the one image here is
+    /// this handle's and not the environment's.
+    ///
+    /// It is not an artifact of one machine either. Repeated on a second
+    /// binary certified the same way, md5
+    /// `21b4227d4cce5a22a5787df95dac8008`, whose emitter had moved enough
+    /// that every one of the fourteen objects came out a different size —
+    /// both answers here emit 8,510,768 bytes rather than 8,527,152 — the
+    /// reading is the same reading: one image for this handle, two for each
+    /// of the other five, and the control still moving.
+    ///
+    /// A timing arm cut from two identical images is one image measured twice
+    /// under two names, and it will answer with a difference, because two
+    /// processes of one program differ. That is the whole reason this is
+    /// written down: not that the handle is worth zero, but that no reading
+    /// of it on this guest can be worth anything, and a reading taken anyway
+    /// would be a number about the floor wearing this handle's name.
+    ///
+    /// What would make it decidable is a guest carrying a landing that one
+    /// edge reaches and that survives to emission. This one does not, for the
+    /// reason above: the step that falls in is the second edge almost
+    /// everywhere.
+    ///
+    /// `benchmarks/progressing/agent-alias-handle-image-judge.sh` is what
+    /// keeps this honest. It lowers all seven handles both ways from one
+    /// source with one certified binary and reads red when any of them emits
+    /// one image, so a change that gives this handle a body to time turns the
+    /// judge green and a change that quietly flattens another handle turns it
+    /// red where it now reads green.
     #[arg(
         long = "machine-native-hold-across-landing",
         env = "POLYTIME_MACHINE_NATIVE_HOLD_ACROSS_LANDING",
@@ -365,6 +454,42 @@ pub struct NativeMachineOptions {
         action = ::clap::ArgAction::Set
     )]
     pub hold_across_landing: bool,
+
+    /// The window of instruction bytes a landing is seated at the head of.
+    ///
+    /// A landing is where a loop turns, so it is the address the front end
+    /// fetches from on every turn. What it can hand the back end in the first
+    /// cycle of that fetch is what one aligned window of instruction bytes
+    /// holds from the landing to the window's end, so a landing that sits
+    /// deep inside a window starts every turn with a fetch that carries
+    /// almost nothing, and one that sits at a window head starts it with a
+    /// fetch that carries the whole width.
+    ///
+    /// This is the width of that window, and the gap ahead of each landing is
+    /// written to seat it. The gap is decoded only by the edge that falls in:
+    /// the transfers that reach the landing aim past it, so a loop pays for
+    /// it in image bytes and not in a turn.
+    ///
+    /// The default is [`crate::consts::UNSEATED_WINDOW`], at which every
+    /// address is already a window head and no gap is written, so the machine
+    /// emits exactly what it emitted before this handle existed. It is a
+    /// width and never a switch, because the width the front end hands out is
+    /// not the same on every part of this architecture and a handle that said
+    /// only on or off would be naming one part's number without saying so.
+    ///
+    /// The width is refused unless it is a power of two, at the assembler,
+    /// where the mask that finds a window head is taken.
+    ///
+    /// Two things outside this machine have to agree with it or the seating
+    /// is a seating inside the code buffer alone: whoever lays the buffer
+    /// down has to lay it at a multiple of this width, and whoever sizes the
+    /// buffer has to leave room for the gaps.
+    #[arg(
+        long = "machine-native-landing-window",
+        env = "POLYTIME_MACHINE_NATIVE_LANDING_WINDOW",
+        default_value_t = crate::consts::UNSEATED_WINDOW,
+    )]
+    pub landing_window: usize,
 
     /// Whether the held bank reaches this host's callee-saved registers.
     ///
@@ -435,6 +560,49 @@ pub struct NativeMachineOptions {
     /// A body entered a thousand times pays that a thousand times over, and a
     /// body that moves four kilobytes a turn does not notice it.
     ///
+    /// That account is what the next reading tests, and it survives it. On
+    /// `regex-stage-2`, with the emitter certified against a tree that did
+    /// not move while it was being linked — binary md5
+    /// `82cd5b2956a3d37ebf81399997674a48` over the 2,252 sources the compiler
+    /// calls its own, both arms lowered from one source by it at 8,568,112
+    /// bytes on and 8,527,152 off — it is 298,382 ns on against 303,887 ns
+    /// off, which is **1.84% off the turn** for turning it on. That is four
+    /// rounds of each arm across two passes started fifteen minutes apart on
+    /// the sibling pair 20 and 44 pinned together, every one of the eight
+    /// bands inside 0.08% of its own median, every on round below every off
+    /// round, and 5,505 ns between the arms against 1,490 ns either arm spans
+    /// against itself. It is the largest and the cleanest reading any handle
+    /// of this machine has on this body.
+    ///
+    /// The pair of passes that account was waiting for has now been spent, on
+    /// four bodies entered a thousand times a turn beside the three entered
+    /// once, one alternating pair on one certified binary, on a settled load
+    /// of 1.92 and 1.98 with the sibling pair 20 and 44 pinned whole. **The
+    /// account does not survive it.** The sign is not a property of how often
+    /// a body is entered, because it splits inside both classes. Among the
+    /// bodies entered a thousand times, `copy-8-1000-x` reads 8.73% off the
+    /// turn for turning this on while `copy-64-1000-x` reads 1.51% against
+    /// it; among those entered once, `epipe-stage-1` at 1.83% and
+    /// `regex-stage-2` at 1.77% favour it while `noop` reads against it by a
+    /// margin its own round to round spread very nearly swallows. Two of the
+    /// seven, `malloc-8-zeroed-1000-x` and `malloc-64-uninit-1000-x`, run in
+    /// two modes wide enough that the floor cannot tell the arms apart at all.
+    ///
+    /// So the default stays off, and the reason is now the reading rather than
+    /// the account: three bodies read one way and two the other, and a handle
+    /// whose sign changes from body to body has no right default at all. It
+    /// belongs to whatever picks per body.
+    ///
+    /// What the body is choosing on has not been counted. The cleanest
+    /// contrast is `copy-8-1000-x` against `copy-64-1000-x` — one body family,
+    /// one entry count, opposite signs, each clearing its own round to round
+    /// spread by more than three times — and neither entry count nor the count
+    /// of file operands the emission spends explains it, since the first
+    /// narrows none and wins while the second narrows four and loses. Naming
+    /// the axis from these times alone would be a guess. The next reading
+    /// counts where the push and the pop actually stand in the two emitted
+    /// bodies instead of reasoning about where they ought to.
+    ///
     /// The two answers differ in the emitted body and in nothing else, so one
     /// build measures both.
     #[arg(
@@ -483,6 +651,19 @@ pub struct NativeMachineOptions {
     /// this at its default and [`Self::resident_bank`] off, all twenty-nine
     /// works answer zero and the sink is 262,144 bytes, and `epipe-stage-1` is
     /// among them. So what is missing is a name and not a repeat.
+    ///
+    /// Re-read on a body that is not `copy-8-1000-x` and on a binary
+    /// certified against a still tree — md5
+    /// `82cd5b2956a3d37ebf81399997674a48`, both arms lowered from one source
+    /// by it at 8,527,152 bytes on and 8,592,688 off — `regex-stage-2` is
+    /// 304,390 ns on against 306,957 ns off across two passes on the sibling
+    /// pair 20 and 44, which is 0.84% and not the 24.0% `copy-8-1000-x`
+    /// answered. Both readings point the same way and the sizes are what
+    /// differ: the 2,567 ns between the arms is five times the 470 ns either
+    /// arm spans against itself, so the direction here is settled while the
+    /// magnitude is a fact about the body and not about the handle. A body
+    /// that reads guest state a few times a turn cannot be charged much for
+    /// stores it does not make.
     #[arg(
         long = "machine-native-live-write-back",
         env = "POLYTIME_MACHINE_NATIVE_LIVE_WRITE_BACK",
@@ -521,6 +702,16 @@ pub struct NativeMachineOptions {
     /// in the loop and the eight it puts in sit at the entry, the write-backs
     /// and the reads that follow them. All twenty-nine works answer what they
     /// answer with it off.
+    ///
+    /// On `regex-stage-2`, with the emitter certified against a still tree —
+    /// md5 `82cd5b2956a3d37ebf81399997674a48`, both arms lowered from one
+    /// source by it at 8,527,152 bytes on and 8,518,960 off — it is 304,653 ns
+    /// on against 306,103 ns off across two passes on the sibling pair 20 and
+    /// 44, which is 0.48%. The 1,450 ns between the arms is four times the
+    /// 340 ns either arm spans against itself, so the direction holds here
+    /// too, on the narrowest arm-to-arm spread of any handle this body
+    /// separates. This is the handle whose account is a loop counter, and a
+    /// body whose loop carries little pays little for one.
     #[arg(
         long = "machine-native-promote-frame-cell",
         env = "POLYTIME_MACHINE_NATIVE_PROMOTE_FRAME_CELL",
@@ -553,29 +744,64 @@ pub struct NativeMachineOptions {
     /// and in nothing else, so one build measures both.
     ///
     /// It stays off, and it is not a collision with a wider bank: this handle
-    /// alone miscompiles. On `demo-guest-yield` with every other flag held,
-    /// twenty-nine of twenty-nine works answer zero with this off, and with it
-    /// on `regex-stage-1` and `regex-stage-2` die of an illegal instruction
-    /// while the other twenty-seven still answer zero. Turning
-    /// [`Self::promote_frame_cell`] off as well does not save them; it changes
-    /// only how they die, from the illegal instruction to a segmentation
-    /// fault, which is a body reaching an address rather than a body reaching
-    /// the trap. Two features sharing the held bank would not behave that way.
+    /// alone miscompiled, and what miscompiled was not the placement but one
+    /// bit of bookkeeping. Whether a slot is written since it was loaded is a
+    /// fact about *one* path, and a landing is reached by paths the emitter
+    /// did not walk to get there. The slots allocated from point to point
+    /// survive that, because a landing empties them outright and nothing
+    /// below believes anything about them; the bank is emptied by nothing at
+    /// all, which is the whole of what it is, so the emitter carried its own
+    /// path's flags straight across a transfer it was not the source of. A
+    /// slot another edge left holding something the file had never been told
+    /// about was believed clean, the handover before the next call wrote
+    /// nothing for it, and the call read the stale cell. In
+    /// `RegexBuilder::new` that cell held the length of a `&str`, which is
+    /// what `capacity_overflow` was answering about. Every landing now marks
+    /// every resident slot dirty, and the two regex names run.
     ///
-    /// It loses on the emitted body too, which says the ceiling is the
-    /// guest's own shape and not the miscompilation. Emitted bytes go from
-    /// 7,265,865 to 7,327,887 and the instructions from 1,344,110 to
-    /// 1,345,928; the file stores fall from 250,358 to 232,382, which is
-    /// 17,976 saved at the landings, and the loads rise from 190,207 to
-    /// 210,004, which is 19,797 read back after a call. The round trips
-    /// therefore go *up*, 440,565 to 442,386. This guest holds 59,018
-    /// landings against 23,608 call sites, and at that density what a
-    /// residency saves at a landing is taken back at a call. That ratio is
-    /// the ceiling of this handle.
+    /// A second thing had to be named with it, and it is a hole this off had
+    /// as well. A fixed-register step names the register file itself rather
+    /// than this cache, because the host's encoding names the registers and
+    /// the step does not get to choose them: a division wants the quotient
+    /// pair, a variable shift its count register, a widening multiply and a
+    /// doubled-width sum the same pair, an indivisible access three of its
+    /// own, and a lane shift reads its count out of the integer file. Each of
+    /// them spills first, and a spill leaves the bank holding, so each read a
+    /// stale cell for an operand the bank stood for and wrote its answer into
+    /// a cell no reader below looks at. Those steps now publish what they are
+    /// about to read and take back what they wrote.
+    ///
+    /// The default is on, and it is on by measurement. On `demo-guest-yield`
+    /// with every other flag held and one `.poly` serving both answers,
+    /// 5,008 of 5,008 records compile and 0 are refused either way; the
+    /// emission goes from 7,083,961 bytes to 7,209,036 and the object from
+    /// 8,222,632 to 8,345,512. Twenty-nine of twenty-nine names run under
+    /// `bench` on both arms, the two name sets are equal, both exit zero and
+    /// the sink is 262,144 bytes.
+    ///
+    /// It is faster on eight of the nine names it is measured on, in the
+    /// round where both arms held every confidence band inside half a
+    /// percent: `epipe-stage-1` 2.4709 against 2.1383 µs,
+    /// `malloc-0-uninit-1000-x` 13.342 against 12.142 µs,
+    /// `malloc-0-zeroed-1000-x` 13.016 against 12.288 µs, `regex-stage-1`
+    /// 145.98 against 137.98 µs, `regex-stage-2` 348.17 against 341.02 µs,
+    /// `noop` 19.022 against 18.485 ns, `malloc-0-uninit` 44.870 against
+    /// 43.771 ns and `malloc-0-zeroed` 45.457 against 45.393 ns. The ninth,
+    /// `epipe-stage-2`, is 5.3841 against 5.3945 ms, which is a tie. The next
+    /// round repeats the two largest: `epipe-stage-1` 2.5214 against 2.1387
+    /// µs and `regex-stage-1` 147.45 against 138.04 µs.
+    ///
+    /// What the whole-image count said is still true and is no longer the
+    /// ceiling it was read as. This guest holds far more landings than call
+    /// sites, so a residency does trade stores at the landings for loads
+    /// after the calls, and the average over the image moves the wrong way.
+    /// What the names say is that the average is not the shape of any loop in
+    /// the image: a loop with no call in its body pays none of the loads and
+    /// keeps all of the stores it saved.
     #[arg(
         long = "machine-native-resident-bank",
         env = "POLYTIME_MACHINE_NATIVE_RESIDENT_BANK",
-        default_value_t = false,
+        default_value_t = true,
         action = ::clap::ArgAction::Set
     )]
     pub resident_bank: bool,

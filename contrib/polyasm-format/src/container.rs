@@ -18,49 +18,25 @@ use crate::{
 
 /// Domain-independent fields in a `.poly` header.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// **The fields are public and there is no constructor.**
+/// `function_count` and `source_count` were adjacent `u32` parameters of a
+/// `Header::new`, so a call with them the wrong way round compiled and wrote
+/// a header whose two counts had changed places — a container every reader
+/// then walked with the wrong number of records and the wrong number of
+/// sources, and both walks are well-formed.
 pub struct Header {
-    entry: Option<u32>,
-    function_count: u32,
-    memory_bytes: u64,
-    source_count: u32,
-}
-
-impl Header {
-    /// Creates a header for one domain payload and canonical section table.
-    #[inline]
-    pub const fn new(
-        memory_bytes: u64,
-        entry: Option<u32>,
-        function_count: u32,
-        source_count: u32,
-    ) -> Self {
-        Self {
-            entry,
-            function_count,
-            memory_bytes,
-            source_count,
-        }
-    }
-
-    /// Answers the record a run begins at, absent where the image names no
-    /// entry.
+    /// The record a run begins at, absent where the image names no entry.
     ///
     /// An `Option` rather than the wire's reserved ordinal: [`NO_ENTRY`] is
     /// the **encoding's** spelling of absence and this is the decoded side of
     /// it, so a reader here cannot forget the comparison and treat the
     /// reserved value as a record ordinal it can index by.
-    #[inline]
-    pub const fn entry(self) -> Option<u32> {
-        self.entry
-    }
+    pub entry: Option<u32>,
 
-    /// Returns the number of domain function records.
-    #[inline]
-    pub const fn function_count(self) -> u32 {
-        self.function_count
-    }
+    /// How many domain function records the container holds.
+    pub function_count: u32,
 
-    /// Returns the whole of one guest's linear memory, in bytes.
+    /// The whole of one guest's linear memory, in bytes.
     ///
     /// A length and never an address. Guests run one to a thread and each one
     /// maps its own memory of this length, so the image publishes how much a
@@ -68,21 +44,15 @@ impl Header {
     /// here would name one mapping for every thread at once, and every thread
     /// but one would read another guest's bytes.
     ///
-    /// Bytes and not pages, and fixed: the linker decides
-    /// how much memory a program has and nothing grows it afterwards, so this
-    /// is the one upper bound every access is checked against. A page count
-    /// would be a second unit for the same fact, and the record a verifier or
-    /// an FPGA synthesis reads cannot express a memory that grows anyway.
-    #[inline]
-    pub const fn memory_bytes(self) -> u64 {
-        self.memory_bytes
-    }
+    /// Bytes and not pages, and fixed: the linker decides how much memory a
+    /// program has and nothing grows it afterwards, so this is the one upper
+    /// bound every access is checked against. A page count would be a second
+    /// unit for the same fact, and the record a verifier or an FPGA synthesis
+    /// reads cannot express a memory that grows anyway.
+    pub memory_bytes: u64,
 
-    /// Returns the number of source records.
-    #[inline]
-    pub const fn source_count(self) -> u32 {
-        self.source_count
-    }
+    /// How many source records the container holds.
+    pub source_count: u32,
 }
 
 /// A verified container header and its complete payload bytes.
@@ -160,19 +130,25 @@ pub fn encode_container(
     err(Display),
 ))]
 pub fn decode_container(bytes: &[u8]) -> Result<View<'_>> {
-    let mut cursor = Cursor::new(bytes, 0);
+    let mut cursor = Cursor {
+        base: 0,
+        bytes,
+        position: 0,
+    };
     if cursor.take(POLY_MAGIC.len())? != POLY_MAGIC {
         return Err(Error::at_offset(ErrorKind::InvalidMagic, 0));
     }
     let payload_len = cursor.len()?;
     let memory_bytes = cursor.u64()?;
     let entry = cursor.u32()?;
-    let header = Header::new(
+    let function_count = cursor.u32()?;
+    let source_count = cursor.u32()?;
+    let header = Header {
+        entry: (entry != NO_ENTRY).then_some(entry),
+        function_count,
         memory_bytes,
-        (entry != NO_ENTRY).then_some(entry),
-        cursor.u32()?,
-        cursor.u32()?,
-    );
+        source_count,
+    };
     if cursor.position() != CONTAINER_HEADER_SIZE {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
@@ -218,7 +194,11 @@ pub fn encode_sections(sections: &[Section]) -> Result<Vec<u8>> {
     err(Display),
 ))]
 pub fn decode_sections(bytes: &[u8]) -> Result<Vec<Section>> {
-    let mut cursor = Cursor::new(bytes, 0);
+    let mut cursor = Cursor {
+        base: 0,
+        bytes,
+        position: 0,
+    };
     let section_count = cursor.count(SECTION_HEADER_SIZE)?;
     let mut sections = Vec::new();
     sections
@@ -274,7 +254,12 @@ mod tests {
 
     #[test]
     fn full_container_and_its_section_table_round_trip() {
-        let header = Header::new(2, Some(3), 4, 5);
+        let header = Header {
+            entry: Some(3),
+            function_count: 4,
+            memory_bytes: 2,
+            source_count: 5,
+        };
         let bytes = encode_container(header, &[7, 8], &sections()).unwrap();
         let view = decode_container(&bytes).unwrap();
 
@@ -298,8 +283,17 @@ mod tests {
     #[test]
     fn truncated_and_trailing_bytes_fail_closed() {
         let bytes =
-            encode_container(Header::new(1, Some(0), 0, 0), &[], &sections())
-                .unwrap();
+            encode_container(
+                Header {
+                    entry: Some(0),
+                    function_count: 0,
+                    memory_bytes: 1,
+                    source_count: 0,
+                },
+                &[],
+                &sections(),
+            )
+            .unwrap();
         assert_eq!(
             decode_container(&bytes[..bytes.len() - 1])
                 .unwrap_err()

@@ -13,6 +13,26 @@ use ::std::string::String;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
 #[command(next_help_heading = "Polytime userspace BPF machine")]
 pub struct UbpfMachineOptions {
+    /// Whether a byte swap is the one word that reverses on every runtime.
+    ///
+    /// On here and off for the kernel machine, for the reason
+    /// [`Self::signed_division`] is: the question is which instruction set
+    /// revision the runtime implements, and this runtime is [`crate::run`],
+    /// which reads `bswap`.
+    ///
+    /// Turning it off spells the byte-order conversion that reverses on this
+    /// host instead, which answers the same number here and a different one
+    /// on a host that reads numbers the other way round. That is what makes
+    /// it unlike [`Self::sign_extending_loads`], whose two spellings are one
+    /// answer at two lengths.
+    #[arg(
+        long = "machine-ubpf-byte-swap",
+        env = "POLYTIME_MACHINE_UBPF_BYTE_SWAP",
+        default_value_t = crate::consts::BYTE_SWAP,
+        action = ::clap::ArgAction::Set
+    )]
+    pub byte_swap: bool,
+
     /// How many bytes of frame one record reserves.
     ///
     /// The kernel's frame is five hundred and twelve bytes because the
@@ -90,6 +110,7 @@ impl UbpfMachineOptions {
     #[inline]
     pub const fn as_the_kernel_would() -> Self {
         Self {
+            byte_swap: ::polytime_machine_ebpf::consts::BYTE_SWAP,
             frame_bytes: ::polytime_machine_ebpf::MAX_STACK_BYTES,
             sign_extending_loads:
                 ::polytime_machine_ebpf::consts::SIGN_EXTENDING_LOADS,
@@ -106,6 +127,7 @@ impl UbpfMachineOptions {
     #[inline]
     pub const fn emission(&self) -> ::polytime_machine_ebpf::BpfMachineOptions {
         ::polytime_machine_ebpf::BpfMachineOptions {
+            byte_swap: self.byte_swap,
             sign_extending_loads: self.sign_extending_loads,
             signed_division: self.signed_division,
             stack_bytes: self.frame_bytes,

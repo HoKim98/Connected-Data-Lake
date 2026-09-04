@@ -81,44 +81,68 @@ pub const fn frame(opcode: Opcode) -> Option<Frame> {
 /// statement with the one above: this knows no opcode name and that one knows
 /// no schema.
 ///
-/// One schema names a bare word and no register beside it, and the four rows
-/// that carry it are the four frame rows that name an extent. A row added to
-/// the registry under that schema which is not a frame directive parts the
-/// two readings and is heard in the test beside this rather than in the
-/// machine that adjusted a stack pointer by it.
+/// Two schemas name a word and no register beside it, and the four rows that
+/// carry them are the four frame rows that name an extent. They are two and
+/// not one because the word is not one number in both: `U32` is a whole
+/// extent and `TwoU16` is an extent with a bank of callee-saved registers
+/// packed above it, which [`crate::saved::extent`] and
+/// [`crate::saved::preserved`] read apart. A row added to the registry under
+/// either schema which is not a frame directive parts the two readings and is
+/// heard in the test beside this rather than in the machine that adjusted a
+/// stack pointer by it.
 #[inline]
 pub const fn frames_by_schema(opcode: Opcode) -> bool {
-    matches!(opcode.operand_layout(), OperandLayout::U32)
+    matches!(
+        opcode.operand_layout(),
+        OperandLayout::U32 | OperandLayout::TwoU16
+    )
 }
 
-/// Answers how many frame bytes a body holds after releasing `bytes` of the
-/// `held` it had, and nothing for a release the body cannot make.
+/// One row's move on a body's frame, before the move is made.
+///
+/// The two figures are both counts of frame bytes and were two adjacent
+/// parameters, which is a signature that accepts them in each other's places
+/// without a word: `released(bytes, held)` compiles and answers a body's
+/// remaining frame as the extent of one row. Named, the compiler reads the
+/// order for every caller.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Move {
+    /// The frame bytes the row reserves or releases.
+    pub bytes: u32,
+
+    /// The frame bytes the body held before the row.
+    pub held: u32,
+}
+
+/// Answers how many frame bytes a body holds after releasing
+/// [`Move::bytes`] of the [`Move::held`] it had, and nothing for a release
+/// the body cannot make.
 ///
 /// The absent answer is a body releasing frame bytes it never reserved, which
 /// this module's own doc states the consequence of. It is an [`Option`]
 /// because the release is a thing the body cannot do and not a number with a
 /// special meaning: there is no count that stands for the fault.
 ///
-/// A release of nothing is a release a body of no frame can make, so
-/// `released(0, 0)` answers `Some(0)`. That is what makes `PopFrame`, whose
-/// extent is nothing, a row every body may carry and `StackFree32` a row only
-/// a body holding bytes may.
+/// A release of nothing is a release a body of no frame can make, so a move
+/// of nothing off nothing answers `Some(0)`. That is what makes `PopFrame`,
+/// whose extent is nothing, a row every body may carry and `StackFree32` a
+/// row only a body holding bytes may.
 #[inline]
-pub const fn released(held: u32, bytes: u32) -> Option<u32> {
-    held.checked_sub(bytes)
+pub const fn released(frame: Move) -> Option<u32> {
+    frame.held.checked_sub(frame.bytes)
 }
 
-/// Answers how many frame bytes a body holds after reserving `bytes` on top
-/// of the `held` it had, and nothing for a reservation that leaves the count
-/// unable to be spelled.
+/// Answers how many frame bytes a body holds after reserving [`Move::bytes`]
+/// on top of the [`Move::held`] it had, and nothing for a reservation that
+/// leaves the count unable to be spelled.
 ///
 /// The other half, so a machine holding a count reads both ends of it from
 /// here. A reservation that overflows the count is refused rather than
 /// wrapped, because a wrapped count reads as a small frame and would let the
 /// release this module exists to refuse pass.
 #[inline]
-pub const fn reserved(held: u32, bytes: u32) -> Option<u32> {
-    held.checked_add(bytes)
+pub const fn reserved(frame: Move) -> Option<u32> {
+    frame.held.checked_add(frame.bytes)
 }
 
 #[cfg(test)]
@@ -232,21 +256,39 @@ mod tests {
     /// on any body at all.
     #[test]
     fn a_body_releases_what_it_holds_and_no_more() {
-        assert_eq!(released(0, 0), Some(0));
-        assert_eq!(released(0, 1), None);
-        assert_eq!(released(16, 16), Some(0));
-        assert_eq!(released(16, 17), None);
-        assert_eq!(released(16, 8), Some(8));
-        assert_eq!(released(u32::MAX, u32::MAX), Some(0));
+        assert_eq!(released(Move { bytes: 0, held: 0 }), Some(0));
+        assert_eq!(released(Move { bytes: 1, held: 0 }), None);
+        assert_eq!(released(Move { bytes: 16, held: 16 }), Some(0));
+        assert_eq!(released(Move { bytes: 17, held: 16 }), None);
+        assert_eq!(released(Move { bytes: 8, held: 16 }), Some(8));
+        assert_eq!(
+            released(Move {
+                bytes: u32::MAX,
+                held: u32::MAX,
+            }),
+            Some(0),
+        );
     }
 
     /// A body reserves what it can spell and no more.
     #[test]
     fn a_body_reserves_what_it_can_spell_and_no_more() {
-        assert_eq!(reserved(0, 0), Some(0));
-        assert_eq!(reserved(0, 16), Some(16));
-        assert_eq!(reserved(u32::MAX, 0), Some(u32::MAX));
-        assert_eq!(reserved(u32::MAX, 1), None);
+        assert_eq!(reserved(Move { bytes: 0, held: 0 }), Some(0));
+        assert_eq!(reserved(Move { bytes: 16, held: 0 }), Some(16));
+        assert_eq!(
+            reserved(Move {
+                bytes: 0,
+                held: u32::MAX,
+            }),
+            Some(u32::MAX),
+        );
+        assert_eq!(
+            reserved(Move {
+                bytes: 1,
+                held: u32::MAX,
+            }),
+            None,
+        );
     }
 
     /// What one reserves the matching release gives back.
@@ -257,9 +299,18 @@ mod tests {
     #[test]
     fn what_one_reserves_the_matching_release_gives_back() {
         for extent in [0_u32, 1, 8, 16, 4096, u32::MAX] {
-            let held = reserved(0, extent);
+            let held = reserved(Move {
+                bytes: extent,
+                held: 0,
+            });
             assert_eq!(held, Some(extent));
-            assert_eq!(held.and_then(|held| released(held, extent)), Some(0));
+            assert_eq!(
+                held.and_then(|held| released(Move {
+                    bytes: extent,
+                    held,
+                })),
+                Some(0),
+            );
         }
     }
 }

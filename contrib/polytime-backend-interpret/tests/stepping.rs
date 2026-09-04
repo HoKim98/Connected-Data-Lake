@@ -48,6 +48,7 @@ struct Lent {
     linear: [u8; LINEAR],
     registers: [u64; REGISTERS],
     ordinals: Vec<u32>,
+    widths: Vec<usize>,
 }
 
 impl Default for Lent {
@@ -56,6 +57,7 @@ impl Default for Lent {
             linear: [0; LINEAR],
             registers: [0; REGISTERS],
             ordinals: Vec::new(),
+            widths: Vec::new(),
         }
     }
 }
@@ -93,6 +95,7 @@ impl Environment for Lent {
         answers: &mut [u64],
     ) -> Result<usize> {
         self.ordinals.push(ordinal);
+        self.widths.push(arguments.len());
         answers[0] = arguments.first().copied().unwrap_or_default() + 1;
         Ok(1)
     }
@@ -328,6 +331,88 @@ fn a_host_call_is_handed_the_registers_the_convention_passes_in() {
     assert_eq!(lent.registers[0], 42);
 }
 
+/// The operation whose signature is three registers wide, so that two calls
+/// stepped in one body cannot both be handed the same number of them.
+const SENT: ::polyasm_format::syscall::Id =
+    ::polyasm_format::syscall::Id::EpipeSend;
+
+/// A host call is handed the registers its own operation declares, and never
+/// a width chosen here.
+///
+/// Two operations of different arity are stepped in one body, so a run that
+/// handed both the same number of registers fails whatever that number is:
+/// there is no single constant this passes under. The expected widths are read
+/// out of the same table the host reads before it accepts a call, which is
+/// what makes the two sides one contract rather than two that happen to agree.
+#[test]
+fn a_host_call_is_handed_the_arity_its_own_operation_declares() {
+    let mut body = Body::default();
+    body.host_call(WOKEN);
+    body.host_call(SENT);
+    body.ret();
+    let program = guest(body);
+    let mut lent = Lent::default();
+    let backend = InterpretBackend::default();
+    backend
+        .perform::<Lent>(
+            &Bodies::open(&program).expect("a program opened"),
+            Reach::Entered(only(&program)),
+            &mut lent,
+        )
+        .expect("a run that will not fail");
+    let woken = ::polyasm_format::syscall::arity(WOKEN.to_byte())
+        .expect("an operation the table names");
+    let sent = ::polyasm_format::syscall::arity(SENT.to_byte())
+        .expect("an operation the table names");
+    assert_ne!(woken, sent, "two arities that would prove nothing apart");
+    assert_eq!(lent.widths, vec![woken, sent]);
+}
+
+/// Every branch is spelled in a schema that carries the operands it compares.
+///
+/// The reading that says the second operand of a comparing branch is never
+/// absent. [`::polyasm_format::transfer::branches_by_schema`] names the four
+/// schemas a branch takes, and only one of them carries a single register;
+/// the two opcodes written in it compare against nothing. So the walk's
+/// refusal for a comparing branch whose schema names no second operand stands
+/// for a body no decoder produces, and this is what says so rather than a
+/// fixture pretending to build one.
+#[test]
+fn no_branch_compares_an_operand_its_schema_leaves_out() {
+    let comparing = [
+        ::polyasm_format::executable::Opcode::BrIfXeq32,
+        ::polyasm_format::executable::Opcode::BrIfXult64,
+        ::polyasm_format::executable::Opcode::BrIfXeq32I8,
+        ::polyasm_format::executable::Opcode::BrIfXeq64I32,
+    ];
+    for opcode in comparing {
+        assert!(
+            ::polyasm_format::transfer::branches(opcode),
+            "{opcode:?} is not read as a branch",
+        );
+        assert!(
+            !matches!(
+                opcode.operand_layout(),
+                ::polyasm_format::executable::OperandLayout::RegisterTarget
+            ),
+            "{opcode:?} compares against a schema that carries one register",
+        );
+    }
+    let conditional = [
+        ::polyasm_format::executable::Opcode::BrIf,
+        ::polyasm_format::executable::Opcode::BrIfNot,
+    ];
+    for opcode in conditional {
+        assert!(
+            matches!(
+                opcode.operand_layout(),
+                ::polyasm_format::executable::OperandLayout::RegisterTarget
+            ),
+            "{opcode:?} is not the schema that carries one register",
+        );
+    }
+}
+
 /// A frame opens, is read, and closes, without leaving the stack moved.
 #[test]
 fn a_frame_leaves_the_stack_where_it_found_it() {
@@ -391,6 +476,113 @@ fn the_stack_pointer_a_reservation_moves_is_the_slot_the_contract_names() {
     assert_eq!(lent.registers[POINTER], reserved);
     assert_eq!(lent.registers[1], reserved);
     assert_eq!(lent.registers[2], reserved);
+}
+
+/// Every register a frame save promises comes back holding what it held.
+///
+/// The one thing a callee-saved bank is for, asked of the whole bank at once.
+/// Which registers the bank holds is [`::polyasm_format::saved::named`]'s
+/// answer and where each of them is written is
+/// [`::polyasm_format::saved::slot`]'s, and neither is restated here: the
+/// body writes a marker into every register the format names, promises them
+/// all, writes a different value over each, and the restore has to put the
+/// markers back.
+///
+/// A reading that named one register too few loses the last marker; one that
+/// named a register the bank does not hold puts a marker into a register the
+/// body never promised; one whose slots ran the other way hands each register
+/// its neighbour's marker. All three are the same failure here.
+#[test]
+fn every_register_a_frame_save_promises_comes_back_holding_what_it_held() {
+    let bank: Vec<usize> = (0..u32::BITS)
+        .filter(|bit| ::polyasm_format::saved::every() & (1 << bit) != 0)
+        .filter_map(::polyasm_format::saved::named)
+        .collect();
+    assert!(!bank.is_empty(), "the bank a frame save promises is empty");
+
+    let marker = |register: usize| -> i64 {
+        i64::try_from(register).expect("a register a marker can be made of")
+            + 0x100
+    };
+    let mut body = Body::default();
+    for register in &bank {
+        let name = u8::try_from(*register).expect("a register a step names");
+        body.constant(name, marker(*register));
+    }
+    body.push_frame_save(128, ::polyasm_format::saved::every())
+        .expect("a frame the format packs");
+    for register in &bank {
+        let name = u8::try_from(*register).expect("a register a step names");
+        body.constant(name, 0);
+    }
+    body.pop_frame_restore(128, ::polyasm_format::saved::every())
+        .expect("a frame the format packs");
+    body.ret();
+
+    let program = guest(body);
+    let mut lent = Lent::default();
+    let backend = InterpretBackend::default();
+    backend
+        .perform::<Lent>(
+            &Bodies::open(&program).expect("a program opened"),
+            Reach::Entered(only(&program)),
+            &mut lent,
+        )
+        .expect("a run that will not fail");
+
+    for register in &bank {
+        assert_eq!(
+            lent.registers.get(*register).copied(),
+            u64::try_from(marker(*register)).ok(),
+            "register {register} did not come back holding what it held",
+        );
+    }
+    assert_eq!(
+        lent.registers[POINTER],
+        STACK_BASE + STACK_BYTES,
+        "a frame that saved and restored a bank left the stack moved",
+    );
+}
+
+/// A frame promising a register no body may keep a value in is refused.
+///
+/// The bank has one hole in it, the stack pointer, because a body that
+/// preserved it would restore the frame's own base out from under the release
+/// that follows. A run that walked that bit would save the pointer and hand it
+/// back, and every local the caller addressed off it would then be addressed
+/// off this body's frame instead. So the word is refused and the run answers
+/// an error rather than a wrong address.
+#[test]
+fn a_frame_promising_the_stack_pointer_is_refused() {
+    let hole = (0..u32::BITS)
+        .find(|bit| {
+            ::polyasm_format::saved::named(*bit).is_none()
+                && (bit + 1..u32::BITS).any(|above| {
+                    ::polyasm_format::saved::named(above).is_some()
+                })
+        })
+        .expect("the bank's one hole");
+    assert_eq!(
+        ::polyasm_format::saved::named(hole.wrapping_add(1)),
+        Some(POINTER + 1),
+        "the hole in the bank does not fall on the stack pointer",
+    );
+
+    let mut body = Body::default();
+    body.push_frame_promising(128, 1 << hole);
+    body.ret();
+    let program = guest(body);
+    let mut lent = Lent::default();
+    let backend = InterpretBackend::default();
+    let answer = backend.perform::<Lent>(
+        &Bodies::open(&program).expect("a program opened"),
+        Reach::Entered(only(&program)),
+        &mut lent,
+    );
+    assert!(
+        answer.is_err(),
+        "a frame promising the stack pointer was stepped rather than refused",
+    );
 }
 
 /// A local addressed off the stack pointer lands in the frame reserved for it.
@@ -484,6 +676,557 @@ fn a_refusal_the_guest_placed_stops_the_run() {
         !ran(body, policy),
         "a refusal the guest placed is stepped past",
     );
+}
+
+/// Where every atomic fixture below puts the cell it folds.
+///
+/// Sixty-four, which is inside the linear window and naturally aligned for
+/// every width the family spells, so no fixture here is asserting anything
+/// about an access the alignment rule would have refused.
+const CELL: usize = 64;
+
+/// How far the cell is reached through the displacement rather than the base.
+///
+/// Half of it, so the base register carries the other half and a walk that
+/// dropped either one reaches a cell nothing was put in. An atomic forms its
+/// address one way only, and this is that one way exercised.
+const REACH: i32 = 32;
+
+/// The register every atomic fixture puts the base of its address in.
+const BASE: u8 = 1;
+
+/// The register every atomic fixture is answered its observed value in.
+const OBSERVED: u8 = 2;
+
+/// The register every atomic fixture puts the value it folds in.
+const SOURCE: u8 = 3;
+
+/// A value carrying something above the four bytes an `I32` access names.
+///
+/// Its low four bytes are seven, which is small, and the whole of it is not,
+/// so an operation asked to order it against a hundred answers one way at the
+/// access's width and the other at the register's, and one asked to compare
+/// it against seven answers equal at the first width and unequal at the
+/// second. A register holding rubbish in the half a narrow step does not read
+/// is what `polyasm_format::width::Width::narrowed` exists for, so it is a
+/// state a guest reaches and not one invented here.
+const ABOVE: i64 = 0x0001_0000_0007;
+
+/// Steps one body against the state it is handed, answering whether it ran.
+///
+/// Apart from [`ran`] because these fixtures assert on the memory and the
+/// registers a run leaves and not on whether it finished, so the state has to
+/// be theirs to seed and theirs to read afterwards.
+fn walked(body: Body, lent: &mut Lent) -> bool {
+    let program = guest(body);
+    InterpretBackend::default()
+        .perform::<Lent>(
+            &Bodies::open(&program).expect("a program opened"),
+            Reach::Entered(only(&program)),
+            lent,
+        )
+        .is_ok()
+}
+
+/// Answers what one run refused with, or nothing where it ran.
+///
+/// Apart from [`walked`], which answers whether a run finished and drops the
+/// reason it did not. A refusal that is *correct* and a refusal that is
+/// correct *for the wrong reason* are the same `false` to that helper, and
+/// this crate has already shipped one of the second kind: `XJump` was refused
+/// by the arithmetic path, which blamed the register-file count for a row
+/// whose trouble is that it transfers to a counter the guest computed.
+fn refusal(body: Body) -> Option<::wasm_direct_core::error::Error> {
+    let program = guest(body);
+    let mut lent = Lent::default();
+    InterpretBackend::default()
+        .perform::<Lent>(
+            &Bodies::open(&program).expect("a program opened"),
+            Reach::Entered(only(&program)),
+            &mut lent,
+        )
+        .err()
+}
+
+/// A computed jump is refused, and refused for what it is.
+///
+/// Every machine in this tree refuses `XJump` and each names the same reason:
+/// a transfer it emits lands on a place it chose, and this row lands on a
+/// guest program counter. This lane refuses it too, and until this fixture
+/// nothing held it to refusing it *by name* — it fell through to the
+/// two-operand path and answered that this backend holds one register file
+/// where PolyASM names two, which is true of the backend and nothing to do
+/// with this row.
+#[test]
+fn a_computed_jump_is_refused_for_what_it_is() {
+    let mut body = Body::default();
+    body.one_register(::polyasm_format::executable::Opcode::XJump, 1);
+    body.ret();
+
+    let Some(refused) = refusal(body) else {
+        assert!(false, "a computed jump is refused by this lane");
+        return;
+    };
+
+    assert!(
+        format!("{refused}").contains("XJump"),
+        "a refusal of a computed jump names the row it refused: {refused}",
+    );
+}
+
+/// Reading the link register is refused, and refused for what it is.
+///
+/// The sibling of `XmovFp`, which this lane performs, and the one row of the
+/// registry that no judge in this crate reached: it is named nowhere here,
+/// declares no memory access, and is not among the floating rows
+/// `tests/precision.rs` counts or the vector rows `tests/vector.rs` lists as
+/// unwalked. A run reaching it therefore answered whatever the arithmetic
+/// path answered last.
+///
+/// **The refusal is structural and not an omission.** A machine keeps the
+/// return address where its own convention puts it; this lane keeps it in a
+/// stack of frames of its own, which holds the record and the step to come
+/// back to and never a counter a guest register could carry. There is no
+/// number to hand over, so the row is refused by name and this says so.
+#[test]
+fn reading_the_link_register_is_refused_for_what_it_is() {
+    let mut body = Body::default();
+    body.one_register(::polyasm_format::executable::Opcode::XmovLr, 1);
+    body.ret();
+
+    let Some(refused) = refusal(body) else {
+        assert!(false, "reading the link register is refused by this lane");
+        return;
+    };
+
+    assert!(
+        format!("{refused}").contains("XmovLr"),
+        "a refusal of a link-register read names the row it refused: \
+         {refused}",
+    );
+}
+
+/// Answers the four bytes standing at [`CELL`], read little end first.
+fn cell_word(lent: &Lent) -> u32 {
+    let mut bytes = [0_u8; 4];
+    bytes.copy_from_slice(&lent.linear[CELL..CELL + 4]);
+    u32::from_le_bytes(bytes)
+}
+
+/// Seeds the base register and returns the body that reaches [`CELL`].
+fn addressed() -> Body {
+    let mut body = Body::default();
+    body.constant(BASE, i64::from(REACH));
+    body
+}
+
+/// A read-modify-write answers what it observed and leaves what it folded.
+///
+/// This is the row `regex-stage-2` was stopped on, and it was stopped for a
+/// reason worth writing down: the shape pass this backend asked answers
+/// nothing for an atomic on purpose, because a pass that forwards values
+/// between accesses must not fold one another thread may be racing. Reading
+/// that as "no access" sent every atomic down the arithmetic path, where the
+/// refusal at the end names a two-file register set the step never asked
+/// about.
+///
+/// Both halves are asserted because either alone passes a walk that got the
+/// other wrong: a walk answering the sum rather than the value it observed,
+/// and a walk storing the value it observed rather than the sum, each leave
+/// one of these two right.
+#[test]
+fn an_atomic_add_answers_what_it_observed_and_leaves_the_sum() {
+    let mut body = addressed();
+    body.constant(SOURCE, 5);
+    body.atomic(
+        ::polyasm_format::executable::Opcode::AtomicAddI32Little,
+        OBSERVED,
+        BASE,
+        REACH,
+        SOURCE,
+    )
+    .expect("an add is an atomic operation");
+    body.ret();
+
+    let mut lent = Lent::default();
+    lent.linear[CELL..CELL + 4].copy_from_slice(&100_u32.to_le_bytes());
+    assert!(walked(body, &mut lent), "an atomic add is a step this performs");
+    assert_eq!(lent.registers[usize::from(OBSERVED)], 100);
+    assert_eq!(cell_word(&lent), 105);
+}
+
+/// A fold reads the bytes its width names out of the register, and no more.
+///
+/// A register is sixty-four bits and an `I32` access is four bytes, so a
+/// guest holding anything in the high half is holding something this
+/// operation must not see. An ordering is where that shows: the maximum of a
+/// hundred and five is a hundred, and the maximum of a hundred and
+/// [`ABOVE`] is `ABOVE`, whose low four bytes are five. So a walk that
+/// ordered the whole register leaves five in the cell, and the write that
+/// truncates it to the access width hides nothing.
+///
+/// This is the one narrowing that cannot be spelled by the write instead:
+/// which operand wins is decided before a byte is stored.
+#[test]
+fn an_atomic_folds_the_bytes_its_width_names() {
+    let mut body = addressed();
+    body.constant(SOURCE, ABOVE);
+    body.atomic(
+        ::polyasm_format::executable::Opcode::AtomicUnsignedMaxI32Little,
+        OBSERVED,
+        BASE,
+        REACH,
+        SOURCE,
+    )
+    .expect("an unsigned maximum is an atomic operation");
+    body.ret();
+
+    let mut lent = Lent::default();
+    lent.linear[CELL..CELL + 4].copy_from_slice(&100_u32.to_le_bytes());
+    assert!(walked(body, &mut lent), "an ordering is a step this performs");
+    assert_eq!(lent.registers[usize::from(OBSERVED)], 100);
+    assert_eq!(cell_word(&lent), 100, "the high half is not ordered");
+}
+
+/// A fold writes the bytes its width names, and leaves the byte beside them.
+///
+/// The neighbour is seeded with a value nothing in the fixture computes, so
+/// an access a byte wider than its opcode names is read off the cell beside
+/// the one the guest addressed rather than off the answer, which the
+/// truncation the write already performs would otherwise hide.
+#[test]
+fn an_atomic_writes_the_bytes_its_width_names() {
+    let mut body = addressed();
+    body.constant(SOURCE, 0x20);
+    body.atomic(
+        ::polyasm_format::executable::Opcode::AtomicAddI8,
+        OBSERVED,
+        BASE,
+        REACH,
+        SOURCE,
+    )
+    .expect("an add is an atomic operation");
+    body.ret();
+
+    let mut lent = Lent::default();
+    lent.linear[CELL] = 0xf0;
+    lent.linear[CELL + 1] = 0x5a;
+    assert!(walked(body, &mut lent), "a byte-wide add is a step this performs");
+    assert_eq!(lent.registers[usize::from(OBSERVED)], 0xf0);
+    assert_eq!(lent.linear[CELL], 0x10, "the carry is past the width");
+    assert_eq!(lent.linear[CELL + 1], 0x5a, "the neighbour is not written");
+}
+
+/// A compare-and-swap exchanges only where it observed what it expected.
+///
+/// The expected value rides in the destination register and the observed one
+/// is answered into that same register, which is the only meaning three
+/// register slots leave for an operation naming four things and is what
+/// `polytime-machine-host` spells with `cmpxchg`. So both runs answer the
+/// value that stood in memory, and only the memory tells the two apart.
+///
+/// The taking run expects [`ABOVE`] and not seven, so the comparison is held
+/// to the four bytes the opcode names as well: a walk comparing the whole
+/// register finds them unequal and takes nothing.
+#[test]
+fn a_compare_and_swap_takes_only_what_it_expected() {
+    let taken = |expected: i64| {
+        let mut body = addressed();
+        body.constant(OBSERVED, expected);
+        body.constant(SOURCE, 9);
+        body.atomic(
+            ::polyasm_format::executable::Opcode::AtomicCompareAndSwapI32Little,
+            OBSERVED,
+            BASE,
+            REACH,
+            SOURCE,
+        )
+        .expect("a compare-and-swap is an atomic operation");
+        body.ret();
+        let mut lent = Lent::default();
+        lent.linear[CELL..CELL + 4].copy_from_slice(&7_u32.to_le_bytes());
+        assert!(walked(body, &mut lent), "a compare-and-swap is performed");
+        (lent.registers[usize::from(OBSERVED)], cell_word(&lent))
+    };
+
+    assert_eq!(
+        taken(ABOVE),
+        (7, 9),
+        "what it expected stood there at the width it names, so it took",
+    );
+    assert_eq!(taken(8), (7, 7), "what it expected did not, so it did not");
+}
+
+/// A big-endian atomic reads the bytes the order its opcode names.
+///
+/// The two spellings are the same width, the same family and the same
+/// direction, and the byte order is the whole of the difference. A walk that
+/// answered the little-endian value for both would answer this fixture
+/// `0x2a00_0000`, which is a number nothing at run time tells from the one
+/// the guest meant.
+#[test]
+fn a_big_endian_atomic_reads_the_order_its_opcode_names() {
+    let mut body = addressed();
+    body.atomic(
+        ::polyasm_format::executable::Opcode::AtomicLoadI32Big,
+        OBSERVED,
+        BASE,
+        REACH,
+        SOURCE,
+    )
+    .expect("a load is an atomic operation");
+    body.ret();
+
+    let mut lent = Lent::default();
+    lent.linear[CELL..CELL + 4].copy_from_slice(&42_u32.to_be_bytes());
+    assert!(walked(body, &mut lent), "a big-endian load is performed");
+    assert_eq!(lent.registers[usize::from(OBSERVED)], 42);
+}
+
+/// An atomic store names no destination and is still a step this performs.
+///
+/// Its first slot is the one hole the registry leaves in any row, and a walk
+/// reading the value out of slot zero the way every plain store does would
+/// store whatever register the decoder never filled. The source is seeded
+/// with a value the untouched register cannot be holding, so the memory says
+/// which slot was read.
+#[test]
+fn an_atomic_store_reads_the_slot_its_operation_names() {
+    let mut body = addressed();
+    body.constant(SOURCE, 0x1234);
+    body.atomic(
+        ::polyasm_format::executable::Opcode::AtomicStoreI32Little,
+        OBSERVED,
+        BASE,
+        REACH,
+        SOURCE,
+    )
+    .expect("a store is an atomic operation");
+    body.ret();
+
+    let mut lent = Lent::default();
+    assert!(walked(body, &mut lent), "an atomic store is performed");
+    assert_eq!(cell_word(&lent), 0x1234);
+}
+
+/// A fence carries no address and is stepped past.
+///
+/// It is the one row of the family that performs no access, which is why
+/// `polyasm_format::access::access` answers nothing for it and why a walk
+/// keyed on that answer alone would refuse it. What it orders, one stepping
+/// thread already has: no step of this run falls between the two it stands
+/// between.
+#[test]
+fn a_fence_orders_what_the_run_already_ordered() {
+    let mut body = Body::default();
+    body.constant(BASE, 3);
+    body.fence();
+    body.ret();
+
+    let mut lent = Lent::default();
+    assert!(walked(body, &mut lent), "a fence is a step this performs");
+    assert_eq!(lent.registers[usize::from(BASE)], 3);
+}
+
+/// Where the counted-run fixtures below put the run they read.
+///
+/// Well inside the linear window and far enough above the run they write for
+/// the two to be told apart, so a copy that walked the wrong way or read the
+/// wrong operand lands somewhere this file can see.
+const RUN_READ_AT: usize = 256;
+
+/// Where the counted-run fixtures below put the run they write.
+const RUN_WRITE_AT: usize = 320;
+
+/// How many bytes every counted-run fixture below moves.
+///
+/// Longer than any word this machine loads, so a walk that moved one word and
+/// called the run done is not the same answer as one that moved the run.
+const RUN_BYTES: usize = 24;
+
+/// The register a counted-run fixture forms the run it writes in.
+const RUN_DESTINATION: u8 = 1;
+
+/// The register a counted-run fixture forms the run it reads in.
+const RUN_SOURCE: u8 = 2;
+
+/// The register a counted-run fixture counts its run in.
+const RUN_COUNT: u8 = 3;
+
+/// The register a comparison answers into.
+const RUN_ANSWER: u8 = 4;
+
+/// The byte a fill fixture writes throughout its run.
+///
+/// Not zero, because the window this runs in starts zeroed and a fill of zero
+/// would answer the same as a fill that never happened.
+const FILLED: i64 = 0xa5;
+
+/// Seeds one distinct byte per position of the run this reads.
+///
+/// Every byte differs from the one before it, so a run that landed short,
+/// reversed or shifted answers differently from one that landed whole.
+fn seeded(lent: &mut Lent, at: usize) {
+    for offset in 0..RUN_BYTES {
+        let Some(cell) = lent.linear.get_mut(at.saturating_add(offset)) else {
+            continue;
+        };
+        *cell = u8::try_from(offset.saturating_add(1)).unwrap_or_default();
+    }
+}
+
+/// Answers the run standing at one address.
+fn run_at(lent: &Lent, at: usize) -> &[u8] {
+    lent.linear
+        .get(at..at.saturating_add(RUN_BYTES))
+        .expect("a window wider than one run")
+}
+
+/// Seeds the three registers every counted-run row reads and answers the body.
+fn counted_run() -> Body {
+    let mut body = Body::default();
+    body.constant(
+        RUN_DESTINATION,
+        i64::try_from(RUN_WRITE_AT).unwrap_or_default(),
+    );
+    body.constant(RUN_SOURCE, i64::try_from(RUN_READ_AT).unwrap_or_default());
+    body.constant(RUN_COUNT, i64::try_from(RUN_BYTES).unwrap_or_default());
+    body
+}
+
+/// A copy moves the whole run it counts, and moves no byte beside it.
+///
+/// The row and not a helper. Nothing in this fixture names a slot number: the
+/// registers are handed over in the order the row's own operand schema names
+/// them, and what makes the second of them a source rather than a byte to
+/// fill with is the row saying so. That is why the lane walking it has four
+/// functions and not one — `MemorySet` reads the same slot as a byte, and no
+/// table beside the schema can tell the two apart.
+#[test]
+fn a_counted_copy_moves_the_run_it_counts() {
+    let mut lent = Lent::default();
+    seeded(&mut lent, RUN_READ_AT);
+    let mut body = counted_run();
+    body.three_registers(
+        ::polyasm_format::executable::Opcode::MemoryCopy,
+        RUN_DESTINATION,
+        RUN_SOURCE,
+        RUN_COUNT,
+    );
+    body.ret();
+
+    assert!(walked(body, &mut lent), "a counted copy is performed");
+
+    assert_eq!(run_at(&lent, RUN_WRITE_AT), run_at(&lent, RUN_READ_AT));
+    assert_eq!(
+        lent.linear.get(RUN_WRITE_AT.saturating_add(RUN_BYTES)),
+        Some(&0),
+        "a copy wrote one byte past the run it counted",
+    );
+}
+
+/// A move whose destination is above its source keeps every byte it overwrote.
+///
+/// The one row whose answer depends on the direction it walks, and the reason
+/// two rows spell the same operands. The runs are placed to overlap and the
+/// destination above the source, which is the half a forward walk gets wrong:
+/// it would read bytes it had already written and leave the run repeating its
+/// own head.
+#[test]
+fn a_counted_move_of_overlapping_runs_keeps_what_it_overwrote() {
+    /// How far the destination stands above the source it overlaps.
+    const APART: usize = 8;
+
+    let mut lent = Lent::default();
+    seeded(&mut lent, RUN_READ_AT);
+    let before: Vec<u8> = run_at(&lent, RUN_READ_AT).to_vec();
+    let mut body = Body::default();
+    body.constant(
+        RUN_DESTINATION,
+        i64::try_from(RUN_READ_AT.saturating_add(APART)).unwrap_or_default(),
+    );
+    body.constant(RUN_SOURCE, i64::try_from(RUN_READ_AT).unwrap_or_default());
+    body.constant(RUN_COUNT, i64::try_from(RUN_BYTES).unwrap_or_default());
+    body.three_registers(
+        ::polyasm_format::executable::Opcode::MemoryMove,
+        RUN_DESTINATION,
+        RUN_SOURCE,
+        RUN_COUNT,
+    );
+    body.ret();
+
+    assert!(walked(body, &mut lent), "a counted move is performed");
+
+    assert_eq!(run_at(&lent, RUN_READ_AT.saturating_add(APART)), before);
+}
+
+/// A fill writes its byte throughout the run it counts.
+#[test]
+fn a_counted_fill_writes_its_byte_throughout() {
+    let mut lent = Lent::default();
+    let mut body = counted_run();
+    body.constant(RUN_SOURCE, FILLED);
+    body.three_registers(
+        ::polyasm_format::executable::Opcode::MemorySet,
+        RUN_DESTINATION,
+        RUN_SOURCE,
+        RUN_COUNT,
+    );
+    body.ret();
+
+    assert!(walked(body, &mut lent), "a counted fill is performed");
+
+    let filled = u8::try_from(FILLED).unwrap_or_default();
+    assert_eq!(run_at(&lent, RUN_WRITE_AT), [filled; RUN_BYTES]);
+    assert_eq!(
+        lent.linear.get(RUN_WRITE_AT.saturating_add(RUN_BYTES)),
+        Some(&0),
+        "a fill wrote one byte past the run it counted",
+    );
+}
+
+/// A comparison answers the sign and answers it into the register its row
+/// names.
+///
+/// Three runs and three answers off one body shape, because a comparison that
+/// answered the same sign for every pair would pass a fixture that only ever
+/// compared equal runs. The register the answer lands in is the row's first
+/// operand and no other, which is what separates this row from the three
+/// beside it.
+#[test]
+fn a_counted_comparison_answers_the_sign_of_the_first_run() {
+    for (raised, expected) in [
+        (None, 0_i64),
+        (Some(RUN_READ_AT), -1),
+        (Some(RUN_WRITE_AT), 1),
+    ] {
+        let mut lent = Lent::default();
+        seeded(&mut lent, RUN_READ_AT);
+        seeded(&mut lent, RUN_WRITE_AT);
+        if let Some(at) = raised {
+            let last = at.saturating_add(RUN_BYTES).saturating_sub(1);
+            if let Some(cell) = lent.linear.get_mut(last) {
+                *cell = u8::MAX;
+            }
+        }
+        let mut body = counted_run();
+        body.four_registers(
+            ::polyasm_format::executable::Opcode::MemoryCompare,
+            RUN_ANSWER,
+            RUN_DESTINATION,
+            RUN_SOURCE,
+            RUN_COUNT,
+        );
+        body.ret();
+
+        assert!(walked(body, &mut lent), "a comparison is performed");
+
+        assert_eq!(
+            lent.registers[usize::from(RUN_ANSWER)].cast_signed(),
+            expected,
+            "a comparison of runs differing at {raised:?} answered wrong",
+        );
+    }
 }
 
 /// This backend asks a machine for nothing at all.

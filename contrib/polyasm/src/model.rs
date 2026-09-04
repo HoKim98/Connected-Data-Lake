@@ -82,32 +82,11 @@ pub struct DebugLocation {
     pub source: u32,
 }
 
-impl DebugLocation {
-    /// Creates an instruction-to-source mapping.
-    #[inline]
-    pub const fn new(pc: u32, source: u32, line: u32, column: u32) -> Self {
-        Self {
-            column,
-            line,
-            pc,
-            source,
-        }
-    }
-}
-
 /// One half-open program-counter range in which a debug variable is live.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DebugRange {
     pub end: u32,
     pub start: u32,
-}
-
-impl DebugRange {
-    /// Creates a half-open live range.
-    #[inline]
-    pub const fn new(start: u32, end: u32) -> Self {
-        Self { end, start }
-    }
 }
 
 /// One compiler-authored lexical source scope.
@@ -158,70 +137,23 @@ pub enum DebugProjection {
 /// A named compiler-authored variable binding and its exact live ranges.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DebugVariable {
-    local: u32,
-    name: String,
-    projections: Vec<DebugProjection>,
-    ranges: Vec<DebugRange>,
-    register: Option<u16>,
-    scope: u32,
-}
+    /// The compiler MIR local index at the root of the place.
+    pub local: u32,
 
-impl DebugVariable {
-    /// Creates one lexical variable binding.
-    #[inline]
-    pub fn new(
-        name: impl Into<String>,
-        scope: u32,
-        local: u32,
-        register: Option<u16>,
-        projections: Vec<DebugProjection>,
-        ranges: Vec<DebugRange>,
-    ) -> Self {
-        Self {
-            local,
-            name: name.into(),
-            projections,
-            ranges,
-            register,
-            scope,
-        }
-    }
+    /// The lexical variable name.
+    pub name: String,
 
-    /// Returns the compiler MIR local index at the root of the place.
-    #[inline]
-    pub const fn local(&self) -> u32 {
-        self.local
-    }
+    /// The typed place projections in application order.
+    pub projections: Vec<DebugProjection>,
 
-    /// Returns the lexical variable name.
-    #[inline]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
+    /// The nonempty, sorted half-open live ranges.
+    pub ranges: Vec<DebugRange>,
 
-    /// Returns the typed place projections in application order.
-    #[inline]
-    pub fn projections(&self) -> &[DebugProjection] {
-        &self.projections
-    }
+    /// The scalar virtual register, when the place has one.
+    pub register: Option<u16>,
 
-    /// Returns the nonempty, sorted half-open live ranges.
-    #[inline]
-    pub fn ranges(&self) -> &[DebugRange] {
-        &self.ranges
-    }
-
-    /// Returns the scalar virtual register, when the place has one.
-    #[inline]
-    pub const fn register(&self) -> Option<u16> {
-        self.register
-    }
-
-    /// Returns the lexical source-scope index.
-    #[inline]
-    pub const fn scope(&self) -> u32 {
-        self.scope
-    }
+    /// The lexical source-scope index.
+    pub scope: u32,
 }
 
 /// Preserved property report for one function, closure, or statement.
@@ -239,112 +171,22 @@ pub struct AlwaysScope {
     /// [`polyasm_format::record::NO_SCOPE_SITE`], because a fixed-width
     /// field has to
     /// carry something, and that spelling stops at the decoder.
-    block: Option<u32>,
-    capabilities: u32,
+    pub block: Option<u32>,
+
+    /// The capability bits reported when the artifact is produced.
+    ///
+    /// This value is not proof authority for an untrusted decoded artifact.
+    pub capabilities: u32,
+
     /// The instruction within [`AlwaysScope::block`], absent for a root, and
     /// the exclusive end of the range for a statement range.
-    instruction: Option<u32>,
-    kind: AlwaysScopeKind,
+    pub instruction: Option<u32>,
+
+    /// The normalized MIR scope kind.
+    pub kind: AlwaysScopeKind,
 }
 
 impl AlwaysScope {
-    /// Creates one preserved scope report for a site inside the body.
-    #[inline]
-    pub const fn new(
-        kind: AlwaysScopeKind,
-        block: u32,
-        instruction: u32,
-        capabilities: u32,
-    ) -> Self {
-        Self {
-            block: Some(block),
-            capabilities,
-            instruction: Some(instruction),
-            kind,
-        }
-    }
-
-    /// Creates the report covering a whole callable.
-    ///
-    /// A root names no block and no instruction, so it is built by its own
-    /// constructor rather than by handing [`AlwaysScope::new`] a number that
-    /// means "nowhere". The kind is still the caller's, because a root is
-    /// either a function or a closure and the verifier checks which.
-    #[inline]
-    pub const fn root(kind: AlwaysScopeKind, capabilities: u32) -> Self {
-        Self {
-            block: None,
-            capabilities,
-            instruction: None,
-            kind,
-        }
-    }
-
-    /// Creates one report from the two fields as the wire form carries them.
-    ///
-    /// The decoder is the only caller: it turns each field's
-    /// reserved spelling into `None`, and this is where those two `Option`s
-    /// enter the model. Nothing above the decoder builds a scope this way.
-    #[inline]
-    pub const fn decoded(
-        kind: AlwaysScopeKind,
-        block: Option<u32>,
-        instruction: Option<u32>,
-        capabilities: u32,
-    ) -> Self {
-        Self {
-            block,
-            capabilities,
-            instruction,
-            kind,
-        }
-    }
-
-    /// Records the compiler's requested property for the exact nonempty
-    /// half-open instruction range `start..end`.
-    ///
-    /// Like every [`AlwaysScope`], this is audit metadata after serialization;
-    /// decoded capability bits never grant target admission.
-    #[inline]
-    pub const fn statement_range(
-        start: u32,
-        end: u32,
-        capabilities: u32,
-    ) -> Self {
-        Self {
-            block: Some(start),
-            capabilities,
-            instruction: Some(end),
-            kind: AlwaysScopeKind::StatementRange,
-        }
-    }
-
-    /// Returns the normalized graph block, absent for a root scope.
-    #[inline]
-    pub const fn block(&self) -> Option<u32> {
-        self.block
-    }
-
-    /// Returns the capability bits reported when the artifact is produced.
-    ///
-    /// This value is not proof authority for an untrusted decoded artifact.
-    #[inline]
-    pub const fn capabilities(&self) -> u32 {
-        self.capabilities
-    }
-
-    /// Returns the instruction within `block`, absent for a root scope.
-    #[inline]
-    pub const fn instruction(&self) -> Option<u32> {
-        self.instruction
-    }
-
-    /// Returns the normalized MIR scope kind.
-    #[inline]
-    pub const fn kind(&self) -> AlwaysScopeKind {
-        self.kind
-    }
-
     /// Returns the exact nonempty half-open PC range recorded for a statement.
     #[inline]
     pub const fn range(&self) -> Option<::core::ops::Range<u32>> {
@@ -364,19 +206,6 @@ pub struct Hint {
     pub kind: HintKind,
     pub start: u32,
     pub value: u64,
-}
-
-impl Hint {
-    /// Creates a hint covering `start..end` instructions.
-    #[inline]
-    pub const fn new(kind: HintKind, start: u32, end: u32, value: u64) -> Self {
-        Self {
-            end,
-            kind,
-            start,
-            value,
-        }
-    }
 }
 
 /// A typed PolyASM function.
@@ -493,8 +322,12 @@ impl Function {
         ) else {
             return false;
         };
-        self.always_scopes
-            .push(AlwaysScope::root(AlwaysScopeKind::Function, root));
+        self.always_scopes.push(AlwaysScope {
+            block: None,
+            capabilities: root,
+            instruction: None,
+            kind: AlwaysScopeKind::Function,
+        });
         self.always_scopes.extend(scopes.into_iter().skip(1));
         true
     }

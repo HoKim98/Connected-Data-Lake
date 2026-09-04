@@ -11,10 +11,17 @@
 //! reads the byte at the offset the map names.
 
 use ::polyasm_format::executable::Opcode;
-use ::polytime_core::{capability::Capabilities, machine::Emitter};
+use ::polyasm_format::saved;
+use ::polyasm_format::fault::Refusal;
+use ::polytime_core::{
+    Result,
+    capability::Capabilities,
+    machine::{Emitter, Trapped},
+};
 use ::polytime_machine_host::{
     NativeMachine,
-    encode::{Entry, FILE, HELD, Kind, MEMORY},
+    consts::UNSEATED_WINDOW,
+    arch::x86_64::{Entry, FILE, GUEST_STACK_POINTER, HELD, Kind, MEMORY},
     native::SAVES_NOTHING,
     native::{Entered, Pending, Placed, shuffle_masks},
     options::NativeMachineOptions,
@@ -50,6 +57,7 @@ impl Room {
             NativeMachineOptions {
                 hold_across_branch: true,
                 hold_across_landing: false,
+                landing_window: UNSEATED_WINDOW,
                 counted_extension: false,
                 indexed_add: false,
                 live_write_back: true,
@@ -68,10 +76,6 @@ impl Room {
             &mut self.linear,
         )
     }
-}
-
-fn tag(opcode: Opcode) -> u32 {
-    u32::from(opcode.tag())
 }
 
 fn kinds(machine: &NativeMachine<'_, REGISTERS>, record: u32) -> Vec<Kind> {
@@ -185,34 +189,16 @@ fn found_in<'a>(
         .expect("no instruction of this step is the one described")
 }
 
-/// Answers the four-byte immediate one instruction ends with.
-///
-/// Every form this machine writes an immediate in puts it last, so the last
-/// four bytes are it. A test that wants to know *which* host operation a body
-/// asked for has to read this: the ordinal travels in an immediate and in
-/// nothing else.
-fn immediate_of(bytes: &[u8]) -> i32 {
-    let at = bytes
-        .len()
-        .checked_sub(4)
-        .expect("an instruction with no room");
-    let held: [u8; 4] = bytes
-        .get(at..at + 4)
-        .and_then(|slice| slice.try_into().ok())
-        .expect("four bytes of immediate");
-    i32::from_le_bytes(held)
-}
-
 /// Answers which slot of the register file one instruction addresses.
 ///
 /// Absent where the instruction does not address the file at all, which is
 /// what tells a store into the file apart from a store through a guest
 /// pointer that happens to name the same number.
 fn file_slot(decoded: &Decoded) -> Option<u8> {
-    if decoded.base != ::polytime_machine_host::encode::FILE {
+    if decoded.base != ::polytime_machine_host::arch::x86_64::FILE {
         return None;
     }
-    let word = i32::from(::polytime_machine_host::encode::WORD_BYTES);
+    let word = i32::from(::polytime_machine_host::arch::x86_64::WORD_BYTES);
     u8::try_from(decoded.displacement / word).ok()
 }
 
@@ -260,20 +246,12 @@ fn occurrences(
 /// load, one move and one store, with no frame anything can address.
 fn copy_eight(machine: &mut NativeMachine<'_, REGISTERS>) {
     machine.open(0).expect("a record that will not open");
-    machine
-        .emit_const(tag(Opcode::Xconst64), 1, 4096)
-        .expect("a constant");
-    machine
-        .emit_const(tag(Opcode::Xconst64), 2, 65536)
-        .expect("a constant");
-    machine
-        .emit_load(tag(Opcode::XLoad64LeO32), 3, 1, 0)
-        .expect("a load");
-    machine.emit_move(tag(Opcode::Xmov), 4, 3).expect("a move");
-    machine
-        .emit_store(tag(Opcode::XStore64LeO32), 4, 2, 0)
-        .expect("a store");
-    machine.emit_return().expect("a return");
+    machine.emit_Xconst64(1, 4096).expect("a constant");
+    machine.emit_Xconst64(2, 65536).expect("a constant");
+    machine.emit_XLoad64LeO32(3, 1, 0).expect("a load");
+    machine.emit_Xmov(4, 3).expect("a move");
+    machine.emit_XStore64LeO32(4, 2, 0).expect("a store");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 }
 
@@ -281,35 +259,17 @@ fn copy_eight(machine: &mut NativeMachine<'_, REGISTERS>) {
 /// the top, a landing, a body, and one branch at the bottom that reaches back.
 fn copy_eight_repeated(machine: &mut NativeMachine<'_, REGISTERS>) {
     machine.open(0).expect("a record that will not open");
-    machine
-        .emit_const(tag(Opcode::Xconst64), 1, 4096)
-        .expect("a constant");
-    machine
-        .emit_const(tag(Opcode::Xconst64), 5, 0)
-        .expect("a constant");
-    machine
-        .emit_const(tag(Opcode::Xconst64), 6, 1000)
-        .expect("a constant");
-    machine
-        .emit_branch(tag(Opcode::BrIfXulteq64), 6, 5, 0, 7)
-        .expect("a guard");
+    machine.emit_Xconst64(1, 4096).expect("a constant");
+    machine.emit_Xconst64(5, 0).expect("a constant");
+    machine.emit_Xconst64(6, 1000).expect("a constant");
+    machine.emit_BrIfXulteq64(6, 5, 7).expect("a guard");
     machine.emit_label(4).expect("a landing");
-    machine
-        .emit_load(tag(Opcode::XLoad64LeO32), 3, 1, 0)
-        .expect("a load");
-    machine
-        .emit_store(tag(Opcode::XStore64LeO32), 3, 1, 8)
-        .expect("a store");
-    machine
-        .emit_const(tag(Opcode::Xconst64), 7, 1)
-        .expect("a constant");
-    machine
-        .emit_binary(tag(Opcode::Xadd64), 5, 5, 7)
-        .expect("an add");
-    machine
-        .emit_branch(tag(Opcode::BrIfXult64), 5, 6, 0, 4)
-        .expect("a backedge");
-    machine.emit_return().expect("a return");
+    machine.emit_XLoad64LeO32(3, 1, 0).expect("a load");
+    machine.emit_XStore64LeO32(3, 1, 8).expect("a store");
+    machine.emit_Xconst64(7, 1).expect("a constant");
+    machine.emit_Xadd64(5, 5, 7).expect("an add");
+    machine.emit_BrIfXult64(5, 6, 4).expect("a backedge");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 }
 
@@ -317,22 +277,22 @@ fn copy_eight_repeated(machine: &mut NativeMachine<'_, REGISTERS>) {
 /// that how many are held decides how much traffic the file takes.
 fn pressured(machine: &mut NativeMachine<'_, REGISTERS>) {
     machine.open(0).expect("a record that will not open");
-    for register in 1..=7 {
+    for register in 1..=7_u8 {
         machine
-            .emit_const(tag(Opcode::Xconst64), register, u128::from(register))
+            .emit_Xconst64(register, i64::from(register))
             .expect("a constant");
     }
-    for register in 1..=7 {
+    for register in 1..=7_u8 {
         machine
-            .emit_binary(tag(Opcode::Xadd64), register, register, 1)
+            .emit_Xadd64(register, register, 1)
             .expect("an add");
     }
-    for register in (1..=7).rev() {
+    for register in (1..=7_u8).rev() {
         machine
-            .emit_binary(tag(Opcode::Xadd64), register, 1, register)
+            .emit_Xadd64(register, 1, register)
             .expect("an add");
     }
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 }
 
@@ -411,12 +371,12 @@ fn a_landing_writes_every_held_register_back() {
 
     machine.open(0).expect("a record that will not open");
     machine
-        .emit_const(tag(Opcode::Xconst64), 1, 7)
+        .emit_Xconst64(1, 7)
         .expect("a constant");
     let before = machine.map().len();
     machine.emit_label(1).expect("a landing");
     let after = machine.map().len();
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     assert_eq!(
@@ -579,12 +539,14 @@ fn a_guest_frame_is_cut_from_the_guest_stack_pointer() {
     let stack = guest_stack_pointer();
 
     machine.open(0).expect("a record that will not open");
-    machine.emit_frame_open(16, SAVES_NOTHING).expect("a frame");
-    machine.emit_frame_pointer(9).expect("a frame pointer");
     machine
-        .emit_frame_close(16, SAVES_NOTHING)
+        .emit_PushFrameSave(16, SAVES_NOTHING)
         .expect("a frame");
-    machine.emit_return().expect("a return");
+    machine.emit_XmovFp(9).expect("a frame pointer");
+    machine
+        .emit_PopFrameRestore(16, SAVES_NOTHING)
+        .expect("a frame");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     assert!(machine.record(0).expect("no such record").frame);
@@ -600,22 +562,22 @@ fn a_guest_frame_is_cut_from_the_guest_stack_pointer() {
     });
     assert_eq!(
         fetch.base,
-        ::polytime_machine_host::encode::FILE,
+        ::polytime_machine_host::arch::x86_64::FILE,
         "the frame is fetched out of the register file",
     );
     assert_eq!(
         fetch.displacement,
         i32::from(stack)
-            * i32::from(::polytime_machine_host::encode::WORD_BYTES),
+            * i32::from(::polytime_machine_host::arch::x86_64::WORD_BYTES),
         "the slot it is fetched from is the guest stack pointer's",
     );
     let stood = found_in(&machine, &opened, |held| {
         held.opcode == 0x89
-            && held.base == ::polytime_machine_host::encode::FRAME
+            && held.base == ::polytime_machine_host::arch::x86_64::FRAME
     });
     assert_eq!(
         stood.base,
-        ::polytime_machine_host::encode::FRAME,
+        ::polytime_machine_host::arch::x86_64::FRAME,
         "the frame register is what is written",
     );
     assert_eq!(
@@ -667,8 +629,10 @@ fn a_frame_of_no_bytes_is_stood_and_nothing_is_cut() {
     let stack = guest_stack_pointer();
 
     machine.open(0).expect("a record that will not open");
-    machine.emit_frame_open(0, SAVES_NOTHING).expect("a frame");
-    machine.emit_return().expect("a return");
+    machine
+        .emit_PushFrameSave(0, SAVES_NOTHING)
+        .expect("a frame");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     assert_eq!(
@@ -687,11 +651,11 @@ fn a_frame_of_no_bytes_is_stood_and_nothing_is_cut() {
     );
     let stood = found_in(&machine, &opened, |held| {
         held.opcode == 0x89
-            && held.base == ::polytime_machine_host::encode::FRAME
+            && held.base == ::polytime_machine_host::arch::x86_64::FRAME
     });
     assert_eq!(
         stood.base,
-        ::polytime_machine_host::encode::FRAME,
+        ::polytime_machine_host::arch::x86_64::FRAME,
         "and it is written into the frame register",
     );
     assert_eq!(
@@ -715,12 +679,12 @@ fn one_body_enters_another_with_one_direct_call() {
     let mut machine = room.machine(Capabilities::NATIVE);
 
     machine.open(7).expect("a record that will not open");
-    machine.emit_call(9, &[]).expect("a call");
-    machine.emit_return().expect("a return");
+    machine.emit_Call(9).expect("a call");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     machine.open(9).expect("a record that will not open");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     assert_eq!(machine.link().expect("a call that will not link"), 1);
@@ -750,8 +714,8 @@ fn entering_a_record_nothing_was_emitted_for_is_refused() {
     let mut machine = room.machine(Capabilities::NATIVE);
 
     machine.open(7).expect("a record that will not open");
-    machine.emit_call(9, &[]).expect("a call");
-    machine.emit_return().expect("a return");
+    machine.emit_Call(9).expect("a call");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     assert!(machine.link().is_err());
@@ -777,15 +741,13 @@ fn a_step_that_writes_into_its_right_operand_keeps_that_operand() {
 
     machine.open(0).expect("a record that will not open");
     machine
-        .emit_const(tag(Opcode::Xconst64), 1, 100)
+        .emit_Xconst64(1, 100)
         .expect("a constant");
+    machine.emit_Xconst64(2, 12).expect("a constant");
     machine
-        .emit_const(tag(Opcode::Xconst64), 2, 12)
-        .expect("a constant");
-    machine
-        .emit_binary(tag(Opcode::Xadd64), 2, 1, 2)
+        .emit_Xadd64(2, 1, 2)
         .expect("an addition into its own right operand");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     let combining = step_of(&machine, 0, 2);
@@ -818,38 +780,53 @@ fn a_step_that_writes_into_its_right_operand_keeps_that_operand() {
 fn a_borrowed_frame_register_is_given_back_on_every_path() {
     let shapes: [(&str, &dyn Fn(&mut NativeMachine<'_, REGISTERS>)); 5] = [
         ("no frame", &|machine| {
-            machine.emit_return().expect("a return");
+            machine.emit_Ret().expect("a return");
         }),
         ("one frame, one exit", &|machine| {
-            machine.emit_frame_open(16, SAVES_NOTHING).expect("a frame");
             machine
-                .emit_frame_close(16, SAVES_NOTHING)
+        .emit_PushFrameSave(16, SAVES_NOTHING)
+        .expect("a frame");
+            machine
+                .emit_PopFrameRestore(16, SAVES_NOTHING)
                 .expect("a frame that will not close");
-            machine.emit_return().expect("a return");
+            machine.emit_Ret().expect("a return");
         }),
         ("one frame, two exits", &|machine| {
-            machine.emit_frame_open(16, SAVES_NOTHING).expect("a frame");
             machine
-                .emit_frame_close(16, SAVES_NOTHING)
+        .emit_PushFrameSave(16, SAVES_NOTHING)
+        .expect("a frame");
+            machine
+                .emit_PopFrameRestore(16, SAVES_NOTHING)
                 .expect("a frame that will not close");
-            machine.emit_return().expect("a return");
-            machine.emit_return().expect("a second return");
+            machine.emit_Ret().expect("a return");
+            machine.emit_Ret().expect("a second return");
         }),
         ("one frame, an exit that refuses", &|machine| {
-            machine.emit_frame_open(16, SAVES_NOTHING).expect("a frame");
-            machine.emit_trap(0, 0).expect("a refusal");
-            machine.emit_return().expect("a return");
+            machine
+        .emit_PushFrameSave(16, SAVES_NOTHING)
+        .expect("a frame");
+            machine
+                .emit_trap(Trapped {
+                    refusal: Refusal::Unsupported,
+                    site: 0,
+                })
+                .expect("a refusal");
+            machine.emit_Ret().expect("a return");
         }),
         ("one frame, closed twice", &|machine| {
-            machine.emit_frame_open(16, SAVES_NOTHING).expect("a frame");
             machine
-                .emit_frame_close(16, SAVES_NOTHING)
-                .expect("a frame that will not close");
-            machine.emit_frame_open(16, SAVES_NOTHING).expect("a frame");
+        .emit_PushFrameSave(16, SAVES_NOTHING)
+        .expect("a frame");
             machine
-                .emit_frame_close(16, SAVES_NOTHING)
+                .emit_PopFrameRestore(16, SAVES_NOTHING)
                 .expect("a frame that will not close");
-            machine.emit_return().expect("a return");
+            machine
+        .emit_PushFrameSave(16, SAVES_NOTHING)
+        .expect("a frame");
+            machine
+                .emit_PopFrameRestore(16, SAVES_NOTHING)
+                .expect("a frame that will not close");
+            machine.emit_Ret().expect("a return");
         }),
     ];
 
@@ -899,12 +876,14 @@ fn every_exit_of_a_framed_body_takes_the_frame_back_down() {
     let mut machine = room.machine(Capabilities::NATIVE);
 
     machine.open(0).expect("a record that will not open");
-    machine.emit_frame_open(16, SAVES_NOTHING).expect("a frame");
     machine
-        .emit_frame_close(16, SAVES_NOTHING)
+        .emit_PushFrameSave(16, SAVES_NOTHING)
+        .expect("a frame");
+    machine
+        .emit_PopFrameRestore(16, SAVES_NOTHING)
         .expect("a frame that will not close");
-    machine.emit_return().expect("a return");
-    machine.emit_return().expect("a second return");
+    machine.emit_Ret().expect("a return");
+    machine.emit_Ret().expect("a second return");
     machine.close().expect("a record that will not close");
 
     assert_eq!(
@@ -917,6 +896,46 @@ fn every_exit_of_a_framed_body_takes_the_frame_back_down() {
         occurrences(&machine, 0, Kind::Return),
         "every path that returns gives the pushed register back first",
     );
+}
+
+/// One conditional transfer's own method, named by a fixture that drives four
+/// of them.
+///
+/// A method and never a tag, because the trait carries no method that takes
+/// one, and the four are not one shape: two ride a whole word of immediate
+/// and two ride a byte, which is the difference their schemas state.
+type Branched = fn(&mut NativeMachine<'_, REGISTERS>) -> Result<()>;
+
+/// The narrow equality against every bit of a word.
+///
+/// Every bit set and not some smaller number: what the fixture below is about
+/// is a value the guest zero-extended read against an immediate this host
+/// sign-extended, and the two readings only part where the top bit is set.
+fn eq32_against_a_full_word(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+) -> Result<()> {
+    machine.emit_BrIfXeq32I32(1, u32::MAX, 1)
+}
+
+/// The whole-width equality against every bit of a word.
+fn eq64_against_a_full_word(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+) -> Result<()> {
+    machine.emit_BrIfXeq64I32(1, u32::MAX, 1)
+}
+
+/// The narrow signed order against every bit of a byte.
+fn slt32_against_a_full_byte(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+) -> Result<()> {
+    machine.emit_BrIfXslt32I8(1, u8::MAX, 1)
+}
+
+/// The whole-width signed order against every bit of a byte.
+fn slt64_against_a_full_byte(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+) -> Result<()> {
+    machine.emit_BrIfXslt64I8(1, u8::MAX, 1)
 }
 
 /// A branch compares at the width its own opcode names.
@@ -934,21 +953,20 @@ fn every_exit_of_a_framed_body_takes_the_frame_back_down() {
 /// rides in the prefix and the kind is an argument `close` was handed.
 #[test]
 fn a_branch_compares_at_the_width_its_opcode_names() {
-    for (opcode, wide) in [
-        (Opcode::BrIfXeq32I32, false),
-        (Opcode::BrIfXeq64I32, true),
-        (Opcode::BrIfXslt32I8, false),
-        (Opcode::BrIfXslt64I8, true),
-    ] {
+    let rows: [(Opcode, Branched, bool); 4] = [
+        (Opcode::BrIfXeq32I32, self::eq32_against_a_full_word, false),
+        (Opcode::BrIfXeq64I32, self::eq64_against_a_full_word, true),
+        (Opcode::BrIfXslt32I8, self::slt32_against_a_full_byte, false),
+        (Opcode::BrIfXslt64I8, self::slt64_against_a_full_byte, true),
+    ];
+    for (opcode, row, wide) in rows {
         let mut room = Room::new();
         let mut machine = room.machine(Capabilities::NATIVE);
 
         machine.open(0).expect("a record that will not open");
-        machine
-            .emit_branch(tag(opcode), 1, 0, -1, 1)
-            .expect("a branch");
+        row(&mut machine).expect("a branch");
         machine.emit_label(1).expect("a landing");
-        machine.emit_return().expect("a return");
+        machine.emit_Ret().expect("a return");
         machine.close().expect("a record that will not close");
 
         let compared = machine
@@ -992,8 +1010,8 @@ fn a_host_call_is_one_direct_call_between_the_registers_it_saves() {
     let mut machine = room.machine(Capabilities::NATIVE);
 
     machine.open(0).expect("a record that will not open");
-    machine.emit_host_call(3).expect("a host call");
-    machine.emit_return().expect("a return");
+    machine.emit_CallIndirectHost(3).expect("a host call");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     assert_eq!(occurrences(&machine, 0, Kind::DirectCall), 1);
@@ -1071,11 +1089,11 @@ fn every_entry_reads_back_the_status_its_callee_answered() {
 
         machine.open(0).expect("a record that will not open");
         match entered {
-            0 => machine.emit_call(7, &[]).expect("a record entry"),
-            1 => machine.emit_call_indirect(1).expect("a computed entry"),
-            _ => machine.emit_host_call(3).expect("a host operation"),
+            0 => machine.emit_Call(7).expect("a record entry"),
+            1 => machine.emit_CallIndirect(1).expect("a computed entry"),
+            _ => machine.emit_CallIndirectHost(3).expect("a host operation"),
         }
-        machine.emit_return().expect("a return");
+        machine.emit_Ret().expect("a return");
         machine.close().expect("a record that will not close");
 
         let shape: Vec<Kind> = step_of(&machine, 0, 0)
@@ -1113,14 +1131,20 @@ fn every_entry_reads_back_the_status_its_callee_answered() {
 /// It would otherwise become a relocation naming a symbol no process defines,
 /// and the failure would arrive as a library that opens nowhere rather than as
 /// a body this machine says it cannot spell.
+///
+/// One ordinal is asked and not two. A second stood here, wider than the byte
+/// an ordinal is, and asserted that a number outside the byte was refused.
+/// The row carries a byte now — the schema says so and the method takes one —
+/// so the wider number is not a call this fixture can make, and a test whose
+/// premise the types removed is gone rather than restated at a value that
+/// fits.
 #[test]
 fn a_host_call_no_operation_is_registered_under_is_refused() {
     let mut room = Room::new();
     let mut machine = room.machine(Capabilities::NATIVE);
 
     machine.open(0).expect("a record that will not open");
-    assert!(machine.emit_host_call(200).is_err());
-    assert!(machine.emit_host_call(1 << 16).is_err());
+    assert!(machine.emit_CallIndirectHost(200).is_err());
 }
 
 /// Nothing binds a host call inside one buffer, because nothing there can.
@@ -1135,8 +1159,8 @@ fn linking_in_one_buffer_refuses_a_host_call() {
     let mut machine = room.machine(Capabilities::NATIVE);
 
     machine.open(0).expect("a record that will not open");
-    machine.emit_host_call(3).expect("a host call");
-    machine.emit_return().expect("a return");
+    machine.emit_CallIndirectHost(3).expect("a host call");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     assert!(machine.link().is_err());
@@ -1170,7 +1194,7 @@ fn a_transfer_naming_a_step_nothing_emitted_is_refused() {
     let mut machine = room.machine(Capabilities::NATIVE);
 
     machine.open(0).expect("a record that will not open");
-    machine.emit_jump(9).expect("a jump");
+    machine.emit_Jump(9).expect("a jump");
     assert!(machine.close().is_err());
 }
 
@@ -1181,42 +1205,6 @@ fn a_record_opened_while_one_is_open_is_refused() {
 
     machine.open(0).expect("a record that will not open");
     assert!(machine.open(1).is_err());
-}
-
-#[test]
-fn a_step_this_machine_cannot_spell_is_refused_rather_than_dropped() {
-    let mut room = Room::new();
-    let mut machine = room.machine(Capabilities::NATIVE);
-    machine.open(0).expect("a record that will not open");
-
-    assert!(machine.emit_vector(0, 1, 2, 3).is_err());
-    assert!(machine.emit_atomic(0, 1, 2, 0, 3).is_err());
-    assert!(machine.emit_memory(0, 1, 2, 3).is_err());
-    assert!(machine.emit_binary(0, 1, 2, 3).is_err());
-    assert!(machine.emit_load(0, 1, 2, 0).is_err());
-    assert!(
-        !machine
-            .emit_memory_constant(0, 1, 2, 8)
-            .expect("a copy this machine declines"),
-    );
-}
-
-#[test]
-fn a_load_directed_as_a_store_is_refused() {
-    let mut room = Room::new();
-    let mut machine = room.machine(Capabilities::NATIVE);
-    machine.open(0).expect("a record that will not open");
-
-    assert!(
-        machine
-            .emit_store(tag(Opcode::XLoad64LeO32), 1, 2, 0)
-            .is_err(),
-    );
-    assert!(
-        machine
-            .emit_load(tag(Opcode::XStore64LeO32), 1, 2, 0)
-            .is_err(),
-    );
 }
 
 #[test]
@@ -1231,6 +1219,7 @@ fn a_buffer_shorter_than_the_body_is_refused() {
             hold_across_branch: true,
             counted_extension: false,
             hold_across_landing: false,
+            landing_window: UNSEATED_WINDOW,
             indexed_add: false,
             live_write_back: true,
             preserved_bank: false,
@@ -1249,9 +1238,8 @@ fn a_buffer_shorter_than_the_body_is_refused() {
     );
 
     machine.open(0).expect("a record that will not open");
-    let refused = (0..8).any(|value| {
-        machine.emit_const(tag(Opcode::Xconst64), 1, value).is_err()
-    });
+    let refused =
+        (0..8).any(|value| machine.emit_Xconst64(1, value).is_err());
     assert!(refused, "a buffer with no room took every instruction");
 }
 
@@ -1261,16 +1249,14 @@ fn the_widths_a_tag_carries_are_the_widths_that_are_emitted() {
     let mut machine = room.machine(Capabilities::NATIVE);
 
     machine.open(0).expect("a record that will not open");
+    machine.emit_Xconst64(1, 0).expect("a constant");
     machine
-        .emit_const(tag(Opcode::Xconst64), 1, 0)
-        .expect("a constant");
-    machine
-        .emit_load(tag(Opcode::XLoad8S32O32), 2, 1, 0)
+        .emit_XLoad8S32O32(2, 1, 0)
         .expect("a signed byte load");
     machine
-        .emit_load(tag(Opcode::XLoad8U32O32), 3, 1, 0)
+        .emit_XLoad8U32O32(3, 1, 0)
         .expect("an unsigned byte load");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
     let code = machine.code().to_vec();
 
@@ -1302,6 +1288,196 @@ fn the_widths_a_tag_carries_are_the_widths_that_are_emitted() {
 /// directive it takes, so the fourth is the one the assertions read.
 const CHOICE: u32 = 3;
 
+/// One six-register doubled-width row's own method, named by a fixture that
+/// drives two of them.
+type Doubled =
+    fn(&mut NativeMachine<'_, REGISTERS>, u8, u8, u8, u8, u8, u8) -> Result<()>;
+
+/// The doubled-width sum, through its own method.
+fn doubled_sum(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    low: u8,
+    high: u8,
+    left_low: u8,
+    left_high: u8,
+    right_low: u8,
+    right_high: u8,
+) -> Result<()> {
+    machine
+        .emit_Xadd128(low, high, left_low, left_high, right_low, right_high)
+}
+
+/// The doubled-width difference, through its own method.
+fn doubled_difference(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    low: u8,
+    high: u8,
+    left_low: u8,
+    left_high: u8,
+    right_low: u8,
+    right_high: u8,
+) -> Result<()> {
+    machine
+        .emit_Xsub128(low, high, left_low, left_high, right_low, right_high)
+}
+
+/// One vector load's own method, named by a fixture that drives two of them.
+///
+/// A method and never a tag: a vector this host does not move is a row of its
+/// own, and what the fixture below is asking is that the row refuses rather
+/// than answering with the sixteen bytes it can move.
+type Wider = fn(&mut NativeMachine<'_, REGISTERS>, u8, u8, i32) -> Result<()>;
+
+/// The two-hundred-and-fifty-six-bit vector load, through its own method.
+///
+/// A named function and not the method itself, for the reason every name
+/// below is one: a method reached through a type names one machine's
+/// lifetime, and every fixture here builds a fresh machine per row.
+fn vector_load_256(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    value: u8,
+    base: u8,
+    displacement: i32,
+) -> Result<()> {
+    machine.emit_VectorLoadX256(value, base, displacement)
+}
+
+/// The five-hundred-and-twelve-bit vector load, through its own method.
+fn vector_load_512(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    value: u8,
+    base: u8,
+    displacement: i32,
+) -> Result<()> {
+    machine.emit_VectorLoadX512(value, base, displacement)
+}
+
+/// One three-register vector operation's own method, named by fixtures that
+/// drive several of them.
+type Packed = fn(&mut NativeMachine<'_, REGISTERS>, u8, u8, u8) -> Result<()>;
+
+/// The left shift of byte lanes, through its own method.
+fn lanes_shifted_left(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    into: u8,
+    left: u8,
+    right: u8,
+) -> Result<()> {
+    machine.emit_VectorShiftLeft8X128(into, left, right)
+}
+
+/// The signed right shift of byte lanes, through its own method.
+fn lanes_shifted_right_signed(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    into: u8,
+    left: u8,
+    right: u8,
+) -> Result<()> {
+    machine.emit_VectorShiftRightSigned8X128(into, left, right)
+}
+
+/// The signed lane-wise `<`, through its own method.
+fn lanes_signed_below(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    into: u8,
+    left: u8,
+    right: u8,
+) -> Result<()> {
+    machine.emit_VectorCompareSlt8X128(into, left, right)
+}
+
+/// The signed lane-wise `<=`, through its own method.
+fn lanes_signed_at_or_below(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    into: u8,
+    left: u8,
+    right: u8,
+) -> Result<()> {
+    machine.emit_VectorCompareSlteq8X128(into, left, right)
+}
+
+/// The unsigned lane-wise `<`, through its own method.
+fn lanes_below(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    into: u8,
+    left: u8,
+    right: u8,
+) -> Result<()> {
+    machine.emit_VectorCompareUlt8X128(into, left, right)
+}
+
+/// The unsigned lane-wise `<=`, through its own method.
+fn lanes_at_or_below(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    into: u8,
+    left: u8,
+    right: u8,
+) -> Result<()> {
+    machine.emit_VectorCompareUlteq8X128(into, left, right)
+}
+
+/// The whole-vector exclusive or, through its own method.
+fn vector_exclusive_or(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    into: u8,
+    left: u8,
+    right: u8,
+) -> Result<()> {
+    machine.emit_VectorXorX128(into, left, right)
+}
+
+/// One four-register choice's own method, named by fixtures that drive both
+/// of them.
+///
+/// A method and never a tag: the two widths of the choice are two rows, and
+/// the trait carries no method that takes a tag to tell them apart.
+type Chosen =
+    fn(&mut NativeMachine<'_, REGISTERS>, u8, u8, u8, u8) -> Result<()>;
+
+/// The unsigned widening product, through its own method.
+fn widening_product_unsigned(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    low: u8,
+    high: u8,
+    left: u8,
+    right: u8,
+) -> Result<()> {
+    machine.emit_Xwidemul64U(low, high, left, right)
+}
+
+/// The signed widening product, through its own method.
+fn widening_product_signed(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    low: u8,
+    high: u8,
+    left: u8,
+    right: u8,
+) -> Result<()> {
+    machine.emit_Xwidemul64S(low, high, left, right)
+}
+
+/// The narrow choice, which reads its condition and answers in a word.
+fn select_narrow(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    into: u8,
+    condition: u8,
+    taken: u8,
+    fallen: u8,
+) -> Result<()> {
+    machine.emit_XSelect32(into, condition, taken, fallen)
+}
+
+/// The whole-width choice.
+fn select_whole(
+    machine: &mut NativeMachine<'_, REGISTERS>,
+    into: u8,
+    condition: u8,
+    taken: u8,
+    fallen: u8,
+) -> Result<()> {
+    machine.emit_XSelect64(into, condition, taken, fallen)
+}
+
 /// Directs three constants and one choice between two of them.
 ///
 /// `into` is a parameter because the whole of what a select has to be careful
@@ -1310,23 +1486,15 @@ const CHOICE: u32 = 3;
 /// before the move reads it.
 fn selecting(
     machine: &mut NativeMachine<'_, REGISTERS>,
-    opcode: Opcode,
+    row: Chosen,
     into: u8,
 ) {
     machine.open(0).expect("a record that will not open");
-    machine
-        .emit_const(tag(Opcode::Xconst64), 1, 7)
-        .expect("a constant");
-    machine
-        .emit_const(tag(Opcode::Xconst64), 2, 9)
-        .expect("a constant");
-    machine
-        .emit_const(tag(Opcode::Xconst64), 3, 1)
-        .expect("a constant");
-    machine
-        .emit_select(tag(opcode), into, 3, 1, 2)
-        .expect("a select");
-    machine.emit_return().expect("a return");
+    machine.emit_Xconst64(1, 7).expect("a constant");
+    machine.emit_Xconst64(2, 9).expect("a constant");
+    machine.emit_Xconst64(3, 1).expect("a constant");
+    row(machine, into, 3, 1, 2).expect("a select");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 }
 
@@ -1367,7 +1535,7 @@ fn widened(bytes: &[u8]) -> bool {
 fn a_select_tests_its_condition_before_it_moves_anything() {
     let mut room = Room::new();
     let mut machine = room.machine(Capabilities::NATIVE);
-    selecting(&mut machine, Opcode::XSelect64, 4);
+    selecting(&mut machine, self::select_whole, 4);
 
     let written: Vec<Kind> = at_step(&machine, 0, CHOICE)
         .iter()
@@ -1387,12 +1555,26 @@ fn a_select_tests_its_condition_before_it_moves_anything() {
     );
 }
 
+/// A select tests its condition at the width its own row carries.
+///
+/// This once asserted the opposite — thirty-two bits at both widths — and said
+/// the format called for it. The format called for nothing: no statement of
+/// how wide a condition is read existed anywhere, and the three machines that
+/// answered it for themselves gave three answers. A judge running this host
+/// against `polytime-backend-interpret` on one record found six places where
+/// the two parted, all six at a condition empty in its low word and set above
+/// it. [`::polyasm_format::width::Width::truth`] is the sentence now, and both
+/// machines read it.
 #[test]
-fn a_select_reads_its_condition_at_thirty_two_bits_at_both_widths() {
-    for opcode in [Opcode::XSelect32, Opcode::XSelect64] {
+fn a_select_reads_its_condition_at_the_width_its_row_carries() {
+    let rows: [(Opcode, Chosen, bool); 2] = [
+        (Opcode::XSelect32, self::select_narrow, false),
+        (Opcode::XSelect64, self::select_whole, true),
+    ];
+    for (opcode, row, whole) in rows {
         let mut room = Room::new();
         let mut machine = room.machine(Capabilities::NATIVE);
-        selecting(&mut machine, opcode, 4);
+        selecting(&mut machine, row, 4);
 
         let compared: Vec<Entry> = at_step(&machine, 0, CHOICE)
             .into_iter()
@@ -1401,10 +1583,11 @@ fn a_select_reads_its_condition_at_thirty_two_bits_at_both_widths() {
         let [test] = compared.as_slice() else {
             panic!("a select tested its condition other than once")
         };
-        assert!(
-            !widened(&spelling(&machine, test)),
-            "{} read a condition whose only set bits sit above bit \
-             thirty-one as true, which the format calls false",
+        assert_eq!(
+            widened(&spelling(&machine, test)),
+            whole,
+            "{} tested its condition at the wrong width, so a condition \
+             empty in its low word and set above it decides the wrong way",
             opcode.tag(),
         );
     }
@@ -1412,12 +1595,14 @@ fn a_select_reads_its_condition_at_thirty_two_bits_at_both_widths() {
 
 #[test]
 fn a_select_writes_its_destination_at_the_width_its_opcode_names() {
-    for (opcode, wide) in
-        [(Opcode::XSelect32, false), (Opcode::XSelect64, true)]
-    {
+    let rows: [(Opcode, Chosen, bool); 2] = [
+        (Opcode::XSelect32, self::select_narrow, false),
+        (Opcode::XSelect64, self::select_whole, true),
+    ];
+    for (opcode, row, wide) in rows {
         let mut room = Room::new();
         let mut machine = room.machine(Capabilities::NATIVE);
-        selecting(&mut machine, opcode, 4);
+        selecting(&mut machine, row, 4);
 
         let moved: Vec<Vec<u8>> = at_step(&machine, 0, CHOICE)
             .iter()
@@ -1442,7 +1627,7 @@ fn a_select_writes_its_destination_at_the_width_its_opcode_names() {
 fn a_select_that_answers_into_the_value_it_takes_copies_nothing_over_it() {
     let mut room = Room::new();
     let mut into_a_third = room.machine(Capabilities::NATIVE);
-    selecting(&mut into_a_third, Opcode::XSelect64, 4);
+    selecting(&mut into_a_third, self::select_whole, 4);
     let apart = at_step(&into_a_third, 0, CHOICE)
         .iter()
         .filter(|entry| entry.kind == Kind::Move)
@@ -1451,7 +1636,7 @@ fn a_select_that_answers_into_the_value_it_takes_copies_nothing_over_it() {
 
     let mut room = Room::new();
     let mut into_the_taken = room.machine(Capabilities::NATIVE);
-    selecting(&mut into_the_taken, Opcode::XSelect64, 1);
+    selecting(&mut into_the_taken, self::select_whole, 1);
     let together = at_step(&into_the_taken, 0, CHOICE)
         .iter()
         .filter(|entry| entry.kind == Kind::Move)
@@ -1483,15 +1668,13 @@ fn accumulating(
 ) {
     machine.open(0).expect("a record that will not open");
     machine
-        .emit_const(tag(Opcode::Xconst64), 1, 3)
+        .emit_Xconst64(1, 3)
         .expect("a constant");
+    machine.emit_Xconst64(2, 5).expect("a constant");
     machine
-        .emit_const(tag(Opcode::Xconst64), 2, 5)
-        .expect("a constant");
-    machine
-        .emit_multiply_add(tag(Opcode::Xmadd64), into, 1, 2, addend)
+        .emit_Xmadd64(into, 1, 2, addend)
         .expect("a fused multiply-add");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 }
 
@@ -1563,16 +1746,14 @@ fn a_transfer_to_a_step_that_became_no_instruction_lands_on_what_follows() {
 
     machine.open(0).expect("a record that will not open");
     machine
-        .emit_const(tag(Opcode::Xconst64), 1, 7)
+        .emit_Xconst64(1, 7)
         .expect("a constant");
-    machine.emit_move(tag(Opcode::Xmov), 1, 1).expect("a copy");
+    machine.emit_Xmov(1, 1).expect("a copy");
+    machine.emit_Xconst64(2, 1).expect("a constant");
     machine
-        .emit_const(tag(Opcode::Xconst64), 2, 1)
-        .expect("a constant");
-    machine
-        .emit_branch(tag(Opcode::BrIfXeq64), 2, 2, 0, 1)
+        .emit_BrIfXeq64(2, 2, 1)
         .expect("a branch");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine
         .close()
         .expect("a body that branches to a copy which proves free");
@@ -1604,19 +1785,17 @@ fn a_transfer_to_a_step_that_became_no_instruction_lands_on_what_follows() {
 fn a_branch_against_a_constant_no_field_holds_puts_it_in_a_register() {
     let mut room = Room::new();
     let mut machine = room.machine(Capabilities::NATIVE);
-    let above_a_signed_word = i64::from(u32::MAX);
+    let above_a_signed_word = u32::MAX;
 
     machine.open(0).expect("a record that will not open");
+    machine.emit_Xconst64(1, 1).expect("a constant");
     machine
-        .emit_const(tag(Opcode::Xconst64), 1, 1)
-        .expect("a constant");
-    machine
-        .emit_branch(tag(Opcode::BrIfXulteq64U32), 1, 0, above_a_signed_word, 0)
+        .emit_BrIfXulteq64U32(1, above_a_signed_word, 0)
         .expect(
             "a branch against an unsigned constant above two thousand \
              million is refused over a field width",
         );
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     let placed = at_step(&machine, 0, 1)
@@ -1639,7 +1818,7 @@ fn a_select_takes_the_value_named_when_its_condition_holds() {
     let spelling_of = |into: u8| -> Option<u8> {
         let mut room = Room::new();
         let mut machine = room.machine(Capabilities::NATIVE);
-        selecting(&mut machine, Opcode::XSelect64, into);
+        selecting(&mut machine, self::select_whole, into);
         at_step(&machine, 0, CHOICE)
             .iter()
             .filter(|entry| entry.kind == Kind::Move)
@@ -1668,12 +1847,12 @@ fn a_vector_access_moves_a_whole_vector_and_not_a_scalar() {
 
     machine.open(0).expect("a record that will not open");
     machine
-        .emit_const(tag(Opcode::Xconst64), 1, 4096)
+        .emit_Xconst64(1, 4096)
         .expect("a constant");
     machine
-        .emit_load(tag(Opcode::VectorLoadX128), 2, 1, 0)
+        .emit_VectorLoadX128(2, 1, 0)
         .expect("a vector load");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     let moved: Vec<Vec<u8>> = at_step(&machine, 0, 1)
@@ -1703,13 +1882,11 @@ fn a_vector_slot_is_as_wide_as_a_vector_and_not_as_a_word() {
         let mut room = Room::new();
         let mut machine = room.machine(Capabilities::NATIVE);
         machine.open(0).expect("a record that will not open");
+        machine.emit_Xconst64(1, 4096).expect("a constant");
         machine
-            .emit_const(tag(Opcode::Xconst64), 1, 4096)
-            .expect("a constant");
-        machine
-            .emit_load(tag(Opcode::VectorLoadX128), guest, 1, 0)
+            .emit_VectorLoadX128(guest, 1, 0)
             .expect("a vector load");
-        machine.emit_return().expect("a return");
+        machine.emit_Ret().expect("a return");
         machine.close().expect("a record that will not close");
         let stored = at_step(&machine, 0, 1)
             .into_iter()
@@ -1728,7 +1905,7 @@ fn a_vector_slot_is_as_wide_as_a_vector_and_not_as_a_word() {
 
     assert_eq!(
         displacement_of(3) - displacement_of(2),
-        i32::from(::polytime_machine_host::encode::VECTOR_BYTES),
+        i32::from(::polytime_machine_host::arch::x86_64::VECTOR_BYTES),
         "two neighbouring vector registers sit a scalar word apart, so each \
          one overlaps the next by half of itself",
     );
@@ -1736,16 +1913,24 @@ fn a_vector_slot_is_as_wide_as_a_vector_and_not_as_a_word() {
 
 #[test]
 fn a_vector_wider_than_this_host_moves_is_refused_and_not_halved() {
-    for opcode in [Opcode::VectorLoadX256, Opcode::VectorLoadX512] {
+    let rows: [(Opcode, Wider); 2] = [
+        (
+            Opcode::VectorLoadX256,
+            self::vector_load_256,
+        ),
+        (
+            Opcode::VectorLoadX512,
+            self::vector_load_512,
+        ),
+    ];
+    for (opcode, row) in rows {
         let mut room = Room::new();
         let mut machine = room.machine(Capabilities::NATIVE);
         machine.open(0).expect("a record that will not open");
-        machine
-            .emit_const(tag(Opcode::Xconst64), 1, 4096)
-            .expect("a constant");
+        machine.emit_Xconst64(1, 4096).expect("a constant");
 
         assert!(
-            machine.emit_load(tag(opcode), 2, 1, 0).is_err(),
+            row(&mut machine, 2, 1, 0).is_err(),
             "{} is emitted by the move that carries sixteen bytes, so the \
              rest of the vector is left in memory",
             opcode.tag(),
@@ -1760,9 +1945,9 @@ fn a_packed_step_carries_the_prefix_that_makes_it_touch_the_whole_vector() {
 
     machine.open(0).expect("a record that will not open");
     machine
-        .emit_vector(tag(Opcode::VectorCompareEq8X128), 4, 2, 3)
+        .emit_VectorCompareEq8X128(4, 2, 3)
         .expect("a whole-vector comparison");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     let combined = at_step(&machine, 0, 0)
@@ -1812,9 +1997,9 @@ fn a_packed_shift_of_byte_lanes_clears_what_the_wider_shift_carried_across() {
     machine.open(0).expect("a record that will not open");
 
     machine
-        .emit_vector(tag(Opcode::VectorShiftRightUnsigned8X128), 4, 2, 3)
+        .emit_VectorShiftRightUnsigned8X128(4, 2, 3)
         .expect("a shift of byte lanes");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     assert_eq!(
@@ -1855,20 +2040,18 @@ fn a_packed_shift_of_byte_lanes_clears_what_the_wider_shift_carried_across() {
 
 #[test]
 fn each_direction_of_a_byte_lane_shift_fills_in_what_its_own_opcode_says() {
-    let tails = |opcode: Opcode| -> Vec<Vec<u8>> {
+    let tails = |row: Packed| -> Vec<Vec<u8>> {
         let mut room = Room::new();
         let mut machine = room.machine(Capabilities::NATIVE);
         machine.open(0).expect("a record that will not open");
-        machine
-            .emit_vector(tag(opcode), 4, 2, 3)
-            .expect("a shift of byte lanes");
-        machine.emit_return().expect("a return");
+        row(&mut machine, 4, 2, 3).expect("a shift of byte lanes");
+        machine.emit_Ret().expect("a return");
         machine.close().expect("a record that will not close");
         packed_tails(&machine, 0)
     };
 
     assert_eq!(
-        tails(Opcode::VectorShiftLeft8X128),
+        tails(self::lanes_shifted_left),
         [
             vec![0x0f, 0xf1],
             vec![0x0f, 0x74],
@@ -1881,7 +2064,7 @@ fn each_direction_of_a_byte_lane_shift_fills_in_what_its_own_opcode_says() {
          stays in the lane above it",
     );
     assert_eq!(
-        tails(Opcode::VectorShiftRightSigned8X128),
+        tails(self::lanes_shifted_right_signed),
         [
             vec![0x0f, 0x6f],
             vec![0x0f, 0x60],
@@ -1897,6 +2080,88 @@ fn each_direction_of_a_byte_lane_shift_fills_in_what_its_own_opcode_says() {
     );
 }
 
+/// Every byte-lane order comparison is built out of the one this silicon has.
+///
+/// The registry carries four order comparisons at byte width and this host
+/// spells one of them. Which instructions each of the four becomes is the
+/// whole of the claim, and the register order is half of it: `<` and `>` are
+/// the same instruction with its operands the other way round, so a lowering
+/// that read them in the order the directive names would answer the opposite
+/// comparison and nothing about the emitted bytes would look wrong.
+///
+/// The unsigned half has no comparison to reach for at all. It asks for the
+/// lane-wise unsigned minimum and holds it against one of the two operands,
+/// which is why those two read three registers where the signed pair reads
+/// two: the operand the answer is held against is fetched a second time.
+#[test]
+fn each_byte_lane_order_comparison_is_built_from_the_one_this_host_spells() {
+    let written = |row: Packed| -> (Vec<Vec<u8>>, Vec<Option<u8>>) {
+        let mut room = Room::new();
+        let mut machine = room.machine(Capabilities::NATIVE);
+        machine.open(0).expect("a record that will not open");
+        row(&mut machine, 4, 2, 3)
+            .expect("a whole-vector order comparison");
+        machine.emit_Ret().expect("a return");
+        machine.close().expect("a record that will not close");
+        let read: Vec<Option<u8>> = at_step(&machine, 0, 0)
+            .iter()
+            .filter(|entry| entry.kind == Kind::FileLoad)
+            .map(|entry| entry.names)
+            .collect();
+        (packed_tails(&machine, 0), read)
+    };
+
+    assert_eq!(
+        written(self::lanes_signed_below),
+        (vec![vec![0x0f, 0x64]], vec![Some(3), Some(2)]),
+        "a signed lane-wise `<` is the packed signed `>` this host has, read \
+         with its operands the other way round; reading them in the order \
+         the directive names would answer `>` and emit the same instruction",
+    );
+    assert_eq!(
+        written(self::lanes_signed_at_or_below),
+        (
+            vec![vec![0x0f, 0x64], vec![0x0f, 0x74], vec![0x0f, 0xef]],
+            vec![Some(2), Some(3)],
+        ),
+        "a signed lane-wise `<=` is the complement of the packed signed `>`, \
+         and the complement is an exclusive or against the all-ones vector a \
+         lane-wise equality of a register with itself builds",
+    );
+    assert_eq!(
+        written(self::lanes_at_or_below),
+        (
+            vec![vec![0x0f, 0xda], vec![0x0f, 0x74]],
+            vec![Some(2), Some(3), Some(2)],
+        ),
+        "an unsigned lane-wise `<=` is the unsigned minimum of the two held \
+         against the first operand: a lane that is the smaller of the two is \
+         at or below the other",
+    );
+    assert_eq!(
+        written(self::lanes_below),
+        (
+            vec![
+                vec![0x0f, 0xda],
+                vec![0x0f, 0x74],
+                vec![0x0f, 0x74],
+                vec![0x0f, 0xef],
+            ],
+            vec![Some(2), Some(3), Some(3)],
+        ),
+        "an unsigned lane-wise `<` is that same minimum held against the \
+         *second* operand and complemented; holding it against the first \
+         would answer `<=` and holding it against the second without \
+         complementing would answer `>=`",
+    );
+    assert_eq!(
+        written(self::vector_exclusive_or),
+        (vec![vec![0x0f, 0xef]], vec![Some(2), Some(3)]),
+        "a whole-vector exclusive or is one instruction and the one the \
+         complements above are written with",
+    );
+}
+
 #[test]
 fn a_whole_vector_step_reads_and_writes_the_vector_bank_only() {
     let mut room = Room::new();
@@ -1904,9 +2169,9 @@ fn a_whole_vector_step_reads_and_writes_the_vector_bank_only() {
 
     machine.open(0).expect("a record that will not open");
     machine
-        .emit_vector(tag(Opcode::VectorAndX128), 4, 2, 3)
+        .emit_VectorAndX128(4, 2, 3)
         .expect("a whole-vector and");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     let touched: Vec<Kind> = at_step(&machine, 0, 0)
@@ -1932,13 +2197,9 @@ fn a_constant_lands_in_the_file_the_registry_names_and_not_the_value_kind() {
     let mut machine = room.machine(Capabilities::NATIVE);
 
     machine.open(0).expect("a record that will not open");
-    machine
-        .emit_const(tag(Opcode::Xconst64), 1, 7)
-        .expect("an integer constant");
-    machine
-        .emit_const(tag(Opcode::FConst64), 1, 7)
-        .expect("a floating constant");
-    machine.emit_return().expect("a return");
+    machine.emit_Xconst64(1, 7).expect("an integer constant");
+    machine.emit_FConst64(1, 7).expect("a floating constant");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     assert_eq!(
@@ -1968,9 +2229,9 @@ fn a_lane_bitmask_reads_the_vector_bank_and_answers_the_integer_file() {
 
     machine.open(0).expect("a record that will not open");
     machine
-        .emit_unary(tag(Opcode::VectorBitmask8X128), 3, 2)
+        .emit_VectorBitmask8X128(3, 2)
         .expect("a lane bitmask");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     let written: Vec<Kind> = at_step(&machine, 0, 0)
@@ -2008,9 +2269,9 @@ fn a_widening_multiply_writes_both_halves_of_its_product_back() {
 
     machine.open(0).expect("a record that will not open");
     machine
-        .emit_multiply_wide(tag(Opcode::Xwidemul64U), 3, 4, 1, 2)
+        .emit_Xwidemul64U(3, 4, 1, 2)
         .expect("a widening multiply");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     let stored: Vec<Option<u8>> = at_step(&machine, 0, 0)
@@ -2032,10 +2293,8 @@ fn a_fence_orders_a_store_against_the_load_after_it() {
     let mut machine = room.machine(Capabilities::NATIVE);
     machine.open(0).expect("a record that will not open");
 
-    machine
-        .emit_atomic(tag(Opcode::AtomicFence), 0, 0, 0, 0)
-        .expect("a fence names no address");
-    machine.emit_return().expect("a return");
+    machine.emit_AtomicFence().expect("a fence names no address");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     let fenced = at_step(&machine, 0, 0)
@@ -2067,16 +2326,16 @@ fn indivisible_at(
 
 #[test]
 fn an_atomic_reaches_the_address_the_guest_named_and_not_its_base() {
-    const OFFSET: i64 = 0x40;
+    const OFFSET: i32 = 0x40;
 
     let mut room = Room::new();
     let mut machine = room.machine(Capabilities::NATIVE);
     machine.open(0).expect("a record that will not open");
 
     machine
-        .emit_atomic(tag(Opcode::AtomicAddI32Little), 3, 1, OFFSET, 2)
+        .emit_AtomicAddI32Little(3, 1, OFFSET, 2)
         .expect("an atomic add");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     let spelled = indivisible_at(&machine, 0);
@@ -2099,8 +2358,7 @@ fn an_atomic_reaches_the_address_the_guest_named_and_not_its_base() {
         .map(i32::from_le_bytes)
         .expect("an atomic that wrote no displacement");
     assert_eq!(
-        i64::from(displacement),
-        OFFSET,
+        displacement, OFFSET,
         "an atomic reached its base register rather than the address the \
          guest named, which under concurrency is a wrong answer no run \
          reports",
@@ -2114,9 +2372,9 @@ fn an_atomic_store_is_the_exchange_and_never_a_plain_write() {
     machine.open(0).expect("a record that will not open");
 
     machine
-        .emit_atomic(tag(Opcode::AtomicStoreI64Little), 0, 1, 0, 2)
+        .emit_AtomicStoreI64Little(1, 0, 2)
         .expect("an atomic store");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     let spelled = indivisible_at(&machine, 0);
@@ -2140,9 +2398,9 @@ fn a_compare_and_swap_reads_its_expectation_out_of_the_accumulator() {
     machine.open(0).expect("a record that will not open");
 
     machine
-        .emit_atomic(tag(Opcode::AtomicCompareAndSwapI32Little), 3, 1, 0, 2)
+        .emit_AtomicCompareAndSwapI32Little(3, 1, 0, 2)
         .expect("a compare and swap");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     let loaded: Vec<Option<u8>> = at_step(&machine, 0, 0)
@@ -2185,9 +2443,9 @@ fn an_atomic_this_silicon_has_no_instruction_for_repeats_until_it_takes() {
     machine.open(0).expect("a record that will not open");
 
     machine
-        .emit_atomic(tag(Opcode::AtomicOrI64Little), 3, 1, 0, 2)
+        .emit_AtomicOrI64Little(3, 1, 0, 2)
         .expect("an atomic or");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     let entries = at_step(&machine, 0, 0);
@@ -2239,8 +2497,8 @@ fn a_call_places_every_argument_it_carries_before_it_writes_any_of_them() {
     let mut machine = room.machine(Capabilities::NATIVE);
     machine.open(0).expect("a record that will not open");
 
-    machine.emit_call(1, &[5, 0]).expect("a call carrying two");
-    machine.emit_return().expect("a return");
+    machine.emit_Call2(5, 0, 1).expect("a call carrying two");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     let touched: Vec<(Kind, Option<u8>)> = at_step(&machine, 0, 0)
@@ -2309,15 +2567,9 @@ fn a_shuffle_reads_both_sources_and_ors_what_each_supplied() {
     machine.open(0).expect("a record that will not open");
 
     machine
-        .emit_shuffle(
-            tag(Opcode::VectorShuffle8X128),
-            3,
-            1,
-            2,
-            u128::from_le_bytes(SHUFFLE_MASK),
-        )
+        .emit_VectorShuffle8X128(3, 1, 2, u128::from_le_bytes(SHUFFLE_MASK))
         .expect("a byte shuffle");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     let entries = at_step(&machine, 0, 0);
@@ -2369,9 +2621,9 @@ fn a_doubled_width_sum_reads_all_four_halves_before_it_writes_either() {
     machine.open(0).expect("a record that will not open");
 
     machine
-        .emit_add_wide(tag(Opcode::Xadd128), 5, 6, 1, 2, 3, 4)
+        .emit_Xadd128(5, 6, 1, 2, 3, 4)
         .expect("a doubled-width sum");
-    machine.emit_return().expect("a return");
+    machine.emit_Ret().expect("a return");
     machine.close().expect("a record that will not close");
 
     let entries = at_step(&machine, 0, 0);
@@ -2427,14 +2679,13 @@ fn a_doubled_width_sum_reads_all_four_halves_before_it_writes_either() {
 
 #[test]
 fn a_doubled_width_difference_borrows_where_the_sum_carries() {
-    let spelled = |opcode: Opcode| -> Vec<Vec<u8>> {
+    let spelled = |row: Doubled| -> Vec<Vec<u8>> {
         let mut room = Room::new();
         let mut machine = room.machine(Capabilities::NATIVE);
         machine.open(0).expect("a record that will not open");
-        machine
-            .emit_add_wide(tag(opcode), 5, 6, 1, 2, 3, 4)
+        row(&mut machine, 5, 6, 1, 2, 3, 4)
             .expect("a doubled-width step");
-        machine.emit_return().expect("a return");
+        machine.emit_Ret().expect("a return");
         machine.close().expect("a record that will not close");
         at_step(&machine, 0, 0)
             .into_iter()
@@ -2443,8 +2694,8 @@ fn a_doubled_width_difference_borrows_where_the_sum_carries() {
             .collect()
     };
 
-    let sum = spelled(Opcode::Xadd128);
-    let difference = spelled(Opcode::Xsub128);
+    let sum = spelled(self::doubled_sum);
+    let difference = spelled(self::doubled_difference);
     assert_ne!(
         sum, difference,
         "a doubled-width difference is spelled as the sum, so a guest \
@@ -2471,14 +2722,12 @@ fn a_doubled_width_difference_borrows_where_the_sum_carries() {
 
 #[test]
 fn a_widening_multiply_reads_its_operands_with_the_sign_its_opcode_names() {
-    let digit_of = |opcode: Opcode| -> u8 {
+    let digit_of = |row: Chosen| -> u8 {
         let mut room = Room::new();
         let mut machine = room.machine(Capabilities::NATIVE);
         machine.open(0).expect("a record that will not open");
-        machine
-            .emit_multiply_wide(tag(opcode), 3, 4, 1, 2)
-            .expect("a widening multiply");
-        machine.emit_return().expect("a return");
+        row(&mut machine, 3, 4, 1, 2).expect("a widening multiply");
+        machine.emit_Ret().expect("a return");
         machine.close().expect("a record that will not close");
         let product = at_step(&machine, 0, 0)
             .into_iter()
@@ -2491,16 +2740,153 @@ fn a_widening_multiply_reads_its_operands_with_the_sign_its_opcode_names() {
     };
 
     assert_ne!(
-        digit_of(Opcode::Xwidemul64U),
-        digit_of(Opcode::Xwidemul64S),
+        digit_of(self::widening_product_unsigned),
+        digit_of(self::widening_product_signed),
         "the unsigned widening product and the signed one went out as the \
          same instruction, so one of them sign-extends operands the format \
          says are not signed",
     );
     assert_eq!(
-        digit_of(Opcode::Xwidemul64U),
+        digit_of(self::widening_product_unsigned),
         4,
         "an unsigned widening product is spelled by the instruction that \
          reads its operands as signed",
     );
+}
+
+/// Answers the guest registers a frame opening and its closing each name.
+///
+/// The map is asked for *which* register each access belongs to and for
+/// nothing else, because that is the whole of what a bank is: a set of guest
+/// registers, written on the way in and read on the way out.
+fn banked(
+    machine: &NativeMachine<'_, REGISTERS>,
+    kind: Kind,
+) -> Vec<Option<u8>> {
+    machine
+        .instructions(0)
+        .expect("no such record")
+        .iter()
+        .filter(|entry| entry.kind == kind)
+        .map(|entry| entry.names)
+        .collect()
+}
+
+/// The bank this machine writes is the bank the format names, register for
+/// register.
+///
+/// This machine held a bank of its own once, a first register and a width,
+/// and walked `first + bit` across it. The format holds one register out of
+/// that span, the guest stack pointer, because a body that preserved it would
+/// restore the frame's own base out from under the release that follows. So
+/// the two answered differently about which registers a mask may name, and a
+/// mask naming the stack pointer was refused where it was stepped and
+/// silently emitted where it was compiled.
+///
+/// What is asked here is that one reading answers both: the registers stored
+/// on the way in are exactly [`::polyasm_format::saved::named`]'s answer over
+/// the bits of the mask, and the registers loaded on the way out are the same
+/// registers in the same order.
+#[test]
+fn the_bank_a_frame_preserves_is_the_bank_the_format_names() {
+    let mut room = Room::new();
+    let mut machine = room.machine(Capabilities::default());
+    machine.open(0).expect("a record that will not open");
+    machine
+        .emit_PushFrameSave(128, saved::every())
+        .expect("a frame the format packs");
+    machine
+        .emit_PopFrameRestore(128, saved::every())
+        .expect("a frame the format packs");
+    machine.emit_Ret().expect("a return");
+    machine.close().expect("a record that will not close");
+
+    let named: Vec<Option<u8>> = (0..u32::BITS)
+        .filter(|bit| saved::every() & (1 << bit) != 0)
+        .filter_map(saved::named)
+        .map(|register| u8::try_from(register).ok())
+        .collect();
+    assert!(!named.is_empty(), "the bank a frame save promises is empty");
+
+    assert_eq!(
+        banked(&machine, Kind::MemoryStore),
+        named,
+        "the registers a frame opening stores are not the bank the format \
+         names",
+    );
+    assert_eq!(
+        banked(&machine, Kind::MemoryLoad),
+        named,
+        "the registers a frame closing reads back are not the ones its \
+         opening stored",
+    );
+    assert!(
+        !named.contains(&Some(GUEST_STACK_POINTER)),
+        "a frame save writes the guest stack pointer into its own frame",
+    );
+}
+
+/// A frame promising a register no body may keep a value in is refused here
+/// too.
+///
+/// The refusal the interpreter writes, asked of this machine, because a
+/// record refused in one lane and emitted in the other is a body whose
+/// meaning depends on which lane opened it. The bit is found rather than
+/// written down: it is the one bit inside the bank the format answers no
+/// register for, and the register it would fall on is the stack pointer.
+#[test]
+fn a_frame_promising_the_stack_pointer_is_refused() {
+    let hole = (0..u32::BITS)
+        .find(|bit| {
+            saved::named(*bit).is_none()
+                && (bit + 1..u32::BITS)
+                    .any(|above| saved::named(above).is_some())
+        })
+        .expect("the bank's one hole");
+    assert_eq!(
+        saved::named(hole.wrapping_add(1))
+            .and_then(|register| u8::try_from(register).ok()),
+        GUEST_STACK_POINTER.checked_add(1),
+        "the hole in the bank does not fall on the stack pointer",
+    );
+
+    let mut room = Room::new();
+    let mut machine = room.machine(Capabilities::default());
+    machine.open(0).expect("a record that will not open");
+    assert!(
+        machine.emit_PushFrameSave(128, 1 << hole).is_err(),
+        "a frame promising the stack pointer was emitted rather than refused",
+    );
+}
+
+/// No register a frame save preserves is one a call places an argument in.
+///
+/// Why the bank is the upper half of the file and not a span carved out of
+/// the low registers: a caller writes its arguments into the low registers
+/// immediately before it enters, so a bank reaching them would have the
+/// callee's opening store the caller's arguments and its closing hand them
+/// back over whatever the body computed. This is that split asked of the
+/// emitted body rather than of the constant, so a bank that moved down would
+/// answer here and not only where it was written.
+#[test]
+fn no_register_a_frame_preserves_carries_an_argument() {
+    let mut room = Room::new();
+    let mut machine = room.machine(Capabilities::default());
+    machine.open(0).expect("a record that will not open");
+    machine
+        .emit_PushFrameSave(128, saved::every())
+        .expect("a frame the format packs");
+    machine.emit_Ret().expect("a return");
+    machine.close().expect("a record that will not close");
+
+    let arguments =
+        u8::try_from(::polyasm_format::executable::INTEGER_ARGUMENT_REGISTERS)
+            .expect("an argument count one register name spans");
+    for register in banked(&machine, Kind::MemoryStore).into_iter().flatten() {
+        assert!(
+            register >= arguments,
+            "a frame save preserves register {register}, which a call places \
+             an argument in",
+        );
+    }
 }

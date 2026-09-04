@@ -41,6 +41,7 @@ fn stepped(opcode: Opcode) -> Step {
         immediate: 0,
         aux: 0,
         target: None,
+        address: 0,
         table: 0,
         table_len: 0,
         mask: 0,
@@ -143,7 +144,9 @@ fn no_pass_drops_an_entry_that_names_registers() {
     let calls = untouched
         .steps()
         .iter()
-        .filter(|step| step.live && step.calls())
+        .filter(|step| {
+            step.live && ::polyasm_format::transfer::calls(step.opcode)
+        })
         .count();
     assert!(
         !before.is_empty(),

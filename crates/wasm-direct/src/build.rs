@@ -142,7 +142,7 @@ pub(super) fn precompile_wasm(
 /// kept out of a measured pass for the same reason.
 #[cfg(feature = "dylib-polytime")]
 pub(super) fn precompile_polytime(
-    emitter: polytime::Emitter,
+    engine: &polytime::PolytimeEngine,
     files: &[::std::path::PathBuf],
     dir: &::std::path::Path,
 ) -> Result<()> {
@@ -157,7 +157,12 @@ pub(super) fn precompile_polytime(
                 )
             })?,
         );
-        polytime::compile_shared_object(source, &destination, emitter)?;
+        polytime::compile_shared_object(
+            source,
+            &destination,
+            engine.emitter(),
+            engine.shape(),
+        )?;
         #[cfg(feature = "tracing")]
         ::tracing::debug!(
             "Compiled a PolyASM shared object: {}",
@@ -215,11 +220,7 @@ impl Builder {
             #[cfg(feature = "dylib-wasm-wasmtime")]
             self::precompile_wasm(&wasmtime.build()?, &files, dir)?;
             #[cfg(feature = "dylib-polytime")]
-            self::precompile_polytime(
-                polytime.build()?.emitter(),
-                &files,
-                dir,
-            )?;
+            self::precompile_polytime(&polytime.build()?, &files, dir)?;
         }
 
         drop(temp);
@@ -232,28 +233,56 @@ cfg_select! {
         /// Reserves the guest memory an emitted image runs against.
         ///
         /// The reservation is handed to the template so it outlives every work
-        /// cut from it. A `.poly` beside the object is what says an emitted
-        /// image is there to reserve for.
+        /// cut from it. A `.poly` beside the object is what the reservation is
+        /// sized from, because the container carries the whole of the guest's
+        /// linear memory in bytes and the object does not.
+        ///
+        /// The absence of that file is an absence and not an answer. It used
+        /// to be read as one: no `.poly` found meant the native guest which
+        /// addresses no guest memory, so an emitted image whose container was
+        /// moved, renamed or never copied was entered with no mapping under
+        /// it. Its accesses are absolute constants, so the first one reaches
+        /// an address nothing mapped and the process dies of signal eleven
+        /// before a single work reports anything. Every measuring script here
+        /// reads that status as the guest having failed, when what failed is
+        /// the path it was handed.
+        ///
+        /// So the image is asked instead of the filesystem. An object that
+        /// reaches guest memory imports the base of it, and one that does not
+        /// is the native guest that genuinely needs nothing, which is the one
+        /// distinction the absence of a file cannot draw on its own.
         pub(super) fn reserve_guest(
+            object: &::std::path::Path,
             poly: Option<&::std::path::Path>,
         ) -> Result<Option<dylib::native::Reserved>> {
-            match poly {
-                Some(poly) => {
-                    let mapping = polytime::reserve_aot_guest_memory(poly)?;
-                    let held: dylib::native::Reserved =
-                        ::std::sync::Arc::new(mapping);
-                    Ok(Some(held))
+            let Some(poly) = poly else {
+                if !polytime::addresses_guest_memory(object)? {
+                    return Ok(None);
                 }
-                None => Ok(None),
-            }
+                let sought = object.with_extension("poly");
+                ::wasm_direct_core::error::bail!(
+                    NotFound,
+                    "{} addresses guest memory and no container stands beside \
+                     it to size the reservation from, so entering it would \
+                     take every access to an address nothing mapped: the \
+                     container this object was emitted from belongs at {}",
+                    object.display(),
+                    sought.display(),
+                )
+            };
+            let mapping = polytime::reserve_aot_guest_memory(poly)?;
+            let held: dylib::native::Reserved = ::std::sync::Arc::new(mapping);
+            Ok(Some(held))
         }
     },
     _ => {
         /// Answers no reservation, because this build emits no PolyASM image.
         ///
-        /// The path is taken and dropped so the two arms agree on what they
-        /// are handed.
+        /// The paths are taken and dropped so the two arms agree on what they
+        /// are handed. A build with no PolyASM engine opens no emitted image,
+        /// so there is no image here to ask what it addresses.
         pub(super) fn reserve_guest(
+            _object: &::std::path::Path,
             _poly: Option<&::std::path::Path>,
         ) -> Result<Option<dylib::native::Reserved>> {
             Ok(None)

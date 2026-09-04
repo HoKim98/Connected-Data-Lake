@@ -45,14 +45,17 @@ impl<'a> Decoder<'a> {
     pub fn decode(self) -> Result<Module> {
         let container = decode_container(self.bytes)?;
         let header = container.header();
-        let memory_bytes = header.memory_bytes();
-        let entry = header.entry();
-        let function_count = usize::try_from(header.function_count())
+        let memory_bytes = header.memory_bytes;
+        let entry = header.entry;
+        let function_count = usize::try_from(header.function_count)
             .map_err(|_| Error::at_offset(ErrorKind::LimitExceeded, 28))?;
-        let source_count = usize::try_from(header.source_count())
+        let source_count = usize::try_from(header.source_count)
             .map_err(|_| Error::at_offset(ErrorKind::LimitExceeded, 32))?;
-        let mut cursor =
-            Cursor::new(container.payload(), CONTAINER_HEADER_SIZE);
+        let mut cursor = Cursor {
+            base: CONTAINER_HEADER_SIZE,
+            bytes: container.payload(),
+            position: 0,
+        };
         let mut module = Module::new(memory_bytes);
         module.set_entry(entry);
 
@@ -163,7 +166,14 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         let src0 = cursor.u16()?;
         let src1 = cursor.u16()?;
         let immediate = cursor.i64()?;
-        code.push(Instruction::new(opcode, ty, dst, src0, src1, immediate));
+        code.push(Instruction {
+            opcode,
+            ty,
+            dst,
+            src0,
+            src1,
+            immediate,
+        });
     }
 
     let mut function = Function::new(name, params, result, registers, code);
@@ -183,12 +193,12 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
             value => Some(value),
         };
         let capabilities = cursor.u32()?;
-        function.push_always_scope(AlwaysScope::decoded(
-            kind,
+        function.push_always_scope(AlwaysScope {
             block,
-            instruction,
             capabilities,
-        ));
+            instruction,
+            kind,
+        });
     }
     for _ in 0..hint_count {
         let kind = HintKind::from_byte(cursor.byte()?)
@@ -199,14 +209,24 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         let start = cursor.u32()?;
         let end = cursor.u32()?;
         let value = cursor.u64()?;
-        function.push_hint(Hint::new(kind, start, end, value));
+        function.push_hint(Hint {
+            end,
+            kind,
+            start,
+            value,
+        });
     }
     for _ in 0..location_count {
         let pc = cursor.u32()?;
         let source = cursor.u32()?;
         let line = cursor.u32()?;
         let column = cursor.u32()?;
-        function.push_location(DebugLocation::new(pc, source, line, column));
+        function.push_location(DebugLocation {
+            column,
+            line,
+            pc,
+            source,
+        });
     }
     for _ in 0..debug_scope_count {
         let parent = match cursor.u32()? {
@@ -249,16 +269,18 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         }
         let mut ranges = Vec::with_capacity(range_count);
         for _ in 0..range_count {
-            ranges.push(DebugRange::new(cursor.u32()?, cursor.u32()?));
+            let start = cursor.u32()?;
+            let end = cursor.u32()?;
+            ranges.push(DebugRange { end, start });
         }
-        function.push_debug_variable(DebugVariable::new(
-            name,
-            scope,
+        function.push_debug_variable(DebugVariable {
             local,
-            register,
+            name,
             projections,
             ranges,
-        ));
+            register,
+            scope,
+        });
     }
     Ok(function)
 }
@@ -409,14 +431,14 @@ mod tests {
             vec![Instruction::return_void()],
         );
         function.push_debug_scope(DebugScope::new(None));
-        function.push_debug_variable(DebugVariable::new(
-            "x",
-            0,
-            0,
-            None,
-            vec![DebugProjection::Deref],
-            vec![DebugRange::new(0, 1)],
-        ));
+        function.push_debug_variable(DebugVariable {
+            local: 0,
+            name: String::from("x"),
+            projections: vec![DebugProjection::Deref],
+            ranges: vec![DebugRange { end: 1, start: 0 }],
+            register: None,
+            scope: 0,
+        });
         assert_eq!(module.push_function(function), Some(0));
         let bytes = encode(&module).unwrap();
         assert_eq!(

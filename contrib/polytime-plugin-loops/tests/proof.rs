@@ -91,6 +91,7 @@ impl Program for Built {
             pc: 0,
             code_size: u32::try_from_usize(steps.len())
                 .expect("a fixture is shorter than an ordinal"),
+            answers: None,
         })
     }
 

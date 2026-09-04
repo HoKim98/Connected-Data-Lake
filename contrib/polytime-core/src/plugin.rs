@@ -100,11 +100,13 @@
 //!   which is what the image *claimed*.
 
 use ::alloc::boxed::Box;
+use ::polyasm_format::access::Span;
+use ::polyasm_format::executable::Opcode;
 use ::polyasm_format::ir::{Attributes, Program};
 
 use ::polyasm_format::plugin::Role;
 
-use crate::{Result, capability::Capabilities};
+use crate::{Result, capability::Capabilities, portable::site::Site};
 
 /// The question one refusal answers.
 ///
@@ -202,14 +204,25 @@ pub trait Guard {
     }
 
     /// Whether one opcode may appear in a body.
+    ///
+    /// The row itself and never its tag. A guard handed a `u32` is handed the
+    /// widest type there is: nothing tells it the set is the registry's, so a
+    /// number naming no row at all is a question it still has to answer, and
+    /// every caller widened an [`Opcode`] it already held to ask.
     #[inline]
-    fn admits_opcode(&self, _opcode: u32) -> bool {
+    fn admits_opcode(&self, _opcode: Opcode) -> bool {
         true
     }
 
     /// Whether one memory access can be lowered without a bound test.
+    ///
+    /// The width is a [`Span`], which is the closed name `polyasm-format`
+    /// gives the seven widths a row can spell. A byte count is the same
+    /// widening [`Self::admits_opcode`] refuses: a guard asked about three
+    /// bytes, or about `u32::MAX`, has to invent an answer for a width no
+    /// instruction of the ISA names.
     #[inline]
-    fn admits_access(&self, _offset: i64, _width: u32) -> bool {
+    fn admits_access(&self, _offset: i64, _width: Span) -> bool {
         true
     }
 
@@ -242,8 +255,10 @@ pub trait Guard {
     }
 
     /// Whether one store may write the cell it names.
+    ///
+    /// The width is a [`Span`], for the reason [`Self::admits_access`] states.
     #[inline]
-    fn admits_write(&self, _offset: i64, _width: u32) -> bool {
+    fn admits_write(&self, _offset: i64, _width: Span) -> bool {
         true
     }
 
@@ -265,11 +280,17 @@ pub trait Guard {
 
     /// Answers a refusal for the body this guard rejected.
     ///
-    /// `refusal` names the answer the lowering acted on, and `record` and
-    /// `pc` name the site that asked for it, so a refusal says what is
-    /// refused and not only where.
+    /// `refusal` names the answer the lowering acted on and `site` names the
+    /// place that asked for it, so a refusal says what is refused and not
+    /// only where.
+    ///
+    /// The site arrives as one value. It stood here as `record: u32, pc: u32`
+    /// side by side, which is the loose pair [`Site`] was written to close:
+    /// both halves are `u32`, so a call with them the wrong way round
+    /// type-checks and every guard below reports the wrong instruction of the
+    /// wrong body while refusing the right thing.
     #[inline]
-    fn refuse(&self, _record: u32, _pc: u32, _refusal: Refusal) -> Result<()> {
+    fn refuse(&self, _site: Site, _refusal: Refusal) -> Result<()> {
         Ok(())
     }
 }
@@ -387,20 +408,18 @@ impl<Ir: Program + ?Sized> Plugin<Ir> for () {}
 /// asking the rest of the chain about it would be asking what a run that never
 /// happens would have done.
 #[derive(Copy, Clone, Debug, Default)]
+/// Assembled by naming both fields and never through a positional
+/// constructor. Which stage runs first is the whole of what a chain says, and
+/// a chain of two guards of the one type is `ChainPlugin<G, G>`, where
+/// `ChainPlugin::new(wide, narrow)` and `ChainPlugin::new(narrow, wide)` are
+/// both well-typed and mean opposite things. Naming `first:` and `second:`
+/// leaves the order on the page at every site that builds one.
 pub struct ChainPlugin<T1, T2> {
     /// The stage run first, whose rewrite the second one receives, and whose
     /// refusal is answered.
     pub first: T1,
     /// The stage run second, over what the first one produced.
     pub second: T2,
-}
-
-impl<T1, T2> ChainPlugin<T1, T2> {
-    /// Reads two stages as one, `first` running before `second`.
-    #[inline]
-    pub const fn new(first: T1, second: T2) -> Self {
-        Self { first, second }
-    }
 }
 
 impl<T1: Guard, T2: Guard> Guard for ChainPlugin<T1, T2> {
@@ -451,7 +470,7 @@ impl<T1: Guard, T2: Guard> Guard for ChainPlugin<T1, T2> {
     /// Both must admit the opcode, so adding a link to a chain can only narrow
     /// what the guest may spell.
     #[inline]
-    fn admits_opcode(&self, opcode: u32) -> bool {
+    fn admits_opcode(&self, opcode: Opcode) -> bool {
         self.first.admits_opcode(opcode) && self.second.admits_opcode(opcode)
     }
 
@@ -459,7 +478,7 @@ impl<T1: Guard, T2: Guard> Guard for ChainPlugin<T1, T2> {
     /// what it is asked about will not see the accesses the first one
     /// refuses, which is the same rule the refusal path states.
     #[inline]
-    fn admits_access(&self, offset: i64, width: u32) -> bool {
+    fn admits_access(&self, offset: i64, width: Span) -> bool {
         self.first.admits_access(offset, width)
             && self.second.admits_access(offset, width)
     }
@@ -489,7 +508,7 @@ impl<T1: Guard, T2: Guard> Guard for ChainPlugin<T1, T2> {
     /// [`Self::admits_access`] so a guard can be read-permissive and
     /// write-restrictive, which a single predicate could not express.
     #[inline]
-    fn admits_write(&self, offset: i64, width: u32) -> bool {
+    fn admits_write(&self, offset: i64, width: Span) -> bool {
         self.first.admits_write(offset, width)
             && self.second.admits_write(offset, width)
     }
@@ -520,9 +539,9 @@ impl<T1: Guard, T2: Guard> Guard for ChainPlugin<T1, T2> {
     /// is skipped once the first has refused. The reason for that asymmetry is
     /// not recorded here.
     #[inline]
-    fn refuse(&self, record: u32, pc: u32, refusal: Refusal) -> Result<()> {
-        self.first.refuse(record, pc, refusal)?;
-        self.second.refuse(record, pc, refusal)
+    fn refuse(&self, site: Site, refusal: Refusal) -> Result<()> {
+        self.first.refuse(site, refusal)?;
+        self.second.refuse(site, refusal)
     }
 }
 
@@ -603,7 +622,7 @@ impl<T: Guard + ?Sized> Guard for &mut T {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn admits_opcode(&self, opcode: u32) -> bool {
+    fn admits_opcode(&self, opcode: Opcode) -> bool {
         (**self).admits_opcode(opcode)
     }
 
@@ -612,7 +631,7 @@ impl<T: Guard + ?Sized> Guard for &mut T {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn admits_access(&self, offset: i64, width: u32) -> bool {
+    fn admits_access(&self, offset: i64, width: Span) -> bool {
         (**self).admits_access(offset, width)
     }
 
@@ -645,7 +664,7 @@ impl<T: Guard + ?Sized> Guard for &mut T {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn admits_write(&self, offset: i64, width: u32) -> bool {
+    fn admits_write(&self, offset: i64, width: Span) -> bool {
         (**self).admits_write(offset, width)
     }
 
@@ -672,8 +691,8 @@ impl<T: Guard + ?Sized> Guard for &mut T {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn refuse(&self, record: u32, pc: u32, refusal: Refusal) -> Result<()> {
-        (**self).refuse(record, pc, refusal)
+    fn refuse(&self, site: Site, refusal: Refusal) -> Result<()> {
+        (**self).refuse(site, refusal)
     }
 }
 
@@ -743,7 +762,7 @@ impl<T: Guard + ?Sized> Guard for Box<T> {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn admits_opcode(&self, opcode: u32) -> bool {
+    fn admits_opcode(&self, opcode: Opcode) -> bool {
         (**self).admits_opcode(opcode)
     }
 
@@ -752,7 +771,7 @@ impl<T: Guard + ?Sized> Guard for Box<T> {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn admits_access(&self, offset: i64, width: u32) -> bool {
+    fn admits_access(&self, offset: i64, width: Span) -> bool {
         (**self).admits_access(offset, width)
     }
 
@@ -785,7 +804,7 @@ impl<T: Guard + ?Sized> Guard for Box<T> {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn admits_write(&self, offset: i64, width: u32) -> bool {
+    fn admits_write(&self, offset: i64, width: Span) -> bool {
         (**self).admits_write(offset, width)
     }
 
@@ -812,8 +831,8 @@ impl<T: Guard + ?Sized> Guard for Box<T> {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn refuse(&self, record: u32, pc: u32, refusal: Refusal) -> Result<()> {
-        (**self).refuse(record, pc, refusal)
+    fn refuse(&self, site: Site, refusal: Refusal) -> Result<()> {
+        (**self).refuse(site, refusal)
     }
 }
 

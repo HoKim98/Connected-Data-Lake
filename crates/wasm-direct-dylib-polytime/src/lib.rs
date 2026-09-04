@@ -132,7 +132,7 @@ pub use ::polyasm_format::work::Work;
 use wasm_direct_core::{default::TryDefault, result::Result};
 
 #[cfg(feature = "std")]
-pub use self::publish::unresolved_imports;
+pub use self::publish::{addresses_guest_memory, unresolved_imports};
 /// Where this process maps the guest's linear memory.
 ///
 /// Re-exported so that the binary publishing the symbol an emitted library
@@ -171,10 +171,14 @@ pub fn host_call_symbol(named: u8) -> String {
 
 /// Compiles one `.poly` into the shared object a run then loads.
 ///
-/// `emitter` is the whole of what a caller decides here, and there is one
-/// lowering left to decide between: the route through `polytime-jit` went
-/// with that crate, so what a guest is emitted by is the machine that owns
-/// the silicon it is emitted for.
+/// `emitter` names which lowering writes the bytes, and there is one lowering
+/// left to decide between: the route through `polytime-jit` went with that
+/// crate, so what a guest is emitted by is the machine that owns the silicon
+/// it is emitted for. `shape` is what the passes are asked to decide about
+/// every body before one instruction is written, and it is a parameter rather
+/// than this crate's own preference because the same policy has to reach the
+/// stepped lane: an artifact emitted under one policy and compared against a
+/// run stepped under another differs in what it was asked.
 ///
 /// Which symbols the library publishes is not among what a caller decides. A
 /// work is entered under the namespace and the name its own image carries, and
@@ -186,9 +190,12 @@ pub fn compile_shared_object(
     poly: &Path,
     out: &Path,
     emitter: Emitter,
+    shape: &::polytime_backend_jit::analysis::ShapeOptions,
 ) -> Result<()> {
     match emitter {
-        Emitter::MachineHost => self::emitter::compile_shared_object(poly, out),
+        Emitter::MachineHost => {
+            self::emitter::compile_shared_object(poly, out, shape)
+        }
     }
 }
 
@@ -219,7 +226,7 @@ pub fn reserve_aot_guest_memory(
         map_result(::polytime_core::portable::container::decode(&bytes_read))?;
     let stack = ::polytime_machine_host::portable::memory::stack_top();
     let Some(bytes) = stack
-        .map(|stack| container.header.memory_bytes().max(stack))
+        .map(|stack| container.header.memory_bytes.max(stack))
         .and_then(Primitive::try_to_usize)
     else {
         refuse!(
@@ -264,7 +271,75 @@ pub fn reserve_aot_guest_memory(
             image.len().min(bytes),
         );
     }
+    self::keep_read_only(base, bytes, artifact.read_only())?;
     Ok(reserved)
+}
+
+/// Makes the object lane refuse the writes the image itself forbids.
+///
+/// The stepping lane asks the host to keep the linker's non-writable extent
+/// and stops testing once it has it. This lane emits no test at all, so
+/// without this the one store that lane refuses this lane performs, and one
+/// body gets two answers depending on which lane retired it. A guest that
+/// wrote where its own image says it may not would then be a measurement that
+/// ran to exit zero while the other lane called the same run trapped.
+///
+/// Each extent is the linker's own and is narrowed inward to whole pages
+/// here, because a page is the smallest thing a host can refuse and a page
+/// reaching past the extent would refuse a byte the image allows. An extent
+/// too short to hold one page therefore keeps nothing, and that is a guest
+/// whose non-writable objects do not fill a page rather than a failure.
+///
+/// # Why every extent and never one hull
+///
+/// The extents arrive as a list and were folded into `[first.start ..
+/// last.end]` before being kept. A linked image puts its writable heap
+/// between two runs of non-writable objects as often as not, and that fold
+/// put the heap inside the window: a guest with a writable heap window of one
+/// page had its first allocation land thirteen thousand bytes past the end of
+/// it, and the run died inside the allocator rather than at any store the
+/// image forbids.
+///
+/// So each extent is kept on its own, which is the answer the list already
+/// held. It costs one call per extent, before the guest is entered. What it
+/// buys is enforced by the page table, so no step of the run pays for it.
+fn keep_read_only(
+    base: *mut u8,
+    bytes: usize,
+    read_only: &[::core::ops::Range<usize>],
+) -> Result<()> {
+    for extent in read_only {
+        if extent.end > bytes {
+            refuse!(
+                InvalidData,
+                "the image forbids writing up to {} of the {bytes} bytes \
+                 this reservation covers",
+                extent.end,
+            )
+        }
+        let start = ::wasm_direct_core::page::page_size_upper(extent.start);
+        let end = ::wasm_direct_core::page::page_size(extent.end);
+        let Some(len) = end.checked_sub(start).filter(|len| *len > 0) else {
+            continue;
+        };
+        let window = base.wrapping_add(start);
+        // SAFETY: the reservation is live and covers `bytes`, this extent
+        // ends no further than `bytes`, and narrowing moves both edges
+        // inward, so this window lies inside the reservation just committed.
+        unsafe {
+            ::polytime_machine_host::virtual_memory::protect_read_at(
+                window, len,
+            )
+        }
+        .map_err(|_| {
+            refused!(
+                PermissionDenied,
+                "the kernel keeps none of the {len} bytes from {start} that \
+                 this image forbids writing"
+            )
+        })?;
+    }
+    Ok(())
 }
 
 /// A global Polytime work engine builder.
@@ -310,6 +385,18 @@ pub struct PolytimeEngineBuilder {
         )
     )]
     emitter: Emitter,
+
+    /// What the shape passes are asked to decide about every body.
+    ///
+    /// Flattened from the crate that owns the passes, so a run and a build
+    /// name the same decision by the same flag and neither restates it. Both
+    /// lanes read it: the emission this crate drives shapes a body before it
+    /// writes an instruction, and the switch loop shapes the same body before
+    /// it steps one. A policy that reached only one lane would make the two
+    /// measurements differ in what they were asked as well as in how they
+    /// answered.
+    #[cfg_attr(feature = "clap", command(flatten))]
+    shape: ::polytime_backend_jit::analysis::ShapeOptions,
 }
 
 impl PolytimeEngineBuilder {
@@ -329,6 +416,7 @@ impl Default for PolytimeEngineBuilder {
         Self {
             emitter: Emitter::default(),
             interpreter: Self::default_interpreter(),
+            shape: ::polytime_backend_jit::analysis::ShapeOptions::default(),
         }
     }
 }
@@ -345,6 +433,7 @@ impl PolytimeEngineBuilder {
         let &Self {
             emitter,
             interpreter,
+            shape,
         } = self;
         if interpreter && !cfg!(feature = "runtime-interpreter") {
             refuse!(
@@ -356,6 +445,7 @@ impl PolytimeEngineBuilder {
         Ok(PolytimeEngine {
             emitter,
             interpreter,
+            shape,
         })
     }
 }
@@ -373,6 +463,9 @@ pub struct PolytimeEngine {
     /// Whether a guest of this engine may retire its steps on the
     /// interpreted lane.
     interpreter: bool,
+
+    /// What the shape passes decide about every body this engine reaches.
+    shape: ::polytime_backend_jit::analysis::ShapeOptions,
 }
 
 impl TryDefault for PolytimeEngine {
@@ -400,6 +493,19 @@ impl PolytimeEngine {
         self.interpreter
     }
 
+    /// Returns what the shape passes decide about every body this engine
+    /// reaches.
+    ///
+    /// Read off the engine by both lanes, so an artifact emitted under one
+    /// policy and a stepped run asked for another cannot be reported as one
+    /// measurement.
+    #[inline]
+    pub const fn shape(
+        &self,
+    ) -> &::polytime_backend_jit::analysis::ShapeOptions {
+        &self.shape
+    }
+
     /// Creates a new [`PolytimeWorkModule`] with given file.
     #[inline]
     pub fn load(
@@ -411,9 +517,17 @@ impl PolytimeEngine {
     }
 
     /// Creates a new [`PolytimeWorkModule`] from exact loaded bytes.
+    ///
+    /// The policy is handed over only where a lane reads it. A build with no
+    /// switch loop shapes nothing on this path, so it hands nothing over
+    /// rather than handing over a decision that would be dropped.
     #[inline]
     pub fn load_bytes(&self, bytes: &[u8]) -> Result<PolytimeWorkModule> {
-        self::work::load(bytes)
+        #[cfg(feature = "runtime-interpreter")]
+        let module = self::work::load(bytes, self.shape);
+        #[cfg(not(feature = "runtime-interpreter"))]
+        let module = self::work::load(bytes);
+        module
     }
 }
 

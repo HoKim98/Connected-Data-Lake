@@ -28,11 +28,35 @@ use ::wasm_direct_core::{
 /// constant carries the same width beside one.
 #[inline]
 fn carries_mask(opcode: Opcode) -> bool {
-    matches!(
-        opcode.operand_layout(),
-        ::polyasm_format::executable::OperandLayout::RegisterU128
-            | ::polyasm_format::executable::OperandLayout::ThreeRegistersU128
-    )
+    crate::schema::schema(opcode).wide_constant
+}
+
+/// What one step becomes when a pass rewrites it.
+///
+/// Every operand field of a step, so that [`Bodies::rewrite`] cannot carry
+/// some of them and leave the rest behind. A pass naming a new row has to
+/// answer what that row reads out of each field, and the type is what makes
+/// it answer: there is no way to spell "this opcode, and whatever was in the
+/// immediate before".
+///
+/// The transfer a step reaches is not here. A landing is a position in the
+/// body rather than an operand of the row, every pass that rewrites a step
+/// sets it separately, and one carried here would be a second place to say
+/// where a branch goes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Rewritten {
+    /// The registry row this step becomes.
+    pub opcode: Opcode,
+    /// The registers that row names, in schema order.
+    pub regs: [u8; 6],
+    /// The signed immediate that row names, where it names one.
+    ///
+    /// A row whose schema names none leaves the field the decoder would have
+    /// left, which is not a sentinel because no reading of such a row looks
+    /// at it.
+    pub immediate: i64,
+    /// The unsigned word that row names, where it names one.
+    pub aux: u32,
 }
 
 /// One decoded instruction in the form the passes rewrite.
@@ -53,6 +77,24 @@ pub struct Step {
     /// a target computes it, and one addition on a reserved index would hand
     /// back a real step number the emitter would then jump to.
     pub target: Option<u32>,
+    /// The image address a relocation resolved for this step.
+    ///
+    /// A field of its own and not the one above, which is what
+    /// [`::polyasm_format::decode::Fields`] and
+    /// [`::polytime_core::portable::decode`] both split it into first. The two
+    /// numbers are spelled in the same four wire bytes and are not the same
+    /// number: a target is a displacement from the step that carries it, and
+    /// this is a place in the linked image. Held together, `Xpcadd` was a row
+    /// with two statements — every reader that rebased the field against the
+    /// record turned a record's address into a step of the body making the
+    /// reference, and every pass that scrubbed the field for a row naming no
+    /// landing scrubbed the address.
+    ///
+    /// Not an `Option`, for the reason `Fields` states: nothing resolves this,
+    /// the decoder read the bytes the linker wrote the way it read an
+    /// immediate. A row that names no address never looks, exactly as a row
+    /// carrying no wide immediate never looks at [`Step::mask`].
+    pub address: u32,
     /// Where this step's jump table begins in the table arena.
     pub table: u32,
     /// How many arms this step's jump table carries.
@@ -85,7 +127,7 @@ impl Step {
     pub const fn closes(&self) -> bool {
         matches!(
             self.opcode,
-            Opcode::Ret | Opcode::Jump | Opcode::XJump | Opcode::Trap
+            Opcode::Ret | Opcode::Jump | Opcode::Trap
         )
     }
 
@@ -93,40 +135,9 @@ impl Step {
     pub const fn transfers(&self) -> bool {
         matches!(
             self.opcode,
-            Opcode::Jump | Opcode::XJump | Opcode::BrTable32
-        ) || self.branches()
-            || self.calls()
-    }
-
-    /// Answers whether this step branches on a condition.
-    pub const fn branches(&self) -> bool {
-        let tag = self.opcode.tag();
-        tag >= Opcode::BrIf.tag() && tag <= Opcode::BrIfXugteq64U32.tag()
-    }
-
-    /// Answers whether this step enters another body.
-    pub const fn calls(&self) -> bool {
-        matches!(
-            self.opcode,
-            Opcode::Call
-                | Opcode::Call1
-                | Opcode::Call2
-                | Opcode::Call3
-                | Opcode::Call4
-                | Opcode::CallIndirect
-                | Opcode::CallIndirectHost
-        )
-    }
-
-    /// Answers whether this step is one of the four frame instructions.
-    pub const fn frames(&self) -> bool {
-        matches!(
-            self.opcode,
-            Opcode::PushFrame
-                | Opcode::PopFrame
-                | Opcode::StackAlloc32
-                | Opcode::StackFree32
-        )
+            Opcode::Jump | Opcode::BrTable32
+        ) || ::polyasm_format::transfer::branches(self.opcode)
+            || ::polyasm_format::transfer::calls(self.opcode)
     }
 
     /// Answers whether this step reads the frame the body stands in.
@@ -205,8 +216,7 @@ impl Step {
         self.transfers()
             && !matches!(
                 self.opcode,
-                Opcode::XJump
-                    | Opcode::CallIndirect
+                Opcode::CallIndirect
                     | Opcode::CallIndirectHost
                     | Opcode::BrTable32
             )
@@ -232,6 +242,15 @@ pub struct Body {
     pub code_size: u32,
     /// Whether this body's frame is dropped.
     pub frame_elided: bool,
+    /// How many registers this body's answer occupies, absent where the image
+    /// states no count.
+    ///
+    /// Read off the linked function's declared returns through
+    /// [`::polyasm_format::answer::answered`] and never counted here. The
+    /// image carried the declaration all along and this arena dropped it at
+    /// the boundary, which is why a machine reaching a `Ret` had nothing to
+    /// read and wrote back everything it held.
+    pub answers: Option<u32>,
 }
 
 /// Every step, body and byte one opened program carries.
@@ -312,7 +331,7 @@ impl Bodies {
         let decoded = decode::decode(&linked.functions)?;
         let mut opened = Self {
             data: linked.data.clone(),
-            entry: header.entry(),
+            entry: header.entry,
             ..Default::default()
         };
         for raw in &linked.functions {
@@ -332,8 +351,7 @@ impl Bodies {
                         "a body reaches past its own last step into another"
                     )
                 }
-                let arms: Vec<Option<u32>> =
-                    instruction.targets.iter().copied().map(Some).collect();
+                let arms = &instruction.arms;
                 let Some(table_len) = u32::try_from_usize(arms.len()) else {
                     bail!(
                         OutOfMemory,
@@ -341,7 +359,7 @@ impl Bodies {
                          can name"
                     )
                 };
-                let table = opened.push_table(&arms)?;
+                let table = opened.push_table(arms)?;
                 let mask =
                     opened.push_mask(instruction.opcode, instruction.mask)?;
                 opened.push_step(Step {
@@ -350,6 +368,7 @@ impl Bodies {
                     immediate: instruction.immediate,
                     aux: instruction.aux,
                     target: instruction.target_index,
+                    address: instruction.address,
                     table,
                     table_len,
                     mask,
@@ -376,6 +395,7 @@ impl Bodies {
                 pc: raw.start,
                 code_size: raw.code_size,
                 frame_elided: false,
+                answers: ::polyasm_format::answer::answered(&raw.returns),
             })?;
         }
         Ok(opened)
@@ -412,10 +432,24 @@ impl Bodies {
     /// Refuses at the numbering limit so that [`Bodies::records`] may answer
     /// its count without a fallible conversion: the refusal here is what
     /// proves the length fits, and it is the only place that can prove it.
+    ///
+    /// Refuses a body that begins at or before the one before it, which is
+    /// what [`Bodies::owning`] searches on. Both doors push a body's steps
+    /// and then the body, so `first` is the arena's length at the moment the
+    /// record was opened and rises with every record — and a search that
+    /// rests on that has to be able to say so. This is where it is said: an
+    /// order nothing proved is an order a binary search silently reads the
+    /// wrong body out of.
     #[inline]
     pub(crate) fn push_body(&mut self, body: Body) -> Result<()> {
         if u32::try_from_usize(self.bodies.len() + 1).is_none() {
             bail!(OutOfMemory, "more records than the numbering can name")
+        }
+        if self.bodies.last().is_some_and(|last| last.first >= body.first) {
+            bail!(
+                InvalidData,
+                "a record begins at or before the record pushed before it"
+            )
         }
         self.bodies.push(body);
         Ok(())
@@ -507,12 +541,28 @@ impl Bodies {
         &mut self.steps
     }
 
-    /// Answers one step's jump table, as step indices.
+    /// Answers one step's jump table, as indices **into the record that holds
+    /// it**.
+    ///
+    /// Record-local and not program-wide, which is the numbering every other
+    /// landing in [`::polyasm_format::ir`] is stated in: a transfer's target
+    /// and a table's arms are one kind of number, and an arena holding them
+    /// in two numberings makes one row carry two. It is also the only
+    /// numbering [`Program::at`] can lend, because a row borrows its arms
+    /// straight out of this arena and `&self` has nowhere to put rebased
+    /// copies.
+    ///
+    /// A reader that wants the flat index asks [`Bodies::owning`] for the
+    /// record's window and rebases through [`program_target`]. That is one
+    /// function called at each of them and not the same sum written out
+    /// again.
     ///
     /// A step whose recorded span does not sit inside the arena answers no
     /// arms rather than reaching past it: the span is written by
     /// [`Bodies::push_table`] and read back here, and a table that names
     /// arms nothing wrote is a switch with no cases, not a fault.
+    ///
+    /// [`Program::at`]: ::polyasm_format::ir::Program::at
     #[inline]
     pub fn table(&self, step: &Step) -> &[Option<u32>] {
         let start = step.table.to_usize();
@@ -561,6 +611,37 @@ impl Bodies {
         body.first.to_usize()..body.first.saturating_add(body.count).to_usize()
     }
 
+    /// Answers where the record holding one step sits in the flat array.
+    ///
+    /// A search over the bodies and not arithmetic on the index, because
+    /// nothing here says the arena is covered without gaps and a body whose
+    /// extent outran the arena covers no step at all. A step no body claims
+    /// answers `None`, and every reader of a record-local landing is then
+    /// refusing rather than rebasing against whichever record happened to be
+    /// first.
+    ///
+    /// A binary search and not a walk, because [`Bodies::live_within`] asks
+    /// this of every transfer of every body and a walk over five thousand
+    /// records at each of them is the pass rather than a step in it. What
+    /// makes the search legal is the refusal in [`Bodies::push_body`]: bodies
+    /// rise by `first`, and a search resting on an order nothing proved reads
+    /// the wrong record out of a arena that arrived some other way.
+    ///
+    /// The containment is still tested after the search. `partition_point`
+    /// answers the last record beginning at or before the index, which is the
+    /// only candidate; whether the index is inside its extent is a second
+    /// question, and a record whose extent ended earlier holds nothing here.
+    #[inline]
+    pub fn owning(&self, index: u32) -> Option<Window> {
+        let at = index.to_usize();
+        let after = self.bodies.partition_point(|body| body.first <= index);
+        let body = self.bodies.get(after.checked_sub(1)?)?;
+        Self::range(body).contains(&at).then_some(Window {
+            first: body.first,
+            count: body.count,
+        })
+    }
+
     /// Answers the steps one body owns, and nothing where its extent is past
     /// the arena.
     ///
@@ -582,7 +663,7 @@ impl Bodies {
         self.steps.get_mut(Self::range(body)).unwrap_or_default()
     }
 
-    /// Replaces one step's instruction and registers.
+    /// Replaces one step with the row it becomes, operands and all.
     ///
     /// A step is what it is decoded as and nothing else. There is no wire form
     /// kept beside it: the bytes a record arrived as are read once, in
@@ -590,22 +671,56 @@ impl Bodies {
     /// in step with. Anything that needs bytes again encodes them from the
     /// step, because a copy of the operands would go stale the first time a
     /// pass moved a transfer, which an earlier pass did.
-    pub fn rewrite(&mut self, index: usize, opcode: Opcode, regs: [u8; 6]) {
+    ///
+    /// **Every operand field moves, and that is the whole of why this takes a
+    /// [`Rewritten`] rather than an opcode and registers.** This replaced two
+    /// fields and left `immediate` and `aux` holding whatever the row being
+    /// overwritten had put there, which is a step claiming to be one row while
+    /// carrying another's comparand. It survived because the one pass that
+    /// rewrote a branch could only reach the fourteen spellings that compare
+    /// two registers and read no immediate at all — so the gap was invisible
+    /// for exactly as long as a hand-written table kept the other thirty-two
+    /// out of reach. A row is its operands; handing over half of them is
+    /// handing over a different row.
+    pub fn rewrite(&mut self, index: usize, into: Rewritten) {
         let Some(step) = self.steps.get_mut(index) else {
             return;
         };
-        step.opcode = opcode;
-        step.regs = regs;
+        step.opcode = into.opcode;
+        step.regs = into.regs;
+        step.immediate = into.immediate;
+        step.aux = into.aux;
     }
 
-    /// Answers the first live step at or after `index`, or `None` where the
-    /// walk runs off the end or where `index` itself names no step.
+    /// Answers the first live step at or after `index` **without leaving the
+    /// record that holds it**.
     ///
-    /// Takes and answers an `Option` so that a caller threading one target
-    /// into another never has to invent a spelling for the absent case.
-    pub fn live_at(&self, index: Option<u32>) -> Option<u32> {
-        let mut cursor = index?.to_usize();
-        while let Some(step) = self.steps.get(cursor) {
+    /// `None` where `index` names no step, where no record claims it, or
+    /// where every step from it to the end of its record is dead. Takes and
+    /// answers an `Option` so that a caller threading one target into another
+    /// never has to invent a spelling for the absent case.
+    ///
+    /// **The bound is the whole of it.** This walked the flat array, so a
+    /// transfer whose landing and every step after it in its own record were
+    /// dropped resolved to the first live step of *the next record* — and
+    /// [`crate::analysis::passes::thread_jumps`] then wrote that back as the
+    /// transfer's target. A jump may not leave the body it sits in, so the
+    /// arena held a transfer that no reading of it can be right about: the
+    /// walk resolves a landing against the ordinals of the body it is
+    /// directing and finds none, and the trait states a landing within a
+    /// record and has no number for one outside.
+    ///
+    /// It was invisible for as long as the door that reads the arena back
+    /// answered `None` for the whole row. It is visible now because that door
+    /// refuses one row rather than answering nothing, which is what a refusal
+    /// is for.
+    pub fn live_within(&self, index: Option<u32>) -> Option<u32> {
+        let index = index?;
+        let window = self.owning(index)?;
+        let end = window.first.checked_add(window.count)?.to_usize();
+        let mut cursor = index.to_usize();
+        while cursor < end {
+            let step = self.steps.get(cursor)?;
             if step.live {
                 return u32::try_from(cursor).ok();
             }
@@ -614,24 +729,68 @@ impl Bodies {
         None
     }
 
+    /// Answers the record one call step enters, or why it enters none.
+    ///
+    /// The body is found by the **range** the target sits inside and never by
+    /// matching a first step, and then the target is held against that body's
+    /// first *live* step. Both halves are needed and each covers what the
+    /// other cannot: a body whose own first step a pass dropped is entered at
+    /// the first step that survived, so matching `first` answers nothing for
+    /// it; and an empty body's first live step is the next body's, so
+    /// matching on the live step alone answers whichever body the search
+    /// reached first.
+    ///
+    /// It stands here and not beside either caller because it had two
+    /// readings. The walk read it this way and the door that answers
+    /// [`::polyasm_format::ir::Program::callee`] read it by matching `first`,
+    /// so a call that a pass had retargeted onto the first surviving step of
+    /// its callee was a call the walk directed and the door refused — one
+    /// program, one call, two answers.
+    ///
+    /// A step that is no direct call is the caller's question and not this
+    /// one's: this answers where a call goes, and asking it of a row that
+    /// makes no call is asking the wrong thing.
+    pub fn entered(&self, step: &Step) -> Result<u32> {
+        let Some(target) = self.live_within(step.target) else {
+            bail!(InvalidData, "a call names nothing that survived")
+        };
+        let Some(body) = self
+            .bodies
+            .iter()
+            .find(|body| Self::range(body).contains(&target.to_usize()))
+        else {
+            bail!(InvalidData, "a call reaches outside every body")
+        };
+        if self.live_within(Some(body.first)) != Some(target) {
+            bail!(InvalidData, "a call reaches into the middle of a body")
+        }
+        Ok(body.record)
+    }
+
     /// Marks every step some transfer in the program lands on.
     pub fn mark_landings(&mut self) {
         for step in &mut self.steps {
             step.landed = false;
         }
         let mut landings = Vec::new();
-        for step in &self.steps {
-            if !step.live {
-                continue;
-            }
-            if let Some(target) = step.target {
-                landings.push(target);
-            }
-            for arm in self.table(step).iter().flatten() {
-                landings.push(*arm);
-            }
-        }
         for body in &self.bodies {
+            let held = Window {
+                first: body.first,
+                count: body.count,
+            };
+            for step in self.window(body) {
+                if !step.live {
+                    continue;
+                }
+                if let Some(target) = step.target {
+                    landings.push(target);
+                }
+                for arm in self.table(step) {
+                    if let Some(landing) = self::program_target(*arm, held) {
+                        landings.push(landing);
+                    }
+                }
+            }
             landings.push(body.first);
         }
         for landing in landings {
@@ -640,4 +799,57 @@ impl Bodies {
             }
         }
     }
+}
+
+/// Where one record's steps sit in the flat array this crate holds.
+///
+/// A pair with names because the two are the same type. `first` is an index
+/// into the whole program and `count` is a length, and nothing about `u32`
+/// says which is which — a call handing them over the other way round rebases
+/// every transfer of the record against its own length and compiles without a
+/// word. Both readings below take this rather than two numbers, so there is
+/// one place the pair is built and the compiler holds every caller to it.
+///
+/// It stands here, beside the arena, and not beside the one door that used to
+/// rebase: the flat numbering is this file's, and a jump table's arms are
+/// held record-local, so the two readings are what every reader of a landing
+/// goes through and not one module's private arithmetic.
+#[derive(Copy, Clone, Debug)]
+pub struct Window {
+    /// The index this record's first step sits at.
+    pub first: u32,
+    /// How many steps this record owns.
+    pub count: u32,
+}
+
+/// Rebases a program-wide step index onto the record that holds it.
+///
+/// This crate holds every step of every record in one flat array, and
+/// [`::polyasm_format::ir`] states a landing **within** a record, so an index
+/// leaving this type has the record's own start subtracted. Handing the flat
+/// index straight through names a step of some other record, and every pass
+/// that follows a branch through the trait follows it somewhere else
+/// entirely.
+///
+/// Anything that cannot be rebased answers `None`: no index at all, one below
+/// the record's start, or one at or past its last step. Those are the same
+/// three refusals `polytime-core` makes when it builds its own view of a
+/// program, and the two have to agree or one program read two ways would
+/// disagree with itself.
+#[inline]
+pub fn local_target(target: Option<u32>, window: Window) -> Option<u32> {
+    let local = target?.checked_sub(window.first)?;
+    (local < window.count).then_some(local)
+}
+
+/// Rebases a record-local step index into the flat array this crate holds.
+///
+/// The inverse of [`local_target`]. A local index at or past the record's own
+/// step count names no step of that record, so it answers `None` rather than
+/// the step of whichever record happens to follow it.
+#[inline]
+pub fn program_target(local: Option<u32>, window: Window) -> Option<u32> {
+    let local = local?;
+    (local < window.count).then_some(())?;
+    window.first.checked_add(local)
 }

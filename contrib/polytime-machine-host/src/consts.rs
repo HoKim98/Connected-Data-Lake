@@ -275,13 +275,81 @@ pub const ATOMIC_OPERAND: u8 = HELD[1];
 /// holding the value observed nor the register holding the operand.
 pub const ATOMIC_FOLD: u8 = HELD[2];
 
+/// The host register a counted run of memory counts its bytes down in.
+///
+/// Named by the encoding and not chosen here: the repeat prefix reads this one
+/// register and no other, which is the same register the variable-count shift
+/// is held to, so it is derived from [`SHIFT_COUNT`] rather than written a
+/// second time. It is the first of [`HELD`], which every counted run frees by
+/// spilling the cache ahead of itself.
+pub const RUN_COUNT: u8 = SHIFT_COUNT;
+
+/// The host register a counted run of memory writes through.
+///
+/// Named by the encoding, which is why it is derived from [`FILE`] rather than
+/// written as a number: the register the repeated store writes through is the
+/// one a body is handed its register file in, and the two being the same
+/// register is the whole reason a counted run puts the file on this host's
+/// stack for its length.
+pub const RUN_DESTINATION: u8 = FILE;
+
+/// The host register a counted run of memory reads through.
+///
+/// Named by the encoding, and the same register the base of guest linear
+/// memory arrives in, which is why it is derived from [`MEMORY`]. A copy is
+/// therefore preceded by the address arithmetic that turns a guest pointer
+/// into a host one *before* the base is overwritten, and the base is put on
+/// this host's stack for the length of the step.
+pub const RUN_SOURCE: u8 = MEMORY;
+
+/// The host register a counted fill repeats out of.
+///
+/// The accumulator, whose low byte is the one the repeated store writes, so it
+/// is derived from [`SCRATCH`]. Nothing else may be named: the encoding fixes
+/// it the way it fixes the count and the two pointers.
+pub const RUN_VALUE: u8 = SCRATCH;
+
+/// The host register a counted run of memory forms its destination address in
+/// before that address is moved into [`RUN_DESTINATION`].
+///
+/// The second of [`HELD`], taken the way an atomic takes its three and for the
+/// same reason: the cache is spilled ahead of the step, so nothing a guest
+/// named is standing in it. It cannot be [`RUN_VALUE`], which a fill reads
+/// its byte out of.
+pub const RUN_ADDRESS: u8 = HELD[1];
+
+/// The host register a counted run of memory forms its source address in.
+///
+/// The third of [`HELD`], and a third member distinct from the two above for
+/// the reason [`ATOMIC_FOLD`] is distinct from the two above it: the three
+/// addresses a copy forms are live at once, so no two of them may be one
+/// register.
+pub const RUN_ORIGIN: u8 = HELD[2];
+
+/// How far a counted run steps back to reach the last byte of a range
+/// from one past its end.
+///
+/// One, written as the width of the unit a counted run counts in rather than
+/// as a literal, so that the unit the count is spelled in and the unit the
+/// addresses move by are one statement. A descending copy is entered at the
+/// last byte of each range, and the address the arithmetic ahead of it forms
+/// is the first byte plus the count, which is one past the last.
+///
+/// The unreachable arm answers [`i32::MAX`] for the reason [`POINTER_BYTES`]
+/// does: a step back that far is refused by the encoder rather than silently
+/// taken for a small one.
+pub const RUN_STRIDE: i32 = match mem::size_of::<u8>().try_to_i32() {
+    Some(bytes) => bytes,
+    None => i32::MAX,
+};
+
 /// How many bytes the displacement at the tail of a transfer occupies.
 ///
 /// Four, written as the size of the type the distance is spelled in so that
 /// widening that type carries the patch site with it. A branch is emitted
 /// before its target has an address, and the patch reaches back exactly this
 /// far from the end of the instruction, so the number the encoder subtracts
-/// and the number [`crate::encode::Assembler::resolve`] writes are one
+/// and the number [`crate::arch::x86_64::Assembler::resolve`] writes are one
 /// statement rather than two literals that could drift apart.
 pub const DISPLACEMENT_BYTES: usize = mem::size_of::<i32>();
 
@@ -543,6 +611,33 @@ pub const SHIFT_COUNT: u8 = 1;
 /// Two, from the same group-3 table as [`NEGATE_EXTENSION`].
 pub const NOT_EXTENSION: u8 = 2;
 
+/// The instructions that occupy bytes and do nothing, one per length.
+///
+/// The table is read by its index, so the entry at `n` is exactly `n` bytes
+/// long and a caller asking for a gap of `n` writes one instruction rather
+/// than counting single-byte fillers. The first entry is empty because a gap
+/// of no bytes is written by writing nothing, and every other entry is the
+/// architecture's own multi-byte no-operation at that length: `0x0f 0x1f`
+/// with a ModRM byte naming a memory operand nothing reads, widened by the
+/// displacement forms and by the operand-size prefix.
+///
+/// Single-byte fillers were the other spelling and are not used, because a
+/// gap of nine of them is nine instructions the front end decodes for
+/// nothing, and the whole point of a gap is to leave the fetch that follows
+/// it more room rather than less.
+pub const NO_OPERATION: [&[u8]; 10] = [
+    &[],
+    &[0x90],
+    &[0x66, 0x90],
+    &[0x0f, 0x1f, 0x00],
+    &[0x0f, 0x1f, 0x40, 0x00],
+    &[0x0f, 0x1f, 0x44, 0x00, 0x00],
+    &[0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00],
+    &[0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00],
+    &[0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
+    &[0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
+];
+
 /// The position a bit scan is made to answer when its operand is zero.
 ///
 /// Minus one, and it is arithmetic: the
@@ -581,20 +676,6 @@ pub const POINTER_BYTES: i32 =
 /// handles fits in a byte because the bank is this wide, and stating that here
 /// is what lets [`GUEST_STACK_POINTER`] be derived rather than restated.
 pub const REGISTER_NAME_WIDTH: u8 = 32;
-
-/// The first guest register of PolyASM's callee-saved bank.
-///
-/// Sixteen. The bank is the upper half of the register set, and the saved-set
-/// bit `n` a frame carries names register `SAVED_BANK_FIRST + n`. It is the
-/// specification's split and not a choice made here.
-pub const SAVED_BANK_FIRST: u8 = 16;
-
-/// How many registers the callee-saved bank holds.
-///
-/// Sixteen, the upper half of the thirty-two-register set, which is also how
-/// many bits of a saved set can ever be meaningful. A walk over more bits
-/// would read past the bank the specification names.
-pub const SAVED_BANK_WIDTH: u8 = 16;
 
 /// The saved-register set of a frame that preserves nothing.
 ///
@@ -679,21 +760,24 @@ pub const SINGLE_WIDTH_VALUE_MASK: u64 = 0xffff_ffff;
 /// stack instead of failing.
 pub const STACK: u8 = 4;
 
-/// The bytes one entry of the flat step table occupies.
-///
-/// Sixteen is what the entry's fields sum to (kind, auxiliary opcode, the
-/// register operands and one immediate), and it is a power of two, so the
-/// address of step `n` is an index shifted rather than multiplied and no entry
-/// straddles a cache line boundary it need not. The table is written into a
-/// slice the caller lends, so the writer and every reader have to agree on this
-/// stride exactly; naming it once is what makes that agreement structural.
-pub const STEP_BYTES: usize = 16;
-
 /// The opcode extension digit that spells a subtract with a constant.
 ///
 /// Five, from the same group-1 table as [`ADD_EXTENSION`]. It is what a frame
 /// opening uses to move the guest stack pointer down.
 pub const SUBTRACT_EXTENSION: u8 = 5;
+
+/// The window width at which every address is already at a window head.
+///
+/// Written as the size of the unit the code buffer is indexed in, so a
+/// machine whose code is counted in something wider carries that width here
+/// with it, and never as a bare one.
+///
+/// It is a width and not an off switch. A landing sought at this width is
+/// already where it is asked to be and no gap is written, which is the
+/// emission this machine made before a window was named; so the handle that
+/// carries it has one kind of answer, a number of bytes, and a reader of it
+/// never has to hold two.
+pub const UNSEATED_WINDOW: usize = mem::size_of::<u8>();
 
 /// The byte offset of the vector bank in the guest register file.
 ///
@@ -816,6 +900,15 @@ pub const VECTOR_LANE_SLOTS: usize = match VECTOR_LANES.try_to_usize() {
 /// halves never write the same lane and their union is the whole answer.
 pub const VECTOR_LANE_ZEROED: u8 = 0x80;
 
+/// The second opcode byte of the floating addition.
+///
+/// `0x58`, which spells `addss` at single precision and `addsd` at double,
+/// told apart by the prefix the assembler writes ahead of it. Named because
+/// the one place this machine adds a value to itself is the doubling that
+/// ends an unsigned whole-register conversion, and a bare byte at that call
+/// site says nothing about which instruction it is.
+pub const FLOAT_ADD: u8 = 0x58;
+
 /// Bytes one guest register occupies when a frame preserves it.
 ///
 /// Eight, stated as an access width because that is the shape the store and
@@ -867,14 +960,6 @@ pub(crate) const RETURNED: u8 = 0;
 /// eight-megabyte stack, and it is one host page, so the scrub touches one
 /// page worth of lines and no more.
 pub(crate) const STACK_RESET_WINDOW: usize = 4 * 1024;
-
-/// The widest register list one decoded instruction names.
-///
-/// Three, which is the widest operand layout PolyASM spells: a destination
-/// and two sources. Every instruction this machine executes is read into a
-/// list of this width, so a layout naming a fourth register fails to decode
-/// rather than being silently truncated.
-pub(crate) const STEP_REGISTERS: usize = 3;
 
 /// How a comparison answers when it holds.
 ///

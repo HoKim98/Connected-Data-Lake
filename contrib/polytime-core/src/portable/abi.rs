@@ -47,12 +47,25 @@ impl ResultRegister {
                 }
                 AbiType::I128 | AbiType::F128 => Err(failure(
                     ErrorKind::InvalidArgument,
-                    Site::new(function.record, entry),
+                    Site {
+                        function: function.record,
+                        pc: entry,
+                    },
                 )),
             },
-            _ => Err(failure(
+            [_] => Err(failure(
                 ErrorKind::InvalidArgument,
-                Site::new(function.record, entry),
+                Site {
+                        function: function.record,
+                        pc: entry,
+                    },
+            )),
+            [_, _, ..] => Err(failure(
+                ErrorKind::InvalidArgument,
+                Site {
+                        function: function.record,
+                        pc: entry,
+                    },
             )),
         }
     }
@@ -90,7 +103,10 @@ pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
     if args.len() != function.params.len() {
         return Err(failure(
             ErrorKind::InvalidArgument,
-            Site::new(function.record, entry),
+            Site {
+                        function: function.record,
+                        pc: entry,
+                    },
         ));
     }
     let mut next_float = 0;
@@ -99,7 +115,10 @@ pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
         if !normal_scalar(param) {
             return Err(failure(
                 ErrorKind::InvalidArgument,
-                Site::new(function.record, entry),
+                Site {
+                        function: function.record,
+                        pc: entry,
+                    },
             ));
         }
         match param.ty() {
@@ -107,21 +126,30 @@ pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
                 if next_integer == INTEGER_ARGUMENT_REGISTERS {
                     return Err(failure(
                         ErrorKind::InvalidArgument,
-                        Site::new(function.record, entry),
+                        Site {
+                        function: function.record,
+                        pc: entry,
+                    },
                     ));
                 }
                 let slot =
                     registers.get_mut(next_integer).ok_or_else(|| {
                         failure(
                             ErrorKind::InvalidArgument,
-                            Site::new(function.record, entry),
+                            Site {
+                        function: function.record,
+                        pc: entry,
+                    },
                         )
                     })?;
                 *slot = canonical_argument(param.ty(), argument).ok_or_else(
                     || {
                         failure(
                             ErrorKind::InvalidArgument,
-                            Site::new(function.record, entry),
+                            Site {
+                        function: function.record,
+                        pc: entry,
+                    },
                         )
                     },
                 )?;
@@ -131,20 +159,29 @@ pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
                 if next_float == FLOAT_ARGUMENT_REGISTERS {
                     return Err(failure(
                         ErrorKind::InvalidArgument,
-                        Site::new(function.record, entry),
+                        Site {
+                        function: function.record,
+                        pc: entry,
+                    },
                     ));
                 }
                 let slot = floating.get_mut(next_float).ok_or_else(|| {
                     failure(
                         ErrorKind::InvalidArgument,
-                        Site::new(function.record, entry),
+                        Site {
+                        function: function.record,
+                        pc: entry,
+                    },
                     )
                 })?;
                 *slot = canonical_argument(param.ty(), argument).ok_or_else(
                     || {
                         failure(
                             ErrorKind::InvalidArgument,
-                            Site::new(function.record, entry),
+                            Site {
+                        function: function.record,
+                        pc: entry,
+                    },
                         )
                     },
                 )?;
@@ -153,7 +190,10 @@ pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
             AbiType::I128 | AbiType::F128 => {
                 return Err(failure(
                     ErrorKind::InvalidArgument,
-                    Site::new(function.record, entry),
+                    Site {
+                        function: function.record,
+                        pc: entry,
+                    },
                 ));
             }
         }
@@ -182,6 +222,25 @@ pub fn canonical_argument(ty: AbiType, argument: u64) -> Option<u64> {
 #[inline]
 pub fn normal_scalar(param: AbiParam) -> bool {
     param.purpose() == AbiPurpose::Normal && param.struct_size().is_none()
+}
+
+/// Answers the integer register one scalar argument position arrives in.
+///
+/// [`initialize_arguments`] fills the integer file from its first register
+/// upwards, one register to a scalar argument, so an argument's position *is*
+/// the register it lands in. This reads that rule rather than restating a
+/// numbering of its own: a caller that wants to name where an argument sits
+/// asks here, and the two cannot part.
+///
+/// `None` where the position reaches past [`INTEGER_ARGUMENT_REGISTERS`],
+/// which is an argument the register file does not carry at all and never a
+/// register number wrapped back into range.
+#[inline]
+pub fn integer_argument_register(position: usize) -> Option<u8> {
+    if position >= INTEGER_ARGUMENT_REGISTERS {
+        return None;
+    }
+    u8::try_from(position).ok()
 }
 
 /// One ABI refusal at the parameter slot the walk had reached.

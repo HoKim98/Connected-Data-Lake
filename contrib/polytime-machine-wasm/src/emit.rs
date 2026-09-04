@@ -49,10 +49,14 @@ use ::polyasm_format::{
     access::{Access, AddressFamily, Direction, Value},
     bank::Bank as Declared,
     executable::{ByteOrder, Opcode},
+    immediate::Immediate,
     packed::{Lane, packed},
     place::{self, Placement},
+    width::{
+        Extension, Width as Tested, condition as condition_width, extension,
+        precision, width as carried_width,
+    },
 };
-use ::polytime_core::portable::decode::MemoryHelper;
 use ::polytime_core::{
     Result,
     capability::{
@@ -109,65 +113,16 @@ use crate::{
         OP_I64_TRUNC_F32_S, OP_I64_TRUNC_F32_U, OP_I64_TRUNC_F64_S,
         OP_I64_TRUNC_F64_U, OP_I64_XOR, OP_LOCAL_GET, OP_LOCAL_SET, OP_LOOP,
         OP_PREFIX_MISC, OP_PREFIX_VECTOR, OP_RETURN, OP_SELECT, OP_UNREACHABLE,
-        PAGE_BYTES, REGISTER_BANKS_NARROW, REGISTER_BYTES,
-        SELECT_CONDITION_SLOT, SELECT_FALSE_SLOT, SELECT_TRUE_SLOT,
-        SHUFFLE_LANE_BITS, SHUFFLE_LANES, SHUFFLE_REACH, SHUFFLE_RIGHT_SLOT,
-        SIGN_SHIFT, SOURCE_SLOT, VECTOR_BYTES, VECTOR_F32X4_ABS,
-        VECTOR_F32X4_ADD, VECTOR_F32X4_CEIL, VECTOR_F32X4_CONVERT_I32X4_S,
-        VECTOR_F32X4_CONVERT_I32X4_U, VECTOR_F32X4_DEMOTE_F64X2_ZERO,
-        VECTOR_F32X4_DIV, VECTOR_F32X4_EQ, VECTOR_F32X4_FLOOR, VECTOR_F32X4_LE,
-        VECTOR_F32X4_LT, VECTOR_F32X4_MAX, VECTOR_F32X4_MIN, VECTOR_F32X4_MUL,
-        VECTOR_F32X4_NE, VECTOR_F32X4_NEAREST, VECTOR_F32X4_NEG,
-        VECTOR_F32X4_SPLAT, VECTOR_F32X4_SQRT, VECTOR_F32X4_SUB,
-        VECTOR_F32X4_TRUNC, VECTOR_F64X2_ABS, VECTOR_F64X2_ADD,
-        VECTOR_F64X2_CEIL, VECTOR_F64X2_DIV, VECTOR_F64X2_EQ,
-        VECTOR_F64X2_FLOOR, VECTOR_F64X2_LE, VECTOR_F64X2_LT, VECTOR_F64X2_MAX,
-        VECTOR_F64X2_MIN, VECTOR_F64X2_MUL, VECTOR_F64X2_NE,
-        VECTOR_F64X2_NEAREST, VECTOR_F64X2_NEG, VECTOR_F64X2_PROMOTE_LOW_F32X4,
-        VECTOR_F64X2_SPLAT, VECTOR_F64X2_SQRT, VECTOR_F64X2_SUB,
-        VECTOR_F64X2_TRUNC, VECTOR_I8X16_ABS, VECTOR_I8X16_ADD,
-        VECTOR_I8X16_ADD_SAT_S, VECTOR_I8X16_ADD_SAT_U, VECTOR_I8X16_ALL_TRUE,
-        VECTOR_I8X16_AVGR_U, VECTOR_I8X16_BITMASK, VECTOR_I8X16_EQ,
+        PAGE_BYTES, REFUSED_KIND, REGISTER_BANKS_NARROW, REGISTER_BYTES,
+        RESERVES_NOTHING, SAVES_NOTHING, SELECT_CONDITION_SLOT,
+        SELECT_FALSE_SLOT, SELECT_TRUE_SLOT, SHUFFLE_LANE_BITS, SHUFFLE_LANES,
+        SHUFFLE_REACH, SHUFFLE_RIGHT_SLOT, SIGN_SHIFT, SOURCE_SLOT,
+        VECTOR_BYTES, VECTOR_I8X16_BITMASK, VECTOR_I8X16_EQ,
         VECTOR_I8X16_LE_S, VECTOR_I8X16_LE_U, VECTOR_I8X16_LT_S,
-        VECTOR_I8X16_LT_U, VECTOR_I8X16_MAX_S, VECTOR_I8X16_MAX_U,
-        VECTOR_I8X16_MIN_S, VECTOR_I8X16_MIN_U, VECTOR_I8X16_NARROW_I16X8_S,
-        VECTOR_I8X16_NARROW_I16X8_U, VECTOR_I8X16_NE, VECTOR_I8X16_NEG,
-        VECTOR_I8X16_POPCNT, VECTOR_I8X16_SHL, VECTOR_I8X16_SHR_S,
+        VECTOR_I8X16_LT_U, VECTOR_I8X16_SHL, VECTOR_I8X16_SHR_S,
         VECTOR_I8X16_SHR_U, VECTOR_I8X16_SHUFFLE, VECTOR_I8X16_SPLAT,
-        VECTOR_I8X16_SUB, VECTOR_I8X16_SUB_SAT_S, VECTOR_I8X16_SUB_SAT_U,
-        VECTOR_I8X16_SWIZZLE, VECTOR_I16X8_ABS, VECTOR_I16X8_ADD,
-        VECTOR_I16X8_ADD_SAT_S, VECTOR_I16X8_ADD_SAT_U, VECTOR_I16X8_ALL_TRUE,
-        VECTOR_I16X8_AVGR_U, VECTOR_I16X8_BITMASK, VECTOR_I16X8_EQ,
-        VECTOR_I16X8_EXTADD_PAIRWISE_I8X16_S, VECTOR_I16X8_EXTEND_HIGH_I8X16_S,
-        VECTOR_I16X8_EXTEND_HIGH_I8X16_U, VECTOR_I16X8_EXTEND_LOW_I8X16_S,
-        VECTOR_I16X8_EXTEND_LOW_I8X16_U, VECTOR_I16X8_LE_S, VECTOR_I16X8_LE_U,
-        VECTOR_I16X8_LT_S, VECTOR_I16X8_LT_U, VECTOR_I16X8_MAX_S,
-        VECTOR_I16X8_MAX_U, VECTOR_I16X8_MIN_S, VECTOR_I16X8_MIN_U,
-        VECTOR_I16X8_MUL, VECTOR_I16X8_NARROW_I32X4_S,
-        VECTOR_I16X8_NARROW_I32X4_U, VECTOR_I16X8_NE, VECTOR_I16X8_NEG,
-        VECTOR_I16X8_Q15MULR_SAT_S, VECTOR_I16X8_SHL, VECTOR_I16X8_SHR_S,
-        VECTOR_I16X8_SHR_U, VECTOR_I16X8_SPLAT, VECTOR_I16X8_SUB,
-        VECTOR_I16X8_SUB_SAT_S, VECTOR_I16X8_SUB_SAT_U, VECTOR_I32X4_ABS,
-        VECTOR_I32X4_ADD, VECTOR_I32X4_ALL_TRUE, VECTOR_I32X4_BITMASK,
-        VECTOR_I32X4_EQ, VECTOR_I32X4_EXTADD_PAIRWISE_I16X8_S,
-        VECTOR_I32X4_EXTEND_HIGH_I16X8_S, VECTOR_I32X4_EXTEND_HIGH_I16X8_U,
-        VECTOR_I32X4_EXTEND_LOW_I16X8_S, VECTOR_I32X4_EXTEND_LOW_I16X8_U,
-        VECTOR_I32X4_LE_S, VECTOR_I32X4_LE_U, VECTOR_I32X4_LT_S,
-        VECTOR_I32X4_LT_U, VECTOR_I32X4_MAX_S, VECTOR_I32X4_MAX_U,
-        VECTOR_I32X4_MIN_S, VECTOR_I32X4_MIN_U, VECTOR_I32X4_MUL,
-        VECTOR_I32X4_NE, VECTOR_I32X4_NEG, VECTOR_I32X4_SHL,
-        VECTOR_I32X4_SHR_S, VECTOR_I32X4_SHR_U, VECTOR_I32X4_SPLAT,
-        VECTOR_I32X4_SUB, VECTOR_I32X4_TRUNC_SAT_F32X4_S,
-        VECTOR_I32X4_TRUNC_SAT_F32X4_U, VECTOR_I64X2_ABS, VECTOR_I64X2_ADD,
-        VECTOR_I64X2_ALL_TRUE, VECTOR_I64X2_BITMASK, VECTOR_I64X2_EQ,
-        VECTOR_I64X2_EXTEND_HIGH_I32X4_S, VECTOR_I64X2_EXTEND_HIGH_I32X4_U,
-        VECTOR_I64X2_EXTEND_LOW_I32X4_S, VECTOR_I64X2_EXTEND_LOW_I32X4_U,
-        VECTOR_I64X2_LE_S, VECTOR_I64X2_LT_S, VECTOR_I64X2_MUL,
-        VECTOR_I64X2_NE, VECTOR_I64X2_NEG, VECTOR_I64X2_SHL,
-        VECTOR_I64X2_SHR_S, VECTOR_I64X2_SHR_U, VECTOR_I64X2_SPLAT,
-        VECTOR_I64X2_SUB, VECTOR_V128_AND, VECTOR_V128_ANY_TRUE,
-        VECTOR_V128_LOAD, VECTOR_V128_NOT, VECTOR_V128_OR, VECTOR_V128_STORE,
-        VECTOR_V128_XOR,
+        VECTOR_I8X16_SWIZZLE, VECTOR_V128_AND, VECTOR_V128_LOAD,
+        VECTOR_V128_OR, VECTOR_V128_STORE, VECTOR_V128_XOR,
     },
     consts::{
         INSERT_VALUE_SLOT, OP_I64_EXTEND_I32_S, VECTOR_F32X4_EXTRACT_LANE,
@@ -603,6 +558,370 @@ impl<
         *frame_bytes = assembler.frame_bytes;
         answer
     }
+
+    /// Directs one row that places the constant its own field carries.
+    #[inline]
+    fn directs_constant(
+        &mut self,
+        opcode: Opcode,
+        register: u8,
+        value: u128,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.write_constant(opcode, register, value)
+        })
+    }
+
+    /// Directs one row that places the constant its opcode names.
+    #[inline]
+    fn directs_named_constant(
+        &mut self,
+        opcode: Opcode,
+        register: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.write_named_constant(opcode, register)
+        })
+    }
+
+    /// Directs one row that carries a register's bits into another.
+    #[inline]
+    fn directs_move(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        from: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| assembler.write_move(opcode, into, from))
+    }
+
+    /// Directs one row that reads one register and writes one.
+    #[inline]
+    fn directs_unary(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        from: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| assembler.write_unary(opcode, into, from))
+    }
+
+    /// Directs one row that reads two registers and writes one.
+    #[inline]
+    fn directs_binary(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.write_binary(opcode, into, left, right)
+        })
+    }
+
+    /// Directs one row that folds the byte-wide constant its field carries.
+    #[inline]
+    fn directs_binary_byte(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        left: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        let folded = carried_byte(opcode, immediate)?;
+        self.assemble(|assembler| {
+            assembler.write_binary_constant(opcode, into, left, folded)
+        })
+    }
+
+    /// Directs one row whose folded constant its schema already signs.
+    ///
+    /// Apart from [`Self::directs_binary_byte`] because the schema does the
+    /// narrowing here: a row carrying an `i8` states the sign in its own
+    /// parameter and there is nothing left for the registry to decide.
+    #[inline]
+    fn directs_binary_signed_byte(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        left: u8,
+        immediate: i8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.write_binary_constant(
+                opcode,
+                into,
+                left,
+                i64::from(immediate),
+            )
+        })
+    }
+
+    /// Directs one row that folds the word-wide constant its field carries.
+    #[inline]
+    fn directs_binary_word(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        left: u8,
+        immediate: u32,
+    ) -> Result<()> {
+        let folded = carried_word(opcode, immediate)?;
+        self.assemble(|assembler| {
+            assembler.write_binary_constant(opcode, into, left, folded)
+        })
+    }
+
+    /// Directs one row that shifts by the count packed in its third slot.
+    ///
+    /// The count is a count and never a register:
+    /// [`::polyasm_format::bank::Banks`] declares that slot to name no
+    /// register at all, and a machine reading it as one shifts by whatever
+    /// register three happens to hold.
+    #[inline]
+    fn directs_shift(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        left: u8,
+        by: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.write_binary_constant(opcode, into, left, i64::from(by))
+        })
+    }
+
+    /// Directs one row that reads memory at a base and a displacement.
+    #[inline]
+    fn directs_load(
+        &mut self,
+        opcode: Opcode,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.write_load(opcode, value, base, i64::from(displacement))
+        })
+    }
+
+    /// Directs one row that writes memory at a base and a displacement.
+    #[inline]
+    fn directs_store(
+        &mut self,
+        opcode: Opcode,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.write_store(opcode, value, base, i64::from(displacement))
+        })
+    }
+
+    /// Directs one row that transfers on whether one register is zero.
+    #[inline]
+    fn directs_branch_zero(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.write_branch(opcode, first, None, None, target)
+        })
+    }
+
+    /// Directs one row that transfers on a comparison of two registers.
+    #[inline]
+    fn directs_branch_pair(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        second: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.write_branch(opcode, first, Some(second), None, target)
+        })
+    }
+
+    /// Directs one row that compares against the byte its field carries.
+    #[inline]
+    fn directs_branch_byte(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        let compared = carried_byte(opcode, immediate)?;
+        self.assemble(|assembler| {
+            assembler.write_branch(opcode, first, None, Some(compared), target)
+        })
+    }
+
+    /// Directs one row that compares against the word its field carries.
+    #[inline]
+    fn directs_branch_word(
+        &mut self,
+        opcode: Opcode,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        let compared = carried_word(opcode, immediate)?;
+        self.assemble(|assembler| {
+            assembler.write_branch(opcode, first, None, Some(compared), target)
+        })
+    }
+
+    /// Directs one row that chooses between two registers.
+    #[inline]
+    fn directs_select(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        condition: u8,
+        when_true: u8,
+        when_false: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler
+                .write_select(opcode, into, condition, when_true, when_false)
+        })
+    }
+
+    /// Directs one row that multiplies and accumulates.
+    #[inline]
+    fn directs_multiply_add(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        left: u8,
+        right: u8,
+        addend: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.write_multiply_add(opcode, into, left, right, addend)
+        })
+    }
+
+    /// Directs one row whose product is twice as wide as either operand.
+    #[inline]
+    fn directs_multiply_wide(
+        &mut self,
+        opcode: Opcode,
+        low: u8,
+        high: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.write_multiply_wide(opcode, low, high, left, right)
+        })
+    }
+
+    /// Directs one row whose sum is twice as wide as a register.
+    #[inline]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the row names six registers and the parameters are the \
+                  row's own operand schema, which is the one place the order \
+                  is stated"
+    )]
+    fn directs_add_wide(
+        &mut self,
+        opcode: Opcode,
+        low: u8,
+        high: u8,
+        left_low: u8,
+        left_high: u8,
+        right_low: u8,
+        right_high: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.write_add_wide(
+                opcode, low, high, left_low, left_high, right_low, right_high,
+            )
+        })
+    }
+
+    /// Directs one row that permutes by a constant naming every lane.
+    #[inline]
+    fn directs_shuffle(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        left: u8,
+        right: u8,
+        mask: u128,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.write_shuffle(opcode, into, left, right, mask)
+        })
+    }
+
+    /// Directs one row that reads one lane down into a scalar register.
+    #[inline]
+    fn directs_extract_lane(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        vector: u8,
+        lane: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.write_lane(opcode, into, vector, None, u32::from(lane))
+        })
+    }
+
+    /// Directs one row that fills one lane out of a scalar register.
+    #[inline]
+    fn directs_insert_lane(
+        &mut self,
+        opcode: Opcode,
+        into: u8,
+        vector: u8,
+        value: u8,
+        lane: u8,
+    ) -> Result<()> {
+        self.assemble(|assembler| {
+            assembler.write_lane(
+                opcode,
+                into,
+                vector,
+                Some(value),
+                u32::from(lane),
+            )
+        })
+    }
+
+    /// Directs one row that reserves the frame extent its schema names.
+    ///
+    /// The extent arrives already apart from the callee-saved bank, because
+    /// the registry's own signature names the two as two parameters. Nothing
+    /// here halves a word: a row that packs both states so in `polyasm-format`
+    /// and reaches this method with the packing already undone.
+    #[inline]
+    fn directs_frame_open(
+        &mut self,
+        bytes: u32,
+        preserved: u32,
+    ) -> Result<()> {
+        self.assemble(|assembler| assembler.write_frame_open(bytes, preserved))
+    }
+
+    /// Directs one row that releases the frame extent its schema names.
+    #[inline]
+    fn directs_frame_close(
+        &mut self,
+        bytes: u32,
+        preserved: u32,
+    ) -> Result<()> {
+        self.assemble(|assembler| assembler.write_frame_close(bytes, preserved))
+    }
 }
 
 impl<
@@ -657,8 +976,12 @@ impl<
     /// before it declares a global for it, so no module reaches the machine
     /// that answers it.
     ///
-    /// Two are affirmative and worth saying. A bulk copy is one instruction,
-    /// which almost nothing else in this tree can claim. And the ordering is
+    /// Two are worth saying. A counted run of bytes is one instruction here,
+    /// which almost nothing else in this tree can claim, and it is said
+    /// through `inline_copy_bytes` rather than through a flag: the flag set
+    /// names what one *step* is and a counted run names no width at all, so
+    /// the number of bytes a machine will move without a loop is what a
+    /// caller weighing one against another reads. And the ordering is
     /// [`Ordering::Single`]: without the threads proposal nothing runs beside
     /// this module, so an atomic is a plain step and a fence is a wasted one.
     ///
@@ -700,8 +1023,7 @@ impl<
             word_bytes: REGISTER_BYTES,
             endian: Endian::Little,
             ordering: Ordering::Single,
-            instructions: Instructions::BULK_MEMORY
-                .union(Instructions::FOLD_IMMEDIATE)
+            instructions: Instructions::FOLD_IMMEDIATE
                 .union(Instructions::INTEGER_DIVIDE)
                 .union(Instructions::FLOATING)
                 .union(if self.options.simd {
@@ -781,6 +1103,21 @@ impl<
     }
 }
 
+/// One method per row of the registry, and the four directives beside them.
+///
+/// Every method below names one row and writes what WebAssembly has for it,
+/// or refuses it in a sentence of its own. There is no method here that takes
+/// an opcode tag and no arm that answers for a row it was never shown: the
+/// row *is* the method, so the compiler names this machine the moment a row
+/// joins the registry, and a family this target spells three of and not the
+/// fourth says exactly that.
+///
+/// The method names are the registry's own spelling with `emit_` in front,
+/// which is not snake case and is not meant to be: `macro_rules` joins the
+/// two identifiers and re-cases neither, so `emit_Xadd32` reads back as the
+/// row `Xadd32` and nothing here has to keep a second spelling of it. The
+/// lint is silent because the names come from the trait, which states the
+/// same exemption where it declares them.
 impl<
     const REGISTERS: usize,
     const CODE: usize,
@@ -874,7 +1211,7 @@ impl<
                 )
             };
             if select::landed(emits, at) {
-                assembler.emit_label(at)?;
+                assembler.write_label(at)?;
             }
             select::lower(&mut assembler, emit)?;
         }
@@ -937,273 +1274,6201 @@ impl<
         })
     }
 
-    fn emit_const(
-        &mut self,
-        _operation: u32,
-        register: u8,
-        value: u128,
-    ) -> Result<()> {
-        self.assemble(|assembler| {
-            assembler.emit_const(_operation, register, value)
-        })
-    }
-
-    fn emit_move(&mut self, _operation: u32, into: u8, from: u8) -> Result<()> {
-        self.assemble(|assembler| assembler.emit_move(_operation, into, from))
-    }
-
-    fn emit_binary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-    ) -> Result<()> {
-        self.assemble(|assembler| {
-            assembler.emit_binary(operation, into, left, right)
-        })
-    }
-
-    fn emit_binary_constant(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        immediate: i64,
-    ) -> Result<()> {
-        self.assemble(|assembler| {
-            assembler.emit_binary_constant(operation, into, left, immediate)
-        })
-    }
-
-    fn emit_load(
-        &mut self,
-        operation: u32,
-        into: u8,
-        base: u8,
-        offset: i64,
-    ) -> Result<()> {
-        self.assemble(|assembler| {
-            assembler.emit_load(operation, into, base, offset)
-        })
-    }
-
-    fn emit_store(
-        &mut self,
-        operation: u32,
-        from: u8,
-        base: u8,
-        offset: i64,
-    ) -> Result<()> {
-        self.assemble(|assembler| {
-            assembler.emit_store(operation, from, base, offset)
-        })
-    }
-
-    fn emit_jump(&mut self, target: u32) -> Result<()> {
-        self.assemble(|assembler| assembler.emit_jump(target))
-    }
-
-    fn emit_branch(
-        &mut self,
-        operation: u32,
-        left: u8,
-        right: u8,
-        immediate: i64,
-        target: u32,
-    ) -> Result<()> {
-        self.assemble(|assembler| {
-            assembler.emit_branch(operation, left, right, immediate, target)
-        })
-    }
-
+    /// Marks a landing, which opens a segment of this record's dispatch.
+    #[inline]
     fn emit_label(&mut self, step: u32) -> Result<()> {
-        self.assemble(|assembler| assembler.emit_label(step))
+        self.assemble(|assembler| assembler.write_label(step))
     }
 
-    fn emit_frame_pointer(&mut self, into: u8) -> Result<()> {
-        self.assemble(|assembler| assembler.emit_frame_pointer(into))
-    }
-
-    fn emit_call(&mut self, record: u32, arguments: &[u8]) -> Result<()> {
-        if !arguments.is_empty() {
-            bail!(
-                Unsupported,
-                "this machine places no call argument, and dropping the ones \
-                 a call carries enters the callee with whatever its argument \
-                 registers last held"
-            )
-        }
-        self.assemble(|assembler| assembler.emit_call(record))
-    }
-
-    fn emit_call_indirect(&mut self, register: u8) -> Result<()> {
-        self.assemble(|assembler| assembler.emit_call_indirect(register))
-    }
-
-    fn emit_host_call(&mut self, ordinal: u32) -> Result<()> {
-        self.assemble(|assembler| assembler.emit_host_call(ordinal))
-    }
-
+    /// Enters a record the placement put on another machine.
+    #[inline]
     fn emit_call_foreign(
         &mut self,
         record: u32,
         machine: ::polytime_core::placement::Placed,
     ) -> Result<()> {
-        self.assemble(|assembler| assembler.emit_call_foreign(record, machine))
+        self.assemble(|assembler| assembler.write_call_foreign(record, machine))
     }
 
-    fn emit_frame_open(&mut self, bytes: u32, _saved: u32) -> Result<()> {
-        self.assemble(|assembler| assembler.emit_frame_open(bytes, _saved))
+    /// Writes the refusal one guard decided on, at the site it decided it.
+    #[inline]
+    fn emit_trap(&mut self, kind: u32, pc: u32) -> Result<()> {
+        self.assemble(|assembler| assembler.write_trap(kind, pc))
     }
 
-    fn emit_frame_close(&mut self, bytes: u32, _saved: u32) -> Result<()> {
-        self.assemble(|assembler| assembler.emit_frame_close(bytes, _saved))
+    /// Written as nothing at all, which is what the row asks for.
+    #[inline]
+    fn emit_Nop(&mut self) -> Result<()> {
+        Ok(())
     }
 
-    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
-        self.assemble(|assembler| assembler.emit_unary(operation, into, from))
+    #[inline]
+    fn emit_Ret(&mut self) -> Result<()> {
+        self.assemble(|assembler| assembler.write_return())
     }
 
-    fn emit_memory(
+    /// Enters the record the row's one operand names.
+    ///
+    /// The operand is read as a record ordinal and not as a step of this
+    /// body, because a call is the one transfer that leaves the record: the
+    /// module's function at that index is the callee, and the table the
+    /// module lays out fills slot `n` with record `n`.
+    #[inline]
+    fn emit_Call(&mut self, target: u32) -> Result<()> {
+        self.assemble(|assembler| assembler.write_call(target))
+    }
+
+    /// Refused, because a call here places no argument.
+    ///
+    /// A PolyASM call passes its arguments in the register file, and the file
+    /// is module globals that no call disturbs, so a callee reads its
+    /// arguments where the caller left them and a `Call` carries no operand
+    /// at all. This row names an argument register beside the record, which
+    /// says the caller wants that register *moved* into the callee's first
+    /// argument, and dropping the move enters the callee with whatever its
+    /// argument register last held.
+    #[inline]
+    fn emit_Call1(&mut self, _first: u8, _target: u32) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Call1 places one argument register, and this machine passes \
+             arguments in the globals a call leaves standing; a record \
+             entered without the move reads whatever its first argument \
+             register last held"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_Call1`] states.
+    #[inline]
+    fn emit_Call2(
         &mut self,
-        helper: u32,
-        destination: u8,
-        source: u8,
-        count: u8,
+        _first: u8,
+        _second: u8,
+        _target: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Call2 places two argument registers, and this machine passes \
+             arguments in the globals a call leaves standing"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_Call1`] states.
+    #[inline]
+    fn emit_Call3(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+        _target: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Call3 places three argument registers, and this machine passes \
+             arguments in the globals a call leaves standing"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_Call1`] states.
+    #[inline]
+    fn emit_Call4(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+        _fourth: u8,
+        _target: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Call4 places four argument registers, and this machine passes \
+             arguments in the globals a call leaves standing"
+        )
+    }
+
+    #[inline]
+    fn emit_CallIndirect(&mut self, first: u8) -> Result<()> {
+        self.assemble(|assembler| assembler.write_call_indirect(first))
+    }
+
+    #[inline]
+    fn emit_Jump(&mut self, target: u32) -> Result<()> {
+        self.assemble(|assembler| assembler.write_jump(target))
+    }
+
+    /// Refused, because WebAssembly's branches only leave the block they
+    /// stand in.
+    ///
+    /// Every transfer here is a segment number written into a local and a
+    /// branch out of the dispatch, and the segment is a constant this machine
+    /// patches once the record is whole. A register holds a value the guest
+    /// computed, and there is no arrangement of blocks that turns an
+    /// arbitrary value into a landing.
+    #[inline]
+    fn emit_XJump(&mut self, _first: u8) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XJump transfers to whatever a register holds, and WebAssembly's \
+             branches only leave the block they stand in"
+        )
+    }
+
+    #[inline]
+    fn emit_BrIf(&mut self, first: u8, target: u32) -> Result<()> {
+        self.directs_branch_zero(Opcode::BrIf, first, target)
+    }
+
+    #[inline]
+    fn emit_BrIfNot(&mut self, first: u8, target: u32) -> Result<()> {
+        self.directs_branch_zero(Opcode::BrIfNot, first, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXeq32(
+        &mut self,
+        first: u8,
+        second: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_pair(Opcode::BrIfXeq32, first, second, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXneq32(
+        &mut self,
+        first: u8,
+        second: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_pair(Opcode::BrIfXneq32, first, second, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXslt32(
+        &mut self,
+        first: u8,
+        second: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_pair(Opcode::BrIfXslt32, first, second, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq32(
+        &mut self,
+        first: u8,
+        second: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_pair(Opcode::BrIfXslteq32, first, second, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXult32(
+        &mut self,
+        first: u8,
+        second: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_pair(Opcode::BrIfXult32, first, second, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq32(
+        &mut self,
+        first: u8,
+        second: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_pair(Opcode::BrIfXulteq32, first, second, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXeq64(
+        &mut self,
+        first: u8,
+        second: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_pair(Opcode::BrIfXeq64, first, second, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXneq64(
+        &mut self,
+        first: u8,
+        second: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_pair(Opcode::BrIfXneq64, first, second, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXslt64(
+        &mut self,
+        first: u8,
+        second: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_pair(Opcode::BrIfXslt64, first, second, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq64(
+        &mut self,
+        first: u8,
+        second: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_pair(Opcode::BrIfXslteq64, first, second, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXult64(
+        &mut self,
+        first: u8,
+        second: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_pair(Opcode::BrIfXult64, first, second, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq64(
+        &mut self,
+        first: u8,
+        second: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_pair(Opcode::BrIfXulteq64, first, second, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXeq32I8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(Opcode::BrIfXeq32I8, first, immediate, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXeq32I32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(Opcode::BrIfXeq32I32, first, immediate, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXneq32I8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(Opcode::BrIfXneq32I8, first, immediate, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXneq32I32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXneq32I32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXslt32I8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(Opcode::BrIfXslt32I8, first, immediate, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXslt32I32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXslt32I32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt32I8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(Opcode::BrIfXsgt32I8, first, immediate, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt32I32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXsgt32I32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq32I8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(
+            Opcode::BrIfXslteq32I8,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq32I32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXslteq32I32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq32I8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(
+            Opcode::BrIfXsgteq32I8,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq32I32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXsgteq32I32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXult32U8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(Opcode::BrIfXult32U8, first, immediate, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXult32U32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXult32U32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq32U8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(
+            Opcode::BrIfXulteq32U8,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq32U32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXulteq32U32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXugt32U8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(Opcode::BrIfXugt32U8, first, immediate, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXugt32U32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXugt32U32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq32U8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(
+            Opcode::BrIfXugteq32U8,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq32U32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXugteq32U32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXeq64I8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(Opcode::BrIfXeq64I8, first, immediate, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXeq64I32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(Opcode::BrIfXeq64I32, first, immediate, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXneq64I8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(Opcode::BrIfXneq64I8, first, immediate, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXneq64I32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXneq64I32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXslt64I8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(Opcode::BrIfXslt64I8, first, immediate, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXslt64I32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXslt64I32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt64I8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(Opcode::BrIfXsgt64I8, first, immediate, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt64I32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXsgt64I32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq64I8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(
+            Opcode::BrIfXslteq64I8,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq64I32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXslteq64I32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq64I8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(
+            Opcode::BrIfXsgteq64I8,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq64I32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXsgteq64I32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXult64U8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(Opcode::BrIfXult64U8, first, immediate, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXult64U32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXult64U32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq64U8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(
+            Opcode::BrIfXulteq64U8,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq64U32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXulteq64U32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXugt64U8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(Opcode::BrIfXugt64U8, first, immediate, target)
+    }
+
+    #[inline]
+    fn emit_BrIfXugt64U32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXugt64U32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq64U8(
+        &mut self,
+        first: u8,
+        immediate: u8,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_byte(
+            Opcode::BrIfXugteq64U8,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq64U32(
+        &mut self,
+        first: u8,
+        immediate: u32,
+        target: u32,
+    ) -> Result<()> {
+        self.directs_branch_word(
+            Opcode::BrIfXugteq64U32,
+            first,
+            immediate,
+            target,
+        )
+    }
+
+    /// Refused, because every transfer here is a constant this machine
+    /// patches.
+    ///
+    /// A transfer is written as a segment number placed into the dispatch
+    /// local and a branch out of the enclosing blocks, and the number is
+    /// known only once the record is whole. That is one landing per transfer.
+    /// This row reaches one of a table of landings by a value the guest
+    /// computed, which is the same thing `XJump` asks for with the table
+    /// written out: `br_table` selects a *depth* to leave, and the depths a
+    /// record's segments sit at are not the ordinals the arms name.
+    #[inline]
+    fn emit_BrTable32(&mut self, _first: u8, _arms: &[u32]) -> Result<()> {
+        bail!(
+            Unsupported,
+            "BrTable32 reaches one of many landings by a value, and every \
+             transfer this machine writes is a segment number it patches \
+             once the record is whole"
+        )
+    }
+
+    /// Reaches the host operation the row's own byte names.
+    #[inline]
+    fn emit_CallIndirectHost(&mut self, ordinal: u8) -> Result<()> {
+        self.assemble(|assembler| assembler.write_host_call(u32::from(ordinal)))
+    }
+
+    /// Writes the refusal the guest itself spelled, at the site it spelled
+    /// it.
+    ///
+    /// The site is the row's own operand. `unreachable` alone refuses without
+    /// saying where, and what this machine shows the guest is the step the
+    /// guest's own image refused at, which the row carries and this machine
+    /// therefore never has to remember.
+    #[inline]
+    fn emit_Trap(&mut self, site: u32) -> Result<()> {
+        self.assemble(|assembler| assembler.write_trap(REFUSED_KIND, site))
+    }
+
+    #[inline]
+    fn emit_XmovFp(&mut self, first: u8) -> Result<()> {
+        self.assemble(|assembler| assembler.write_frame_pointer(first))
+    }
+
+    /// Refused, because no register of this module holds a return address.
+    ///
+    /// A record is a WebAssembly function and the engine owns the frame it
+    /// returns through; there is no instruction that reads where a call will
+    /// come back to and no global that holds one. A machine answering this
+    /// with any register at all would be handing the guest a number it then
+    /// computes with.
+    #[inline]
+    fn emit_XmovLr(&mut self, _first: u8) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XmovLr reads the address a call returns to, and the engine owns \
+             the frame a record returns through: no global of this module \
+             names one"
+        )
+    }
+
+    /// Refused, because no register of this module names an image address.
+    ///
+    /// The row places what a relocation resolved, which is an address of the
+    /// linked PolyASM image. A record here is reached by table index and the
+    /// guest's memory is this module's own linear memory, so there is an
+    /// `i64.const` to write and no number to write in it.
+    #[inline]
+    fn emit_Xpcadd(&mut self, _first: u8, _target: u32) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Xpcadd places the address a relocation resolved in the linked \
+             image, and no register of this module names one: a record is \
+             reached by table index and memory is this module's own"
+        )
+    }
+
+    /// Reserves the frame extent the row names, which is nothing.
+    #[inline]
+    fn emit_PushFrame(&mut self) -> Result<()> {
+        self.directs_frame_open(RESERVES_NOTHING, SAVES_NOTHING)
+    }
+
+    /// Releases the frame extent the row names, which is nothing.
+    #[inline]
+    fn emit_PopFrame(&mut self) -> Result<()> {
+        self.directs_frame_close(RESERVES_NOTHING, SAVES_NOTHING)
+    }
+
+    /// Reserves the extent, and preserves nothing whatever the word promised.
+    ///
+    /// A guest register here is a module global, and a call disturbs none of
+    /// them: the bank a body promised to hold is held by the target and not
+    /// by any store this machine writes.
+    #[inline]
+    fn emit_PushFrameSave(&mut self, extent: u32, preserved: u32) -> Result<()> {
+        self.directs_frame_open(extent, preserved)
+    }
+
+    /// Releases the extent, and restores nothing, for the reason above.
+    #[inline]
+    fn emit_PopFrameRestore(
+        &mut self,
+        extent: u32,
+        preserved: u32,
+    ) -> Result<()> {
+        self.directs_frame_close(extent, preserved)
+    }
+
+    #[inline]
+    fn emit_StackAlloc32(&mut self, word: u32) -> Result<()> {
+        self.directs_frame_open(word, SAVES_NOTHING)
+    }
+
+    #[inline]
+    fn emit_StackFree32(&mut self, word: u32) -> Result<()> {
+        self.directs_frame_close(word, SAVES_NOTHING)
+    }
+
+    /// Places the value the opcode itself names, which is nothing.
+    #[inline]
+    fn emit_Xzero(&mut self, first: u8) -> Result<()> {
+        self.directs_named_constant(Opcode::Xzero, first)
+    }
+
+    /// Places the value the opcode itself names, which is one.
+    #[inline]
+    fn emit_Xone(&mut self, first: u8) -> Result<()> {
+        self.directs_named_constant(Opcode::Xone, first)
+    }
+
+    #[inline]
+    fn emit_Xconst8(&mut self, first: u8, immediate: i8) -> Result<()> {
+        self.directs_constant(
+            Opcode::Xconst8,
+            first,
+            placed_bits(i64::from(immediate)),
+        )
+    }
+
+    #[inline]
+    fn emit_Xconst16(&mut self, first: u8, immediate: i16) -> Result<()> {
+        self.directs_constant(
+            Opcode::Xconst16,
+            first,
+            placed_bits(i64::from(immediate)),
+        )
+    }
+
+    #[inline]
+    fn emit_Xconst32(&mut self, first: u8, immediate: i32) -> Result<()> {
+        self.directs_constant(
+            Opcode::Xconst32,
+            first,
+            placed_bits(i64::from(immediate)),
+        )
+    }
+
+    #[inline]
+    fn emit_Xconst64(&mut self, first: u8, immediate: i64) -> Result<()> {
+        self.directs_constant(Opcode::Xconst64, first, placed_bits(immediate))
+    }
+
+    /// Places a single-precision pattern in the float file.
+    ///
+    /// The row's schema is a bare word, so the thirty-two bits arrive
+    /// unsigned and are written into an `i64` global as they stand; which
+    /// file they land in is the registry's answer and not this method's, and
+    /// an instruction reads them as a number when one asks.
+    #[inline]
+    fn emit_FConst32(&mut self, into: u8, value: u32) -> Result<()> {
+        self.directs_constant(Opcode::FConst32, into, u128::from(value))
+    }
+
+    #[inline]
+    fn emit_FConst64(&mut self, first: u8, immediate: i64) -> Result<()> {
+        self.directs_constant(Opcode::FConst64, first, placed_bits(immediate))
+    }
+
+    #[inline]
+    fn emit_Vconst128(&mut self, first: u8, value: u128) -> Result<()> {
+        self.directs_constant(Opcode::Vconst128, first, value)
+    }
+
+    #[inline]
+    fn emit_Xmov(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_move(Opcode::Xmov, first, second)
+    }
+
+    #[inline]
+    fn emit_Fmov(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_move(Opcode::Fmov, first, second)
+    }
+
+    #[inline]
+    fn emit_Vmov(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_move(Opcode::Vmov, first, second)
+    }
+
+    #[inline]
+    fn emit_Xctz32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Xctz32, first, second)
+    }
+
+    #[inline]
+    fn emit_Xctz64(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Xctz64, first, second)
+    }
+
+    #[inline]
+    fn emit_Xclz32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Xclz32, first, second)
+    }
+
+    #[inline]
+    fn emit_Xclz64(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Xclz64, first, second)
+    }
+
+    #[inline]
+    fn emit_Xpopcnt32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Xpopcnt32, first, second)
+    }
+
+    #[inline]
+    fn emit_Xpopcnt64(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Xpopcnt64, first, second)
+    }
+
+    /// Written as a subtraction from nothing, which is what WebAssembly has.
+    #[inline]
+    fn emit_Xneg32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Xneg32, first, second)
+    }
+
+    /// Written as a subtraction from nothing, which is what WebAssembly has.
+    #[inline]
+    fn emit_Xneg64(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Xneg64, first, second)
+    }
+
+    #[inline]
+    fn emit_Zext8(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Zext8, first, second)
+    }
+
+    #[inline]
+    fn emit_Zext16(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Zext16, first, second)
+    }
+
+    #[inline]
+    fn emit_Zext32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Zext32, first, second)
+    }
+
+    #[inline]
+    fn emit_Sext8(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Sext8, first, second)
+    }
+
+    #[inline]
+    fn emit_Sext16(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Sext16, first, second)
+    }
+
+    #[inline]
+    fn emit_Sext32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Sext32, first, second)
+    }
+
+    /// Written as the comparison and the `select` WebAssembly has, because it
+    /// has no integer magnitude.
+    #[inline]
+    fn emit_XAbs32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::XAbs32, first, second)
+    }
+
+    /// Written as the comparison and the `select` WebAssembly has, because it
+    /// has no integer magnitude.
+    #[inline]
+    fn emit_XAbs64(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::XAbs64, first, second)
+    }
+
+    /// Written as an exclusive or against every bit set.
+    #[inline]
+    fn emit_XBnot32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::XBnot32, first, second)
+    }
+
+    /// Written as an exclusive or against every bit set.
+    #[inline]
+    fn emit_XBnot64(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::XBnot64, first, second)
+    }
+
+    /// Written as the shifts and masks it is, because WebAssembly has no byte
+    /// swap.
+    #[inline]
+    fn emit_Bswap32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Bswap32, first, second)
+    }
+
+    /// Written as the shifts and masks it is, because WebAssembly has no byte
+    /// swap.
+    #[inline]
+    fn emit_Bswap64(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Bswap64, first, second)
+    }
+
+    /// Refused, because WebAssembly broadcasts no truth value.
+    #[inline]
+    fn emit_Xbmask32(&mut self, _first: u8, _second: u8) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Xbmask32 answers every bit set where its operand is nonzero, \
+             and WebAssembly has no instruction that spreads a truth across \
+             a register"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_Xbmask32`] states.
+    #[inline]
+    fn emit_Xbmask64(&mut self, _first: u8, _second: u8) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Xbmask64 answers every bit set where its operand is nonzero, \
+             and WebAssembly has no instruction that spreads a truth across \
+             a register"
+        )
+    }
+
+    #[inline]
+    fn emit_BitcastIntFromFloat32(
+        &mut self,
+        first: u8,
+        second: u8,
+    ) -> Result<()> {
+        self.directs_unary(Opcode::BitcastIntFromFloat32, first, second)
+    }
+
+    #[inline]
+    fn emit_BitcastIntFromFloat64(
+        &mut self,
+        first: u8,
+        second: u8,
+    ) -> Result<()> {
+        self.directs_unary(Opcode::BitcastIntFromFloat64, first, second)
+    }
+
+    #[inline]
+    fn emit_BitcastFloatFromInt32(
+        &mut self,
+        first: u8,
+        second: u8,
+    ) -> Result<()> {
+        self.directs_unary(Opcode::BitcastFloatFromInt32, first, second)
+    }
+
+    #[inline]
+    fn emit_BitcastFloatFromInt64(
+        &mut self,
+        first: u8,
+        second: u8,
+    ) -> Result<()> {
+        self.directs_unary(Opcode::BitcastFloatFromInt64, first, second)
+    }
+
+    #[inline]
+    fn emit_F32FromF64(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::F32FromF64, first, second)
+    }
+
+    #[inline]
+    fn emit_F64FromF32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::F64FromF32, first, second)
+    }
+
+    #[inline]
+    fn emit_F32FromX32S(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::F32FromX32S, first, second)
+    }
+
+    #[inline]
+    fn emit_F32FromX32U(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::F32FromX32U, first, second)
+    }
+
+    #[inline]
+    fn emit_F32FromX64S(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::F32FromX64S, first, second)
+    }
+
+    #[inline]
+    fn emit_F32FromX64U(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::F32FromX64U, first, second)
+    }
+
+    #[inline]
+    fn emit_F64FromX32S(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::F64FromX32S, first, second)
+    }
+
+    #[inline]
+    fn emit_F64FromX32U(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::F64FromX32U, first, second)
+    }
+
+    #[inline]
+    fn emit_F64FromX64S(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::F64FromX64S, first, second)
+    }
+
+    #[inline]
+    fn emit_F64FromX64U(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::F64FromX64U, first, second)
+    }
+
+    /// Written as the trapping conversion, which is what the row asks for.
+    #[inline]
+    fn emit_X32FromF32S(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X32FromF32S, first, second)
+    }
+
+    #[inline]
+    fn emit_X32FromF32U(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X32FromF32U, first, second)
+    }
+
+    #[inline]
+    fn emit_X32FromF64S(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X32FromF64S, first, second)
+    }
+
+    #[inline]
+    fn emit_X32FromF64U(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X32FromF64U, first, second)
+    }
+
+    #[inline]
+    fn emit_X64FromF32S(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X64FromF32S, first, second)
+    }
+
+    #[inline]
+    fn emit_X64FromF32U(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X64FromF32U, first, second)
+    }
+
+    #[inline]
+    fn emit_X64FromF64S(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X64FromF64S, first, second)
+    }
+
+    #[inline]
+    fn emit_X64FromF64U(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X64FromF64U, first, second)
+    }
+
+    /// Written as the clamping conversion, which is a prefix and a selector
+    /// rather than one byte.
+    #[inline]
+    fn emit_X32FromF32SSat(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X32FromF32SSat, first, second)
+    }
+
+    #[inline]
+    fn emit_X32FromF32USat(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X32FromF32USat, first, second)
+    }
+
+    #[inline]
+    fn emit_X32FromF64SSat(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X32FromF64SSat, first, second)
+    }
+
+    #[inline]
+    fn emit_X32FromF64USat(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X32FromF64USat, first, second)
+    }
+
+    #[inline]
+    fn emit_X64FromF32SSat(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X64FromF32SSat, first, second)
+    }
+
+    #[inline]
+    fn emit_X64FromF32USat(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X64FromF32USat, first, second)
+    }
+
+    #[inline]
+    fn emit_X64FromF64SSat(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X64FromF64SSat, first, second)
+    }
+
+    #[inline]
+    fn emit_X64FromF64USat(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::X64FromF64USat, first, second)
+    }
+
+    #[inline]
+    fn emit_Ftrunc32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Ftrunc32, first, second)
+    }
+
+    #[inline]
+    fn emit_Ffloor32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Ffloor32, first, second)
+    }
+
+    #[inline]
+    fn emit_Fceil32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Fceil32, first, second)
+    }
+
+    #[inline]
+    fn emit_Fnearest32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Fnearest32, first, second)
+    }
+
+    #[inline]
+    fn emit_Fsqrt32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Fsqrt32, first, second)
+    }
+
+    #[inline]
+    fn emit_Fneg32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Fneg32, first, second)
+    }
+
+    #[inline]
+    fn emit_Fabs32(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Fabs32, first, second)
+    }
+
+    #[inline]
+    fn emit_Ftrunc64(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Ftrunc64, first, second)
+    }
+
+    #[inline]
+    fn emit_Ffloor64(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Ffloor64, first, second)
+    }
+
+    #[inline]
+    fn emit_Fceil64(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Fceil64, first, second)
+    }
+
+    #[inline]
+    fn emit_Fnearest64(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Fnearest64, first, second)
+    }
+
+    #[inline]
+    fn emit_Fsqrt64(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Fsqrt64, first, second)
+    }
+
+    #[inline]
+    fn emit_Fneg64(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Fneg64, first, second)
+    }
+
+    #[inline]
+    fn emit_Fabs64(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::Fabs64, first, second)
+    }
+
+    /// Written as `i8x16.splat`, which is the whole of it.
+    #[inline]
+    fn emit_VectorSplat8X128(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::VectorSplat8X128, first, second)
+    }
+
+    /// Written as `i8x16.bitmask`, which answers an integer out of a vector.
+    #[inline]
+    fn emit_VectorBitmask8X128(&mut self, first: u8, second: u8) -> Result<()> {
+        self.directs_unary(Opcode::VectorBitmask8X128, first, second)
+    }
+
+    /// Refused, because `simd128` is one width and this target has no second.
+    ///
+    /// The pair of `simd128` instructions that would spell it is not written:
+    /// a machine expanding the wider families would report `vector256` and
+    /// then run at half the rate a caller reading that flag had planned for,
+    /// and the flag exists so the caller picks the width.
+    #[inline]
+    fn emit_VectorSplat8X256(&mut self, _first: u8, _second: u8) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorSplat8X256 fills a register twice as wide as the one \
+             `simd128` has, and this machine expands no wider family into \
+             pairs"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorSplat8X256`] states.
+    #[inline]
+    fn emit_VectorBitmask8X256(
+        &mut self,
+        _first: u8,
+        _second: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorBitmask8X256 reads a mask out of a register twice as wide \
+             as the one `simd128` has, and the two masks a pair would answer \
+             are not the one the row names"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorSplat8X256`] states.
+    #[inline]
+    fn emit_VectorSplat8X512(&mut self, _first: u8, _second: u8) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorSplat8X512 fills a register four times as wide as the one \
+             `simd128` has, and this machine expands no wider family into \
+             quadruples"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorSplat8X256`] states.
+    #[inline]
+    fn emit_VectorBitmask8X512(
+        &mut self,
+        _first: u8,
+        _second: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorBitmask8X512 reads a mask out of a register four times as \
+             wide as the one `simd128` has, and the four masks a quadruple \
+             would answer are not the one the row names"
+        )
+    }
+
+    #[inline]
+    fn emit_Xadd32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xadd32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xadd64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xadd64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xsub32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xsub32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xsub64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xsub64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XMul32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XMul32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XMul64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XMul64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xrotl32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xrotl32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xrotl64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xrotl64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xrotr32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xrotr32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xrotr64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xrotr64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xshl32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xshl32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xshr32S(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xshr32S, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xshr32U(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xshr32U, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xshl64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xshl64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xshr64S(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xshr64S, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xshr64U(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xshr64U, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xeq32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xeq32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xneq32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xneq32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xslt32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xslt32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xslteq32(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::Xslteq32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xult32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xult32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xulteq32(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::Xulteq32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xeq64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xeq64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xneq64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xneq64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xslt64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xslt64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xslteq64(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::Xslteq64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xult64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xult64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xulteq64(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::Xulteq64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XDiv32S(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XDiv32S, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XDiv64S(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XDiv64S, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XDiv32U(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XDiv32U, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XDiv64U(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XDiv64U, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XRem32S(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XRem32S, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XRem64S(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XRem64S, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XRem32U(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XRem32U, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XRem64U(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XRem64U, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XBand32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XBand32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XBand64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XBand64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XBor32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XBor32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XBor64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XBor64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XBxor32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XBxor32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_XBxor64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::XBxor64, first, second, third)
+    }
+
+    /// Written as the comparison and the `select` WebAssembly has, because it
+    /// spells an extremum for floats and not for whole numbers.
+    #[inline]
+    fn emit_Xmin32U(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xmin32U, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xmin32S(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xmin32S, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xmax32U(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xmax32U, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xmax32S(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xmax32S, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xmin64U(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xmin64U, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xmin64S(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xmin64S, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xmax64U(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xmax64U, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Xmax64S(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Xmax64S, first, second, third)
+    }
+
+    /// Refused, because WebAssembly's add carries nothing out.
+    ///
+    /// The row adds and refuses where the sum wrapped, and a wrap is not
+    /// something an `i32.add` reports: it would be the comparison this
+    /// machine writes for a doubled-width sum, and then a branch to a trap
+    /// site the row names nowhere.
+    #[inline]
+    fn emit_Xadd32UoverflowTrap(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Xadd32UoverflowTrap refuses where its sum wrapped, and \
+             WebAssembly's add reports no carry for a branch to read"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_Xadd32UoverflowTrap`] states.
+    #[inline]
+    fn emit_Xadd64UoverflowTrap(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Xadd64UoverflowTrap refuses where its sum wrapped, and \
+             WebAssembly's add reports no carry for a branch to read"
+        )
+    }
+
+    /// Refused, because the upper half of a product is two registers here.
+    ///
+    /// WebAssembly has no high multiply. The four partial products that
+    /// spell one are written for `Xwidemul64S`, which names both halves and
+    /// so has somewhere to put them; this row names one register and asks for
+    /// the upper half alone, and answering it would be writing the whole
+    /// widening multiply and throwing the low half away.
+    #[inline]
+    fn emit_XMulHi64S(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XMulHi64S answers the upper half of a product, and WebAssembly \
+             has no high multiply: `Xwidemul64S` is the row this machine \
+             spells the partial products for"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XMulHi64S`] states.
+    #[inline]
+    fn emit_XMulHi64U(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XMulHi64U answers the upper half of a product, and WebAssembly \
+             has no high multiply: `Xwidemul64U` is the row this machine \
+             spells the partial products for"
+        )
+    }
+
+    #[inline]
+    fn emit_FCopySign32(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::FCopySign32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_FCopySign64(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::FCopySign64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Fadd32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Fadd32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Fsub32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Fsub32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Fmul32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Fmul32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Fdiv32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Fdiv32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Fmaximum32(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::Fmaximum32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Fminimum32(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::Fminimum32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Fadd64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Fadd64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Fsub64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Fsub64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Fmul64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Fmul64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Fdiv64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Fdiv64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Fmaximum64(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::Fmaximum64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Fminimum64(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::Fminimum64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Feq32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Feq32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Fneq32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Fneq32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Flt32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Flt32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Flteq32(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Flteq32, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Feq64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Feq64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Fneq64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Fneq64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Flt64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Flt64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_Flteq64(&mut self, first: u8, second: u8, third: u8) -> Result<()> {
+        self.directs_binary(Opcode::Flteq64, first, second, third)
+    }
+
+    #[inline]
+    fn emit_VectorCompareEq8X128(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::VectorCompareEq8X128, first, second, third)
+    }
+
+    #[inline]
+    fn emit_VectorCompareSlt8X128(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::VectorCompareSlt8X128, first, second, third)
+    }
+
+    #[inline]
+    fn emit_VectorCompareSlteq8X128(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(
+            Opcode::VectorCompareSlteq8X128,
+            first,
+            second,
+            third,
+        )
+    }
+
+    #[inline]
+    fn emit_VectorCompareUlt8X128(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::VectorCompareUlt8X128, first, second, third)
+    }
+
+    #[inline]
+    fn emit_VectorCompareUlteq8X128(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(
+            Opcode::VectorCompareUlteq8X128,
+            first,
+            second,
+            third,
+        )
+    }
+
+    #[inline]
+    fn emit_VectorAndX128(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::VectorAndX128, first, second, third)
+    }
+
+    #[inline]
+    fn emit_VectorOrX128(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::VectorOrX128, first, second, third)
+    }
+
+    #[inline]
+    fn emit_VectorXorX128(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::VectorXorX128, first, second, third)
+    }
+
+    #[inline]
+    fn emit_VectorSwizzle8X128(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::VectorSwizzle8X128, first, second, third)
+    }
+
+    /// Written as `i8x16.shl`, whose count comes out of the integer file.
+    #[inline]
+    fn emit_VectorShiftLeft8X128(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(Opcode::VectorShiftLeft8X128, first, second, third)
+    }
+
+    #[inline]
+    fn emit_VectorShiftRightUnsigned8X128(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(
+            Opcode::VectorShiftRightUnsigned8X128,
+            first,
+            second,
+            third,
+        )
+    }
+
+    #[inline]
+    fn emit_VectorShiftRightSigned8X128(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+    ) -> Result<()> {
+        self.directs_binary(
+            Opcode::VectorShiftRightSigned8X128,
+            first,
+            second,
+            third,
+        )
+    }
+
+    /// Refused, because `simd128` is one width and this target has no second.
+    #[inline]
+    fn emit_VectorCompareEq8X256(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorCompareEq8X256 compares registers twice as wide as the \
+             one `simd128` has, and this machine expands no wider family \
+             into pairs"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorCompareEq8X256`] states.
+    #[inline]
+    fn emit_VectorAndX256(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorAndX256 names registers twice as wide as the one \
+             `simd128` has, and this machine expands no wider family into \
+             pairs"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorCompareEq8X256`] states.
+    #[inline]
+    fn emit_VectorOrX256(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorOrX256 names registers twice as wide as the one `simd128` \
+             has, and this machine expands no wider family into pairs"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorCompareEq8X256`] states.
+    #[inline]
+    fn emit_VectorSwizzle8X256(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorSwizzle8X256 permutes across a register twice as wide as \
+             the one `simd128` has, and a pair of swizzles reaches neither \
+             half from the other"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorCompareEq8X256`] states.
+    #[inline]
+    fn emit_VectorShiftLeft8X256(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorShiftLeft8X256 shifts a register twice as wide as the one \
+             `simd128` has, and this machine expands no wider family into \
+             pairs"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorCompareEq8X256`] states.
+    #[inline]
+    fn emit_VectorShiftRightUnsigned8X256(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorShiftRightUnsigned8X256 shifts a register twice as wide \
+             as the one `simd128` has, and this machine expands no wider \
+             family into pairs"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorCompareEq8X256`] states.
+    #[inline]
+    fn emit_VectorShiftRightSigned8X256(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorShiftRightSigned8X256 shifts a register twice as wide as \
+             the one `simd128` has, and this machine expands no wider family \
+             into pairs"
+        )
+    }
+
+    /// Refused, because `simd128` is one width and this target has no fourth.
+    #[inline]
+    fn emit_VectorCompareEq8X512(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorCompareEq8X512 compares registers four times as wide as \
+             the one `simd128` has, and this machine expands no wider family \
+             into quadruples"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorCompareEq8X512`] states.
+    #[inline]
+    fn emit_VectorAndX512(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorAndX512 names registers four times as wide as the one \
+             `simd128` has, and this machine expands no wider family into \
+             quadruples"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorCompareEq8X512`] states.
+    #[inline]
+    fn emit_VectorOrX512(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorOrX512 names registers four times as wide as the one \
+             `simd128` has, and this machine expands no wider family into \
+             quadruples"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorCompareEq8X512`] states.
+    #[inline]
+    fn emit_VectorSwizzle8X512(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorSwizzle8X512 permutes across a register four times as \
+             wide as the one `simd128` has, and a quadruple of swizzles \
+             reaches no quarter from another"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorCompareEq8X512`] states.
+    #[inline]
+    fn emit_VectorShiftLeft8X512(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorShiftLeft8X512 shifts a register four times as wide as \
+             the one `simd128` has, and this machine expands no wider family \
+             into quadruples"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorCompareEq8X512`] states.
+    #[inline]
+    fn emit_VectorShiftRightUnsigned8X512(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorShiftRightUnsigned8X512 shifts a register four times as \
+             wide as the one `simd128` has, and this machine expands no \
+             wider family into quadruples"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorCompareEq8X512`] states.
+    #[inline]
+    fn emit_VectorShiftRightSigned8X512(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorShiftRightSigned8X512 shifts a register four times as \
+             wide as the one `simd128` has, and this machine expands no \
+             wider family into quadruples"
+        )
+    }
+
+    /// Written as `memory.copy`, which is one instruction.
+    #[inline]
+    fn emit_MemoryCopy(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
     ) -> Result<()> {
         self.assemble(|assembler| {
-            assembler.emit_memory(helper, destination, source, count)
+            assembler.write_memory_copy(first, second, third)
         })
     }
 
-    fn emit_memory_constant(
+    /// Written as `memory.copy`, which promises more than a copy asks for.
+    ///
+    /// The instruction is defined to act as though the source were read whole
+    /// before the destination is written, which is exactly what a move
+    /// promises, so the two rows reach the same instruction and the promise
+    /// the registry separates them by costs this target nothing. A machine
+    /// whose copy walked forwards would have to tell them apart.
+    #[inline]
+    fn emit_MemoryMove(
         &mut self,
-        helper: u32,
-        destination: u8,
-        source: u8,
-        bytes: u64,
-    ) -> Result<bool> {
-        self.assemble(|assembler| {
-            assembler.emit_memory_constant(helper, destination, source, bytes)
-        })
-    }
-
-    fn emit_select(
-        &mut self,
-        operation: u32,
-        into: u8,
-        condition: u8,
-        when_true: u8,
-        when_false: u8,
+        first: u8,
+        second: u8,
+        third: u8,
     ) -> Result<()> {
         self.assemble(|assembler| {
-            assembler
-                .emit_select(operation, into, condition, when_true, when_false)
+            assembler.write_memory_copy(first, second, third)
         })
     }
 
-    fn emit_multiply_add(
+    /// Written as `memory.fill`, which is one instruction.
+    ///
+    /// The byte crosses as an `i32` where the two addresses are the module's
+    /// own width, because that is what the instruction takes. Which of the
+    /// three operands is the byte is the row's schema, and reading the slot
+    /// number instead would push a pointer where the byte belongs.
+    #[inline]
+    fn emit_MemorySet(
         &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-        addend: u8,
+        first: u8,
+        second: u8,
+        third: u8,
     ) -> Result<()> {
         self.assemble(|assembler| {
-            assembler.emit_multiply_add(operation, into, left, right, addend)
+            assembler.write_memory_set(first, second, third)
         })
     }
 
-    fn emit_multiply_wide(
+    /// Refused, because WebAssembly compares no run of memory.
+    #[inline]
+    fn emit_MemoryCompare(
         &mut self,
-        operation: u32,
-        low: u8,
-        high: u8,
-        left: u8,
-        right: u8,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+        _fourth: u8,
     ) -> Result<()> {
-        self.assemble(|assembler| {
-            assembler.emit_multiply_wide(operation, low, high, left, right)
-        })
+        bail!(
+            Unsupported,
+            "WebAssembly copies and fills memory in one instruction and \
+             compares it in none"
+        )
     }
 
-    fn emit_add_wide(
+    /// Written as a multiply and the add that accumulates it.
+    #[inline]
+    fn emit_Xmadd32(
         &mut self,
-        operation: u32,
-        low: u8,
-        high: u8,
-        left_low: u8,
-        left_high: u8,
-        right_low: u8,
-        right_high: u8,
+        first: u8,
+        second: u8,
+        third: u8,
+        fourth: u8,
     ) -> Result<()> {
-        self.assemble(|assembler| {
-            assembler.emit_add_wide(
-                operation, low, high, left_low, left_high, right_low,
-                right_high,
-            )
-        })
+        self.directs_multiply_add(Opcode::Xmadd32, first, second, third, fourth)
     }
 
-    fn emit_vector(
+    /// Written as a multiply and the add that accumulates it.
+    #[inline]
+    fn emit_Xmadd64(
         &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
+        first: u8,
+        second: u8,
+        third: u8,
+        fourth: u8,
     ) -> Result<()> {
-        self.assemble(|assembler| {
-            assembler.emit_vector(operation, into, left, right)
-        })
+        self.directs_multiply_add(Opcode::Xmadd64, first, second, third, fourth)
     }
 
-    fn emit_shuffle(
+    #[inline]
+    fn emit_XSelect32(
         &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
+        first: u8,
+        second: u8,
+        third: u8,
+        fourth: u8,
+    ) -> Result<()> {
+        self.directs_select(Opcode::XSelect32, first, second, third, fourth)
+    }
+
+    #[inline]
+    fn emit_XSelect64(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+        fourth: u8,
+    ) -> Result<()> {
+        self.directs_select(Opcode::XSelect64, first, second, third, fourth)
+    }
+
+    #[inline]
+    fn emit_FSelect32(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+        fourth: u8,
+    ) -> Result<()> {
+        self.directs_select(Opcode::FSelect32, first, second, third, fourth)
+    }
+
+    #[inline]
+    fn emit_FSelect64(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+        fourth: u8,
+    ) -> Result<()> {
+        self.directs_select(Opcode::FSelect64, first, second, third, fourth)
+    }
+
+    /// Written as the four partial products of the operands' halves.
+    #[inline]
+    fn emit_Xwidemul64S(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+        fourth: u8,
+    ) -> Result<()> {
+        self.directs_multiply_wide(
+            Opcode::Xwidemul64S,
+            first,
+            second,
+            third,
+            fourth,
+        )
+    }
+
+    /// Written as the four partial products of the operands' halves.
+    #[inline]
+    fn emit_Xwidemul64U(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+        fourth: u8,
+    ) -> Result<()> {
+        self.directs_multiply_wide(
+            Opcode::Xwidemul64U,
+            first,
+            second,
+            third,
+            fourth,
+        )
+    }
+
+    /// Written as the sum and the carry derived from it.
+    #[inline]
+    fn emit_Xadd128(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+        fourth: u8,
+        fifth: u8,
+        sixth: u8,
+    ) -> Result<()> {
+        self.directs_add_wide(
+            Opcode::Xadd128,
+            first,
+            second,
+            third,
+            fourth,
+            fifth,
+            sixth,
+        )
+    }
+
+    /// Written as the difference and the borrow derived from it.
+    #[inline]
+    fn emit_Xsub128(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+        fourth: u8,
+        fifth: u8,
+        sixth: u8,
+    ) -> Result<()> {
+        self.directs_add_wide(
+            Opcode::Xsub128,
+            first,
+            second,
+            third,
+            fourth,
+            fifth,
+            sixth,
+        )
+    }
+
+    /// Written as `i8x16.shuffle` and the sixteen lanes it carries.
+    #[inline]
+    fn emit_VShuffle(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
         mask: u128,
     ) -> Result<()> {
-        self.assemble(|assembler| {
-            assembler.emit_shuffle(operation, into, left, right, mask)
-        })
+        self.directs_shuffle(Opcode::VShuffle, first, second, third, mask)
     }
 
-    fn emit_lane(
+    /// Written as `i8x16.shuffle` and the sixteen lanes it carries.
+    #[inline]
+    fn emit_VectorShuffle8X128(
         &mut self,
-        operation: u32,
-        into: u8,
-        vector: u8,
-        value: u8,
-        lane: u32,
+        first: u8,
+        second: u8,
+        third: u8,
+        mask: u128,
     ) -> Result<()> {
-        self.assemble(|assembler| {
-            assembler.emit_lane(operation, into, vector, value, lane)
-        })
+        self.directs_shuffle(
+            Opcode::VectorShuffle8X128,
+            first,
+            second,
+            third,
+            mask,
+        )
     }
 
-    fn emit_atomic(
+    /// Refused, because the lanes its constant names are not the lanes it
+    /// would permute.
+    ///
+    /// An index in the constant is a byte of the two sources laid end to end,
+    /// so its meaning moves with their width: index twenty is the first
+    /// source's byte twenty across two thirty-two-byte registers and the
+    /// second source's byte four across two sixteen-byte ones. A machine
+    /// that read the schema alone would write `i8x16.shuffle` here, and the
+    /// module would validate and store the lanes the guest never named.
+    #[inline]
+    fn emit_VectorShuffle8X256(
         &mut self,
-        _operation: u32,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+        _mask: u128,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorShuffle8X256 permutes registers twice as wide as the one \
+             `simd128` has, and the sixteen lanes its constant names are not \
+             the lanes it would permute"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorShuffle8X256`] states.
+    #[inline]
+    fn emit_VectorShuffle8X512(
+        &mut self,
+        _first: u8,
+        _second: u8,
+        _third: u8,
+        _mask: u128,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorShuffle8X512 permutes registers four times as wide as the \
+             one `simd128` has, and the sixteen lanes its constant names are \
+             not the lanes it would permute"
+        )
+    }
+
+    #[inline]
+    fn emit_Xadd32U8(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_binary_byte(Opcode::Xadd32U8, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xadd64U8(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_binary_byte(Opcode::Xadd64U8, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xsub32U8(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_binary_byte(Opcode::Xsub32U8, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xsub64U8(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_binary_byte(Opcode::Xsub64U8, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xmul32S8(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: i8,
+    ) -> Result<()> {
+        self.directs_binary_signed_byte(
+            Opcode::Xmul32S8,
+            first,
+            second,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_Xmul64S8(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: i8,
+    ) -> Result<()> {
+        self.directs_binary_signed_byte(
+            Opcode::Xmul64S8,
+            first,
+            second,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_Xband32S8(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: i8,
+    ) -> Result<()> {
+        self.directs_binary_signed_byte(
+            Opcode::Xband32S8,
+            first,
+            second,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_Xband64S8(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: i8,
+    ) -> Result<()> {
+        self.directs_binary_signed_byte(
+            Opcode::Xband64S8,
+            first,
+            second,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_Xbor32S8(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: i8,
+    ) -> Result<()> {
+        self.directs_binary_signed_byte(
+            Opcode::Xbor32S8,
+            first,
+            second,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_Xbor64S8(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: i8,
+    ) -> Result<()> {
+        self.directs_binary_signed_byte(
+            Opcode::Xbor64S8,
+            first,
+            second,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_Xbxor32S8(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: i8,
+    ) -> Result<()> {
+        self.directs_binary_signed_byte(
+            Opcode::Xbxor32S8,
+            first,
+            second,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_Xbxor64S8(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: i8,
+    ) -> Result<()> {
+        self.directs_binary_signed_byte(
+            Opcode::Xbxor64S8,
+            first,
+            second,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_Xadd32U32(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u32,
+    ) -> Result<()> {
+        self.directs_binary_word(Opcode::Xadd32U32, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xadd64U32(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u32,
+    ) -> Result<()> {
+        self.directs_binary_word(Opcode::Xadd64U32, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xsub32U32(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u32,
+    ) -> Result<()> {
+        self.directs_binary_word(Opcode::Xsub32U32, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xsub64U32(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u32,
+    ) -> Result<()> {
+        self.directs_binary_word(Opcode::Xsub64U32, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xmul32S32(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u32,
+    ) -> Result<()> {
+        self.directs_binary_word(Opcode::Xmul32S32, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xmul64S32(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u32,
+    ) -> Result<()> {
+        self.directs_binary_word(Opcode::Xmul64S32, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xband32S32(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u32,
+    ) -> Result<()> {
+        self.directs_binary_word(Opcode::Xband32S32, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xband64S32(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u32,
+    ) -> Result<()> {
+        self.directs_binary_word(Opcode::Xband64S32, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xbor32S32(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u32,
+    ) -> Result<()> {
+        self.directs_binary_word(Opcode::Xbor32S32, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xbor64S32(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u32,
+    ) -> Result<()> {
+        self.directs_binary_word(Opcode::Xbor64S32, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xbxor32S32(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u32,
+    ) -> Result<()> {
+        self.directs_binary_word(Opcode::Xbxor32S32, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xbxor64S32(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u32,
+    ) -> Result<()> {
+        self.directs_binary_word(Opcode::Xbxor64S32, first, second, immediate)
+    }
+
+    #[inline]
+    fn emit_Xshl32U6(&mut self, first: u8, second: u8, by: u8) -> Result<()> {
+        self.directs_shift(Opcode::Xshl32U6, first, second, by)
+    }
+
+    #[inline]
+    fn emit_Xshr32SU6(&mut self, first: u8, second: u8, by: u8) -> Result<()> {
+        self.directs_shift(Opcode::Xshr32SU6, first, second, by)
+    }
+
+    #[inline]
+    fn emit_Xshr32UU6(&mut self, first: u8, second: u8, by: u8) -> Result<()> {
+        self.directs_shift(Opcode::Xshr32UU6, first, second, by)
+    }
+
+    #[inline]
+    fn emit_Xshl64U6(&mut self, first: u8, second: u8, by: u8) -> Result<()> {
+        self.directs_shift(Opcode::Xshl64U6, first, second, by)
+    }
+
+    #[inline]
+    fn emit_Xshr64SU6(&mut self, first: u8, second: u8, by: u8) -> Result<()> {
+        self.directs_shift(Opcode::Xshr64SU6, first, second, by)
+    }
+
+    #[inline]
+    fn emit_Xshr64UU6(&mut self, first: u8, second: u8, by: u8) -> Result<()> {
+        self.directs_shift(Opcode::Xshr64UU6, first, second, by)
+    }
+
+    /// Written as `i8x16.extract_lane_s` or its unsigned twin, whichever the
+    /// registry declares the lane crosses with.
+    #[inline]
+    fn emit_XExtractV8x16(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_extract_lane(
+            Opcode::XExtractV8x16,
+            first,
+            second,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_XExtractV16x8(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_extract_lane(
+            Opcode::XExtractV16x8,
+            first,
+            second,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_XExtractV32x4(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_extract_lane(
+            Opcode::XExtractV32x4,
+            first,
+            second,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_XExtractV64x2(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_extract_lane(
+            Opcode::XExtractV64x2,
+            first,
+            second,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_FExtractV32x4(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_extract_lane(
+            Opcode::FExtractV32x4,
+            first,
+            second,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_FExtractV64x2(
+        &mut self,
+        first: u8,
+        second: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_extract_lane(
+            Opcode::FExtractV64x2,
+            first,
+            second,
+            immediate,
+        )
+    }
+
+    /// Written as `i8x16.replace_lane`, whose scalar comes out of the file
+    /// the row's third slot names.
+    #[inline]
+    fn emit_VInsertX8(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_insert_lane(
+            Opcode::VInsertX8,
+            first,
+            second,
+            third,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_VInsertX16(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_insert_lane(
+            Opcode::VInsertX16,
+            first,
+            second,
+            third,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_VInsertX32(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_insert_lane(
+            Opcode::VInsertX32,
+            first,
+            second,
+            third,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_VInsertX64(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_insert_lane(
+            Opcode::VInsertX64,
+            first,
+            second,
+            third,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_VInsertF32(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_insert_lane(
+            Opcode::VInsertF32,
+            first,
+            second,
+            third,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_VInsertF64(
+        &mut self,
+        first: u8,
+        second: u8,
+        third: u8,
+        immediate: u8,
+    ) -> Result<()> {
+        self.directs_insert_lane(
+            Opcode::VInsertF64,
+            first,
+            second,
+            third,
+            immediate,
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad8U32O32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::XLoad8U32O32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XLoad8S32O32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::XLoad8S32O32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32O32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::XLoad16LeU32O32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32O32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::XLoad16LeS32O32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeO32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::XLoad32LeO32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XLoad64LeO32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::XLoad64LeO32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64O32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::XLoad32LeS64O32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XStore8O32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_store(Opcode::XStore8O32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XStore16LeO32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_store(Opcode::XStore16LeO32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XStore32LeO32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_store(Opcode::XStore32LeO32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XStore64LeO32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_store(Opcode::XStore64LeO32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XLoad8U32Z(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::XLoad8U32Z, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XLoad8S32Z(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::XLoad8S32Z, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32Z(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::XLoad16LeU32Z, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32Z(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::XLoad16LeS32Z, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::XLoad32LeZ, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XLoad64LeZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::XLoad64LeZ, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64Z(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::XLoad32LeS64Z, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XStore8Z(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_store(Opcode::XStore8Z, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XStore16LeZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_store(Opcode::XStore16LeZ, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XStore32LeZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_store(Opcode::XStore32LeZ, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_XStore64LeZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_store(Opcode::XStore64LeZ, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_Fload32LeO32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::Fload32LeO32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_Fload64LeO32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::Fload64LeO32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_store(Opcode::Fstore32LeO32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_store(Opcode::Fstore64LeO32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_Fload32LeZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::Fload32LeZ, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_Fload64LeZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::Fload64LeZ, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_Fstore32LeZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_store(Opcode::Fstore32LeZ, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_Fstore64LeZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_store(Opcode::Fstore64LeZ, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_VLoad128O32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::VLoad128O32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_Vstore128LeO32(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_store(Opcode::Vstore128LeO32, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_VLoad128Z(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::VLoad128Z, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_Vstore128LeZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_store(Opcode::Vstore128LeZ, value, base, displacement)
+    }
+
+    /// Written as `v128.load8x8_s`, which reads eight bytes and defines
+    /// sixteen.
+    ///
+    /// The alignment carried is the bytes the address covers and never the
+    /// register that is filled: a widening load reads eight bytes, and an
+    /// alignment claiming sixteen would promise the engine an address the
+    /// guest never had to align.
+    #[inline]
+    fn emit_VLoad8x8SZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::VLoad8x8SZ, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_VLoad8x8UZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::VLoad8x8UZ, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_VLoad16x4LeSZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::VLoad16x4LeSZ, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_VLoad16x4LeUZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::VLoad16x4LeUZ, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_VLoad32x2LeSZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::VLoad32x2LeSZ, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_VLoad32x2LeUZ(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::VLoad32x2LeUZ, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_VectorLoadX128(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_load(Opcode::VectorLoadX128, value, base, displacement)
+    }
+
+    #[inline]
+    fn emit_VectorStoreX128(
+        &mut self,
+        value: u8,
+        base: u8,
+        displacement: i32,
+    ) -> Result<()> {
+        self.directs_store(Opcode::VectorStoreX128, value, base, displacement)
+    }
+
+    /// Refused, because a register twice as wide is not a pair of these.
+    ///
+    /// A `v128.load` moves sixteen bytes into the one register width this
+    /// target has. The row names thirty-two, and a machine that wrote one
+    /// `v128.load` for it would answer a module a validator accepts and an
+    /// engine runs, with the bytes past the first sixteen simply never moved.
+    #[inline]
+    fn emit_VectorLoadX256(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorLoadX256 fills a register twice as wide as the one \
+             `simd128` has, and `v128.load` moves sixteen bytes"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorLoadX256`] states.
+    #[inline]
+    fn emit_VectorStoreX256(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorStoreX256 empties a register twice as wide as the one \
+             `simd128` has, and `v128.store` moves sixteen bytes"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorLoadX256`] states.
+    #[inline]
+    fn emit_VectorLoadX512(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorLoadX512 fills a register four times as wide as the one \
+             `simd128` has, and `v128.load` moves sixteen bytes"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_VectorLoadX256`] states.
+    #[inline]
+    fn emit_VectorStoreX512(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VectorStoreX512 empties a register four times as wide as the \
+             one `simd128` has, and `v128.store` moves sixteen bytes"
+        )
+    }
+
+    /// Refused, because every WebAssembly access reads the other byte order.
+    ///
+    /// PolyASM fixes no byte order and spells every big-endian access
+    /// explicitly; WebAssembly's loads and stores are little-endian and it has
+    /// no instruction that reverses bytes. The row is therefore the
+    /// little-endian access of the same width and a `Bswap`, which are two
+    /// rows of the registry this machine writes, and fusing them here would
+    /// be this machine deciding on the caller's behalf that a load and a
+    /// reversal belong in one step.
+    #[inline]
+    fn emit_XLoad16BeU32O32(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad16BeU32O32 reads two bytes in the order WebAssembly does \
+             not: it is the little-endian load and a byte reversal, and this \
+             machine writes each of those rows and not their fusion"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad16BeU32O32`] states.
+    #[inline]
+    fn emit_XLoad16BeS32O32(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad16BeS32O32 reads two bytes in the order WebAssembly does \
+             not: it is the little-endian load and a byte reversal"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad16BeU32O32`] states.
+    #[inline]
+    fn emit_XLoad32BeO32(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad32BeO32 reads four bytes in the order WebAssembly does \
+             not: it is the little-endian load and a byte reversal"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad16BeU32O32`] states.
+    #[inline]
+    fn emit_XLoad32BeS64O32(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad32BeS64O32 reads four bytes in the order WebAssembly does \
+             not: it is the little-endian load and a byte reversal"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad16BeU32O32`] states.
+    #[inline]
+    fn emit_XLoad64BeO32(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad64BeO32 reads eight bytes in the order WebAssembly does \
+             not: it is the little-endian load and a byte reversal"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad16BeU32O32`] states.
+    #[inline]
+    fn emit_XStore16BeO32(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore16BeO32 writes two bytes in the order WebAssembly does \
+             not: it is a byte reversal and the little-endian store"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad16BeU32O32`] states.
+    #[inline]
+    fn emit_XStore32BeO32(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore32BeO32 writes four bytes in the order WebAssembly does \
+             not: it is a byte reversal and the little-endian store"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad16BeU32O32`] states.
+    #[inline]
+    fn emit_XStore64BeO32(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore64BeO32 writes eight bytes in the order WebAssembly does \
+             not: it is a byte reversal and the little-endian store"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad16BeU32O32`] states.
+    #[inline]
+    fn emit_Fload32BeO32(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Fload32BeO32 reads four bytes in the order WebAssembly does \
+             not: it is the little-endian load and a byte reversal"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad16BeU32O32`] states.
+    #[inline]
+    fn emit_Fload64BeO32(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Fload64BeO32 reads eight bytes in the order WebAssembly does \
+             not: it is the little-endian load and a byte reversal"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad16BeU32O32`] states.
+    #[inline]
+    fn emit_Fstore32BeO32(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Fstore32BeO32 writes four bytes in the order WebAssembly does \
+             not: it is a byte reversal and the little-endian store"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad16BeU32O32`] states.
+    #[inline]
+    fn emit_Fstore64BeO32(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Fstore64BeO32 writes eight bytes in the order WebAssembly does \
+             not: it is a byte reversal and the little-endian store"
+        )
+    }
+
+    /// Refused, because every access this machine writes is the narrow
+    /// address family.
+    ///
+    /// The row forms its address out of an eight-byte base. Every access
+    /// written here is read at [`crate::ADDRESS_BITS`]'s own family, which is
+    /// the four-byte one, so a machine that wrote this row would be pushing
+    /// an address of one width where the module's memory index takes another
+    /// and letting the validator find it.
+    #[inline]
+    fn emit_XLoad8U32O64(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad8U32O64 addresses memory eight bytes wide, and every \
+             access this machine writes is the four-byte address family"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32O64`] states.
+    #[inline]
+    fn emit_XLoad8S32O64(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad8S32O64 addresses memory eight bytes wide, and every \
+             access this machine writes is the four-byte address family"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32O64`] states.
+    #[inline]
+    fn emit_XLoad16LeU32O64(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad16LeU32O64 addresses memory eight bytes wide, and every \
+             access this machine writes is the four-byte address family"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32O64`] states.
+    #[inline]
+    fn emit_XLoad16LeS32O64(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad16LeS32O64 addresses memory eight bytes wide, and every \
+             access this machine writes is the four-byte address family"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32O64`] states.
+    #[inline]
+    fn emit_XLoad32LeO64(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad32LeO64 addresses memory eight bytes wide, and every \
+             access this machine writes is the four-byte address family"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32O64`] states.
+    #[inline]
+    fn emit_XLoad32LeS64O64(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad32LeS64O64 addresses memory eight bytes wide, and every \
+             access this machine writes is the four-byte address family"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32O64`] states.
+    #[inline]
+    fn emit_XLoad64LeO64(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad64LeO64 addresses memory eight bytes wide, and every \
+             access this machine writes is the four-byte address family"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32O64`] states.
+    #[inline]
+    fn emit_XStore8O64(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore8O64 addresses memory eight bytes wide, and every access \
+             this machine writes is the four-byte address family"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32O64`] states.
+    #[inline]
+    fn emit_XStore16LeO64(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore16LeO64 addresses memory eight bytes wide, and every \
+             access this machine writes is the four-byte address family"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32O64`] states.
+    #[inline]
+    fn emit_XStore32LeO64(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore32LeO64 addresses memory eight bytes wide, and every \
+             access this machine writes is the four-byte address family"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32O64`] states.
+    #[inline]
+    fn emit_XStore64LeO64(
+        &mut self,
+        _value: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore64LeO64 addresses memory eight bytes wide, and every \
+             access this machine writes is the four-byte address family"
+        )
+    }
+
+    /// Refused, because the bound the row carries is not the bound this
+    /// module has.
+    ///
+    /// A guarded access names a memory base, an object bound and an index,
+    /// and it is defined to check the index against that bound before it
+    /// touches anything. WebAssembly bounds-checks every access itself, which
+    /// is why [`Environment::capabilities`] here requires no `bounds` plugin,
+    /// but the engine's bound is the whole of linear memory and the guest's
+    /// is the object it named. A machine that dropped the guest's would write
+    /// a module that validates, an engine that runs it, and an access that
+    /// reads past the object and stays inside the memory: a wrong answer
+    /// nothing reports. Spelling the check instead is a comparison and a
+    /// branch to a refusal site, and the row names no site.
+    #[inline]
+    fn emit_XLoad8U32G32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad8U32G32 checks its index against a bound the guest carries, \
+             and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_XLoad8S32G32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad8S32G32 checks its index against a bound the guest carries, \
+             and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_XLoad16LeU32G32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad16LeU32G32 checks its index against a bound the guest \
+             carries, and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_XLoad16LeS32G32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad16LeS32G32 checks its index against a bound the guest \
+             carries, and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_XLoad32LeG32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad32LeG32 checks its index against a bound the guest carries, \
+             and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_XLoad64LeG32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad64LeG32 checks its index against a bound the guest carries, \
+             and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_XLoad32LeS64G32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad32LeS64G32 checks its index against a bound the guest \
+             carries, and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_XStore8G32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore8G32 checks its index against a bound the guest carries, \
+             and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_XStore16LeG32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore16LeG32 checks its index against a bound the guest \
+             carries, and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_XStore32LeG32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore32LeG32 checks its index against a bound the guest \
+             carries, and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_XStore64LeG32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore64LeG32 checks its index against a bound the guest \
+             carries, and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, because the refusal it takes on a failed check is a site the
+    /// row names nowhere.
+    ///
+    /// The `Bne` family branches where the bound is not met rather than
+    /// refusing, which is the guarded check with a landing attached. This
+    /// machine has neither the check ([`Emitter::emit_XLoad8U32G32`] states
+    /// why) nor a landing the row carries.
+    #[inline]
+    fn emit_XLoad8U32G32Bne(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad8U32G32Bne checks its index against a bound the guest \
+             carries and transfers where the check fails, and this module \
+             has neither that bound nor a landing the row names"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32Bne`] states.
+    #[inline]
+    fn emit_XLoad8S32G32Bne(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad8S32G32Bne checks its index against a bound the guest \
+             carries and transfers where the check fails"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32Bne`] states.
+    #[inline]
+    fn emit_XLoad16LeU32G32Bne(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad16LeU32G32Bne checks its index against a bound the guest \
+             carries and transfers where the check fails"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32Bne`] states.
+    #[inline]
+    fn emit_XLoad16LeS32G32Bne(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad16LeS32G32Bne checks its index against a bound the guest \
+             carries and transfers where the check fails"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32Bne`] states.
+    #[inline]
+    fn emit_XLoad32LeG32Bne(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad32LeG32Bne checks its index against a bound the guest \
+             carries and transfers where the check fails"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32Bne`] states.
+    #[inline]
+    fn emit_XLoad32LeS64G32Bne(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad32LeS64G32Bne checks its index against a bound the guest \
+             carries and transfers where the check fails"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32Bne`] states.
+    #[inline]
+    fn emit_XLoad64LeG32Bne(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad64LeG32Bne checks its index against a bound the guest \
+             carries and transfers where the check fails"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32Bne`] states.
+    #[inline]
+    fn emit_XStore8G32Bne(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore8G32Bne checks its index against a bound the guest \
+             carries and transfers where the check fails"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32Bne`] states.
+    #[inline]
+    fn emit_XStore16LeG32Bne(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore16LeG32Bne checks its index against a bound the guest \
+             carries and transfers where the check fails"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32Bne`] states.
+    #[inline]
+    fn emit_XStore32LeG32Bne(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore32LeG32Bne checks its index against a bound the guest \
+             carries and transfers where the check fails"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32Bne`] states.
+    #[inline]
+    fn emit_XStore64LeG32Bne(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore64LeG32Bne checks its index against a bound the guest \
+             carries and transfers where the check fails"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_VLoad128G32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "VLoad128G32 checks its index against a bound the guest carries, \
+             and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_Vstore128LeG32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Vstore128LeG32 checks its index against a bound the guest \
+             carries, and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_Fload32LeG32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Fload32LeG32 checks its index against a bound the guest carries, \
+             and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_Fload64LeG32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Fload64LeG32 checks its index against a bound the guest carries, \
+             and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_Fstore32LeG32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Fstore32LeG32 checks its index against a bound the guest \
+             carries, and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G32`] states.
+    #[inline]
+    fn emit_Fstore64LeG32(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "Fstore64LeG32 checks its index against a bound the guest \
+             carries, and the only bound this module has is the engine's own"
+        )
+    }
+
+    /// Refused twice over: the bound is not this module's, and the address is
+    /// eight bytes wide where every access here is four.
+    #[inline]
+    fn emit_XLoad8U32G64(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad8U32G64 checks its index against a bound the guest carries \
+             and addresses memory eight bytes wide, and this module has \
+             neither"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G64`] states.
+    #[inline]
+    fn emit_XLoad8S32G64(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad8S32G64 checks its index against a bound the guest carries \
+             and addresses memory eight bytes wide"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G64`] states.
+    #[inline]
+    fn emit_XLoad16LeU32G64(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad16LeU32G64 checks its index against a bound the guest \
+             carries and addresses memory eight bytes wide"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G64`] states.
+    #[inline]
+    fn emit_XLoad16LeS32G64(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad16LeS32G64 checks its index against a bound the guest \
+             carries and addresses memory eight bytes wide"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G64`] states.
+    #[inline]
+    fn emit_XLoad32LeG64(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad32LeG64 checks its index against a bound the guest carries \
+             and addresses memory eight bytes wide"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G64`] states.
+    #[inline]
+    fn emit_XLoad32LeS64G64(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad32LeS64G64 checks its index against a bound the guest \
+             carries and addresses memory eight bytes wide"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G64`] states.
+    #[inline]
+    fn emit_XLoad64LeG64(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XLoad64LeG64 checks its index against a bound the guest carries \
+             and addresses memory eight bytes wide"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G64`] states.
+    #[inline]
+    fn emit_XStore8G64(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore8G64 checks its index against a bound the guest carries \
+             and addresses memory eight bytes wide"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G64`] states.
+    #[inline]
+    fn emit_XStore16LeG64(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore16LeG64 checks its index against a bound the guest carries \
+             and addresses memory eight bytes wide"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G64`] states.
+    #[inline]
+    fn emit_XStore32LeG64(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore32LeG64 checks its index against a bound the guest carries \
+             and addresses memory eight bytes wide"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_XLoad8U32G64`] states.
+    #[inline]
+    fn emit_XStore64LeG64(
+        &mut self,
+        _value: u8,
+        _memory: u8,
+        _bound: u8,
+        _address: u8,
+        _displacement: u32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "XStore64LeG64 checks its index against a bound the guest carries \
+             and addresses memory eight bytes wide"
+        )
+    }
+
+    /// Refused, because nothing runs beside this module.
+    ///
+    /// [`Environment::capabilities`] answers [`Ordering::Single`], and that
+    /// is a fact about the target and not a policy: without the threads
+    /// proposal a module has no shared memory and no second agent, so there
+    /// is no reader for an indivisible read to be indivisible against.
+    /// WebAssembly's atomic instructions belong to that proposal, so this
+    /// machine has none of them, and writing the plain access in place of one
+    /// would answer a module that validates and runs and quietly drops the
+    /// only thing the row asked for.
+    #[inline]
+    fn emit_AtomicLoadI8(
+        &mut self,
         _into: u8,
         _base: u8,
-        _offset: i64,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicLoadI8 reads one byte indivisibly, and this module orders \
+             everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicLoadI16Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicLoadI16Little reads two bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicLoadI16Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicLoadI16Big reads two bytes indivisibly, and this module \
+             orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicLoadI32Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicLoadI32Little reads four bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicLoadI32Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicLoadI32Big reads four bytes indivisibly, and this module \
+             orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicLoadI64Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicLoadI64Little reads eight bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicLoadI64Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicLoadI64Big reads eight bytes indivisibly, and this module \
+             orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicStoreI8(
+        &mut self,
+        _base: u8,
+        _displacement: i32,
         _operand: u8,
     ) -> Result<()> {
-        self.assemble(|assembler| {
-            assembler.emit_atomic(_operation, _into, _base, _offset, _operand)
-        })
+        bail!(
+            Unsupported,
+            "AtomicStoreI8 writes one byte indivisibly, and this module \
+             orders everything singly"
+        )
     }
 
-    fn emit_trap(&mut self, kind: u32, pc: u32) -> Result<()> {
-        self.assemble(|assembler| assembler.emit_trap(kind, pc))
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicStoreI16Little(
+        &mut self,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicStoreI16Little writes two bytes indivisibly, and this \
+             module orders everything singly"
+        )
     }
 
-    fn emit_return(&mut self) -> Result<()> {
-        self.assemble(|assembler| assembler.emit_return())
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicStoreI16Big(
+        &mut self,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicStoreI16Big writes two bytes indivisibly, and this module \
+             orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicStoreI32Little(
+        &mut self,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicStoreI32Little writes four bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicStoreI32Big(
+        &mut self,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicStoreI32Big writes four bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicStoreI64Little(
+        &mut self,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicStoreI64Little writes eight bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicStoreI64Big(
+        &mut self,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicStoreI64Big writes eight bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, because a fence orders this module against nothing.
+    ///
+    /// A fence exists so that a reader elsewhere sees the accesses on one
+    /// side of it before the ones on the other. Nothing runs beside a module
+    /// without the threads proposal, so there is no such reader, and the
+    /// instruction that would say it belongs to a proposal this machine does
+    /// not write.
+    #[inline]
+    fn emit_AtomicFence(&mut self) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicFence orders the accesses on either side of it against a \
+             reader this module has none of, and the instruction that says \
+             so belongs to the threads proposal"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicCompareAndSwapI8(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicCompareAndSwapI8 compares and replaces one byte \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicCompareAndSwapI16Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicCompareAndSwapI16Little compares and replaces two bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicCompareAndSwapI16Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicCompareAndSwapI16Big compares and replaces two bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicCompareAndSwapI32Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicCompareAndSwapI32Little compares and replaces four bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicCompareAndSwapI32Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicCompareAndSwapI32Big compares and replaces four bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicCompareAndSwapI64Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicCompareAndSwapI64Little compares and replaces eight bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicCompareAndSwapI64Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicCompareAndSwapI64Big compares and replaces eight bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicAddI8(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicAddI8 adds to one byte indivisibly, and this module \
+             orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicAddI16Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicAddI16Little adds to two bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicAddI16Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicAddI16Big adds to two bytes indivisibly, and this module \
+             orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicAddI32Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicAddI32Little adds to four bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicAddI32Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicAddI32Big adds to four bytes indivisibly, and this module \
+             orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicAddI64Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicAddI64Little adds to eight bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicAddI64Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicAddI64Big adds to eight bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSubI8(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSubI8 subtracts from one byte indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSubI16Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSubI16Little subtracts from two bytes indivisibly, and \
+             this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSubI16Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSubI16Big subtracts from two bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSubI32Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSubI32Little subtracts from four bytes indivisibly, and \
+             this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSubI32Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSubI32Big subtracts from four bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSubI64Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSubI64Little subtracts from eight bytes indivisibly, and \
+             this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSubI64Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSubI64Big subtracts from eight bytes indivisibly, and \
+             this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicAndI8(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicAndI8 ands into one byte indivisibly, and this module \
+             orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicAndI16Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicAndI16Little ands into two bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicAndI16Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicAndI16Big ands into two bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicAndI32Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicAndI32Little ands into four bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicAndI32Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicAndI32Big ands into four bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicAndI64Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicAndI64Little ands into eight bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicAndI64Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicAndI64Big ands into eight bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicNandI8(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicNandI8 nands into one byte indivisibly, and this module \
+             orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicNandI16Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicNandI16Little nands into two bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicNandI16Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicNandI16Big nands into two bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicNandI32Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicNandI32Little nands into four bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicNandI32Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicNandI32Big nands into four bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicNandI64Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicNandI64Little nands into eight bytes indivisibly, and \
+             this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicNandI64Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicNandI64Big nands into eight bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicOrI8(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicOrI8 ors into one byte indivisibly, and this module \
+             orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicOrI16Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicOrI16Little ors into two bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicOrI16Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicOrI16Big ors into two bytes indivisibly, and this module \
+             orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicOrI32Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicOrI32Little ors into four bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicOrI32Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicOrI32Big ors into four bytes indivisibly, and this module \
+             orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicOrI64Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicOrI64Little ors into eight bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicOrI64Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicOrI64Big ors into eight bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicXorI8(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicXorI8 exclusive-ors into one byte indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicXorI16Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicXorI16Little exclusive-ors into two bytes indivisibly, \
+             and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicXorI16Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicXorI16Big exclusive-ors into two bytes indivisibly, and \
+             this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicXorI32Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicXorI32Little exclusive-ors into four bytes indivisibly, \
+             and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicXorI32Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicXorI32Big exclusive-ors into four bytes indivisibly, and \
+             this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicXorI64Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicXorI64Little exclusive-ors into eight bytes indivisibly, \
+             and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicXorI64Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicXorI64Big exclusive-ors into eight bytes indivisibly, and \
+             this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicExchangeI8(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicExchangeI8 replaces one byte indivisibly, and this module \
+             orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicExchangeI16Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicExchangeI16Little replaces two bytes indivisibly, and \
+             this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicExchangeI16Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicExchangeI16Big replaces two bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicExchangeI32Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicExchangeI32Little replaces four bytes indivisibly, and \
+             this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicExchangeI32Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicExchangeI32Big replaces four bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicExchangeI64Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicExchangeI64Little replaces eight bytes indivisibly, and \
+             this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicExchangeI64Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicExchangeI64Big replaces eight bytes indivisibly, and this \
+             module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSignedMinI8(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSignedMinI8 keeps the lesser signed of one byte \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSignedMinI16Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSignedMinI16Little keeps the lesser signed of two bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSignedMinI16Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSignedMinI16Big keeps the lesser signed of two bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSignedMinI32Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSignedMinI32Little keeps the lesser signed of four bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSignedMinI32Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSignedMinI32Big keeps the lesser signed of four bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSignedMinI64Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSignedMinI64Little keeps the lesser signed of eight bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSignedMinI64Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSignedMinI64Big keeps the lesser signed of eight bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSignedMaxI8(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSignedMaxI8 keeps the greater signed of one byte \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSignedMaxI16Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSignedMaxI16Little keeps the greater signed of two bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSignedMaxI16Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSignedMaxI16Big keeps the greater signed of two bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSignedMaxI32Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSignedMaxI32Little keeps the greater signed of four bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSignedMaxI32Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSignedMaxI32Big keeps the greater signed of four bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSignedMaxI64Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSignedMaxI64Little keeps the greater signed of eight \
+             bytes indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicSignedMaxI64Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicSignedMaxI64Big keeps the greater signed of eight bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicUnsignedMinI8(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicUnsignedMinI8 keeps the lesser unsigned of one byte \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicUnsignedMinI16Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicUnsignedMinI16Little keeps the lesser unsigned of two \
+             bytes indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicUnsignedMinI16Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicUnsignedMinI16Big keeps the lesser unsigned of two bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicUnsignedMinI32Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicUnsignedMinI32Little keeps the lesser unsigned of four \
+             bytes indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicUnsignedMinI32Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicUnsignedMinI32Big keeps the lesser unsigned of four bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicUnsignedMinI64Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicUnsignedMinI64Little keeps the lesser unsigned of eight \
+             bytes indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicUnsignedMinI64Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicUnsignedMinI64Big keeps the lesser unsigned of eight \
+             bytes indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicUnsignedMaxI8(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicUnsignedMaxI8 keeps the greater unsigned of one byte \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicUnsignedMaxI16Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicUnsignedMaxI16Little keeps the greater unsigned of two \
+             bytes indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicUnsignedMaxI16Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicUnsignedMaxI16Big keeps the greater unsigned of two bytes \
+             indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicUnsignedMaxI32Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicUnsignedMaxI32Little keeps the greater unsigned of four \
+             bytes indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicUnsignedMaxI32Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicUnsignedMaxI32Big keeps the greater unsigned of four \
+             bytes indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicUnsignedMaxI64Little(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicUnsignedMaxI64Little keeps the greater unsigned of eight \
+             bytes indivisibly, and this module orders everything singly"
+        )
+    }
+
+    /// Refused, for the reason [`Emitter::emit_AtomicLoadI8`] states.
+    #[inline]
+    fn emit_AtomicUnsignedMaxI64Big(
+        &mut self,
+        _into: u8,
+        _base: u8,
+        _displacement: i32,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "AtomicUnsignedMaxI64Big keeps the greater unsigned of eight \
+             bytes indivisibly, and this module orders everything singly"
+        )
     }
 }
 
@@ -1533,23 +7798,9 @@ fn negating(opcode: Opcode) -> Option<(Kind, u8)> {
     })
 }
 
-/// Answers the helper one bulk memory tag names.
-fn named_helper(helper: u32) -> Result<MemoryHelper> {
-    MemoryHelper::from_tag(helper).ok_or_else(|| {
-        error!(
-            InvalidInput,
-            "a directive names bulk memory helper {helper}, which PolyASM \
-             does not carry"
-        )
-    })
-}
-
 /// Answers the rule one single-operand step is written by.
 fn unary(opcode: Opcode) -> Option<Rule> {
     Some(match opcode {
-        Opcode::Sext8 => Rule::wide(OP_I64_EXTEND8_S),
-        Opcode::Sext16 => Rule::wide(OP_I64_EXTEND16_S),
-        Opcode::Sext32 => Rule::wide(OP_I64_EXTEND32_S),
         Opcode::Xclz32 => Rule::narrow(OP_I32_CLZ),
         Opcode::Xclz64 => Rule::wide(OP_I64_CLZ),
         Opcode::Xctz32 => Rule::narrow(OP_I32_CTZ),
@@ -1772,14 +8023,6 @@ impl VectorRule {
         }
     }
 
-    /// A step over two vector registers.
-    const fn whole(selector: u32) -> Self {
-        Self {
-            right: None,
-            ..Self::lanes(selector)
-        }
-    }
-
     /// A vector shifted by an amount one integer register carries.
     const fn shifted(selector: u32) -> Self {
         Self {
@@ -1794,30 +8037,6 @@ impl VectorRule {
             selector,
             left: Bank::Integer,
             left_kind: Kind::I32,
-            right: None,
-            destination: Bank::Vector,
-            output: Kind::V128,
-        }
-    }
-
-    /// A whole integer register repeated into every lane.
-    ///
-    /// `i64x2.splat` takes a sixty-four-bit operand where the three narrower
-    /// splats take a thirty-two-bit one, so the width the register is read at
-    /// is the instruction's and never the bank's.
-    const fn splat_wide(selector: u32) -> Self {
-        Self {
-            left_kind: Kind::I64,
-            ..Self::splat(selector)
-        }
-    }
-
-    /// A float register repeated into every lane.
-    const fn splat_float(selector: u32, kind: Kind) -> Self {
-        Self {
-            selector,
-            left: Bank::Float,
-            left_kind: kind,
             right: None,
             destination: Bank::Vector,
             output: Kind::V128,
@@ -1843,11 +8062,9 @@ impl VectorRule {
 /// How many registers one vector step reads.
 ///
 /// Read off the rule and never off a second table, so a row's arity and its
-/// selector are one statement. It is what [`select::lower`] routes by, because
-/// the rows this answers for carry
-/// [`::polyasm_format::executable::OperandLayout::Unsupported`]: the registry
-/// declares their banks and refuses to declare a wire schema for them, and an
-/// arity read from the schema would therefore answer for none of them.
+/// selector are one statement. It is what [`select::lower`] routes by: a row
+/// whose instruction reads one operand is written as a unary whatever its
+/// schema names, and a schema is not an arity.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum VectorReads {
     /// One, so the step is an operation over a whole vector.
@@ -1872,8 +8089,8 @@ pub(crate) const fn vector_reads(opcode: Opcode) -> Option<VectorReads> {
 ///
 /// PolyASM's named packed family and `simd128` are two spellings of one
 /// sixteen-byte lane vocabulary, so this is a table of selectors and a table
-/// is the whole of the lowering: `i8x16.add` *is* `VAddI8x16`, and the pair
-/// of operands, the prefix and the selector are what every row of it writes.
+/// is the whole of the lowering: the pair of operands, the prefix and the
+/// selector are what every row of it writes.
 ///
 /// Only the hundred-and-twenty-eight-bit family answers. The two-hundred-and-
 /// fifty-six and five-hundred-and-twelve-bit spellings have no answer here and
@@ -1882,202 +8099,21 @@ pub(crate) const fn vector_reads(opcode: Opcode) -> Option<VectorReads> {
 /// reading that flag expected, and the flag exists so that the caller can pick
 /// the width itself.
 ///
-/// A row `simd128` has no instruction for is absent rather than expanded.
-/// `VMulI8x16` is the plainest of them: there is no `i8x16.mul`, and the
-/// widening multiply, the two narrowing packs and the shuffle that spell one
-/// are four instructions and a decision about cost that belongs to whatever
-/// chose the step.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the registry's packed rows are a table, and a table split \
-              across functions is a table a reader has to reassemble"
-)]
+/// A row `simd128` has no instruction for is absent rather than expanded, and
+/// the expansion that would spell one is a decision about how many
+/// instructions a step costs that belongs to whatever chose the step.
 const fn vector(opcode: Opcode) -> Option<VectorRule> {
     Some(match opcode {
-        Opcode::VAddI8x16 => VectorRule::lanes(VECTOR_I8X16_ADD),
-        Opcode::VAddI16x8 => VectorRule::lanes(VECTOR_I16X8_ADD),
-        Opcode::VAddI32x4 => VectorRule::lanes(VECTOR_I32X4_ADD),
-        Opcode::VAddI64x2 => VectorRule::lanes(VECTOR_I64X2_ADD),
-        Opcode::VAddF32x4 => VectorRule::lanes(VECTOR_F32X4_ADD),
-        Opcode::VAddF64x2 => VectorRule::lanes(VECTOR_F64X2_ADD),
-        Opcode::VAddI8x16Sat => VectorRule::lanes(VECTOR_I8X16_ADD_SAT_S),
-        Opcode::VAddU8x16Sat => VectorRule::lanes(VECTOR_I8X16_ADD_SAT_U),
-        Opcode::VAddI16x8Sat => VectorRule::lanes(VECTOR_I16X8_ADD_SAT_S),
-        Opcode::VAddU16x8Sat => VectorRule::lanes(VECTOR_I16X8_ADD_SAT_U),
-        Opcode::VSubI8x16 => VectorRule::lanes(VECTOR_I8X16_SUB),
-        Opcode::VSubI16x8 => VectorRule::lanes(VECTOR_I16X8_SUB),
-        Opcode::VSubI32x4 => VectorRule::lanes(VECTOR_I32X4_SUB),
-        Opcode::VSubI64x2 => VectorRule::lanes(VECTOR_I64X2_SUB),
-        Opcode::Vsubf32x4 => VectorRule::lanes(VECTOR_F32X4_SUB),
-        Opcode::VSubF64x2 => VectorRule::lanes(VECTOR_F64X2_SUB),
-        Opcode::VSubI8x16Sat => VectorRule::lanes(VECTOR_I8X16_SUB_SAT_S),
-        Opcode::VSubU8x16Sat => VectorRule::lanes(VECTOR_I8X16_SUB_SAT_U),
-        Opcode::VSubI16x8Sat => VectorRule::lanes(VECTOR_I16X8_SUB_SAT_S),
-        Opcode::VSubU16x8Sat => VectorRule::lanes(VECTOR_I16X8_SUB_SAT_U),
-        Opcode::VMulI16x8 => VectorRule::lanes(VECTOR_I16X8_MUL),
-        Opcode::VMulI32x4 => VectorRule::lanes(VECTOR_I32X4_MUL),
-        Opcode::VMulI64x2 => VectorRule::lanes(VECTOR_I64X2_MUL),
-        Opcode::Vmulf32x4 => VectorRule::lanes(VECTOR_F32X4_MUL),
-        Opcode::VMulF64x2 => VectorRule::lanes(VECTOR_F64X2_MUL),
-        Opcode::Vdivf32x4 => VectorRule::lanes(VECTOR_F32X4_DIV),
-        Opcode::VDivF64x2 => VectorRule::lanes(VECTOR_F64X2_DIV),
-        Opcode::VQmulrsI16x8 => VectorRule::lanes(VECTOR_I16X8_Q15MULR_SAT_S),
-        Opcode::Vmin8x16S => VectorRule::lanes(VECTOR_I8X16_MIN_S),
-        Opcode::Vmin8x16U => VectorRule::lanes(VECTOR_I8X16_MIN_U),
-        Opcode::Vmax8x16S => VectorRule::lanes(VECTOR_I8X16_MAX_S),
-        Opcode::Vmax8x16U => VectorRule::lanes(VECTOR_I8X16_MAX_U),
-        Opcode::Vmin16x8S => VectorRule::lanes(VECTOR_I16X8_MIN_S),
-        Opcode::Vmin16x8U => VectorRule::lanes(VECTOR_I16X8_MIN_U),
-        Opcode::Vmax16x8S => VectorRule::lanes(VECTOR_I16X8_MAX_S),
-        Opcode::Vmax16x8U => VectorRule::lanes(VECTOR_I16X8_MAX_U),
-        Opcode::Vmin32x4S => VectorRule::lanes(VECTOR_I32X4_MIN_S),
-        Opcode::Vmin32x4U => VectorRule::lanes(VECTOR_I32X4_MIN_U),
-        Opcode::Vmax32x4S => VectorRule::lanes(VECTOR_I32X4_MAX_S),
-        Opcode::Vmax32x4U => VectorRule::lanes(VECTOR_I32X4_MAX_U),
-        Opcode::Vminimumf32x4 => VectorRule::lanes(VECTOR_F32X4_MIN),
-        Opcode::Vmaximumf32x4 => VectorRule::lanes(VECTOR_F32X4_MAX),
-        Opcode::Vminimumf64x2 => VectorRule::lanes(VECTOR_F64X2_MIN),
-        Opcode::Vmaximumf64x2 => VectorRule::lanes(VECTOR_F64X2_MAX),
-        Opcode::Vavground8x16 => VectorRule::lanes(VECTOR_I8X16_AVGR_U),
-        Opcode::Vavground16x8 => VectorRule::lanes(VECTOR_I16X8_AVGR_U),
-        Opcode::VBand128 => VectorRule::lanes(VECTOR_V128_AND),
-        Opcode::VBor128 => VectorRule::lanes(VECTOR_V128_OR),
-        Opcode::VBxor128 => VectorRule::lanes(VECTOR_V128_XOR),
         Opcode::VectorAndX128 => VectorRule::lanes(VECTOR_V128_AND),
         Opcode::VectorOrX128 => VectorRule::lanes(VECTOR_V128_OR),
-        Opcode::Veq8x16 => VectorRule::lanes(VECTOR_I8X16_EQ),
-        Opcode::Vneq8x16 => VectorRule::lanes(VECTOR_I8X16_NE),
-        Opcode::Vslt8x16 => VectorRule::lanes(VECTOR_I8X16_LT_S),
-        Opcode::Vult8x16 => VectorRule::lanes(VECTOR_I8X16_LT_U),
-        Opcode::Vslteq8x16 => VectorRule::lanes(VECTOR_I8X16_LE_S),
-        Opcode::Vulteq8x16 => VectorRule::lanes(VECTOR_I8X16_LE_U),
-        Opcode::Veq16x8 => VectorRule::lanes(VECTOR_I16X8_EQ),
-        Opcode::Vneq16x8 => VectorRule::lanes(VECTOR_I16X8_NE),
-        Opcode::Vslt16x8 => VectorRule::lanes(VECTOR_I16X8_LT_S),
-        Opcode::Vult16x8 => VectorRule::lanes(VECTOR_I16X8_LT_U),
-        Opcode::Vslteq16x8 => VectorRule::lanes(VECTOR_I16X8_LE_S),
-        Opcode::Vulteq16x8 => VectorRule::lanes(VECTOR_I16X8_LE_U),
-        Opcode::Veq32x4 => VectorRule::lanes(VECTOR_I32X4_EQ),
-        Opcode::Vneq32x4 => VectorRule::lanes(VECTOR_I32X4_NE),
-        Opcode::Vslt32x4 => VectorRule::lanes(VECTOR_I32X4_LT_S),
-        Opcode::Vult32x4 => VectorRule::lanes(VECTOR_I32X4_LT_U),
-        Opcode::Vslteq32x4 => VectorRule::lanes(VECTOR_I32X4_LE_S),
-        Opcode::Vulteq32x4 => VectorRule::lanes(VECTOR_I32X4_LE_U),
-        Opcode::Veq64x2 => VectorRule::lanes(VECTOR_I64X2_EQ),
-        Opcode::Vneq64x2 => VectorRule::lanes(VECTOR_I64X2_NE),
-        Opcode::Vslt64x2 => VectorRule::lanes(VECTOR_I64X2_LT_S),
-        Opcode::Vslteq64x2 => VectorRule::lanes(VECTOR_I64X2_LE_S),
-        Opcode::VeqF32x4 => VectorRule::lanes(VECTOR_F32X4_EQ),
-        Opcode::VneqF32x4 => VectorRule::lanes(VECTOR_F32X4_NE),
-        Opcode::VltF32x4 => VectorRule::lanes(VECTOR_F32X4_LT),
-        Opcode::VlteqF32x4 => VectorRule::lanes(VECTOR_F32X4_LE),
-        Opcode::VeqF64x2 => VectorRule::lanes(VECTOR_F64X2_EQ),
-        Opcode::VneqF64x2 => VectorRule::lanes(VECTOR_F64X2_NE),
-        Opcode::VltF64x2 => VectorRule::lanes(VECTOR_F64X2_LT),
-        Opcode::VlteqF64x2 => VectorRule::lanes(VECTOR_F64X2_LE),
+        Opcode::VectorXorX128 => VectorRule::lanes(VECTOR_V128_XOR),
         Opcode::VectorCompareEq8X128 => VectorRule::lanes(VECTOR_I8X16_EQ),
-        Opcode::Vswizzlei8x16 => VectorRule::lanes(VECTOR_I8X16_SWIZZLE),
+        Opcode::VectorCompareSlt8X128 => VectorRule::lanes(VECTOR_I8X16_LT_S),
+        Opcode::VectorCompareSlteq8X128 => VectorRule::lanes(VECTOR_I8X16_LE_S),
+        Opcode::VectorCompareUlt8X128 => VectorRule::lanes(VECTOR_I8X16_LT_U),
+        Opcode::VectorCompareUlteq8X128 => VectorRule::lanes(VECTOR_I8X16_LE_U),
         Opcode::VectorSwizzle8X128 => VectorRule::lanes(VECTOR_I8X16_SWIZZLE),
-        Opcode::Vnarrow16x8S => VectorRule::lanes(VECTOR_I8X16_NARROW_I16X8_S),
-        Opcode::Vnarrow16x8U => VectorRule::lanes(VECTOR_I8X16_NARROW_I16X8_U),
-        Opcode::Vnarrow32x4S => VectorRule::lanes(VECTOR_I16X8_NARROW_I32X4_S),
-        Opcode::Vnarrow32x4U => VectorRule::lanes(VECTOR_I16X8_NARROW_I32X4_U),
 
-        Opcode::VBnot128 => VectorRule::whole(VECTOR_V128_NOT),
-        Opcode::Vneg8x16 => VectorRule::whole(VECTOR_I8X16_NEG),
-        Opcode::Vneg16x8 => VectorRule::whole(VECTOR_I16X8_NEG),
-        Opcode::Vneg32x4 => VectorRule::whole(VECTOR_I32X4_NEG),
-        Opcode::Vneg64x2 => VectorRule::whole(VECTOR_I64X2_NEG),
-        Opcode::Vnegf32x4 => VectorRule::whole(VECTOR_F32X4_NEG),
-        Opcode::VnegF64x2 => VectorRule::whole(VECTOR_F64X2_NEG),
-        Opcode::Vabs8x16 => VectorRule::whole(VECTOR_I8X16_ABS),
-        Opcode::Vabs16x8 => VectorRule::whole(VECTOR_I16X8_ABS),
-        Opcode::Vabs32x4 => VectorRule::whole(VECTOR_I32X4_ABS),
-        Opcode::Vabs64x2 => VectorRule::whole(VECTOR_I64X2_ABS),
-        Opcode::Vabsf32x4 => VectorRule::whole(VECTOR_F32X4_ABS),
-        Opcode::Vabsf64x2 => VectorRule::whole(VECTOR_F64X2_ABS),
-        Opcode::VPopcnt8x16 => VectorRule::whole(VECTOR_I8X16_POPCNT),
-        Opcode::Vsqrt32x4 => VectorRule::whole(VECTOR_F32X4_SQRT),
-        Opcode::Vsqrt64x2 => VectorRule::whole(VECTOR_F64X2_SQRT),
-        Opcode::Vceil32x4 => VectorRule::whole(VECTOR_F32X4_CEIL),
-        Opcode::Vceil64x2 => VectorRule::whole(VECTOR_F64X2_CEIL),
-        Opcode::Vfloor32x4 => VectorRule::whole(VECTOR_F32X4_FLOOR),
-        Opcode::Vfloor64x2 => VectorRule::whole(VECTOR_F64X2_FLOOR),
-        Opcode::Vtrunc32x4 => VectorRule::whole(VECTOR_F32X4_TRUNC),
-        Opcode::Vtrunc64x2 => VectorRule::whole(VECTOR_F64X2_TRUNC),
-        Opcode::Vnearest32x4 => VectorRule::whole(VECTOR_F32X4_NEAREST),
-        Opcode::Vnearest64x2 => VectorRule::whole(VECTOR_F64X2_NEAREST),
-        Opcode::VF32x4FromI32x4S => {
-            VectorRule::whole(VECTOR_F32X4_CONVERT_I32X4_S)
-        }
-        Opcode::VF32x4FromI32x4U => {
-            VectorRule::whole(VECTOR_F32X4_CONVERT_I32X4_U)
-        }
-        Opcode::VI32x4FromF32x4S => {
-            VectorRule::whole(VECTOR_I32X4_TRUNC_SAT_F32X4_S)
-        }
-        Opcode::VI32x4FromF32x4U => {
-            VectorRule::whole(VECTOR_I32X4_TRUNC_SAT_F32X4_U)
-        }
-        Opcode::VWidenLow8x16S => {
-            VectorRule::whole(VECTOR_I16X8_EXTEND_LOW_I8X16_S)
-        }
-        Opcode::VWidenLow8x16U => {
-            VectorRule::whole(VECTOR_I16X8_EXTEND_LOW_I8X16_U)
-        }
-        Opcode::VWidenHigh8x16S => {
-            VectorRule::whole(VECTOR_I16X8_EXTEND_HIGH_I8X16_S)
-        }
-        Opcode::VWidenHigh8x16U => {
-            VectorRule::whole(VECTOR_I16X8_EXTEND_HIGH_I8X16_U)
-        }
-        Opcode::VWidenLow16x8S => {
-            VectorRule::whole(VECTOR_I32X4_EXTEND_LOW_I16X8_S)
-        }
-        Opcode::VWidenLow16x8U => {
-            VectorRule::whole(VECTOR_I32X4_EXTEND_LOW_I16X8_U)
-        }
-        Opcode::VWidenHigh16x8S => {
-            VectorRule::whole(VECTOR_I32X4_EXTEND_HIGH_I16X8_S)
-        }
-        Opcode::VWidenHigh16x8U => {
-            VectorRule::whole(VECTOR_I32X4_EXTEND_HIGH_I16X8_U)
-        }
-        Opcode::VWidenLow32x4S => {
-            VectorRule::whole(VECTOR_I64X2_EXTEND_LOW_I32X4_S)
-        }
-        Opcode::VWidenLow32x4U => {
-            VectorRule::whole(VECTOR_I64X2_EXTEND_LOW_I32X4_U)
-        }
-        Opcode::VWidenHigh32x4S => {
-            VectorRule::whole(VECTOR_I64X2_EXTEND_HIGH_I32X4_S)
-        }
-        Opcode::VWidenHigh32x4U => {
-            VectorRule::whole(VECTOR_I64X2_EXTEND_HIGH_I32X4_U)
-        }
-        Opcode::VFpromoteLow => {
-            VectorRule::whole(VECTOR_F64X2_PROMOTE_LOW_F32X4)
-        }
-        Opcode::VFdemote => VectorRule::whole(VECTOR_F32X4_DEMOTE_F64X2_ZERO),
-        Opcode::VAddpairwiseI16x8S => {
-            VectorRule::whole(VECTOR_I16X8_EXTADD_PAIRWISE_I8X16_S)
-        }
-        Opcode::VAddpairwiseI32x4S => {
-            VectorRule::whole(VECTOR_I32X4_EXTADD_PAIRWISE_I16X8_S)
-        }
-
-        Opcode::VShlI8x16 => VectorRule::shifted(VECTOR_I8X16_SHL),
-        Opcode::VShlI16x8 => VectorRule::shifted(VECTOR_I16X8_SHL),
-        Opcode::VShlI32x4 => VectorRule::shifted(VECTOR_I32X4_SHL),
-        Opcode::VShlI64x2 => VectorRule::shifted(VECTOR_I64X2_SHL),
-        Opcode::VShrI8x16S => VectorRule::shifted(VECTOR_I8X16_SHR_S),
-        Opcode::VShrI16x8S => VectorRule::shifted(VECTOR_I16X8_SHR_S),
-        Opcode::VShrI32x4S => VectorRule::shifted(VECTOR_I32X4_SHR_S),
-        Opcode::VShrI64x2S => VectorRule::shifted(VECTOR_I64X2_SHR_S),
-        Opcode::VShrI8x16U => VectorRule::shifted(VECTOR_I8X16_SHR_U),
-        Opcode::VShrI16x8U => VectorRule::shifted(VECTOR_I16X8_SHR_U),
-        Opcode::VShrI32x4U => VectorRule::shifted(VECTOR_I32X4_SHR_U),
-        Opcode::VShrI64x2U => VectorRule::shifted(VECTOR_I64X2_SHR_U),
         Opcode::VectorShiftLeft8X128 => VectorRule::shifted(VECTOR_I8X16_SHL),
         Opcode::VectorShiftRightSigned8X128 => {
             VectorRule::shifted(VECTOR_I8X16_SHR_S)
@@ -2086,35 +8122,11 @@ const fn vector(opcode: Opcode) -> Option<VectorRule> {
             VectorRule::shifted(VECTOR_I8X16_SHR_U)
         }
 
-        Opcode::VSplatX8 => VectorRule::splat(VECTOR_I8X16_SPLAT),
-        Opcode::VSplatX16 => VectorRule::splat(VECTOR_I16X8_SPLAT),
-        Opcode::VSplatX32 => VectorRule::splat(VECTOR_I32X4_SPLAT),
         Opcode::VectorSplat8X128 => VectorRule::splat(VECTOR_I8X16_SPLAT),
 
-        Opcode::VSplatX64 => VectorRule::splat_wide(VECTOR_I64X2_SPLAT),
-
-        Opcode::VSplatF32 => {
-            VectorRule::splat_float(VECTOR_F32X4_SPLAT, Kind::F32)
-        }
-        Opcode::VSplatF64 => {
-            VectorRule::splat_float(VECTOR_F64X2_SPLAT, Kind::F64)
-        }
-
-        Opcode::Vbitmask8x16 => VectorRule::narrowed(VECTOR_I8X16_BITMASK),
-        Opcode::Vbitmask16x8 => VectorRule::narrowed(VECTOR_I16X8_BITMASK),
-        Opcode::Vbitmask32x4 => VectorRule::narrowed(VECTOR_I32X4_BITMASK),
-        Opcode::Vbitmask64x2 => VectorRule::narrowed(VECTOR_I64X2_BITMASK),
         Opcode::VectorBitmask8X128 => {
             VectorRule::narrowed(VECTOR_I8X16_BITMASK)
         }
-        Opcode::Valltrue8x16 => VectorRule::narrowed(VECTOR_I8X16_ALL_TRUE),
-        Opcode::Valltrue16x8 => VectorRule::narrowed(VECTOR_I16X8_ALL_TRUE),
-        Opcode::Valltrue32x4 => VectorRule::narrowed(VECTOR_I32X4_ALL_TRUE),
-        Opcode::Valltrue64x2 => VectorRule::narrowed(VECTOR_I64X2_ALL_TRUE),
-        Opcode::Vanytrue8x16 => VectorRule::narrowed(VECTOR_V128_ANY_TRUE),
-        Opcode::Vanytrue16x8 => VectorRule::narrowed(VECTOR_V128_ANY_TRUE),
-        Opcode::Vanytrue32x4 => VectorRule::narrowed(VECTOR_V128_ANY_TRUE),
-        Opcode::Vanytrue64x2 => VectorRule::narrowed(VECTOR_V128_ANY_TRUE),
         _ => return None,
     })
 }
@@ -2263,15 +8275,33 @@ pub(crate) const fn shuffling(opcode: Opcode) -> bool {
 /// of two float registers and the other between the whole of them, and
 /// `select` is typed, so a module that spelled the wrong one is a module a
 /// validator refuses.
-const fn selecting(opcode: Opcode) -> Option<Kind> {
-    Some(match opcode {
-        Opcode::XSelect32 => Kind::I32,
-        Opcode::XSelect64 => Kind::I64,
-        Opcode::FSelect32 => Kind::F32,
-        Opcode::FSelect64 => Kind::F64,
-        Opcode::Vselect => Kind::V128,
-        _ => return None,
-    })
+///
+/// The rows are named here and their widths are not. The two integer
+/// spellings read [`::polyasm_format::width::width`] and the two floating
+/// ones read [`precision`], because the width of a row is the format's answer
+/// and was written out here a second time: the same question answered
+/// privately in five machines left five different values in the half above a
+/// `FSelect32`'s answer.
+///
+/// The names stay because this is also the refusal: a row that is not one of
+/// these four is not a conditional move this machine spells, and reading a
+/// width alone would have called every arithmetic row of the registry one.
+fn selecting(opcode: Opcode) -> Option<Kind> {
+    match opcode {
+        Opcode::XSelect32 | Opcode::XSelect64 => {
+            Some(match carried_width(opcode)? {
+                Tested::Low => Kind::I32,
+                Tested::Whole => Kind::I64,
+            })
+        }
+        Opcode::FSelect32 | Opcode::FSelect64 => {
+            Some(match precision(opcode)? {
+                Tested::Low => Kind::F32,
+                Tested::Whole => Kind::F64,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Answers the width and the two instructions one accumulating multiply is.
@@ -2367,30 +8397,53 @@ fn saturating(opcode: Opcode) -> Option<(Bank, Kind, u32, Bank, Kind)> {
     })
 }
 
-/// Answers the mask one zero extension keeps.
-fn widening(opcode: Opcode) -> Option<u64> {
-    Some(match opcode {
-        Opcode::Zext8 => 0xff,
-        Opcode::Zext16 => 0xffff,
-        Opcode::Zext32 => 0xffff_ffff,
-        _ => return None,
-    })
+/// Answers one signed immediate as the bits a constant places.
+///
+/// A register here is an `i64` global holding a bit pattern, so a row placing
+/// a negative number places the sixty-four bits that number is, and
+/// [`Assembler::write_constant`] writes those bits back out as the signed
+/// value they were. Nothing is lost either way round and nothing is widened
+/// by a sign this crate chose: the row's own parameter is signed at the width
+/// the schema states, and Rust widens it once.
+#[inline]
+fn placed_bits(immediate: i64) -> u128 {
+    u128::from(immediate.cast_unsigned())
 }
 
-/// Answers one bulk-memory length as the constant a directive places.
+/// Answers one byte-wide immediate at the width the row states it is read at.
 ///
-/// Refuses rather than reinterpreting: a length above what a signed constant
-/// names would arrive at the engine as a negative count, and a `memory.copy`
-/// with a negative count traps at run time, long past compile time.
+/// The schema says the field is one byte and stops there, so whether the byte
+/// is a count or a negative number is [`Opcode::immediate`]'s answer and
+/// never the parameter's type. A row folding a signed byte read as unsigned
+/// compares against two hundred and fifty five where it meant minus one.
 #[inline]
-fn byte_count(bytes: u64) -> Result<i64> {
-    i64::try_from(bytes).map_err(|_| {
-        error!(
-            InvalidInput,
-            "a bulk memory step names more bytes than a \
-               constant can carry"
-        )
-    })
+fn carried_byte(opcode: Opcode, immediate: u8) -> Result<i64> {
+    match opcode.immediate() {
+        Some(Immediate::Signed) => Ok(i64::from(immediate.cast_signed())),
+        Some(Immediate::Unsigned) => Ok(i64::from(immediate)),
+        None => bail!(
+            InvalidData,
+            "{opcode:?} carries a constant its row declares none of"
+        ),
+    }
+}
+
+/// Answers one word-wide immediate at the width the row states it is read at.
+///
+/// The other half of [`carried_byte`], and it is the half the registry's own
+/// doc names: `Xadd64U32` and `Xband64S32` are one schema, one field width and
+/// two readings of the same four bytes, and only the declaration separates
+/// them.
+#[inline]
+fn carried_word(opcode: Opcode, immediate: u32) -> Result<i64> {
+    match opcode.immediate() {
+        Some(Immediate::Signed) => Ok(i64::from(immediate.cast_signed())),
+        Some(Immediate::Unsigned) => Ok(i64::from(immediate)),
+        None => bail!(
+            InvalidData,
+            "{opcode:?} carries a constant its row declares none of"
+        ),
+    }
 }
 
 /// Answers the innermost segment's index, which is the depth a branch to the
@@ -2683,20 +8736,6 @@ impl<'a> Assembler<'a> {
                     "a register file wider than a module can index globals for"
                 )
             })
-    }
-
-    /// Answers the opcode one directive's tag names.
-    pub(crate) fn named(&self, operation: u32) -> Result<Opcode> {
-        let Ok(tag) = u16::try_from(operation) else {
-            bail!(InvalidInput, "a directive names no PolyASM opcode")
-        };
-        let Some(opcode) = Opcode::from_tag(tag) else {
-            bail!(
-                InvalidInput,
-                "a directive names opcode {tag}, which PolyASM does not carry"
-            )
-        };
-        Ok(opcode)
     }
 
     /// Writes one byte of instruction.
@@ -3072,13 +9111,12 @@ impl<'a> Assembler<'a> {
     /// `call_indirect` on a table index, and the guest's memory is this
     /// module's own linear memory. There is an `i64.const` to write and no
     /// number to write in it.
-    pub(crate) fn emit_const(
+    pub(crate) fn write_constant(
         &mut self,
-        operation: u32,
+        opcode: Opcode,
         register: u8,
         value: u128,
     ) -> Result<()> {
-        let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
         match place::placement(opcode) {
             None => bail!(
@@ -3120,6 +9158,28 @@ impl<'a> Assembler<'a> {
         self.pop(bank, register, Kind::I64)
     }
 
+    /// Writes the constant one row names in the opcode itself.
+    ///
+    /// `Xzero` and `Xone` carry no immediate field at all, so the value is
+    /// [`place::placement`]'s answer and there is nothing for a caller to
+    /// hand over. A machine that read the absent field for them wrote zero
+    /// into both and turned every `Xone` into an `Xzero`, which is a wrong
+    /// answer no validator and no engine reports.
+    pub(crate) fn write_named_constant(
+        &mut self,
+        opcode: Opcode,
+        register: u8,
+    ) -> Result<()> {
+        let Some(Placement::Opcode(named)) = place::placement(opcode) else {
+            bail!(
+                InvalidData,
+                "{opcode:?} names no constant in the opcode itself, and this \
+                 directive carries no field to read one out of"
+            )
+        };
+        self.write_constant(opcode, register, named)
+    }
+
     /// Directs one register's bits into another of the same file.
     ///
     /// Which rows those are is [`place::moves`]'s answer. Reading the two
@@ -3134,13 +9194,12 @@ impl<'a> Assembler<'a> {
     /// file in both and `Vmov` names the vector file in both, and a move that
     /// consulted neither wrote the integer global for a vector step and lost
     /// the value it is handed to carry.
-    pub(crate) fn emit_move(
+    pub(crate) fn write_move(
         &mut self,
-        operation: u32,
+        opcode: Opcode,
         into: u8,
         from: u8,
     ) -> Result<()> {
-        let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
         if !place::moves(opcode) {
             bail!(
@@ -3167,17 +9226,16 @@ impl<'a> Assembler<'a> {
         self.pop(destination, into, kind)
     }
 
-    pub(crate) fn emit_binary(
+    pub(crate) fn write_binary(
         &mut self,
-        operation: u32,
+        opcode: Opcode,
         into: u8,
         left: u8,
         right: u8,
     ) -> Result<()> {
-        let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
         if vector(opcode).is_some() || shuffling(opcode) {
-            return self.emit_vector(operation, into, left, right);
+            return self.write_vector(opcode, into, left, right);
         }
         if let Some((kind, comparison)) = extremum_of(opcode) {
             return self.extremum(kind, comparison, into, left, right);
@@ -3192,14 +9250,13 @@ impl<'a> Assembler<'a> {
         self.combine(rule, into, left, Some(right), 0)
     }
 
-    pub(crate) fn emit_binary_constant(
+    pub(crate) fn write_binary_constant(
         &mut self,
-        operation: u32,
+        opcode: Opcode,
         into: u8,
         left: u8,
         immediate: i64,
     ) -> Result<()> {
-        let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
         let Some(rule) = binary(opcode) else {
             bail!(
@@ -3216,14 +9273,13 @@ impl<'a> Assembler<'a> {
         self.combine(rule, into, left, None, immediate)
     }
 
-    pub(crate) fn emit_load(
+    pub(crate) fn write_load(
         &mut self,
-        operation: u32,
+        opcode: Opcode,
         into: u8,
         base: u8,
         offset: i64,
     ) -> Result<()> {
-        let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
         if let Some(shape) = vector_access(opcode) {
             if !matches!(shape.direction, Direction::Read) {
@@ -3252,20 +9308,24 @@ impl<'a> Assembler<'a> {
             (2, false) => OP_I64_LOAD16_U,
             (4, true) => OP_I64_LOAD32_S,
             (4, false) => OP_I64_LOAD32_U,
-            _ => OP_I64_LOAD,
+            (8, _) => OP_I64_LOAD,
+            _ => bail!(
+                Unsupported,
+                "{opcode:?} reads {width} bytes, and WebAssembly loads one, \
+                 two, four or eight"
+            ),
         })?;
         self.memory_argument(width, placed)?;
         self.pop(Bank::Integer, into, Kind::I64)
     }
 
-    pub(crate) fn emit_store(
+    pub(crate) fn write_store(
         &mut self,
-        operation: u32,
+        opcode: Opcode,
         from: u8,
         base: u8,
         offset: i64,
     ) -> Result<()> {
-        let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
         if let Some(shape) = vector_access(opcode) {
             if !matches!(shape.direction, Direction::Write) {
@@ -3292,13 +9352,18 @@ impl<'a> Assembler<'a> {
             1 => OP_I64_STORE8,
             2 => OP_I64_STORE16,
             4 => OP_I64_STORE32,
-            _ => OP_I64_STORE,
+            8 => OP_I64_STORE,
+            _ => bail!(
+                Unsupported,
+                "{opcode:?} writes {width} bytes, and WebAssembly stores one, \
+                 two, four or eight"
+            ),
         })?;
         self.memory_argument(width, placed)
     }
 
     #[inline]
-    pub(crate) fn emit_jump(&mut self, target: u32) -> Result<()> {
+    pub(crate) fn write_jump(&mut self, target: u32) -> Result<()> {
         self.transfer(target, false)
     }
 
@@ -3308,15 +9373,22 @@ impl<'a> Assembler<'a> {
     /// and never after it. That is safe and it is what removes an `if` from
     /// every branch: the local is read only where a branch has just written
     /// it, so a value left behind by a branch not taken is never seen.
-    pub(crate) fn emit_branch(
+    ///
+    /// The right operand and the constant are each an `Option`, because the
+    /// registry's branch rows come in three shapes and each carries exactly
+    /// one of the two: a nonzero test names one register, a register
+    /// comparison names two, and an immediate comparison names one and a
+    /// number. A caller handing a register a row does not name would be
+    /// handing over a value nothing stands behind, and the refusal below says
+    /// which of the three the row is.
+    pub(crate) fn write_branch(
         &mut self,
-        operation: u32,
+        opcode: Opcode,
         left: u8,
-        right: u8,
-        immediate: i64,
+        right: Option<u8>,
+        immediate: Option<i64>,
         target: u32,
     ) -> Result<()> {
-        let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
         if self.fixup_count == self.fixups.len() {
             bail!(OutOfMemory, "this record holds no further transfer")
@@ -3336,13 +9408,27 @@ impl<'a> Assembler<'a> {
                 self.put(OP_I32_EQZ)?;
             }
             Some(Comparison::Registers(rule)) => {
+                let Some(register) = right else {
+                    bail!(
+                        InvalidInput,
+                        "{opcode:?} compares two registers and this \
+                         directive names one"
+                    )
+                };
                 self.push(rule.source, left, rule.input)?;
-                self.push(rule.source, right, rule.input)?;
+                self.push(rule.source, register, rule.input)?;
                 self.put(rule.opcode)?;
             }
             Some(Comparison::Immediate(rule)) => {
+                let Some(value) = immediate else {
+                    bail!(
+                        InvalidInput,
+                        "{opcode:?} compares a register against a constant \
+                         and this directive carries none"
+                    )
+                };
                 self.push(rule.source, left, rule.input)?;
-                self.constant(immediate, rule.input)?;
+                self.constant(value, rule.input)?;
                 self.put(rule.opcode)?;
             }
             None => bail!(
@@ -3367,7 +9453,7 @@ impl<'a> Assembler<'a> {
     }
 
     /// Marks a landing, which opens a segment of the dispatch.
-    pub(crate) fn emit_label(&mut self, step: u32) -> Result<()> {
+    pub(crate) fn write_label(&mut self, step: u32) -> Result<()> {
         if !self.open {
             bail!(InvalidInput, "a landing arrived with no record open")
         }
@@ -3388,14 +9474,14 @@ impl<'a> Assembler<'a> {
     }
 
     #[inline]
-    pub(crate) fn emit_frame_pointer(&mut self, into: u8) -> Result<()> {
+    pub(crate) fn write_frame_pointer(&mut self, into: u8) -> Result<()> {
         let pointer = self.stack_pointer()?;
         self.put_indexed(OP_GLOBAL_GET, pointer)?;
         self.pop(Bank::Integer, into, Kind::I64)
     }
 
     #[inline]
-    pub(crate) fn emit_call(&mut self, record: u32) -> Result<()> {
+    pub(crate) fn write_call(&mut self, record: u32) -> Result<()> {
         self.declares(record);
         self.put_indexed(OP_CALL, IMPORTED_FUNCTIONS + record)
     }
@@ -3405,7 +9491,7 @@ impl<'a> Assembler<'a> {
     /// The table is indexed by record ordinal, so the register is the index
     /// and nothing has to be looked up: the element section fills slot `n`
     /// with record `n`'s function.
-    pub(crate) fn emit_call_indirect(&mut self, register: u8) -> Result<()> {
+    pub(crate) fn write_call_indirect(&mut self, register: u8) -> Result<()> {
         self.indirect = true;
         self.push(Bank::Integer, register, Kind::I32)?;
         self.put(OP_CALL_INDIRECT)?;
@@ -3414,7 +9500,7 @@ impl<'a> Assembler<'a> {
     }
 
     #[inline]
-    pub(crate) fn emit_host_call(&mut self, ordinal: u32) -> Result<()> {
+    pub(crate) fn write_host_call(&mut self, ordinal: u32) -> Result<()> {
         self.put(OP_I32_CONST)?;
         self.put_signed(i64::from(ordinal))?;
         self.put_indexed(OP_CALL, FUNCTION_HOST)
@@ -3428,7 +9514,7 @@ impl<'a> Assembler<'a> {
     /// The registers stand where a PolyASM call leaves them, because
     /// they are module globals the runtime can read.
     #[inline]
-    pub(crate) fn emit_call_foreign(
+    pub(crate) fn write_call_foreign(
         &mut self,
         record: u32,
         machine: ::polytime_core::placement::Placed,
@@ -3458,15 +9544,14 @@ impl<'a> Assembler<'a> {
     /// this machine cannot spell is refused at the same point every machine
     /// refuses it rather than wrapping into a small frame the release below
     /// would then accept.
-    pub(crate) fn emit_frame_open(
+    pub(crate) fn write_frame_open(
         &mut self,
         bytes: u32,
         _saved: u32,
     ) -> Result<()> {
-        let Some(held) = ::polyasm_format::frame::reserved(
-            self.frame_bytes,
-            bytes,
-        ) else {
+        let Some(held) =
+            ::polyasm_format::frame::reserved(self.frame_bytes, bytes)
+        else {
             bail!(InvalidInput, "a frame reservation outran its own counter")
         };
         let pointer = self.stack_pointer()?;
@@ -3488,7 +9573,7 @@ impl<'a> Assembler<'a> {
     /// downstream would catch it. [`::polyasm_format::frame::released`] is
     /// the point it is caught at, and it is the format's answer rather than
     /// this machine's because the rows are the format's rows.
-    pub(crate) fn emit_frame_close(
+    pub(crate) fn write_frame_close(
         &mut self,
         bytes: u32,
         _saved: u32,
@@ -3511,20 +9596,53 @@ impl<'a> Assembler<'a> {
         Ok(())
     }
 
-    pub(crate) fn emit_unary(
+    /// Writes one extension as WebAssembly spells it.
+    ///
+    /// **How many low bits are read, and whether their highest fills the
+    /// register above them, are the registry's answers.** This file wrote
+    /// `OP_I64_EXTEND8_S` in one table and `0xff` in another, both read off
+    /// the opcode's spelling, the way five other machines in this tree did,
+    /// and neither table could disagree with anything.
+    ///
+    /// WebAssembly spells a signed extension outright, one instruction per
+    /// bit count, and spells no unsigned one at all: the mask is a constant
+    /// and an `and`, and the constant is [`Extension::mask`]'s. Both are
+    /// written over the whole register, because an extension answers a whole
+    /// register whatever it read.
+    fn extended(&mut self, reads: Extension, into: u8, from: u8) -> Result<()> {
+        self.push(Bank::Integer, from, Kind::I64)?;
+        if reads.is_signed() {
+            let spelled = match reads.bits() {
+                u8::BITS => OP_I64_EXTEND8_S,
+                u16::BITS => OP_I64_EXTEND16_S,
+                u32::BITS => OP_I64_EXTEND32_S,
+                bits => bail!(
+                    Unsupported,
+                    "WebAssembly sign extends no {bits} bit operand"
+                ),
+            };
+            self.put(spelled)?;
+        } else {
+            self.put(OP_I64_CONST)?;
+            self.put_signed(reads.mask().cast_signed())?;
+            self.put(OP_I64_AND)?;
+        }
+        self.pop(Bank::Integer, into, Kind::I64)
+    }
+
+    pub(crate) fn write_unary(
         &mut self,
-        operation: u32,
+        opcode: Opcode,
         into: u8,
         from: u8,
     ) -> Result<()> {
-        let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
         if vector(opcode).is_some() {
-            return self.emit_vector(operation, into, from, from);
+            return self.write_vector(opcode, into, from, from);
         }
         match opcode {
             Opcode::Xmov | Opcode::Fmov | Opcode::Vmov => {
-                return self.emit_move(operation, into, from);
+                return self.write_move(opcode, into, from);
             }
             Opcode::XAbs32 => return self.magnitude(Kind::I32, into, from),
             Opcode::XAbs64 => return self.magnitude(Kind::I64, into, from),
@@ -3532,12 +9650,8 @@ impl<'a> Assembler<'a> {
             Opcode::Bswap64 => return self.reverse(true, into, from),
             _ => {}
         }
-        if let Some(mask) = widening(opcode) {
-            self.push(Bank::Integer, from, Kind::I64)?;
-            self.put(OP_I64_CONST)?;
-            self.put_signed(mask.cast_signed())?;
-            self.put(OP_I64_AND)?;
-            return self.pop(Bank::Integer, into, Kind::I64);
+        if let Some(reads) = extension(opcode) {
+            return self.extended(reads, into, from);
         }
         if let Some((kind, opcode)) = inverting(opcode) {
             self.push(Bank::Integer, from, kind)?;
@@ -3570,14 +9684,29 @@ impl<'a> Assembler<'a> {
         self.pop(rule.destination, into, rule.output)
     }
 
-    /// Places a nonzero test of one integer register on the stack.
+    /// Places a nonzero test of one integer register on the stack, read at
+    /// the width the row asked for.
     ///
-    /// Two instructions and not a narrowing. A condition is a whole guest
-    /// register, and `i32.wrap_i64` would read four thousand million and one
-    /// as false where its low half happens to be zero, which is a wrong
-    /// answer no engine reports. Zero-testing twice answers one exactly where
-    /// the register is not zero.
-    pub(crate) fn truth(&mut self, register: u8) -> Result<()> {
+    /// A whole condition is two instructions and not a narrowing:
+    /// `i32.wrap_i64` alone would read four thousand million and one as false
+    /// where its low half happens to be zero, which is a wrong answer no
+    /// engine reports. Zero-testing twice answers one exactly where the
+    /// register is not zero.
+    ///
+    /// A condition the row reads at thirty-two bits *is* that narrowing, and
+    /// nothing more: the low word placed as an `i32` is already nonzero
+    /// exactly where the row says the condition holds, and `select` reads the
+    /// nonzero itself. This machine wrote the whole-register test for every
+    /// row and called it "a condition is a whole guest register", which
+    /// [`::polyasm_format::width::condition`] says of four rows and denies of
+    /// `XSelect32`. It was the one place a machine still parted from the
+    /// format after [`::polyasm_format::width::Width::truth`] was written, and
+    /// a record whose condition sat above bit thirty-one took the wrong arm
+    /// here while every other machine took the right one.
+    pub(crate) fn truth(&mut self, at: Tested, register: u8) -> Result<()> {
+        if at.is_narrowed() {
+            return self.push(Bank::Integer, register, Kind::I32);
+        }
         self.push(Bank::Integer, register, Kind::I64)?;
         self.put(OP_I64_EQZ)?;
         self.put(OP_I32_EQZ)
@@ -3603,18 +9732,17 @@ impl<'a> Assembler<'a> {
     /// is a *vector* and not an integer, so nothing about the parameter names
     /// says which of the three sources it is and the registry is asked
     /// instead.
-    pub(crate) fn emit_select(
+    pub(crate) fn write_select(
         &mut self,
-        operation: u32,
+        opcode: Opcode,
         into: u8,
         condition: u8,
         when_true: u8,
         when_false: u8,
     ) -> Result<()> {
-        let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
         if let Some(slot) = mask_slot_of(opcode) {
-            return self.emit_bitselect(
+            return self.write_bitselect(
                 opcode,
                 slot,
                 into,
@@ -3628,17 +9756,24 @@ impl<'a> Assembler<'a> {
             )
         };
         let destination = Bank::of(opcode, DESTINATION_SLOT)?;
-        let tested = Bank::of(opcode, SELECT_CONDITION_SLOT)?;
-        if tested != Bank::Integer {
+        let bank = Bank::of(opcode, SELECT_CONDITION_SLOT)?;
+        if bank != Bank::Integer {
             bail!(
                 InvalidInput,
-                "{opcode:?} reads its condition out of the {tested:?} file, \
+                "{opcode:?} reads its condition out of the {bank:?} file, \
                  and `select` takes an integer"
             )
         }
+        let Some(tested) = condition_width(opcode) else {
+            bail!(
+                Unsupported,
+                "{opcode:?} is a conditional move and the format states no \
+                 width for the condition it tests"
+            )
+        };
         self.push(Bank::of(opcode, SELECT_TRUE_SLOT)?, when_true, kind)?;
         self.push(Bank::of(opcode, SELECT_FALSE_SLOT)?, when_false, kind)?;
-        self.truth(condition)?;
+        self.truth(tested, condition)?;
         self.put(OP_SELECT)?;
         self.pop(destination, into, kind)
     }
@@ -3657,15 +9792,14 @@ impl<'a> Assembler<'a> {
     /// The product is the machine's own value on the operand stack and not a
     /// register it reserved, which is what a stack machine holds where a
     /// register machine reserves one.
-    pub(crate) fn emit_multiply_add(
+    pub(crate) fn write_multiply_add(
         &mut self,
-        operation: u32,
+        opcode: Opcode,
         into: u8,
         left: u8,
         right: u8,
         addend: u8,
     ) -> Result<()> {
-        let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
         let Some((kind, multiply, add)) = accumulating(opcode) else {
             bail!(
@@ -3698,9 +9832,15 @@ impl<'a> Assembler<'a> {
     /// running 128-bit accumulator is exactly that shape), and a lowering that
     /// writes the low half first computes the high half from a register it
     /// overwrote.
-    pub(crate) fn emit_add_wide(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the row names six registers and the parameters are the \
+                  row's own operand schema, which is the one place the order \
+                  is stated"
+    )]
+    pub(crate) fn write_add_wide(
         &mut self,
-        operation: u32,
+        opcode: Opcode,
         low: u8,
         high: u8,
         left_low: u8,
@@ -3708,7 +9848,6 @@ impl<'a> Assembler<'a> {
         right_low: u8,
         right_high: u8,
     ) -> Result<()> {
-        let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
         let Some(subtracts) = doubling(opcode) else {
             bail!(
@@ -3781,17 +9920,16 @@ impl<'a> Assembler<'a> {
     /// and unsigned spellings from being two lowerings that could disagree.
     ///
     /// Both operands are read into locals before anything is written, for the
-    /// reason [`Self::emit_add_wide`] states: the step writes two registers
+    /// reason [`Self::write_add_wide`] states: the step writes two registers
     /// and may name either of them as an operand.
-    pub(crate) fn emit_multiply_wide(
+    pub(crate) fn write_multiply_wide(
         &mut self,
-        operation: u32,
+        opcode: Opcode,
         low: u8,
         high: u8,
         left: u8,
         right: u8,
     ) -> Result<()> {
-        let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
         let Some(signed) = widening_product(opcode) else {
             bail!(
@@ -3857,86 +9995,56 @@ impl<'a> Assembler<'a> {
         self.pop(Bank::Integer, low, Kind::I64)
     }
 
-    /// Writes a bulk memory step, whose length one register carries.
-    pub(crate) fn emit_memory(
+    /// Writes `MemoryCopy` as `memory.copy`.
+    ///
+    /// A prefix, a selector, and three operands standing on the stack.
+    /// `memory.copy` is defined to act as though the source were read whole
+    /// before the destination is written, which is more than a copy asks for
+    /// and exactly what a move promises, so `MemoryMove` reaches the same
+    /// instruction. A machine whose copy walked forwards would have to tell
+    /// the two apart.
+    pub(crate) fn write_memory_copy(
         &mut self,
-        helper: u32,
         destination: u8,
         source: u8,
         count: u8,
     ) -> Result<()> {
-        let kind = if self.options.wide() {
-            Kind::I64
-        } else {
-            Kind::I32
-        };
-        let helper = named_helper(helper)?;
-        match helper {
-            MemoryHelper::Copy | MemoryHelper::Move => {
-                self.push(Bank::Integer, destination, kind)?;
-                self.push(Bank::Integer, source, kind)?;
-                self.push(Bank::Integer, count, kind)?;
-                self.put(OP_PREFIX_MISC)?;
-                self.put_unsigned(u64::from(MISC_MEMORY_COPY))?;
-                self.put_unsigned(0)?;
-                self.put_unsigned(0)
-            }
-            MemoryHelper::Set => {
-                self.push(Bank::Integer, destination, kind)?;
-                self.push(Bank::Integer, source, Kind::I32)?;
-                self.push(Bank::Integer, count, kind)?;
-                self.put(OP_PREFIX_MISC)?;
-                self.put_unsigned(u64::from(MISC_MEMORY_FILL))?;
-                self.put_unsigned(0)
-            }
-            MemoryHelper::Compare => bail!(
-                Unsupported,
-                "WebAssembly copies and fills memory in one instruction and \
-                 compares it in none"
-            ),
-        }
+        let kind = self.address_kind();
+        self.push(Bank::Integer, destination, kind)?;
+        self.push(Bank::Integer, source, kind)?;
+        self.push(Bank::Integer, count, kind)?;
+        self.put(OP_PREFIX_MISC)?;
+        self.put_unsigned(u64::from(MISC_MEMORY_COPY))?;
+        self.put_unsigned(0)?;
+        self.put_unsigned(0)
     }
 
-    /// Writes a bulk memory step whose length the backend knows.
+    /// Writes `MemorySet` as `memory.fill`.
     ///
-    /// Always taken. A copy here is one instruction whatever its length, so
-    /// there is no size at which handing it back to a helper would be
-    /// cheaper, and the constant is placed rather than read out of a register
-    /// the caller would have had to fill.
-    pub(crate) fn emit_memory_constant(
+    /// The fill's byte is pushed as an `i32` where the address is the module's
+    /// own width, because that is what the instruction takes.
+    pub(crate) fn write_memory_set(
         &mut self,
-        helper: u32,
         destination: u8,
-        source: u8,
-        bytes: u64,
-    ) -> Result<bool> {
-        let kind = if self.options.wide() {
+        fill: u8,
+        count: u8,
+    ) -> Result<()> {
+        let kind = self.address_kind();
+        self.push(Bank::Integer, destination, kind)?;
+        self.push(Bank::Integer, fill, Kind::I32)?;
+        self.push(Bank::Integer, count, kind)?;
+        self.put(OP_PREFIX_MISC)?;
+        self.put_unsigned(u64::from(MISC_MEMORY_FILL))?;
+        self.put_unsigned(0)
+    }
+
+    /// How wide an address is in the module this machine writes.
+    #[inline]
+    fn address_kind(&self) -> Kind {
+        if self.options.wide() {
             Kind::I64
         } else {
             Kind::I32
-        };
-        let helper = named_helper(helper)?;
-        match helper {
-            MemoryHelper::Copy | MemoryHelper::Move => {
-                self.push(Bank::Integer, destination, kind)?;
-                self.push(Bank::Integer, source, kind)?;
-                self.constant(byte_count(bytes)?, kind)?;
-                self.put(OP_PREFIX_MISC)?;
-                self.put_unsigned(u64::from(MISC_MEMORY_COPY))?;
-                self.put_unsigned(0)?;
-                self.put_unsigned(0)?;
-                Ok(true)
-            }
-            MemoryHelper::Set => {
-                self.push(Bank::Integer, destination, kind)?;
-                self.push(Bank::Integer, source, Kind::I32)?;
-                self.constant(byte_count(bytes)?, kind)?;
-                self.put(OP_PREFIX_MISC)?;
-                self.put_unsigned(u64::from(MISC_MEMORY_FILL))?;
-                self.put_unsigned(0)?;
-                Ok(true)
-            }
-            MemoryHelper::Compare => Ok(false),
         }
     }
 
@@ -3960,21 +10068,20 @@ impl<'a> Assembler<'a> {
     /// twelve shift a vector by an amount an *integer* register carries, so a
     /// lowering that took the step's destination bank for the whole of it
     /// would read the shift amount out of the vector file.
-    pub(crate) fn emit_vector(
+    pub(crate) fn write_vector(
         &mut self,
-        operation: u32,
+        opcode: Opcode,
         into: u8,
         left: u8,
         right: u8,
     ) -> Result<()> {
-        let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
         if shuffling(opcode) {
             bail!(
                 Unsupported,
                 "{opcode:?} permutes by a constant naming every lane, which \
-                 is not an operand this directive carries; it is directed \
-                 through `emit_shuffle`, which is handed the constant"
+                 is not an operand this directive carries; the row's own \
+                 method is handed the constant"
             )
         }
         let Some(rule) = vector(opcode) else {
@@ -3997,7 +10104,7 @@ impl<'a> Assembler<'a> {
     /// carries.
     ///
     /// The constant is the whole of what the instruction does, which is why
-    /// this is a directive of its own and not [`Self::emit_vector`] with a
+    /// this is a lowering of its own and not [`Self::write_vector`] with a
     /// third register: a machine handed the two operands without it would
     /// permute by whatever the register it read happened to hold, and the
     /// module would be valid.
@@ -4008,15 +10115,14 @@ impl<'a> Assembler<'a> {
     /// naming anything past the second operand is refused: the format gives it
     /// no meaning and an engine refuses the module whole rather than the
     /// instruction.
-    pub(crate) fn emit_shuffle(
+    pub(crate) fn write_shuffle(
         &mut self,
-        operation: u32,
+        opcode: Opcode,
         into: u8,
         left: u8,
         right: u8,
         mask: u128,
     ) -> Result<()> {
-        let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
         if !shuffling(opcode) {
             bail!(
@@ -4159,15 +10265,22 @@ impl<'a> Assembler<'a> {
     /// The bank of the scalar side is read out of the slot that holds it and
     /// never out of the step's destination: `FExtractV64x2` writes the float
     /// file and reads the vector one, and `VInsertF64` does the reverse.
-    pub(crate) fn emit_lane(
+    ///
+    /// The scalar the step reads is an `Option`, because a row that empties a
+    /// lane names no such register at all: `XExtractV8x16` carries two
+    /// registers and a lane, and a machine handed a third would have been
+    /// handed a number nothing in the row stands behind. Which of the two
+    /// shapes a row is is the registry's answer and not the caller's, so a
+    /// row that fills a lane and arrives with nothing to fill it with is
+    /// refused here by name.
+    pub(crate) fn write_lane(
         &mut self,
-        operation: u32,
+        opcode: Opcode,
         into: u8,
         vector: u8,
-        value: u8,
+        value: Option<u8>,
         index: u32,
     ) -> Result<()> {
-        let opcode = self.named(operation)?;
         select::banked(opcode, self.simd())?;
         let Some(lane) = lane_of(opcode) else {
             bail!(
@@ -4199,7 +10312,14 @@ impl<'a> Assembler<'a> {
         let selector = lane_selector(lane, kind, writes_vector);
         self.push(Bank::of(opcode, SOURCE_SLOT)?, vector, Kind::V128)?;
         if writes_vector {
-            self.push(scalar, value, kind)?;
+            let Some(filled) = value else {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} fills one lane out of a scalar register, and \
+                     this directive names none"
+                )
+            };
+            self.push(scalar, filled, kind)?;
         }
         self.put(OP_PREFIX_VECTOR)?;
         self.put_unsigned(u64::from(selector))?;
@@ -4222,13 +10342,13 @@ impl<'a> Assembler<'a> {
     /// `v128.bitselect` takes the vector each set bit of the mask reads, the
     /// vector each clear bit reads, and the mask, in that order. All three
     /// name the vector file, so [`::polyasm_format::bank::Banks`] cannot say
-    /// which is which the way it says which of `Vselect`'s four slots is the
+    /// which is which the way it says which slot of a conditional move is the
     /// condition, and the slot is
     /// [`::polyasm_format::packed::Packed::mask`]'s answer instead. `sources`
     /// holds the registers of slots one through three in schema order, so the
     /// declaration indexes it directly and this method never has to know
     /// which slot the row chose.
-    fn emit_bitselect(
+    fn write_bitselect(
         &mut self,
         opcode: Opcode,
         slot: usize,
@@ -4267,33 +10387,12 @@ impl<'a> Assembler<'a> {
         self.pop(Bank::of(opcode, DESTINATION_SLOT)?, into, Kind::V128)
     }
 
-    /// Refuses an atomic step.
-    ///
-    /// Nothing runs beside this module, which is what
-    /// [`Ordering::Single`] states, so an atomic is a plain step and a
-    /// backend that read the capability never directs one.
-    #[inline]
-    pub(crate) fn emit_atomic(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _base: u8,
-        _offset: i64,
-        _operand: u8,
-    ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "this machine writes no threads-proposal instruction, and orders \
-             everything singly"
-        )
-    }
-
     /// Writes a refusal as the host call that names it and the trap after it.
     ///
     /// `unreachable` alone would refuse without saying what is refused or
     /// where, and a guest shown a site is the whole point of carrying the
     /// program counter this far.
-    pub(crate) fn emit_trap(&mut self, kind: u32, pc: u32) -> Result<()> {
+    pub(crate) fn write_trap(&mut self, kind: u32, pc: u32) -> Result<()> {
         self.put(OP_I32_CONST)?;
         self.put_signed(i64::from(kind))?;
         self.put(OP_I32_CONST)?;
@@ -4303,7 +10402,272 @@ impl<'a> Assembler<'a> {
     }
 
     #[inline]
-    pub(crate) fn emit_return(&mut self) -> Result<()> {
+    pub(crate) fn write_return(&mut self) -> Result<()> {
         self.put(OP_RETURN)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate alloc;
+
+    use alloc::vec::Vec;
+
+    use ::polyasm_format::convert::{Conversion, converted};
+    use ::polyasm_format::width::operand_precision;
+
+    use super::{
+        Bank, DESTINATION_SLOT, Kind, Opcode, Rule, SOURCE_SLOT, Tested,
+        binary, precision, unary,
+    };
+
+    /// Every opcode the registry names, in tag order.
+    fn every_opcode() -> Vec<Opcode> {
+        (0..=u16::MAX).filter_map(Opcode::from_tag).collect()
+    }
+
+    /// Answers which precision one operand type is, where it is a float at
+    /// all.
+    ///
+    /// The one direction this crate is allowed to state: a `Kind` is what a
+    /// value is on the operand stack, and two of the five are floats. The
+    /// mapping is a total function over [`Kind`] so a sixth arriving stops
+    /// the build here rather than being read as no precision at all.
+    fn precision_of(kind: Kind) -> Option<Tested> {
+        match kind {
+            Kind::F32 => Some(Tested::Low),
+            Kind::F64 => Some(Tested::Whole),
+            Kind::I32 | Kind::I64 | Kind::V128 => None,
+        }
+    }
+
+    /// Answers which width one whole-number operand type is read at, where it
+    /// is a whole number at all.
+    ///
+    /// The mirror of [`precision_of`] over the other file, and it exists for
+    /// the same reason. A conversion states how wide the whole number on its
+    /// integer side is, and crossing that statement needs the rule's own
+    /// [`Kind`] said as a width. Total over [`Kind`] as well, so a sixth
+    /// arriving stops the build here.
+    fn width_of(kind: Kind) -> Option<Tested> {
+        match kind {
+            Kind::I32 => Some(Tested::Low),
+            Kind::I64 => Some(Tested::Whole),
+            Kind::F32 | Kind::F64 | Kind::V128 => None,
+        }
+    }
+
+    /// Answers the rules this module writes one step by, in one list.
+    ///
+    /// Two tables and not one, because a step with one operand and a step
+    /// with two are read out of different schemas. Both produce a [`Rule`],
+    /// and a rule is where the precision lands, so both are walked here.
+    fn ruled(opcode: Opcode) -> Vec<Rule> {
+        [binary(opcode), unary(opcode)]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// Every rule over the float file is written at the precision the
+    /// registry declares for its row.
+    ///
+    /// The defect this exists for cannot be seen from inside `polyasm-format`
+    /// at all. `Fadd32` and `Fadd64` carry one operand schema, one bank list,
+    /// one immediate reading and one access, so a mutation that swaps the two
+    /// rows leaves every judge in that crate green: the format has no
+    /// sentence that separates them, and the only place their precisions are
+    /// said apart is [`precision`], which the swapped rows would then read
+    /// out of each other. The table below is the independent statement —
+    /// every float rule names its own [`Kind`], written for the wasm
+    /// instruction it emits — and holding the two together is what makes the
+    /// swap fail.
+    ///
+    /// Only the rules that *answer* a float are asked. A rule over the
+    /// integer or vector file is not, because those widths are
+    /// [`::polyasm_format::width::width`]'s answer and are held there, and a
+    /// rule that reads floats to answer an integer is the test below's.
+    ///
+    /// # Which file each side names is asked of the registry
+    ///
+    /// Forty rules answer a float and only twenty-eight of them read the
+    /// float file: eight read a whole number the registry calls a conversion,
+    /// two reinterpret one bit for bit, and two read the float file at the
+    /// other precision because changing precision is what they are for. So
+    /// the banks are read off [`Bank::of`], which is the registry's own
+    /// sentence about the slots, rather than asserted to be the float file —
+    /// an assertion this test carried before it had ever run, and which
+    /// `BitcastFloatFromInt32` alone made false.
+    ///
+    /// The operand side is then crossed wherever the registry states it.
+    /// [`converted`] says how wide the whole number a conversion reads is,
+    /// and a reinterpretation reads as many bits as the float it answers.
+    ///
+    /// The two rows that change precision are named at the end, and the
+    /// sentence that used to stand here — that the registry says nothing at
+    /// all about the side they read — is no longer true:
+    /// [`operand_precision`] states it, and the walk below crosses every rule
+    /// that reads a float against it. What is left here is which rows change
+    /// precision at all, which is a claim about the set and not about a
+    /// width, so the two are named rather than counted.
+    #[test]
+    fn every_float_rule_is_written_at_the_precision_the_registry_states() {
+        let mut asked = 0;
+        let mut converting = 0;
+        let mut changing: Vec<Opcode> = Vec::new();
+        for opcode in every_opcode() {
+            for rule in ruled(opcode) {
+                let Some(stated) = precision_of(rule.output) else {
+                    continue;
+                };
+                asked += 1;
+
+                assert_eq!(
+                    (
+                        Bank::of(opcode, DESTINATION_SLOT).ok(),
+                        Bank::of(opcode, SOURCE_SLOT).ok()
+                    ),
+                    (Some(rule.destination), Some(rule.source)),
+                    "{opcode:?} reads or writes a file the registry does not \
+                     name in that slot"
+                );
+                assert_eq!(
+                    precision(opcode),
+                    Some(stated),
+                    "{opcode:?} is written at a precision the registry does \
+                     not state for it"
+                );
+                assert!(
+                    !matches!(
+                        converted(opcode),
+                        Some(Conversion::ToInteger { .. })
+                    ),
+                    "{opcode:?} answers a float and the registry calls it a \
+                     conversion into the integer file"
+                );
+
+                if let Some(Conversion::ToFloat {
+                    source,
+                    destination,
+                    ..
+                }) = converted(opcode)
+                {
+                    converting += 1;
+                    assert_eq!(
+                        (destination, width_of(rule.input)),
+                        (stated, Some(source)),
+                        "{opcode:?} reads a whole number of a width the \
+                         registry does not state for it, or answers a float \
+                         of one"
+                    );
+                } else if rule.source == Bank::Integer {
+                    assert_eq!(
+                        width_of(rule.input),
+                        Some(stated),
+                        "{opcode:?} reinterprets a whole number of a width \
+                         other than the float it answers"
+                    );
+                } else if precision_of(rule.input) != Some(stated) {
+                    changing.push(opcode);
+                }
+            }
+        }
+
+        assert_eq!(
+            changing,
+            [Opcode::F32FromF64, Opcode::F64FromF32],
+            "a rule reads the float file at a precision other than the one \
+             it answers and is not one of the two rows that exist to change \
+             precision"
+        );
+        assert_eq!(
+            converting, 8,
+            "the conversions into the float file this machine writes are not \
+             the number this crossing covers"
+        );
+        assert_eq!(
+            asked, 40,
+            "the float rules this machine writes are not the number this \
+             crossing covers"
+        );
+    }
+
+    /// Every rule that reads a float reads it at the width the registry
+    /// states for that row.
+    ///
+    /// This was a hole and is now a crossing. What stood here counted the
+    /// rules that read a float to answer a whole number, found that nothing
+    /// in the registry stated how wide that float was for ten of them, and
+    /// listed the ten so the silence could not close unremarked: the eight
+    /// comparisons — which made `Feq32` and `Feq64` one mutation apart with
+    /// every judge in the format and every judge here still green — and
+    /// `BitcastIntFromFloat32` and `BitcastIntFromFloat64`, the half of the
+    /// hole that test found by walking rather than by being written.
+    ///
+    /// [`operand_precision`] is the registry's answer, so the ten are zero and
+    /// the walk crosses every rule that reads a float rather than only the
+    /// rules that answer a whole number. That is the wider claim: a rule over
+    /// the float file, a comparison, a bitcast either way and a conversion
+    /// either way all state the width of what they read in one place now, and
+    /// this machine states it again in the [`Kind`] of every rule it writes.
+    /// Swapping any two rows of that table moves the [`Kind`] of one rule and
+    /// not the registry's answer for it, which is what fails here.
+    ///
+    /// The two rows that exist to change precision are crossed by the same
+    /// sentence and need no exception: they read the file at the width the
+    /// registry says they read it at, which is not the one they answer.
+    ///
+    /// Forty-eight rules read a float, where the hole this replaces asked
+    /// eighteen. Thirty answer a float out of the float file — the
+    /// twenty-eight the walk above crosses on their answer side and the two
+    /// that change precision — eight are the comparisons, two are the
+    /// bitcasts out of the file and eight are the conversions out of it,
+    /// whose two widths are crossed against [`converted`] as well.
+    #[test]
+    fn every_rule_that_reads_a_float_reads_it_at_the_width_the_registry_states()
+    {
+        let mut asked = 0;
+        let mut converting = 0;
+        for opcode in every_opcode() {
+            for rule in ruled(opcode) {
+                let Some(read) = precision_of(rule.input) else {
+                    continue;
+                };
+                asked += 1;
+                assert_eq!(
+                    operand_precision(opcode),
+                    Some(read),
+                    "{opcode:?} reads a float of a width other than the one \
+                     the registry states it reads"
+                );
+
+                if let Some(Conversion::ToInteger {
+                    source,
+                    destination,
+                    ..
+                }) = converted(opcode)
+                {
+                    converting += 1;
+                    assert_eq!(
+                        (source, width_of(rule.output)),
+                        (read, Some(destination)),
+                        "{opcode:?} reads a float of a width the registry \
+                         does not state for it, or answers a whole number of \
+                         one"
+                    );
+                }
+            }
+        }
+
+        assert_eq!(
+            converting, 8,
+            "the conversions out of the float file this machine writes are \
+             not the number this crossing covers"
+        );
+        assert_eq!(
+            asked, 48,
+            "the rules reading a float this machine writes are not the \
+             number this crossing covers"
+        );
     }
 }

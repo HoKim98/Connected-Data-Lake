@@ -42,11 +42,13 @@
 //! as one.
 
 use ::polyasm_format::{
+    access::{access, bulk},
     executable::{
         InstructionRecord, InstructionStream, Opcode, OperandLayout,
     },
     ir::{STEP_REGISTERS, Step},
     register::named,
+    syscall::Id,
     transfer::trailing_landing_bytes,
 };
 use ::polytime_machine_polyasm::{
@@ -54,6 +56,8 @@ use ::polytime_machine_polyasm::{
 };
 use ::polytime_machine_verilog::{
     Emitter, Environment, Selected, VerilogMachine, VerilogMachineOptions,
+    decode::{fields, frames},
+    select::{banked, reached},
 };
 use ::wasm_direct_core::{
     error::ErrorKind,
@@ -97,7 +101,15 @@ const SLOTS: [u8; STEP_REGISTERS] = [1, 2, 3, 4, 5, 6];
 const IMMEDIATE: i64 = 1;
 
 /// The unsigned immediate every walked step carries.
-const AUXILIARY: u32 = 1;
+///
+/// One row reads this field as a host-call ordinal rather than as a count, so
+/// the number is one the host table names: a walk that put an ordinal no host
+/// serves would be measuring the ordinal it chose and reporting it as a row
+/// this design has not got. Every other reader takes it as a small count,
+/// which this is.
+fn auxiliary() -> u32 {
+    u32::from(Id::RuntimeCurrentId.to_byte())
+}
 
 fn options() -> VerilogMachineOptions {
     VerilogMachineOptions {
@@ -130,7 +142,7 @@ fn step_of(opcode: Opcode) -> Step {
         opcode,
         registers: named(SLOTS),
         immediate: IMMEDIATE,
-        auxiliary: AUXILIARY,
+        auxiliary: auxiliary(),
         mask: 0,
         target: Some(1),
         callee: None,
@@ -189,7 +201,7 @@ fn record_of(opcode: Opcode) -> Option<InstructionStream> {
         operation: u32::from(opcode.tag()),
         registers: SLOTS,
         immediate: IMMEDIATE,
-        auxiliary: AUXILIARY,
+        auxiliary: auxiliary(),
         mask: 0,
         target: landing.map(|_| 1),
         pc: 0,
@@ -239,29 +251,309 @@ fn refuses_to_walk(opcode: Opcode) -> bool {
     )
 }
 
-/// The rows this design emits and then cannot walk.
+/// Answers whether the evaluation's operand reader reads one row's operands.
 ///
-/// Empty is the claim. A row here is one the emitted module computes and the
-/// evaluation beside it refuses, which means every cycle count, every
-/// agreement with the host machine and every retirement figure this crate
-/// reports is silent about it.
+/// The reading is asked on its own, before any question about the operator,
+/// because the two are separate failures and a single walk that only asked
+/// "does it run" reported them as one. A row an image cannot carry at all
+/// answers `true`: this is about the reader and not about the encoder.
+fn reads_the_operands(opcode: Opcode) -> bool {
+    let Some(stream) = record_of(opcode) else {
+        return true;
+    };
+    let code = stream.bytes().to_vec();
+    let Ok(mut cursor) = frames(&code, stream.code_size()) else {
+        return false;
+    };
+    let Some(frame) = cursor.next() else {
+        return false;
+    };
+    fields(frame, 0).is_ok()
+}
+
+/// Every row this design writes has its operands read by the evaluation.
+///
+/// # What this replaced
+///
+/// Fourteen rows sat on the list below for a reason that was never their
+/// operator. [`polytime_machine_verilog::decode::fields`] reads the operand
+/// list of every schema the evaluation walks, and it had no arm for
+/// `RegisterI8`, `RegisterI16`, `TwoRegistersI8` or `TwoRegistersU8`, so
+/// `Xconst8` and the byte-wide folded arithmetic were refused before their
+/// operator was ever looked at, while the emitter wrote each of them a
+/// literal into an `always` block. The list below could not say that: it
+/// counted them as rows the evaluation does not compute, which they never
+/// were.
+///
+/// Four arms closed it, and this is what keeps it closed. A schema the
+/// emission road spells and the reading road cannot read reddens here, on its
+/// own, rather than arriving on a list of rows whose arithmetic is missing.
 #[test]
-fn every_row_this_design_writes_is_one_its_own_evaluation_walks() {
+fn every_row_this_design_writes_has_its_operands_read() {
+    let unread: Vec<Opcode> = registry()
+        .into_iter()
+        .filter(|opcode| writes(*opcode))
+        .filter(|opcode| !reads_the_operands(*opcode))
+        .collect();
+
+    assert_eq!(
+        unread,
+        [],
+        "these rows reach the module's text and the evaluation beside it \
+         cannot read their operand list",
+    );
+}
+
+/// The rows this design emits and its own evaluation refuses.
+///
+/// The list **is** the claim, in the shape `polytime-machine-wasm`'s own
+/// census writes its gaps: a gap written down is one somebody can close, and
+/// a gap found by a fixture failing is one nobody knew about. A row that
+/// leaves this list turns the file red, and so does a row that joins it.
+///
+/// Every entry is one half of this crate disagreeing with the other half, and
+/// that is the whole finding. The emitted module computes each of them: an
+/// `always` block with an arm that adds, multiplies, extends or moves the
+/// stack pointer. The software evaluation beside it, which the crate's own
+/// documentation calls "that design evaluated in software", refuses each one
+/// as a row the design has not got. So every cycle count, every retirement
+/// figure and every agreement with the host machine this crate reports is
+/// silent about all of them, and no fixture can say otherwise, because a
+/// fixture is written for a shape somebody thought of.
+///
+/// One reason now, where there were two. The other was four operand schemas
+/// the evaluation's operand reader had no arm for, and
+/// [`every_row_this_design_writes_has_its_operands_read`] is where that lives
+/// since the arms were written: it is a different failure and it belongs in a
+/// different walk.
+///
+/// The list is empty where it once held fifty, then twenty-four, then ten,
+/// then four. It shrank because the two halves stopped being two readings of
+/// the instruction set: the emitter's spelling table is what the evaluation
+/// performs as well, so a row spelled is a row performed, and the arithmetic
+/// reaches the hardware and the software beside it together.
+///
+/// An empty list is not the end of this walk and does not make it vacuous.
+/// It is a floor of its own: every row this design writes is now a row its
+/// evaluation performs, and the first row that stops being one appears here
+/// by name.
+///
+/// The six extensions left it the day the registry stated how much of its
+/// operand each one reads. They were the sharpest entry on this list: the
+/// design spells all six and the evaluation refused all six, and neither half
+/// could be held to the other, because how many low bits a `Sext16` reads was
+/// said in no call the format had — only in the spelling of the name, which
+/// six machines in this tree each parsed for themselves. `width::extension`
+/// says it now, both halves ask it, and `tests/simulate.rs` judges all six
+/// through `iverilog` at thirteen operand pairs each.
+///
+/// The four frame rows left it the same way, and they were the one family on
+/// it that is not arithmetic at all. The emitted arm for every one of the six
+/// frame rows is `sp <= sp ± bytes` and nothing else, and how many bytes that
+/// is was read out of the operand word by [`select::framed`] on the emission
+/// road and by nobody at all on the walking road: the evaluation named
+/// `StackAlloc32` and `StackFree32` and refused the four rows that pack a
+/// callee-saved bank into the same word or carry no bank at all. Both halves
+/// call `framed` now, so the pointer moves by one number and not by two, and
+/// the bank stays read by neither, which is this design's own stated position
+/// on it: a record here is a module with no call stack, so there is no callee
+/// to preserve a register from.
+///
+/// The four division rows sit on that list for a reason that is no gap. This
+/// walk drives every row over registers holding zero, so a division meets a
+/// divisor of zero, and an evaluation that refuses it as `Unsupported` says
+/// what reads everywhere as a row the target has not got. It has the row.
+/// `Width::divisor` is the format's statement that the operands have no
+/// answer there, and the refusal carries a kind that says so.
+#[test]
+fn the_rows_this_design_writes_and_does_not_walk_are_these() {
     let unwalked: Vec<Opcode> = registry()
         .into_iter()
         .filter(|opcode| writes(*opcode))
         .filter(|opcode| refuses_to_walk(*opcode))
         .collect();
-    assert!(
-        unwalked.is_empty(),
-        "this design emits {} rows its own evaluation refuses as rows it has \
-         not got, so the module computes them and the cycle counter beside it \
-         says nothing: {unwalked:?}",
-        unwalked.len()
+
+    assert_eq!(
+        unwalked,
+        [],
+        "the rows this design writes an operator for and whose arithmetic its \
+         evaluation does not perform are not the ones written down",
     );
 }
 
-/// The census the test above is read against, so neither road may shrink
+/// The rows this design never writes at all, counted by what stops each one.
+///
+/// The third population, and the one no walk in this file reached. The two
+/// censuses above are both bounded by [`writes`]: they ask what happens to a
+/// row that reaches the module's text, and are silent about every row that
+/// does not. That silence is most of the registry. A reader told "this design
+/// writes a hundred and eighty-seven rows and walks all of them" learns
+/// nothing about how much of the instruction set that is, and a design that
+/// stopped writing a whole family would keep both censuses green while the
+/// share it covers fell.
+///
+/// So the rows are counted here against the registry itself, and each one is
+/// put to the refusals this design states by name. Three of the four are
+/// calls and not lists, so a row added to the registry falls into one of them
+/// without this file being edited.
+///
+/// [`banked`] is the file: a row naming the floating or the vector bank is
+/// refused because this module is generated at one data width. It is by far
+/// the largest share, and it is one sentence about this design rather than
+/// hundreds of gaps.
+///
+/// [`reached`] is the control flow: a record here is a module with no call
+/// stack, so a row that enters another record is refused, and so is the
+/// transfer whose landing is a register rather than an arm number.
+///
+/// [`::polyasm_format::access::access`] is the memory, and it separates two
+/// answers this design gives for different reasons. A row whose access is
+/// indivisible is refused because there is no atomic lane on the port, and a
+/// row whose access is ordinary and still unwritten is one whose address
+/// family or byte order the emitted port does not drive.
+///
+/// [`::polyasm_format::access::bulk`] is the other half of the memory column
+/// and is a third answer, not a variant of those two. A row here names no
+/// width at all: it moves a run of bytes whose length arrives in a register,
+/// and what walks such a run is an engine behind the port. This design has one
+/// port and nothing behind it, so the four rows are refused together and for
+/// one reason. They are read off the registry rather than named in a list,
+/// so a fifth bulk row joins this group without an edit here.
+///
+/// What is left over is the finding. Those rows name the integer file only,
+/// address no memory, reach nothing this design has not got, and are still
+/// not written, so the reason each one stops is inside
+/// [`::polytime_machine_verilog::emit`] and is stated nowhere a reader can
+/// count. They are named here rather than counted, in the shape the list
+/// above is written in: a row that starts being written leaves this list and
+/// turns the file red.
+///
+/// Six families and a fence. A jump table, whose landings are a table of arm
+/// numbers inside a `case` whose arms are already the landings; the counting
+/// networks (`ctz`, `clz`, `popcnt`); the conditional move; the two rows that
+/// read the program counter and the link register, neither of which is a
+/// value in this design; the byte swaps; the two adds that trap on overflow;
+/// the bit mask; and the multi-word arithmetic (`madd`, the high multiply,
+/// the doubled-width sum and difference, the widening multiply), every one of
+/// which answers more bits than one `XLEN` register holds or needs a second
+/// destination the arm has no port for. `AtomicFence` is here rather than
+/// with the atomics because it addresses nothing, so
+/// [`::polyasm_format::access::access`] answers nothing for it: it is an
+/// ordering barrier, and a single-issue `case (pc)` with one memory port
+/// reorders nothing to bar.
+#[test]
+fn the_rows_this_design_does_not_write_are_counted_by_what_stops_them() {
+    let rows = registry();
+    let unwritten: Vec<Opcode> =
+        rows.iter().copied().filter(|opcode| !writes(*opcode)).collect();
+    let file: Vec<Opcode> = unwritten
+        .iter()
+        .copied()
+        .filter(|opcode| banked(*opcode).is_err())
+        .collect();
+    let flow: Vec<Opcode> = unwritten
+        .iter()
+        .copied()
+        .filter(|opcode| banked(*opcode).is_ok() && reached(*opcode).is_err())
+        .collect();
+    let held = |opcode: Opcode| banked(opcode).is_ok() && reached(opcode).is_ok();
+    let indivisible: Vec<Opcode> = unwritten
+        .iter()
+        .copied()
+        .filter(|opcode| held(*opcode))
+        .filter(|opcode| access(*opcode).and_then(|shape| shape.atomic).is_some())
+        .collect();
+    let addressed: Vec<Opcode> = unwritten
+        .iter()
+        .copied()
+        .filter(|opcode| held(*opcode))
+        .filter(|opcode| {
+            access(*opcode)
+                .is_some_and(|shape| shape.atomic.is_none())
+        })
+        .collect();
+    let counted: Vec<Opcode> = unwritten
+        .iter()
+        .copied()
+        .filter(|opcode| held(*opcode))
+        .filter(|opcode| bulk(*opcode).is_some())
+        .collect();
+    let rest: Vec<Opcode> = unwritten
+        .iter()
+        .copied()
+        .filter(|opcode| held(*opcode))
+        .filter(|opcode| access(*opcode).is_none() && bulk(*opcode).is_none())
+        .collect();
+
+    println!(
+        "census\tregistry={}\tunwritten={}\tfile={}\tflow={}\tatomic={}\t\
+         access={}\tcounted={}\trest={}",
+        rows.len(),
+        unwritten.len(),
+        file.len(),
+        flow.len(),
+        indivisible.len(),
+        addressed.len(),
+        counted.len(),
+        rest.len()
+    );
+    assert_eq!(
+        file.len()
+            + flow.len()
+            + indivisible.len()
+            + addressed.len()
+            + counted.len()
+            + rest.len(),
+        unwritten.len(),
+        "a row this design does not write fell between the six reasons",
+    );
+    assert_eq!(
+        counted,
+        [
+            Opcode::MemoryCopy,
+            Opcode::MemoryMove,
+            Opcode::MemorySet,
+            Opcode::MemoryCompare,
+        ],
+        "these rows move a counted run of bytes, which this design has no \
+         engine behind its one memory port to walk",
+    );
+    assert_eq!(
+        rest,
+        [
+            Opcode::BrTable32,
+            Opcode::Xmadd32,
+            Opcode::Xmadd64,
+            Opcode::Xctz32,
+            Opcode::Xctz64,
+            Opcode::Xclz32,
+            Opcode::Xclz64,
+            Opcode::Xpopcnt32,
+            Opcode::Xpopcnt64,
+            Opcode::XSelect32,
+            Opcode::XSelect64,
+            Opcode::Xpcadd,
+            Opcode::XmovLr,
+            Opcode::Bswap32,
+            Opcode::Bswap64,
+            Opcode::Xadd32UoverflowTrap,
+            Opcode::Xadd64UoverflowTrap,
+            Opcode::XMulHi64S,
+            Opcode::XMulHi64U,
+            Opcode::Xbmask32,
+            Opcode::Xbmask64,
+            Opcode::Xadd128,
+            Opcode::Xsub128,
+            Opcode::Xwidemul64S,
+            Opcode::Xwidemul64U,
+            Opcode::AtomicFence,
+        ],
+        "these rows name the integer file alone, address no memory, reach \
+         nothing this design has not got, and are still not written",
+    );
+}
+
+/// The census the list above is read against, so neither road may shrink
 /// quietly.
 ///
 /// Two floors and not one number. A row that stops being written and a row
@@ -271,19 +563,27 @@ fn every_row_this_design_writes_is_one_its_own_evaluation_walks() {
 fn the_rows_this_design_writes_and_walks_are_counted() {
     /// The rows that reach the module's text, when this floor last stood
     /// measured.
-    const WRITES_AT_LEAST: usize = 155;
+    const WRITES_AT_LEAST: usize = 187;
 
     /// The rows the software evaluation runs, when this floor last stood
     /// measured.
-    const WALKS_AT_LEAST: usize = 155;
+    ///
+    /// Below the one above, and the difference is the list beside this. It is
+    /// a floor and not a target: a row the evaluation learns to walk raises
+    /// it and leaves that list, and both are red until somebody moves them
+    /// together.
+    const WALKS_AT_LEAST: usize = 187;
 
-    let written = registry().into_iter().filter(|opcode| writes(*opcode));
-    let writes_count = written.count();
+    let writes_count = registry().into_iter().filter(|opcode| writes(*opcode)).count();
     let walks_count = registry()
         .into_iter()
         .filter(|opcode| writes(*opcode))
         .filter(|opcode| !refuses_to_walk(*opcode))
         .count();
+    println!(
+        "census\twrites={writes_count}\twalks={walks_count}\tunwalked={}",
+        writes_count.saturating_sub(walks_count)
+    );
     assert!(
         writes_count >= WRITES_AT_LEAST,
         "this design writes {writes_count} rows and the floor is \

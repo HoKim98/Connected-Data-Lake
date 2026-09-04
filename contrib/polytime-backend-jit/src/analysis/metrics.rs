@@ -33,6 +33,15 @@ pub struct Metrics {
     pub stores_removed: u32,
     /// How many loops are rewritten to test at their bottom.
     pub loops_rotated: u32,
+    /// How many of those loops are guarded by a branch against an immediate.
+    ///
+    /// The half of [`Self::loops_rotated`] that a hand-written inverse table
+    /// could not reach. That table named fourteen branch rows and the
+    /// registry declares fifty-four, and the forty it left out are the ones
+    /// comparing a register against a constant — so this is exactly what
+    /// asking the registry for the relation bought, counted where the
+    /// relation is asked rather than where its rows appear.
+    pub loops_rotated_against_an_immediate: u32,
     /// How many moves named their own destination.
     pub moves_removed: u32,
     /// How many steps nothing in their body could reach.
@@ -61,6 +70,7 @@ impl Metrics {
             self.loads_forwarded,
             self.stores_removed,
             self.loops_rotated,
+            self.loops_rotated_against_an_immediate,
             self.moves_removed,
             self.unreachable_removed,
         ];
@@ -88,8 +98,9 @@ impl Metrics {
             loads_forwarded: fields[9],
             stores_removed: fields[10],
             loops_rotated: fields[11],
-            moves_removed: fields[12],
-            unreachable_removed: fields[13],
+            loops_rotated_against_an_immediate: fields[12],
+            moves_removed: fields[13],
+            unreachable_removed: fields[14],
         }
     }
 }
