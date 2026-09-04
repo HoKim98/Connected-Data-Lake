@@ -137,54 +137,42 @@ stable_enum! {
 const NO_ALIGNMENT: u32 = 0;
 
 /// One typed value in the public PolyASM executable ABI.
+///
+/// The fields are public and the caller writes the literal. A constructor
+/// took the four of them in an order the caller had to remember, and two of
+/// them — the extension and the purpose — are the kind of value a caller
+/// picks from a short closed list, so a call with the pair transposed was a
+/// well-formed ABI that widened the wrong argument.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AbiParam {
-    extension: Extension,
-    purpose: Purpose,
-    struct_size: Option<u32>,
-    ty: ScalarType,
+    /// How a value narrower than a register reaches the width it is used at.
+    pub extension: Extension,
+
+    /// What role the value plays in the call.
+    pub purpose: Purpose,
+
+    /// How many bytes the aggregate occupies, where the value is one.
+    pub struct_size: Option<u32>,
+
+    /// The scalar the value is spelled as.
+    pub ty: ScalarType,
 }
 
 impl AbiParam {
+    /// The ordinary value: no extension, no aggregate, nothing special asked.
+    ///
+    /// One argument, and the type of it says which one, so this is not a
+    /// spelling anybody can get the order of wrong.
     #[inline]
     pub const fn normal(ty: ScalarType) -> Self {
-        Self::new(ty, Extension::None, Purpose::Normal, None)
-    }
-
-    #[inline]
-    pub const fn new(
-        ty: ScalarType,
-        extension: Extension,
-        purpose: Purpose,
-        struct_size: Option<u32>,
-    ) -> Self {
         Self {
-            extension,
-            purpose,
-            struct_size,
+            extension: Extension::None,
+            purpose: Purpose::Normal,
+            struct_size: None,
             ty,
         }
     }
 
-    #[inline]
-    pub const fn extension(self) -> Extension {
-        self.extension
-    }
-
-    #[inline]
-    pub const fn purpose(self) -> Purpose {
-        self.purpose
-    }
-
-    #[inline]
-    pub const fn struct_size(self) -> Option<u32> {
-        self.struct_size
-    }
-
-    #[inline]
-    pub const fn ty(self) -> ScalarType {
-        self.ty
-    }
 }
 
 /// One closed relocation over PolyASM instruction operands or data bytes.
@@ -324,7 +312,12 @@ pub struct InstructionStream {
 impl InstructionStream {
     /// Encodes a sequence and retains each frame's operand start for
     /// relocation.
-    pub fn new(records: &[InstructionRecord]) -> Result<Self> {
+    ///
+    /// Named for what it checks rather than for making one: it refuses a
+    /// record whose declared advance does not cover the operands it carries,
+    /// so the answer is a stream that encodes or a refusal, never a stream
+    /// standing for one.
+    pub fn try_encoded(records: &[InstructionRecord]) -> Result<Self> {
         let mut bytes = Vec::new();
         let mut code_size = 0_u32;
         let mut operand_starts = Vec::with_capacity(records.len());
@@ -683,9 +676,10 @@ pub struct Image {
 }
 
 impl Image {
-    /// Creates an empty executable image with one entry record index.
+    /// An executable image holding no function and no data, with one entry
+    /// record index.
     #[inline]
-    pub const fn new(entry: Option<u32>) -> Self {
+    pub const fn empty(entry: Option<u32>) -> Self {
         Self {
             data: Vec::new(),
             entry,
@@ -989,11 +983,11 @@ fn decode_data(cursor: &mut Cursor<'_>) -> Result<Data> {
 
 fn encode_param(writer: &mut Writer, param: AbiParam) -> Result<()> {
     let start = writer.0.len();
-    writer.byte(param.ty().to_byte());
-    writer.byte(param.extension().to_byte());
-    writer.byte(param.purpose().to_byte());
+    writer.byte(param.ty.to_byte());
+    writer.byte(param.extension.to_byte());
+    writer.byte(param.purpose.to_byte());
     writer.byte(0);
-    writer.u32(param.struct_size().unwrap_or(NO_STRUCT_SIZE));
+    writer.u32(param.struct_size.unwrap_or(NO_STRUCT_SIZE));
     if writer.0.len().checked_sub(start) != Some(ABI_PARAM_BYTES) {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
@@ -1022,12 +1016,13 @@ fn decode_params(
             return Err(cursor.error(ErrorKind::InvalidType));
         }
         let struct_size = cursor.u32()?;
-        params.push(AbiParam::new(
-            ty,
+        params.push(AbiParam {
             extension,
             purpose,
-            (struct_size != NO_STRUCT_SIZE).then_some(struct_size),
-        ));
+            struct_size: (struct_size != NO_STRUCT_SIZE)
+                .then_some(struct_size),
+            ty,
+        });
     }
     Ok(params)
 }
@@ -1487,7 +1482,7 @@ mod tests {
     use super::*;
 
     fn image() -> Image {
-        let stream = InstructionStream::new(&[
+        let stream = InstructionStream::try_encoded(&[
             InstructionRecord {
                 advance: 3,
                 opcode: Opcode::Xconst8,
@@ -1502,7 +1497,7 @@ mod tests {
             },
         ])
         .unwrap();
-        let mut image = Image::new(Some(0));
+        let mut image = Image::empty(Some(0));
         image.push_function(Function::defined(DefinedFunction {
             alignment: 1,
             call_conv: CallingConvention::Fast,
@@ -1545,7 +1540,7 @@ mod tests {
     /// frame to its first operand byte, and holds it to the constant.
     #[test]
     fn one_frame_is_the_bytes_this_constant_names() {
-        let stream = InstructionStream::new(&[InstructionRecord {
+        let stream = InstructionStream::try_encoded(&[InstructionRecord {
             advance: 3,
             opcode: Opcode::Xconst8,
             operand_offset: 1,

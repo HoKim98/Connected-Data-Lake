@@ -30,7 +30,7 @@ fn every_reserved_spelling_is_reachable_from_the_module_that_owns_its_field() {
         },
         record::{
             NO_PARENT_SCOPE, NO_REGISTER, NO_RESULT_TYPE, NO_SCOPE_SITE,
-            NO_SOURCE, UNUSED_REGISTER,
+            NO_SOURCE,
         },
         work::NO_FUNCTION,
     };
@@ -44,7 +44,6 @@ fn every_reserved_spelling_is_reachable_from_the_module_that_owns_its_field() {
     assert_eq!(NO_TARGET_INDEX, u32::MAX);
     assert_eq!(NO_REGISTER, u16::MAX);
     assert_eq!(NO_SYSCALL_ID, u16::MAX);
-    assert_eq!(UNUSED_REGISTER, u16::MAX);
     assert_eq!(NO_RESULT_TYPE, u8::MAX);
     assert_eq!(NO_STRUCT_SIZE, 0);
 }

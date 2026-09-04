@@ -1,10 +1,21 @@
 use polyasm::{
     AlwaysScope, AlwaysScopeKind, ByteOrder, DebugLocation, DebugProjection,
-    DebugRange, DebugScope, DebugVariable, ErrorKind, Function, Hint, HintKind,
-    Instruction, Module, Opcode, Source, SourceLanguage, Syscall, ValueType,
-    decode, disassemble, encode, verify,
+    DebugRange, DebugScope, DebugVariable, Definition, ErrorKind, Function,
+    Hint, HintKind, Instruction, Module, Opcode, Register, Source,
+    SourceLanguage, Syscall, ValueType, decode, disassemble, encode, verify,
 };
 use polyasm_format::CONTAINER_HEADER_SIZE;
+
+/// Names one register operand, refusing the number that names none.
+///
+/// Every operand in this file goes through here, so a test that meant to name
+/// a register cannot quietly be testing the empty slot instead, and no bare
+/// number is written where an operand belongs.
+fn named(number: u16) -> Option<Register> {
+    let register = Register::named(number);
+    assert!(register.is_some(), "{number} names no register");
+    register
+}
 
 fn module() -> Module {
     let mut module = Module::new(2);
@@ -15,16 +26,30 @@ fn module() -> Module {
             b"pub fn sum(a: i64, b: i64) -> i64 { a + b }".to_vec(),
         ))
         .expect("a fresh module has room for one source");
-    let mut function = Function::new(
-        "sum",
-        vec![ValueType::I64, ValueType::I64],
-        Some(ValueType::I64),
-        vec![ValueType::I64, ValueType::I64, ValueType::I64],
-        vec![
-            Instruction::binary(Opcode::Add, ValueType::I64, 2, 0, 1),
-            Instruction::return_(ValueType::I64, 2),
+    let mut function = Function::defined(Definition {
+        code: vec![
+            Instruction {
+                opcode: Opcode::Add,
+                ty: ValueType::I64,
+                dst: named(2),
+                src0: named(0),
+                src1: named(1),
+                immediate: 0,
+            },
+            Instruction {
+                opcode: Opcode::Return,
+                ty: ValueType::I64,
+                dst: None,
+                src0: named(2),
+                src1: None,
+                immediate: 0,
+            },
         ],
-    );
+        name: "sum".to_owned(),
+        params: vec![ValueType::I64, ValueType::I64],
+        registers: vec![ValueType::I64, ValueType::I64, ValueType::I64],
+        result: Some(ValueType::I64),
+    });
     function.set_source(Some(source));
     function.push_always_scope(AlwaysScope {
         block: None,
@@ -83,7 +108,7 @@ fn module() -> Module {
             DebugRange { end: 1, start: 0 },
             DebugRange { end: 2, start: 1 },
         ],
-        register: Some(2),
+        register: named(2),
         scope: 0,
     });
     function.push_debug_variable(DebugVariable {
@@ -91,7 +116,7 @@ fn module() -> Module {
         name: String::from("value"),
         projections: vec![],
         ranges: vec![DebugRange { end: 2, start: 1 }],
-        register: Some(0),
+        register: named(0),
         scope: 1,
     });
     let _index = module.push_function(function);
@@ -168,49 +193,86 @@ fn typed_debug_shadowing_and_places_roundtrip() {
 #[test]
 fn explicit_byte_order_roundtrips() {
     let mut module = Module::new(1);
-    let _index = module.push_function(Function::new(
-        "ordered_memory",
-        vec![ValueType::U32, ValueType::U32],
-        Some(ValueType::U32),
-        vec![ValueType::U32, ValueType::U32, ValueType::U32],
-        vec![
-            Instruction::store(ByteOrder::Little, ValueType::U32, 0, 1, 0),
-            Instruction::load(ByteOrder::Big, ValueType::U32, 2, 0, 4),
+    let _index = module.push_function(Function::defined(Definition {
+        code: vec![
+            Instruction {
+                opcode: Opcode::StoreLittle,
+                ty: ValueType::U32,
+                dst: None,
+                src0: named(0),
+                src1: named(1),
+                immediate: 0,
+            },
+            Instruction {
+                opcode: Opcode::LoadBig,
+                ty: ValueType::U32,
+                dst: named(2),
+                src0: named(0),
+                src1: None,
+                immediate: 4,
+            },
             Instruction {
                 opcode: Opcode::AtomicXorLittle,
                 ty: ValueType::U32,
-                dst: 2,
-                src0: 0,
-                src1: 1,
+                dst: named(2),
+                src0: named(0),
+                src1: named(1),
                 immediate: 8,
             },
             Instruction {
                 opcode: Opcode::AtomicExchangeBig,
                 ty: ValueType::U32,
-                dst: 2,
-                src0: 0,
-                src1: 1,
+                dst: named(2),
+                src0: named(0),
+                src1: named(1),
                 immediate: 12,
             },
-            Instruction::atomic_load(
-                ByteOrder::Little,
-                ValueType::U32,
-                2,
-                0,
-                16,
-            ),
-            Instruction::atomic_store(
-                ByteOrder::Little,
-                ValueType::U32,
-                0,
-                1,
-                20,
-            ),
-            Instruction::atomic_load(ByteOrder::Big, ValueType::U32, 2, 0, 24),
-            Instruction::atomic_store(ByteOrder::Big, ValueType::U32, 0, 1, 28),
-            Instruction::return_(ValueType::U32, 2),
+            Instruction {
+                opcode: Opcode::AtomicLoadLittle,
+                ty: ValueType::U32,
+                dst: named(2),
+                src0: named(0),
+                src1: None,
+                immediate: 16,
+            },
+            Instruction {
+                opcode: Opcode::AtomicStoreLittle,
+                ty: ValueType::U32,
+                dst: None,
+                src0: named(0),
+                src1: named(1),
+                immediate: 20,
+            },
+            Instruction {
+                opcode: Opcode::AtomicLoadBig,
+                ty: ValueType::U32,
+                dst: named(2),
+                src0: named(0),
+                src1: None,
+                immediate: 24,
+            },
+            Instruction {
+                opcode: Opcode::AtomicStoreBig,
+                ty: ValueType::U32,
+                dst: None,
+                src0: named(0),
+                src1: named(1),
+                immediate: 28,
+            },
+            Instruction {
+                opcode: Opcode::Return,
+                ty: ValueType::U32,
+                dst: None,
+                src0: named(2),
+                src1: None,
+                immediate: 0,
+            },
         ],
-    ));
+        name: "ordered_memory".to_owned(),
+        params: vec![ValueType::U32, ValueType::U32],
+        registers: vec![ValueType::U32, ValueType::U32, ValueType::U32],
+        result: Some(ValueType::U32),
+    }));
 
     let decoded = decode(&encode(&module).unwrap()).unwrap();
     let code = decoded.functions()[0].code();
@@ -248,22 +310,43 @@ fn explicit_byte_order_roundtrips() {
 #[test]
 fn typed_reinterpret_roundtrips_and_rejects_invalid_pairs() {
     let mut module = Module::new(1);
-    let _index = module.push_function(Function::new(
-        "reinterpret",
-        vec![ValueType::F32, ValueType::U64],
-        Some(ValueType::F64),
-        vec![
+    let _index = module.push_function(Function::defined(Definition {
+        code: vec![
+            Instruction {
+                opcode: Opcode::ReinterpretLittle,
+                ty: ValueType::U32,
+                dst: named(2),
+                src0: named(0),
+                src1: None,
+                immediate: 0,
+            },
+            Instruction {
+                opcode: Opcode::ReinterpretBig,
+                ty: ValueType::F64,
+                dst: named(3),
+                src0: named(1),
+                src1: None,
+                immediate: 0,
+            },
+            Instruction {
+                opcode: Opcode::Return,
+                ty: ValueType::F64,
+                dst: None,
+                src0: named(3),
+                src1: None,
+                immediate: 0,
+            },
+        ],
+        name: "reinterpret".to_owned(),
+        params: vec![ValueType::F32, ValueType::U64],
+        registers: vec![
             ValueType::F32,
             ValueType::U64,
             ValueType::U32,
             ValueType::F64,
         ],
-        vec![
-            Instruction::reinterpret(ByteOrder::Little, ValueType::U32, 2, 0),
-            Instruction::reinterpret(ByteOrder::Big, ValueType::F64, 3, 1),
-            Instruction::return_(ValueType::F64, 3),
-        ],
-    ));
+        result: Some(ValueType::F64),
+    }));
 
     let bytes = encode(&module).unwrap();
     let decoded = decode(&bytes).unwrap();
@@ -279,16 +362,30 @@ fn typed_reinterpret_roundtrips_and_rejects_invalid_pairs() {
 #[test]
 fn bytecode_container_is_wasm_little_endian() {
     let mut module = Module::new(1);
-    let _index = module.push_function(Function::new(
-        "bits",
-        vec![],
-        Some(ValueType::U64),
-        vec![ValueType::U64],
-        vec![
-            Instruction::constant(ValueType::U64, 0, 0x0102_0304_0506_0708),
-            Instruction::return_(ValueType::U64, 0),
+    let _index = module.push_function(Function::defined(Definition {
+        code: vec![
+            Instruction {
+                opcode: Opcode::Const,
+                ty: ValueType::U64,
+                dst: named(0),
+                src0: None,
+                src1: None,
+                immediate: 0x0102_0304_0506_0708,
+            },
+            Instruction {
+                opcode: Opcode::Return,
+                ty: ValueType::U64,
+                dst: None,
+                src0: named(0),
+                src1: None,
+                immediate: 0,
+            },
         ],
-    ));
+        name: "bits".to_owned(),
+        params: vec![],
+        registers: vec![ValueType::U64],
+        result: Some(ValueType::U64),
+    }));
 
     let bytes = encode(&module).unwrap();
     assert_eq!(&bytes[..4], b"POLY");
@@ -309,7 +406,14 @@ fn a_container_that_is_not_a_poly_is_rejected() {
 #[test]
 fn verifier_rejects_out_of_range_branch() {
     let mut module = module();
-    module.functions_mut()[0].code_mut()[0] = Instruction::branch(100);
+    module.functions_mut()[0].code_mut()[0] = Instruction {
+        opcode: Opcode::Branch,
+        ty: ValueType::I32,
+        dst: None,
+        src0: None,
+        src1: None,
+        immediate: 100,
+    };
     assert_eq!(
         verify(&module).unwrap_err().kind(),
         ErrorKind::InvalidBranch
@@ -461,7 +565,7 @@ fn verifier_rejects_out_of_range_debug_references() {
         name: String::from("register"),
         projections: vec![],
         ranges: vec![DebugRange { end: 1, start: 0 }],
-        register: Some(10),
+        register: named(10),
         scope: 0,
     });
     assert_eq!(
@@ -493,21 +597,81 @@ fn only_the_encoder_answers_what_a_length_field_can_spell() {
     );
 }
 
+/// A syscall's argument count comes from the operation and from nowhere else.
+///
+/// It used to come from two places at once: the operation's declared
+/// parameter list, and a number the instruction carried in its third register
+/// slot. The verifier's whole contribution was to notice when the two
+/// disagreed — a disagreement that could only exist because the fact was
+/// written twice. The slot carries no arity now, and this holds both halves
+/// of what replaced it.
+///
+/// The first half is negative and is the one that would otherwise go
+/// unwatched: a register in the third slot is refused outright, because the
+/// slot has no job for a syscall and a slot with no job that accepts a value
+/// is exactly where the arity crept in. The second half is that the
+/// operation's own list is what the argument registers are checked against,
+/// so a register table too short for it fails on the registers rather than on
+/// a count.
 #[test]
-fn syscall_abi_is_exactly_typed() {
-    let mut module = Module::new(1);
-    let _index = module.push_function(Function::new(
-        "read",
-        vec![ValueType::U64; 4],
-        Some(ValueType::U64),
-        vec![ValueType::U64; 5],
-        vec![
-            Instruction::syscall(4, 0, Syscall::EdmaRead),
-            Instruction::return_(ValueType::U64, 4),
-        ],
-    ));
-    assert_eq!(verify(&module), Ok(()));
+fn a_syscall_reads_its_arity_from_the_operation_and_not_from_a_slot() {
+    let read = Instruction {
+        opcode: Opcode::Syscall,
+        ty: ValueType::U64,
+        dst: named(4),
+        src0: named(0),
+        src1: None,
+        immediate: i64::from(Syscall::EdmaRead.to_number()),
+    };
+    let return_ = Instruction {
+        opcode: Opcode::Return,
+        ty: ValueType::U64,
+        dst: None,
+        src0: named(4),
+        src1: None,
+        immediate: 0,
+    };
+    let definition = |registers: usize| Definition {
+        code: vec![read, return_],
+        name: "read".to_owned(),
+        params: vec![ValueType::U64; 4],
+        registers: vec![ValueType::U64; registers],
+        result: Some(ValueType::U64),
+    };
 
-    module.functions_mut()[0].code_mut()[0].src1 = 3;
-    assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidType);
+    let mut module = Module::new(1);
+    let _index =
+        module.push_function(Function::defined(definition(
+            Syscall::EdmaRead.arity() + 1,
+        )));
+    assert_eq!(
+        verify(&module),
+        Ok(()),
+        "a syscall naming exactly the operation's parameters is refused",
+    );
+
+    let mut occupied = module.clone();
+    occupied.functions_mut()[0].code_mut()[0].src1 = named(1);
+    assert_eq!(
+        verify(&occupied).unwrap_err().kind(),
+        ErrorKind::InvalidInstruction,
+        "the third slot accepted a register on an instruction that has no \
+         use for one, which is where an arity used to live",
+    );
+
+    let mut short = Module::new(1);
+    let _index = short.push_function(Function::defined(definition(
+        Syscall::EdmaRead.arity(),
+    )));
+    assert_eq!(
+        short.functions()[0].registers().len(),
+        Syscall::EdmaRead.arity(),
+        "the short module does not have one register too few",
+    );
+    assert_eq!(
+        verify(&short).unwrap_err().kind(),
+        ErrorKind::InvalidRegister,
+        "the argument run was not weighed against the operation's own \
+         parameter list",
+    );
 }

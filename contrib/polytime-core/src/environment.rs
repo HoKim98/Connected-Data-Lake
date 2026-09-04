@@ -57,6 +57,22 @@ pub struct Vectors<'a> {
     width: NonZeroUsize,
 }
 
+/// A vector register file offered for checking, before it is one.
+///
+/// The bytes and the width stood as two parameters, and the two are the whole
+/// content of the type they build: a caller holding them apart is a caller
+/// that can hand them over in an order, and this is the type that gives the
+/// order a name instead. [`Vectors::try_whole_registers`] is what turns one
+/// of these into a file, and it is the only thing that does.
+#[derive(Debug)]
+pub struct VectorFile<'a> {
+    /// Every register's bytes, laid end to end.
+    pub file: &'a mut [u8],
+
+    /// How many bytes one register carries.
+    pub width: NonZeroUsize,
+}
+
 impl<'a> Vectors<'a> {
     /// Reads a file of `width`-byte registers out of `file`, or refuses.
     ///
@@ -75,10 +91,8 @@ impl<'a> Vectors<'a> {
     /// every register as out of range, and the other refuses every vector step
     /// by name.
     #[inline]
-    pub fn try_whole_registers(
-        file: &'a mut [u8],
-        width: NonZeroUsize,
-    ) -> Option<Self> {
+    pub fn try_whole_registers(file: VectorFile<'a>) -> Option<Self> {
+        let VectorFile { file, width } = file;
         (file.len() % width.get() == 0).then_some(Self { file, width })
     }
 
@@ -482,7 +496,10 @@ mod tests {
         }
 
         fn vectors(&mut self) -> Option<Vectors<'_>> {
-            Vectors::try_whole_registers(&mut self.vectors, width())
+            Vectors::try_whole_registers(VectorFile {
+                file: &mut self.vectors,
+                width: width(),
+            })
         }
 
         fn enter(&mut self, _record: u32) -> Result<u32> {
@@ -561,7 +578,11 @@ mod tests {
     #[test]
     fn a_file_of_no_registers_is_not_the_absence_of_a_file() {
         let mut empty: [u8; 0] = [];
-        let file = Vectors::try_whole_registers(&mut empty, width()).expect("a whole multiple");
+        let file = Vectors::try_whole_registers(VectorFile {
+            file: &mut empty,
+            width: width(),
+        })
+        .expect("a whole multiple");
         assert_eq!(file.count(), 0);
         assert_eq!(file.width(), width());
         assert!(file.read(0).is_none());
@@ -575,7 +596,13 @@ mod tests {
     #[test]
     fn a_file_that_does_not_divide_into_registers_is_refused() {
         let mut ragged = [0u8; WIDTH + 1];
-        assert!(Vectors::try_whole_registers(&mut ragged, width()).is_none());
+        assert!(
+            Vectors::try_whole_registers(VectorFile {
+                file: &mut ragged,
+                width: width(),
+            })
+            .is_none()
+        );
     }
 
     /// A register past the end answers nothing, and no arithmetic wraps.
@@ -588,7 +615,11 @@ mod tests {
     fn a_register_past_the_file_answers_nothing_rather_than_wrapping() {
         let mut bytes = [0u8; WIDTH * 2];
         let mut file =
-            Vectors::try_whole_registers(&mut bytes, width()).expect("a whole multiple");
+            Vectors::try_whole_registers(VectorFile {
+                file: &mut bytes,
+                width: width(),
+            })
+            .expect("a whole multiple");
         assert_eq!(file.read(1).map(<[u8]>::len), Some(WIDTH));
         assert!(file.read(2).is_none());
         assert!(file.read(usize::MAX).is_none());
@@ -601,7 +632,11 @@ mod tests {
     fn a_written_register_reads_back_and_leaves_its_neighbours_alone() {
         let mut bytes = [0u8; WIDTH * 3];
         let mut file =
-            Vectors::try_whole_registers(&mut bytes, width()).expect("a whole multiple");
+            Vectors::try_whole_registers(VectorFile {
+                file: &mut bytes,
+                width: width(),
+            })
+            .expect("a whole multiple");
         let written = file.write(1).expect("register one is in range");
         for (at, cell) in written.iter_mut().enumerate() {
             *cell = u8::try_from(at).unwrap_or(u8::MAX);

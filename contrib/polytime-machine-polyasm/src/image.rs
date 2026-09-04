@@ -53,6 +53,7 @@ use ::alloc::string::String;
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
     Header, encode_container,
+    container::Container,
     executable::{
         self, CallingConvention, DefinedFunction, Function, Image,
         InstructionRecord, InstructionStream, Linkage, Opcode, OperandSite,
@@ -176,7 +177,12 @@ pub fn envelope(built: &Image, memory_bytes: u64) -> Result<Vec<u8>> {
         memory_bytes,
         source_count: NO_SOURCES,
     };
-    match encode_container(header, &[], ::core::slice::from_ref(&section)) {
+    let container = Container {
+        domain: &[],
+        header,
+        sections: ::core::slice::from_ref(&section),
+    };
+    match encode_container(container) {
         Err(error) => {
             bail!(InvalidData, "the container does not encode: {error}")
         }
@@ -202,7 +208,7 @@ pub fn image<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
             options.entry
         )
     }
-    let mut built = Image::new(Some(options.entry));
+    let mut built = Image::empty(Some(options.entry));
     for ordinal in 0..declared {
         built.push_function(record(machine, options, ordinal)?);
     }
@@ -284,7 +290,7 @@ fn record<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
             operands,
         });
     }
-    let stream = match InstructionStream::new(&records) {
+    let stream = match InstructionStream::try_encoded(&records) {
         Err(error) => {
             bail!(InvalidData, "record {ordinal} does not frame: {error}")
         }
@@ -315,7 +321,7 @@ fn refusal() -> Result<InstructionStream> {
         operand_offset: OPERAND_OFFSET,
         operands: Vec::new(),
     };
-    match InstructionStream::new(&[record]) {
+    match InstructionStream::try_encoded(&[record]) {
         Err(error) => bail!(InvalidData, "a refusal does not frame: {error}"),
         Ok(stream) => Ok(stream),
     }

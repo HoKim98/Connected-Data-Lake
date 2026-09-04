@@ -57,11 +57,9 @@ extern crate alloc;
 mod consts;
 mod global;
 
-use ::polyasm_format::{
-    Header,
-    syscall::Id,
-    work::{Role, Table, Work},
-};
+use ::polyasm_format::{Header, syscall::Id, work::Table};
+#[cfg(feature = "runtime-portable")]
+use ::polyasm_format::work::{Role, Work};
 use ::polytime_core::{
     Result,
     backend::{Backend, Extent, Reach},
@@ -73,7 +71,7 @@ use ::polytime_core::{
     plugin::Plugin,
     portable::{
         container, decode,
-        error::{Error, ErrorKind, Result as PortableResult},
+        error::{Error, ErrorKind, InFunction, Result as PortableResult},
         link::{self, LinkedImage},
     },
 };
@@ -185,7 +183,11 @@ impl<F, G, B, L> Runtime<F, G, B, L> {
     ) -> PortableResult<RuntimeImage> {
         let container::ExecutableContainer { header, sections } =
             container::decode(bytes)?;
-        let linked = link::link(&sections, header, heap_end)?;
+        let linked = link::link(link::Linkable {
+            header,
+            heap_end,
+            sections: &sections,
+        })?;
         let program = decode::decode(&linked.functions)?;
         for id in program.host_calls() {
             if !linked.imports.contains(&id) {
@@ -912,7 +914,7 @@ where
                 pages,
                 image.data(),
                 image.read_only(),
-                true,
+                ::polytime_machine_host::portable::memory::PrivateStack::Present,
             )?;
         #[cfg(feature = "runtime-interpreter")]
         let capabilities = {
@@ -1011,7 +1013,10 @@ where
         _args: &[u64],
     ) -> PortableResult<u64> {
         let _image_held = &self.image;
-        Err(Error::in_function(ErrorKind::LaneUnavailable, record))
+        Err(Error::in_function(InFunction {
+            function: record,
+            kind: ErrorKind::LaneUnavailable,
+        }))
     }
 }
 

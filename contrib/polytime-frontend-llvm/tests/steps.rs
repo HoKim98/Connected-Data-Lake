@@ -210,9 +210,10 @@ fn spelled(source: &str, entry: &str, body: &str) -> (usize, String) {
 #[test]
 fn every_body_is_spelled_as_many_steps_as_it_was() {
     let mut apart = Vec::new();
+    let mut lengths = Vec::new();
     for shape in SHAPES {
         let (counted, held) = spelled(shape.source, shape.entry, shape.body);
-        println!("{}\t{counted}", shape.body);
+        lengths.push(format!("{}\t{counted}", shape.body));
         if counted != shape.steps.get() {
             apart.push(format!(
                 "{} is spelled as {counted} steps where this tree recorded \
@@ -224,9 +225,11 @@ fn every_body_is_spelled_as_many_steps_as_it_was() {
     }
     assert!(
         apart.is_empty(),
-        "{} of {} bodies changed length:\n{}",
+        "{} of {} bodies changed length:\n{}\n\nwhat each body is spelled \
+         as:\n{}",
         apart.len(),
         SHAPES.len(),
-        apart.join("\n")
+        apart.join("\n"),
+        lengths.join("\n")
     );
 }

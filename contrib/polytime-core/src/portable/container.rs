@@ -75,9 +75,10 @@ mod tests {
     use alloc::{string::ToString, vec, vec::Vec};
 
     use polyasm::{
-        ALWAYS_CAPABILITY_MASK, Function, Instruction, Module,
+        ALWAYS_CAPABILITY_MASK, Definition, Function, Instruction, Module,
         polyasm_format::{
-            Header, encode_container,
+            Header,
+            container::{Container, encode_container},
             executable::{
                 self, AbiParam, CallingConvention, DefinedFunction,
                 Function as ExecutableFunction, Image, InstructionRecord,
@@ -115,13 +116,19 @@ mod tests {
             registers,
             result,
         } = explicit;
-        let mut function = Function::new(name, params, result, registers, code);
+        let mut function = Function::defined(Definition {
+            code,
+            name: name.to_string(),
+            params,
+            registers,
+            result,
+        });
         assert!(function.push_always_partition(ALWAYS_CAPABILITY_MASK));
         function
     }
 
     fn executable_section() -> Section {
-        let mut image = Image::new(Some(0));
+        let mut image = Image::empty(Some(0));
         image.push_function(ExecutableFunction::defined(DefinedFunction {
             alignment: 1,
             call_conv: CallingConvention::Fast,
@@ -130,7 +137,7 @@ mod tests {
             params: Vec::new(),
             returns: vec![AbiParam::normal(ScalarType::I32)],
             relocations: Vec::new(),
-            stream: InstructionStream::new(&[
+            stream: InstructionStream::try_encoded(&[
                 InstructionRecord {
                     advance: 2,
                     opcode: Opcode::Xone,
@@ -154,8 +161,22 @@ mod tests {
         let mut module = Module::new(1);
         module.push_function(explicit_function(Explicit {
             code: vec![
-                Instruction::constant(::polyasm::ValueType::I32, 0, 1),
-                Instruction::return_(::polyasm::ValueType::I32, 0),
+                Instruction {
+                    opcode: ::polyasm::Opcode::Const,
+                    ty: ::polyasm::ValueType::I32,
+                    dst: ::polyasm::Register::named(0),
+                    src0: None,
+                    src1: None,
+                    immediate: 1,
+                },
+                Instruction {
+                    opcode: ::polyasm::Opcode::Return,
+                    ty: ::polyasm::ValueType::I32,
+                    dst: None,
+                    src0: ::polyasm::Register::named(0),
+                    src1: None,
+                    immediate: 0,
+                },
             ],
             name: "entry",
             params: Vec::new(),
@@ -172,16 +193,16 @@ mod tests {
     #[test]
     fn accepts_transitional_section_only_payloads_without_guessing() {
         let section = executable_section();
-        let bytes = encode_container(
-            Header {
+        let bytes = encode_container(Container {
+            domain: &[],
+            header: Header {
                 memory_bytes: 1,
                 entry: Some(0),
                 function_count: 1,
                 source_count: 0,
             },
-            &[],
-            ::core::slice::from_ref(&section),
-        )
+            sections: ::core::slice::from_ref(&section),
+        })
         .unwrap();
         let decoded = decode(&bytes).unwrap();
 
@@ -192,16 +213,16 @@ mod tests {
     #[test]
     fn rejects_section_only_payloads_claiming_absent_sources() {
         let section = executable_section();
-        let bytes = encode_container(
-            Header {
+        let bytes = encode_container(Container {
+            domain: &[],
+            header: Header {
                 memory_bytes: 1,
                 entry: Some(0),
                 function_count: 1,
                 source_count: 1,
             },
-            &[],
-            ::core::slice::from_ref(&section),
-        )
+            sections: ::core::slice::from_ref(&section),
+        })
         .unwrap();
 
         assert_eq!(

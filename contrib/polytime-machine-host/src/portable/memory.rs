@@ -13,7 +13,7 @@ use crate::consts::STACK_RESET_WINDOW;
 pub use ::polytime_core::geometry::{
     guest_address_bytes, max_memory_pages, stack_base, stack_bytes, stack_top,
 };
-use ::polytime_core::portable::error::{Error, ErrorKind, Result};
+use ::polytime_core::portable::error::{Error, ErrorKind, InSite, Result};
 use ::polytime_core::portable::site::Site;
 
 use crate::{
@@ -1211,7 +1211,7 @@ fn valid_read_only(ranges: &[Range<usize>], initialized: usize) -> bool {
 
 #[inline]
 fn failure(kind: ErrorKind, site: Option<Site>) -> Error {
-    Error::in_site(kind, site)
+    Error::in_site(InSite { kind, site })
 }
 
 #[cfg(test)]

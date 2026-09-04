@@ -4,7 +4,7 @@ use polyasm::{
     Syscall, ValueType, polyasm_format::syscall::Id as PortableSyscall,
 };
 
-use ::polytime_core::portable::error::{Error, ErrorKind, Result};
+use ::polytime_core::portable::error::{Error, ErrorKind, InSite, Result};
 use ::polytime_core::portable::site::Site;
 
 use crate::{portable::memory::PortableGuestMemory, value::Value};
@@ -63,11 +63,19 @@ impl SyscallRequest {
         if args.len() != syscall.parameters().len()
             || args.iter().any(|value| value.ty() != ValueType::U64)
         {
-            return Err(Error::in_site(ErrorKind::InvalidArgument, site));
+            return Err(Error::in_site(InSite {
+                kind: ErrorKind::InvalidArgument,
+                site,
+            }));
         }
         let value = |index: usize| {
             args.get(index)
-                .ok_or_else(|| Error::in_site(ErrorKind::InvalidArgument, site))
+                .ok_or_else(|| {
+                    Error::in_site(InSite {
+                        kind: ErrorKind::InvalidArgument,
+                        site,
+                    })
+                })
                 .and_then(|value| value.as_u64(site))
         };
         let (offset, len) = syscall.memory_parameters();
@@ -258,7 +266,10 @@ impl Host for UnsupportedHost {
         _memory: SyscallBuffer<'_>,
         site: Option<Site>,
     ) -> Result<u64> {
-        Err(Error::in_site(ErrorKind::UnsupportedSyscall, site))
+        Err(Error::in_site(InSite {
+            kind: ErrorKind::UnsupportedSyscall,
+            site,
+        }))
     }
 }
 
@@ -268,13 +279,26 @@ fn memory_range(
     memory_len: usize,
     site: Option<Site>,
 ) -> Result<Range<usize>> {
-    let start = usize::try_from(offset)
-        .map_err(|_| Error::in_site(ErrorKind::InvalidArgument, site))?;
-    let len = usize::try_from(len)
-        .map_err(|_| Error::in_site(ErrorKind::InvalidArgument, site))?;
+    let start = usize::try_from(offset).map_err(|_| {
+        Error::in_site(InSite {
+            kind: ErrorKind::InvalidArgument,
+            site,
+        })
+    })?;
+    let len = usize::try_from(len).map_err(|_| {
+        Error::in_site(InSite {
+            kind: ErrorKind::InvalidArgument,
+            site,
+        })
+    })?;
     let end = start
         .checked_add(len)
         .filter(|end| *end <= memory_len)
-        .ok_or_else(|| Error::in_site(ErrorKind::MemoryOutOfBounds, site))?;
+        .ok_or_else(|| {
+            Error::in_site(InSite {
+                kind: ErrorKind::MemoryOutOfBounds,
+                site,
+            })
+        })?;
     Ok(start..end)
 }

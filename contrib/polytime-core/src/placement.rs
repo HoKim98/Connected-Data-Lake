@@ -197,9 +197,9 @@ impl Demands {
         {
             return false;
         }
-        let mut at = 0;
-        while at < capabilities.requires.len() {
-            let asks_for_loops = match capabilities.requires[at] {
+        let mut rest = capabilities.requires;
+        while let Some((role, tail)) = rest.split_first() {
+            let asks_for_loops = match role {
                 Role::Bounds => false,
                 Role::Cost => false,
                 Role::Fuel => false,
@@ -211,7 +211,7 @@ impl Demands {
             {
                 return false;
             }
-            at += 1;
+            rest = tail;
         }
         true
     }
@@ -238,6 +238,48 @@ impl Placed {
     }
 }
 
+/// One record, asked about once.
+///
+/// One argument and not five. Two of the five were plain integers of different
+/// widths, so a call that handed a literal record where the caller's machine
+/// belongs type-checked and asked about the wrong body from the wrong place;
+/// and the five were re-typed at every forwarding implementation and every
+/// test that asks a policy directly. Named fields cannot be handed over in the
+/// other order, and a field added here reaches every policy without a single
+/// signature being re-typed.
+pub struct Asked<'a, P: Program + ?Sized> {
+    /// The program the record belongs to.
+    ///
+    /// A cost model has to read what it is moving: how long the body is, what
+    /// it reaches, what the image claims of it.
+    pub program: &'a P,
+
+    /// The record being placed, in the program's own numbering.
+    pub record: u32,
+
+    /// What a walk over that body established.
+    ///
+    /// Including the verdict a plugin reaches, which is the only attribute set
+    /// anything may rely on, so a policy neither repeats the walk nor has to
+    /// trust the image's own word.
+    pub demands: &'a Demands,
+
+    /// What each machine says of itself, in the order the caller holds them.
+    ///
+    /// An answer of [`Placed::Machine`] indexes this slice.
+    pub offers: &'a [Capabilities],
+
+    /// Where the caller of this record landed.
+    ///
+    /// A cost model reads the boundary it would be paying for. Without it a
+    /// policy could weigh what a device does with a body and never what
+    /// crossing to it costs, and a placement that omits the boundary is the one
+    /// that moves work it should have left at home. A record nothing calls (the
+    /// entry) is asked with [`crate::consts::DEFAULT_MACHINE`], because that is
+    /// where a program begins.
+    pub from: usize,
+}
+
 /// How one program's records are spread over the machines that are present.
 ///
 /// The IR is a parameter of the trait and not of the method, so a policy that
@@ -249,34 +291,10 @@ pub trait Placement<P: Program + ?Sized = ()> {
 
     /// Answers where one record runs.
     ///
-    /// `program` and `record` are the body itself, because a cost model has to
-    /// read what it is moving: how long the body is, what it reaches, what the
-    /// image claims of it. `demands` is what a walk over that body
-    /// establishes (including the verdict a plugin reaches, which is the only
-    /// attribute set anything may rely on), so a policy neither repeats the
-    /// walk nor has to trust the image's own word. `offers` is what each
-    /// machine says of itself, in the order the caller holds them, so an answer
-    /// of [`Placed::Machine`] indexes that slice.
-    ///
     /// The answer is total: a record nothing will take is
     /// [`Placed::Interpreted`], which is where a body goes when no accelerator
     /// present can spell it.
-    ///
-    /// `from` is where the caller of this record landed, so a cost model reads
-    /// the boundary it would be paying for. Without it a policy could weigh
-    /// what a device does with a body and never what crossing to it costs, and
-    /// a placement that omits the boundary is the one that moves work it should
-    /// have left at home. A record nothing calls (the entry) is asked with
-    /// [`crate::consts::DEFAULT_MACHINE`], because that is where a program
-    /// begins.
-    fn machine_for(
-        &self,
-        program: &P,
-        record: u32,
-        demands: &Demands,
-        offers: &[Capabilities],
-        from: usize,
-    ) -> Placed;
+    fn machine_for(&self, asked: Asked<'_, P>) -> Placed;
 }
 
 /// The policy that moves nothing.
@@ -301,14 +319,7 @@ impl<P: Program + ?Sized> Placement<P> for () {
     /// than any compilation, and a policy has to be compared against the best
     /// that moving nothing can do, not against the worst.
     #[inline]
-    fn machine_for(
-        &self,
-        _program: &P,
-        _record: u32,
-        _demands: &Demands,
-        _offers: &[Capabilities],
-        _from: usize,
-    ) -> Placed {
+    fn machine_for(&self, _asked: Asked<'_, P>) -> Placed {
         Placed::Machine(crate::consts::DEFAULT_MACHINE.to_usize())
     }
 }
@@ -340,16 +351,9 @@ impl<P: Program + ?Sized> Placement<P> for FirstFit {
     /// A record no machine can spell answers `Placed::Interpreted` rather than
     /// falling back to the default machine, because the default is a machine
     /// like any other and it stands offered and declined.
-    fn machine_for(
-        &self,
-        _program: &P,
-        _record: u32,
-        demands: &Demands,
-        offers: &[Capabilities],
-        _from: usize,
-    ) -> Placed {
-        for (index, capabilities) in offers.iter().enumerate() {
-            if demands.met_by(capabilities) {
+    fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
+        for (index, capabilities) in asked.offers.iter().enumerate() {
+            if asked.demands.met_by(capabilities) {
                 return Placed::Machine(index);
             }
         }
@@ -396,15 +400,8 @@ impl<P: Program + ?Sized> Placement<P> for Everything {
     /// machine list and out of range against another's, and refusing at
     /// construction could not have known that.
     #[inline]
-    fn machine_for(
-        &self,
-        _program: &P,
-        _record: u32,
-        _demands: &Demands,
-        offers: &[Capabilities],
-        _from: usize,
-    ) -> Placed {
-        if self.machine < offers.len() {
+    fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
+        if self.machine < asked.offers.len() {
             Placed::Machine(self.machine)
         } else {
             Placed::Interpreted
@@ -431,15 +428,8 @@ impl<P: Program + ?Sized, T: Placement<P> + ?Sized> Placement<P> for &mut T {
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
     #[inline]
-    fn machine_for(
-        &self,
-        program: &P,
-        record: u32,
-        demands: &Demands,
-        offers: &[Capabilities],
-        from: usize,
-    ) -> Placed {
-        (**self).machine_for(program, record, demands, offers, from)
+    fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
+        (**self).machine_for(asked)
     }
 }
 
@@ -508,14 +498,7 @@ impl<P: Program + ?Sized, T: Placement<P> + ?Sized> Placement<P> for Box<T> {
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
     #[inline]
-    fn machine_for(
-        &self,
-        program: &P,
-        record: u32,
-        demands: &Demands,
-        offers: &[Capabilities],
-        from: usize,
-    ) -> Placed {
-        (**self).machine_for(program, record, demands, offers, from)
+    fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
+        (**self).machine_for(asked)
     }
 }

@@ -76,18 +76,38 @@ impl<'a> View<'a> {
     }
 }
 
+/// What one container is written out of.
+///
+/// Three fields and not three arguments. The domain records and the section
+/// table are both spans of the payload, they arrived as two slices side by
+/// side, and a call that handed them over the other way round wrote a
+/// container whose header counts are right and whose payload is inside out.
+/// Named, the compiler holds the caller to which is which.
+#[derive(Copy, Clone, Debug)]
+pub struct Container<'a> {
+    /// The domain-specific record bytes the payload opens with.
+    pub domain: &'a [u8],
+
+    /// The counts and the entry the envelope declares.
+    pub header: Header,
+
+    /// The canonical section table the payload closes with.
+    pub sections: &'a [Section],
+}
+
 /// Encodes a full container around domain-specific record bytes.
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "encode_container",
     level = tracing::Level::INFO,
-    skip(header, domain, sections),
+    skip(container),
     err(Display),
 ))]
-pub fn encode_container(
-    header: Header,
-    domain: &[u8],
-    sections: &[Section],
-) -> Result<Vec<u8>> {
+pub fn encode_container(container: Container<'_>) -> Result<Vec<u8>> {
+    let Container {
+        domain,
+        header,
+        sections,
+    } = container;
     let section_table = encode_sections(sections)?;
     let payload_len = domain
         .len()
@@ -260,7 +280,12 @@ mod tests {
             memory_bytes: 2,
             source_count: 5,
         };
-        let bytes = encode_container(header, &[7, 8], &sections()).unwrap();
+        let bytes = encode_container(Container {
+            domain: &[7, 8],
+            header,
+            sections: &sections(),
+        })
+        .unwrap();
         let view = decode_container(&bytes).unwrap();
 
         assert_eq!(view.header(), header);
@@ -282,18 +307,17 @@ mod tests {
 
     #[test]
     fn truncated_and_trailing_bytes_fail_closed() {
-        let bytes =
-            encode_container(
-                Header {
-                    entry: Some(0),
-                    function_count: 0,
-                    memory_bytes: 1,
-                    source_count: 0,
-                },
-                &[],
-                &sections(),
-            )
-            .unwrap();
+        let bytes = encode_container(Container {
+            domain: &[],
+            header: Header {
+                entry: Some(0),
+                function_count: 0,
+                memory_bytes: 1,
+                source_count: 0,
+            },
+            sections: &sections(),
+        })
+        .unwrap();
         assert_eq!(
             decode_container(&bytes[..bytes.len() - 1])
                 .unwrap_err()

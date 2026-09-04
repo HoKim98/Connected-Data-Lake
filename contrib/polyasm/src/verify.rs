@@ -6,7 +6,7 @@ use polyasm_format::work;
 
 use crate::{
     AlwaysScope, AlwaysScopeKind, Function, HintKind, INSTRUCTION_SIZE,
-    Instruction, Module, Opcode, SectionKind, Syscall, UNUSED_REGISTER,
+    Instruction, Module, Opcode, Register, SectionKind, Syscall,
     ValueType,
     block::{always_block_starts, terminates_block},
     error::{Error, ErrorKind},
@@ -26,19 +26,19 @@ use crate::{
     err(Display),
 ))]
 pub fn verify(module: &Module) -> Result<()> {
-    if module.memory_bytes() == 0 {
+    if module.memory_bytes == 0 {
         return Err(Error::module(ErrorKind::InvalidMemory));
     }
-    let function_count = u32::try_from(module.functions().len())
+    let function_count = u32::try_from(module.functions.len())
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
     let has_work =
-        work::decode_for_module(module.sections(), function_count)?.is_some();
-    let valid_entry = match module.entry() {
+        work::decode_for_module(module.sections, function_count)?.is_some();
+    let valid_entry = match module.entry {
         None => has_work,
         Some(entry) => usize::try_from(entry)
-            .is_ok_and(|entry| entry < module.functions().len()),
+            .is_ok_and(|entry| entry < module.functions.len()),
     };
-    if module.functions().is_empty() || !valid_entry {
+    if module.functions.is_empty() || !valid_entry {
         return Err(Error::module(ErrorKind::InvalidEntry));
     }
     if encoded_payload_len(module)
@@ -47,7 +47,7 @@ pub fn verify(module: &Module) -> Result<()> {
         return Err(Error::module(ErrorKind::LimitExceeded));
     }
 
-    for (index, function) in module.functions().iter().enumerate() {
+    for (index, function) in module.functions.iter().enumerate() {
         let ordinal = u32::try_from(index)
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
         if function.name().is_empty() {
@@ -98,7 +98,7 @@ fn verify_function(
     if let Some(source) = function.source()
         && usize::try_from(source)
             .ok()
-            .is_none_or(|source| source >= module.sources().len())
+            .is_none_or(|source| source >= module.sources.len())
     {
         return Err(Error::instruction(
             ErrorKind::InvalidSource,
@@ -153,7 +153,7 @@ fn verify_function(
         if location.pc >= code_len
             || usize::try_from(location.source)
                 .ok()
-                .is_none_or(|source| source >= module.sources().len())
+                .is_none_or(|source| source >= module.sources.len())
             || location.line == 0
             || location.column == 0
             || previous_pc.is_some_and(|pc| location.pc < pc)
@@ -186,7 +186,7 @@ fn verify_debug_variables(
         Error::instruction(ErrorKind::InvalidDebugInfo, function_index, pc)
     };
     for (index, scope) in function.debug_scopes().iter().enumerate() {
-        match (index, scope.parent()) {
+        match (index, scope.parent) {
             (0, None) => {}
             (0, Some(_)) | (_, None) => return Err(error(0)),
             (_, Some(parent))
@@ -205,7 +205,7 @@ fn verify_debug_variables(
                 .ok()
                 .is_none_or(|scope| scope >= function.debug_scopes().len())
             || variable.register.is_some_and(|register| {
-                usize::from(register) >= function.registers().len()
+                usize::from(register.number()) >= function.registers().len()
             })
             || variable.ranges.is_empty()
         {
@@ -232,13 +232,13 @@ fn verify_debug_variables(
 /// section, and the section without any fallback), because either mismatch
 /// means the module and its executable image are built from different sources.
 fn verify_portable_fallbacks(module: &Module) -> Result<()> {
-    let has_fallback = module.functions().iter().any(|function| {
+    let has_fallback = module.functions.iter().any(|function| {
         function
             .code()
             .iter()
             .any(|instruction| instruction.opcode == Opcode::PortableFallback)
     });
-    let mut sections = module.sections().iter().filter(|section| {
+    let mut sections = module.sections.iter().filter(|section| {
         section.standardized_kind() == SectionKind::PolytimeExecutable
     });
     let section = match (sections.next(), has_fallback) {
@@ -250,14 +250,14 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
     let image = crate::executable::decode(section)?;
-    if image.entry() != module.entry()
-        || image.functions().len() != module.functions().len()
+    if image.entry() != module.entry
+        || image.functions().len() != module.functions.len()
     {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
 
     for (index, (function, portable)) in
-        module.functions().iter().zip(image.functions()).enumerate()
+        module.functions.iter().zip(image.functions()).enumerate()
     {
         let ordinal = u32::try_from(index)
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
@@ -276,7 +276,7 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
             && function.params().is_empty()
             && function.registers().is_empty()
             && function.result().is_none()
-            && module.entry() != Some(ordinal)
+            && module.entry != Some(ordinal)
             && !has_domain_caller(module, ordinal);
         if !signature_matches && !opaque_internal {
             return Err(error(ErrorKind::InvalidType));
@@ -303,7 +303,7 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
 /// because verification runs once per module and building the graph would cost
 /// more than the scans it saves.
 fn has_domain_caller(module: &Module, target: u32) -> bool {
-    module.functions().iter().any(|function| {
+    module.functions.iter().any(|function| {
         function.code().iter().any(|instruction| {
             instruction.opcode == Opcode::Call
                 && u32::try_from(instruction.immediate).ok() == Some(target)
@@ -357,12 +357,11 @@ fn compatible_abi(
 ) -> bool {
     use crate::executable::{Extension, Purpose, ScalarType};
 
-    if portable.purpose() != Purpose::Normal || portable.struct_size().is_some()
-    {
+    if portable.purpose != Purpose::Normal || portable.struct_size.is_some() {
         return false;
     }
     matches!(
-        (domain, portable.ty(), portable.extension()),
+        (domain, portable.ty, portable.extension),
         (ValueType::F32, ScalarType::F32, Extension::None)
             | (ValueType::F64, ScalarType::F64, Extension::None)
             | (
@@ -606,15 +605,6 @@ fn verify_instruction(
                 return Err(error(ErrorKind::InvalidType));
             }
         }
-        Opcode::Select => {
-            let condition = register_type(function, instruction.src0, error)?;
-            require_integer(condition, error)?;
-            register(function, instruction.dst, ty, error)?;
-            register(function, instruction.src1, ty, error)?;
-            let when_false = u16::try_from(instruction.immediate)
-                .map_err(|_| error(ErrorKind::InvalidRegister))?;
-            register(function, when_false, ty, error)?;
-        }
         Opcode::LoadLittle | Opcode::LoadBig => {
             register(function, instruction.dst, ty, error)?;
             let address = register_type(function, instruction.src0, error)?;
@@ -681,12 +671,8 @@ fn verify_instruction(
                 .map_err(|_| error(ErrorKind::InvalidCall))?;
             let callee = usize::try_from(callee_index)
                 .ok()
-                .and_then(|index| module.functions().get(index))
+                .and_then(|index| module.functions.get(index))
                 .ok_or_else(|| error(ErrorKind::InvalidCall))?;
-            let count = usize::from(instruction.src1);
-            if count != callee.params().len() {
-                return Err(error(ErrorKind::InvalidCall));
-            }
             arguments(function, instruction.src0, callee.params(), error)?;
             match callee.result() {
                 Some(result) => {
@@ -695,7 +681,7 @@ fn verify_instruction(
                     }
                     register(function, instruction.dst, result, error)?;
                 }
-                None if instruction.dst != UNUSED_REGISTER => {
+                None if instruction.dst.is_some() => {
                     return Err(error(ErrorKind::InvalidRegister));
                 }
                 None if ty != ValueType::I32 => {
@@ -708,8 +694,7 @@ fn verify_instruction(
             Some(result) if result == ty => {
                 register(function, instruction.src0, result, error)?;
             }
-            None if instruction.src0 == UNUSED_REGISTER
-                && ty == ValueType::I32 => {}
+            None if instruction.src0.is_none() && ty == ValueType::I32 => {}
             _ => return Err(error(ErrorKind::InvalidType)),
         },
         Opcode::Syscall => {
@@ -717,8 +702,7 @@ fn verify_instruction(
                 .map_err(|_| error(ErrorKind::InvalidInstruction))?;
             let syscall = Syscall::from_number(number)
                 .ok_or_else(|| error(ErrorKind::InvalidInstruction))?;
-            let count = usize::from(instruction.src1);
-            if count != syscall.parameters().len() || ty != syscall.result() {
+            if ty != syscall.result() {
                 return Err(error(ErrorKind::InvalidType));
             }
             arguments(function, instruction.src0, syscall.parameters(), error)?;
@@ -739,25 +723,24 @@ fn canonical(
     instruction: &Instruction,
     error: impl Fn(ErrorKind) -> Error,
 ) -> Result<()> {
-    let unused = UNUSED_REGISTER;
     let valid = match instruction.opcode {
         Opcode::Nop | Opcode::Trap => {
             instruction.ty == ValueType::I32
-                && instruction.dst == unused
-                && instruction.src0 == unused
-                && instruction.src1 == unused
+                && instruction.dst.is_none()
+                && instruction.src0.is_none()
+                && instruction.src1.is_none()
                 && instruction.immediate == 0
         }
         Opcode::PortableFallback => {
             instruction.ty == ValueType::I32
-                && instruction.dst == unused
-                && instruction.src0 == unused
-                && instruction.src1 == unused
+                && instruction.dst.is_none()
+                && instruction.src0.is_none()
+                && instruction.src1.is_none()
                 && u32::try_from(instruction.immediate).is_ok()
         }
         Opcode::Const => {
-            instruction.src0 == unused
-                && instruction.src1 == unused
+            instruction.src0.is_none()
+                && instruction.src1.is_none()
                 && canonical_constant(instruction.ty, instruction.immediate)
         }
         Opcode::Move
@@ -767,9 +750,11 @@ fn canonical(
         | Opcode::ReinterpretBig
         | Opcode::VectorSplat8
         | Opcode::VectorBitmask8 => {
-            instruction.src1 == unused && instruction.immediate == 0
+            instruction.src1.is_none() && instruction.immediate == 0
         }
-        Opcode::VectorLoad | Opcode::VectorStore => instruction.src1 == unused,
+        Opcode::VectorLoad | Opcode::VectorStore => {
+            instruction.src1.is_none()
+        }
         Opcode::VectorCompareEq8 | Opcode::VectorAnd | Opcode::VectorOr => {
             instruction.immediate == 0
         }
@@ -792,30 +777,29 @@ fn canonical(
         Opcode::AtomicLoadLittle
         | Opcode::AtomicLoadBig
         | Opcode::LoadLittle
-        | Opcode::LoadBig => instruction.src1 == unused,
+        | Opcode::LoadBig => instruction.src1.is_none(),
         Opcode::AtomicStoreLittle
         | Opcode::AtomicStoreBig
         | Opcode::StoreLittle
-        | Opcode::StoreBig => instruction.dst == unused,
+        | Opcode::StoreBig => instruction.dst.is_none(),
         Opcode::Branch => {
             instruction.ty == ValueType::I32
-                && instruction.dst == unused
-                && instruction.src0 == unused
-                && instruction.src1 == unused
+                && instruction.dst.is_none()
+                && instruction.src0.is_none()
+                && instruction.src1.is_none()
         }
         Opcode::BranchIf => {
             instruction.ty == ValueType::I32
-                && instruction.dst == unused
-                && instruction.src1 == unused
+                && instruction.dst.is_none()
+                && instruction.src1.is_none()
         }
-        Opcode::Call => instruction.src1 != 0 || instruction.src0 == unused,
+        Opcode::Call | Opcode::Syscall => instruction.src1.is_none(),
         Opcode::Return => {
-            instruction.dst == unused
-                && instruction.src1 == unused
+            instruction.dst.is_none()
+                && instruction.src1.is_none()
                 && instruction.immediate == 0
         }
-        Opcode::Select
-        | Opcode::AtomicAddLittle
+        Opcode::AtomicAddLittle
         | Opcode::AtomicAddBig
         | Opcode::AtomicAndLittle
         | Opcode::AtomicAndBig
@@ -824,8 +808,7 @@ fn canonical(
         | Opcode::AtomicOrLittle
         | Opcode::AtomicOrBig
         | Opcode::AtomicXorLittle
-        | Opcode::AtomicXorBig
-        | Opcode::Syscall => true,
+        | Opcode::AtomicXorBig => true,
     };
     if valid {
         Ok(())
@@ -876,12 +859,12 @@ fn encoded_payload_len(module: &Module) -> Option<usize> {
         };
     }
 
-    for source in module.sources() {
+    for source in module.sources {
         add!(SOURCE_HEADER_SIZE);
-        add!(source.path().len());
-        add!(source.contents().len());
+        add!(source.path.len());
+        add!(source.contents.len());
     }
-    for function in module.functions() {
+    for function in module.functions {
         add!(RECORD_FUNCTION_HEADER_BYTES);
         add!(function.name().len());
         add!(function.params().len());
@@ -919,25 +902,34 @@ fn encoded_payload_len(module: &Module) -> Option<usize> {
 /// Checks that a run of registers starting at `first` has exactly the expected
 /// types.
 ///
-/// An empty expectation requires the unused sentinel, and accepts no other
-/// register: an instruction that takes no arguments must not carry a live
-/// register name, or two encodings of the same call would exist. The end index
-/// is computed with a checked add so a `first` near `u16::MAX` is a rejection
-/// and not a wrapped range.
+/// An empty expectation requires an empty slot, and accepts no register: an
+/// instruction that takes no arguments must not carry a live register name, or
+/// two encodings of the same call would exist. The end index is computed with
+/// a checked add so a `first` near the top of the table is a rejection and not
+/// a wrapped range.
+///
+/// How many registers to expect is `expected`'s own length. It used to be
+/// checked against a count the instruction carried in its third register slot
+/// as well, which is one fact stated twice by two parties that could disagree
+/// — and the whole of what that check could catch was the disagreement it
+/// created. The callee's signature is the one statement now.
 fn arguments(
     function: &Function,
-    first: u16,
+    first: Option<Register>,
     expected: &[ValueType],
     error: impl Copy + Fn(ErrorKind) -> Error,
 ) -> Result<()> {
-    if expected.is_empty() {
-        return if first == UNUSED_REGISTER {
+    let Some(first) = first else {
+        return if expected.is_empty() {
             Ok(())
         } else {
             Err(error(ErrorKind::InvalidRegister))
         };
+    };
+    if expected.is_empty() {
+        return Err(error(ErrorKind::InvalidRegister));
     }
-    let start = usize::from(first);
+    let start = usize::from(first.number());
     let end = start
         .checked_add(expected.len())
         .ok_or_else(|| error(ErrorKind::InvalidRegister))?;
@@ -988,14 +980,14 @@ fn branch(
     Ok(())
 }
 
-/// Checks that one register exists and has the expected type.
+/// Checks that one register operand names a register with the expected type.
 fn register(
     function: &Function,
-    register: u16,
+    operand: Option<Register>,
     expected: ValueType,
     error: impl Copy + Fn(ErrorKind) -> Error,
 ) -> Result<()> {
-    if register_type(function, register, error)? != expected {
+    if register_type(function, operand, error)? != expected {
         return Err(error(ErrorKind::InvalidType));
     }
     Ok(())
@@ -1007,14 +999,20 @@ fn register(
 /// Split from [`register`] because several checks need the type itself rather
 /// than a comparison against a known one, a conversion instruction, for
 /// instance, whose two registers must differ.
+///
+/// An empty slot is the same rejection as an out-of-range one. Both are a
+/// caller asking for the type of an operand this opcode requires and the
+/// instruction does not have, and there is nothing a later pass could do with
+/// the difference.
 fn register_type(
     function: &Function,
-    register: u16,
+    operand: Option<Register>,
     error: impl Copy + Fn(ErrorKind) -> Error,
 ) -> Result<ValueType> {
+    let register = operand.ok_or_else(|| error(ErrorKind::InvalidRegister))?;
     function
         .registers()
-        .get(usize::from(register))
+        .get(usize::from(register.number()))
         .copied()
         .ok_or_else(|| error(ErrorKind::InvalidRegister))
 }
@@ -1039,47 +1037,113 @@ fn require_integer(
 mod tests {
     extern crate alloc;
 
-    use alloc::vec;
+    use alloc::{string::String, vec};
 
     use polyasm_format::work::{self, Table, Work};
 
-    use crate::{ErrorKind, Function, Instruction, Module, ValueType, verify};
+    use crate::{
+        Definition, ErrorKind, Function, Instruction, Module, Opcode, Register,
+        ValueType, verify,
+    };
 
-    /// A call with no arguments must carry the unused sentinel and be accepted
-    /// with it. This is the pairing that keeps zero-argument calls
-    /// single-encoded, the check in [`arguments`] is easy to write as "anything
-    /// goes when the list is empty", which would break the canonical form.
+    /// A call with no arguments must carry an empty first-argument slot, and
+    /// must be refused if it names a register there.
+    ///
+    /// This pairing is what keeps zero-argument calls single-encoded, and it
+    /// is now the only thing that does. An argument count rode in the third
+    /// register slot before, and a call carrying a stale first-argument
+    /// register could be caught by the count disagreeing with the callee's
+    /// signature; there is no count any more, so [`arguments`] refusing a
+    /// named register against an empty parameter list carries the whole rule.
+    /// The check is easy to write as "anything goes when the list is empty",
+    /// which would leave two encodings of the same call, so both halves are
+    /// held here.
     #[test]
-    fn accepts_the_canonical_zero_argument_call_sentinel() {
-        let mut module = Module::new(1);
+    fn a_zero_argument_call_carries_an_empty_slot_and_no_register() {
+        let callee = |name: &str| Definition {
+            code: vec![
+                Instruction {
+                    opcode: Opcode::Const,
+                    ty: ValueType::I32,
+                    dst: Register::named(0),
+                    src0: None,
+                    src1: None,
+                    immediate: 7,
+                },
+                Instruction {
+                    opcode: Opcode::Return,
+                    ty: ValueType::I32,
+                    dst: None,
+                    src0: Register::named(0),
+                    src1: None,
+                    immediate: 0,
+                },
+            ],
+            name: String::from(name),
+            params: vec![],
+            registers: vec![ValueType::I32],
+            result: Some(ValueType::I32),
+        };
+        let caller = |first_argument| Definition {
+            code: vec![
+                Instruction {
+                    opcode: Opcode::Call,
+                    ty: ValueType::I32,
+                    dst: Register::named(0),
+                    src0: first_argument,
+                    src1: None,
+                    immediate: 0,
+                },
+                Instruction {
+                    opcode: Opcode::Return,
+                    ty: ValueType::I32,
+                    dst: None,
+                    src0: Register::named(0),
+                    src1: None,
+                    immediate: 0,
+                },
+            ],
+            name: String::from("entry"),
+            params: vec![],
+            registers: vec![ValueType::I32],
+            result: Some(ValueType::I32),
+        };
+
+        let mut empty = Module::new(1);
         assert_eq!(
-            module.push_function(Function::new(
-                "constant",
-                vec![],
-                Some(ValueType::I32),
-                vec![ValueType::I32],
-                vec![
-                    Instruction::constant(ValueType::I32, 0, 7),
-                    Instruction::return_(ValueType::I32, 0),
-                ],
-            )),
+            empty.push_function(Function::defined(callee("constant"))),
             Some(0)
         );
         assert_eq!(
-            module.push_function(Function::new(
-                "entry",
-                vec![],
-                Some(ValueType::I32),
-                vec![ValueType::I32],
-                vec![
-                    Instruction::call(ValueType::I32, 0, 0, 0, 0),
-                    Instruction::return_(ValueType::I32, 0),
-                ],
-            )),
+            empty.push_function(Function::defined(caller(None))),
             Some(1)
         );
-        module.set_entry(Some(1));
-        assert!(verify(&module).is_ok());
+        empty.set_entry(Some(1));
+        assert_eq!(
+            verify(&empty),
+            Ok(()),
+            "a zero-argument call with an empty first-argument slot is \
+             refused",
+        );
+
+        let mut occupied = Module::new(1);
+        assert_eq!(
+            occupied.push_function(Function::defined(callee("constant"))),
+            Some(0)
+        );
+        assert_eq!(
+            occupied.push_function(Function::defined(caller(
+                Register::named(0)
+            ))),
+            Some(1)
+        );
+        occupied.set_entry(Some(1));
+        assert_eq!(
+            verify(&occupied).unwrap_err().kind(),
+            ErrorKind::InvalidRegister,
+            "a zero-argument call naming a first argument was accepted, so \
+             the call has two encodings",
+        );
     }
 
     /// Builds a module with no entry and one work lifecycle, which is the shape
@@ -1088,13 +1152,20 @@ mod tests {
     fn entryless_work_module() -> Module {
         let mut module = Module::new(1);
         assert_eq!(
-            module.push_function(Function::new(
-                "work-role",
-                vec![],
-                None,
-                vec![],
-                vec![Instruction::return_void()],
-            )),
+            module.push_function(Function::defined(Definition {
+                code: vec![Instruction {
+                    opcode: Opcode::Return,
+                    ty: ValueType::I32,
+                    dst: None,
+                    src0: None,
+                    src1: None,
+                    immediate: 0,
+                }],
+                name: String::from("work-role"),
+                params: vec![],
+                registers: vec![],
+                result: None,
+            })),
             Some(0)
         );
         let table = Table {
@@ -1135,13 +1206,20 @@ mod tests {
 
         let mut ordinary = Module::new(1);
         assert_eq!(
-            ordinary.push_function(Function::new(
-                "entry",
-                vec![],
-                None,
-                vec![],
-                vec![Instruction::return_void()],
-            )),
+            ordinary.push_function(Function::defined(Definition {
+                code: vec![Instruction {
+                    opcode: Opcode::Return,
+                    ty: ValueType::I32,
+                    dst: None,
+                    src0: None,
+                    src1: None,
+                    immediate: 0,
+                }],
+                name: String::from("entry"),
+                params: vec![],
+                registers: vec![],
+                result: None,
+            })),
             Some(0)
         );
         ordinary.set_entry(None);

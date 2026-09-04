@@ -4,19 +4,19 @@
 //! reached through [`::polytime_core::machine::Machine`], so nothing above
 //! names the hardware it runs on.
 //!
-//! [`machine`] and [`native`] are that boundary answered by the processor
-//! this process runs on: a register file that is a fixed array, a linear
-//! memory the caller lends, and a host call that writes its answer into the
-//! caller's slice. Nothing the trait reaches allocates, so the same
-//! implementation shape serves a machine with no heap at all.
+//! [`arch`] is that boundary answered by the processor this process runs on.
+//! It is the alphabet and nothing else: the operand byte, the prefixes, the
+//! register numbering, the byte order a store leaves behind. A register is
+//! an [`arch::x86_64::Register`] and never a number, and the number cannot be
+//! written down anywhere else because the type that carries it has no public
+//! slot.
 //!
-//! Both are empty. Each owes one implementation of
-//! [`::polyasm_format::operands::Emitter`], answering every registry row
-//! under its own name with a body that spells that row and hands nothing to
-//! a body shared with another row. The alphabet those bodies are written in
-//! — the operand byte, the prefixes, the register numbers, the repeated
-//! string forms — is [`arch::x86_64`]'s, and a body that reads a row rather
-//! than a chip stays outside it.
+//! What stands on the alphabet is the two emitters, and neither is written
+//! yet. Each owes one implementation of
+//! [`::polytime_core::machine::Emitter`], answering every registry row under
+//! its own name with a body that spells that row and hands nothing to a body
+//! shared with another row. A body that reads a row rather than a chip stays
+//! outside [`arch`].
 //!
 //! The guest's own running state lives here too: [`value`] carries the widths
 //! its registers take, and [`linux`] and [`virtual_memory`] name the two the
@@ -58,6 +58,7 @@ pub mod fixed;
 ::polyasm_format::polyasm_supported_host! { all()
     pub mod linux;
 }
+pub mod native;
 pub mod options;
 pub mod portable;
 pub mod syscall;
@@ -73,8 +74,8 @@ pub use ::polytime_core::{
 };
 
 pub use self::{
-    arch::x86_64::{Assembler, Entry, Kind, Transfer},
-    file::{HostRegister, Region},
+    arch::x86_64::{Assembler, Entry, Kind, Register, Transfer, Vector},
+    file::Region,
     options::{HostMachineOptions, NativeMachineOptions},
     portable::{
         hostcall::{PortableHost, UnsupportedPortableHost},

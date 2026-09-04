@@ -28,13 +28,14 @@ use ::polyasm_format::{
     immediate::{self, Immediate},
     ir::{Attributes, Program},
     place::Placement,
+    register::Register,
     saved,
 };
 use ::polytime_core::{
     Result,
     capability::{Capabilities, Instructions},
     environment::Environment,
-    machine::{Emitter, Machine, Promoted, Trapped},
+    machine::{Called, Emitter, Machine, Promoted, Trapped},
     placement::{Demands, Needs, Placed},
     plugin::{Guard, Refusal, Refused},
     portable::site::Site,
@@ -369,7 +370,7 @@ const fn combines_constant(opcode: Opcode) -> bool {
 /// two shapes, which no round trip through the decoder could tell apart.
 pub fn immediate_of(step: &Step) -> i64 {
     match step.opcode.operand_layout() {
-        OperandLayout::PackedU6 => i64::from(step.regs[2]),
+        OperandLayout::PackedU6 => step.aux.to_i64(),
         OperandLayout::TwoRegistersU32 => {
             match immediate::immediate(step.opcode) {
                 Some(Immediate::Signed) => step.aux.to_signed().to_i64(),
@@ -1208,9 +1209,9 @@ where
         };
         match shape {
             Shape::Folded => {}
-            Shape::FrameOpen(framed) => rows::issue(
+            Shape::FrameOpen(framed) => rows::issue(rows::Directing {
                 machine,
-                &Issue {
+                issued: &Issue {
                     opcode: FRAME_OPENED,
                     immediate: i64::from(framed.bytes),
                     aux: framed.preserved,
@@ -1218,10 +1219,10 @@ where
                     target: None,
                     ..spelled
                 },
-            )?,
-            Shape::FrameClose(framed) => rows::issue(
+            })?,
+            Shape::FrameClose(framed) => rows::issue(rows::Directing {
                 machine,
-                &Issue {
+                issued: &Issue {
                     opcode: FRAME_CLOSED,
                     immediate: i64::from(framed.bytes),
                     aux: framed.preserved,
@@ -1229,54 +1230,54 @@ where
                     target: None,
                     ..spelled
                 },
-            )?,
+            })?,
             Shape::BinaryMaterialised(widened) => {
-                rows::issue(
+                rows::issue(rows::Directing {
                     machine,
-                    &Issue {
+                    issued: &Issue {
                         opcode: MATERIALISED_CONSTANT,
                         immediate: immediate_of(step),
                         wide: None,
                         target: None,
                         ..spelled
                     },
-                )?;
+                })?;
                 let mut registers = spelled.registers;
                 registers[2] = step.regs[0];
-                rows::issue(
+                rows::issue(rows::Directing {
                     machine,
-                    &Issue {
+                    issued: &Issue {
                         opcode: *widened,
                         registers,
                         wide: None,
                         target: None,
                         ..spelled
                     },
-                )?;
+                })?;
             }
             Shape::MultiplyAdd(pair) => {
-                rows::issue(
+                rows::issue(rows::Directing {
                     machine,
-                    &Issue {
+                    issued: &Issue {
                         opcode: pair.computes,
                         wide: None,
                         target: None,
                         ..spelled
                     },
-                )?;
+                })?;
                 let mut registers = spelled.registers;
                 registers[1] = step.regs[0];
                 registers[2] = step.regs[3];
-                rows::issue(
+                rows::issue(rows::Directing {
                     machine,
-                    &Issue {
+                    issued: &Issue {
                         opcode: pair.accumulates,
                         registers,
                         wide: None,
                         target: None,
                         ..spelled
                     },
-                )?;
+                })?;
             }
             Shape::Table(_) => {
                 let held = Window {
@@ -1294,9 +1295,9 @@ where
                             "a table carries more arms than an index names"
                         )
                     };
-                    rows::issue(
+                    rows::issue(rows::Directing {
                         machine,
-                        &Issue {
+                        issued: &Issue {
                             opcode: TABLE_ARM_TEST,
                             aux: value,
                             wide: None,
@@ -1308,11 +1309,11 @@ where
                             ))?),
                             ..spelled
                         },
-                    )?;
+                    })?;
                 }
-                rows::issue(
+                rows::issue(rows::Directing {
                     machine,
-                    &Issue {
+                    issued: &Issue {
                         opcode: TABLE_DEFAULT,
                         wide: None,
                         target: Some(named(steps::program_target(
@@ -1323,7 +1324,7 @@ where
                         ))?),
                         ..spelled
                     },
-                )?;
+                })?;
             }
             Shape::Call(_) => {
                 let record = bodies.entered(step)?;
@@ -1331,17 +1332,26 @@ where
                     Some(&elsewhere @ Placed::Machine(there))
                         if there != here =>
                     {
-                        machine.emit_call_foreign(record, elsewhere)?
+                        machine.emit_call_foreign(Called {
+                            record,
+                            machine: elsewhere,
+                        })?
                     }
-                    Some(&Placed::Interpreted) => machine
-                        .emit_call_foreign(record, Placed::Interpreted)?,
-                    None | Some(&Placed::Machine(_)) => rows::issue(
-                        machine,
-                        &Issue {
-                            record: Some(record),
-                            ..spelled
-                        },
-                    )?,
+                    Some(&Placed::Interpreted) => {
+                        machine.emit_call_foreign(Called {
+                            record,
+                            machine: Placed::Interpreted,
+                        })?
+                    }
+                    None | Some(&Placed::Machine(_)) => {
+                        rows::issue(rows::Directing {
+                            machine,
+                            issued: &Issue {
+                                record: Some(record),
+                                ..spelled
+                            },
+                        })?
+                    }
                 }
             }
             Shape::Refused => machine.emit_trap(Trapped {
@@ -1375,7 +1385,10 @@ where
             | Shape::CallIndirect
             | Shape::HostCall
             | Shape::Return
-            | Shape::Trap => rows::issue(machine, &spelled)?,
+            | Shape::Trap => rows::issue(rows::Directing {
+                machine,
+                issued: &spelled,
+            })?,
         }
         directives += shape.directives();
     }
@@ -1519,12 +1532,12 @@ fn integer_bit(named: &Slot<'_>) -> u32 {
     } = named;
     let banks: Banks = step.opcode.banks();
     let named = banks.slots().get(slot).copied().flatten();
-    let Some(register) = step.regs.get(slot).copied() else {
+    let Some(Some(register)) = step.regs.get(slot).copied() else {
         return 0;
     };
     match named {
-        Some(Bank::Integer) if usize::from(register) < file => {
-            1_u32 << u32::from(register)
+        Some(Bank::Integer) if usize::from(register.number()) < file => {
+            1_u32 << u32::from(register.number())
         }
         Some(Bank::Integer) | Some(Bank::Float) | Some(Bank::Vector) | None => {
             0
@@ -2194,7 +2207,11 @@ where
         .iter()
         .zip(step.regs.iter())
         .filter(|(bank, _)| bank.is_some())
-        .any(|(_, register)| usize::from(*register) >= registers)
+        .any(|(_, register)| {
+            register.is_some_and(|register| {
+                usize::from(register.number()) >= registers
+            })
+        })
     {
         plugin.refuse(Refused {
             site: Site {
@@ -2478,11 +2495,7 @@ impl Emitter for Counting {
     }
 
     #[inline]
-    fn emit_call_foreign(
-        &mut self,
-        _record: u32,
-        _machine: Placed,
-    ) -> Result<()> {
+    fn emit_call_foreign(&mut self, _called: Called) -> Result<()> {
         self.one()
     }
 
@@ -3026,7 +3039,11 @@ struct Reached {
     /// Where the access sits in the plan.
     position: usize,
     /// The guest register that carries the address.
-    base: u8,
+    ///
+    /// A [`Register`] and not a number: a slot naming no register decoded as
+    /// zero, and an access reached through nothing was answered as an access
+    /// through `R0`.
+    base: Register,
     /// The displacement the access carries.
     displacement: i64,
     /// How far above the record's own stack pointer the access begins.
@@ -3083,7 +3100,8 @@ fn carries(named: &Carrying<'_>) -> Known {
         step.regs
             .get(slot)
             .copied()
-            .map(usize::from)
+            .flatten()
+            .map(|register| usize::from(register.number()))
             .and_then(|register| known.get(register).copied())
             .unwrap_or(Known::Nothing)
     };
@@ -3559,19 +3577,21 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
         });
 
         if matches!(shape, Shape::Load | Shape::Store) {
-            let base = step.regs.get(1).copied().unwrap_or_default();
-            let inside = known
-                .get(usize::from(base))
-                .copied()
+            let base = step.regs.get(1).copied().flatten();
+            let inside = base
+                .and_then(|base| {
+                    known.get(usize::from(base.number())).copied()
+                })
                 .unwrap_or(Known::Nothing);
-            let placed = ::polyasm_format::access::access(step.opcode).zip(
-                match inside {
+            let placed = base
+                .zip(::polyasm_format::access::access(step.opcode))
+                .zip(match inside {
                     Known::Stack(offset) => offset.checked_add(step.immediate),
                     _ => None,
-                },
-            );
+                })
+                .map(|((base, access), begins)| (base, access, begins));
             match placed {
-                Some((access, begins)) => reached.push(Reached {
+                Some((base, access, begins)) => reached.push(Reached {
                     position,
                     base,
                     displacement: step.immediate,
@@ -3607,11 +3627,9 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
                 continue;
             }
             let base = matches!(shape, Shape::Load | Shape::Store)
-                && step
-                    .regs
-                    .get(1)
-                    .copied()
-                    .is_some_and(|slot| usize::from(slot) == register);
+                && step.regs.get(1).copied().flatten().is_some_and(|slot| {
+                    usize::from(slot.number()) == register
+                });
             if !base && !matches!(answer, Known::Stack(_)) {
                 escaped = true;
             }
@@ -3666,7 +3684,7 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
         if access.signed && !access.writes && access.bytes != 8 {
             return Ok(None);
         }
-        let Some(named) = u32::try_from(access.base)
+        let Some(named) = u32::try_from(access.base.number())
             .ok()
             .filter(|register| register.to_usize() < width)
         else {

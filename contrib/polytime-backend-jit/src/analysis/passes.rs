@@ -85,15 +85,11 @@ pub fn access(opcode: Opcode) -> Option<Access> {
 /// no destination and leaves its first slot empty, and a step like that writes
 /// something this cannot name rather than register zero.
 ///
-/// A number naming no register of the file answers nothing too, for the reason
-/// [`Register::named`] is partial: the specification names thirty-two and a
-/// wire byte spells two hundred and fifty-six, so the rest are a step nobody
-/// wrote and a cell built on one would name a register that does not exist.
 fn names_first(step: &Step) -> Option<Banked> {
     let bank = (*step.opcode.banks().slots().first()?)?;
     Some(Banked {
         bank,
-        register: Register::named(*step.regs.first()?)?,
+        register: (*step.regs.first()?)?,
     })
 }
 
@@ -755,7 +751,13 @@ pub fn rotate_loops(named: Passing<'_>) {
 #[derive(Copy, Clone, Debug)]
 struct Cell {
     family: AddressFamily,
-    base: u8,
+    /// The register the address is formed from.
+    ///
+    /// A [`Register`] and not a number, for the reason
+    /// [`::polyasm_format::register`] states: a slot the schema leaves unnamed
+    /// decoded as zero, so a cell keyed on a bare number was keyed on `R0`
+    /// wherever the address named no register at all.
+    base: Register,
     offset: i64,
     /// How far the access reaches, as the registry's own named span.
     ///
@@ -802,7 +804,7 @@ struct Naming<'a> {
     /// What the registry says the access does to memory.
     memory: &'a Access,
     /// The register the address is formed from.
-    base: u8,
+    base: Register,
     /// The displacement the access spells.
     offset: i64,
     /// The file the access reads into or writes out of.
@@ -944,12 +946,13 @@ pub fn forward_memory(named: Passing<'_>) {
                     cells.clear();
                 }
                 Some(memory) if matches!(memory.direction, Direction::Read) => {
-                    let base = step.regs[1];
-                    let offset = step.immediate;
-                    let Some(answered) = names_first(step) else {
+                    let (Some(base), Some(answered)) =
+                        (step.regs[1], names_first(step))
+                    else {
                         cells.clear();
                         continue;
                     };
+                    let offset = step.immediate;
                     let naming = Naming {
                         memory: &memory,
                         base,
@@ -976,7 +979,7 @@ pub fn forward_memory(named: Passing<'_>) {
                     cells.retain(|cell| {
                         cell.held != answered
                             && !(answered.bank == Bank::Integer
-                                && cell.base == answered.register.number())
+                                && cell.base == answered.register)
                             && !cell.names(&naming)
                     });
                     push_cell(Pushing {
@@ -994,12 +997,13 @@ pub fn forward_memory(named: Passing<'_>) {
                     });
                 }
                 Some(memory) => {
-                    let base = step.regs[1];
-                    let offset = step.immediate;
-                    let Some(stored) = names_first(step) else {
+                    let (Some(base), Some(stored)) =
+                        (step.regs[1], names_first(step))
+                    else {
                         cells.clear();
                         continue;
                     };
+                    let offset = step.immediate;
                     let reach = Reach {
                         offset,
                         width: memory.width,
@@ -1039,7 +1043,7 @@ pub fn forward_memory(named: Passing<'_>) {
                     Written::One(named) => cells.retain(|cell| {
                         cell.held != named
                             && !(named.bank == Bank::Integer
-                                && cell.base == named.register.number())
+                                && cell.base == named.register)
                     }),
                     Written::Unknown => cells.clear(),
                 },
@@ -1047,12 +1051,12 @@ pub fn forward_memory(named: Passing<'_>) {
         }
     }
     for (index, held, whole) in forwarded {
-        let Some(destination) =
+        let Some(Some(destination)) =
             bodies.steps().get(index).map(|step| step.regs[0])
         else {
             continue;
         };
-        if whole && destination == held.register.number() {
+        if whole && destination == held.register {
             let Some(step) = bodies.steps_mut().get_mut(index) else {
                 continue;
             };
@@ -1068,7 +1072,14 @@ pub fn forward_memory(named: Passing<'_>) {
                 index,
                 into: Rewritten {
                     opcode,
-                    regs: [destination, held.register.number(), 0, 0, 0, 0],
+                    regs: [
+                        Some(destination),
+                        Some(held.register),
+                        None,
+                        None,
+                        None,
+                        None,
+                    ],
                     immediate: 0,
                     aux: 0,
                 },

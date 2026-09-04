@@ -92,10 +92,10 @@ pub const fn register_bytes() -> u32 {
 /// learns nothing and must keep everything.
 #[inline]
 pub fn declared(param: AbiParam) -> Option<u32> {
-    let Purpose::Normal = param.purpose() else {
+    let Purpose::Normal = param.purpose else {
         return None;
     };
-    self::occupied(u32::from(scalar_bytes(param.ty())))
+    self::occupied(u32::from(scalar_bytes(param.ty)))
 }
 
 /// How many whole registers a value of `bytes` bytes occupies, absent where
@@ -228,12 +228,12 @@ mod tests {
         for purpose in
             [Purpose::StructArgument, Purpose::StructReturn, Purpose::VmContext]
         {
-            let param = AbiParam::new(
-                ScalarType::I64,
-                Extension::None,
+            let param = AbiParam {
+                extension: Extension::None,
                 purpose,
-                None,
-            );
+                struct_size: None,
+                ty: ScalarType::I64,
+            };
             assert_eq!(
                 declared(param),
                 None,
@@ -249,12 +249,12 @@ mod tests {
     fn a_whole_answer_is_the_sum_and_one_unknown_part_carries_it() {
         let normal = AbiParam::normal(ScalarType::I64);
         let wide = AbiParam::normal(ScalarType::I128);
-        let unstated = AbiParam::new(
-            ScalarType::I64,
-            Extension::None,
-            Purpose::VmContext,
-            None,
-        );
+        let unstated = AbiParam {
+            extension: Extension::None,
+            purpose: Purpose::VmContext,
+            struct_size: None,
+            ty: ScalarType::I64,
+        };
         assert_eq!(answered(&[normal]), Some(1));
         assert_eq!(answered(&[normal, normal]), Some(2));
         assert_eq!(answered(&[normal, wide]), Some(3));
@@ -284,12 +284,12 @@ mod tests {
     /// returns into the next fails here instead of agreeing on a total.
     #[test]
     fn a_declared_count_is_read_out_of_an_image_the_codec_carried() {
-        let unstated = AbiParam::new(
-            ScalarType::I64,
-            Extension::None,
-            Purpose::VmContext,
-            None,
-        );
+        let unstated = AbiParam {
+            extension: Extension::None,
+            purpose: Purpose::VmContext,
+            struct_size: None,
+            ty: ScalarType::I64,
+        };
         let declarations: [(&str, Vec<AbiParam>, Option<u32>); 5] = [
             ("a_nothing", Vec::new(), Some(0)),
             (
@@ -312,9 +312,9 @@ mod tests {
             ),
             ("e_unstated", vec![unstated], None),
         ];
-        let mut image = Image::new(Some(0));
+        let mut image = Image::empty(Some(0));
         for (name, returns, _) in &declarations {
-            let stream = InstructionStream::new(&[InstructionRecord {
+            let stream = InstructionStream::try_encoded(&[InstructionRecord {
                 advance: 1,
                 opcode: Opcode::Ret,
                 operand_offset: 1,

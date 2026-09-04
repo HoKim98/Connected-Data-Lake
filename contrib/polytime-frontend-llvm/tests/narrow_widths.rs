@@ -948,17 +948,6 @@ fn every_narrow_argument_answers_what_llvms_own_evaluator_answers() {
             }
         }
     }
-    println!("agreed\t{agreed}");
-    println!("owed\t{owed}");
-    println!("bodies\t{}", SUBJECTS.len());
-    println!("refused\t{}", refused.len());
-    println!("otherwise\t{}", otherwise.len());
-    for held in &refused {
-        println!("refusal\t{held}");
-    }
-    for held in &otherwise {
-        println!("apart\t{held}");
-    }
     refusing.sort_unstable();
     refusing.dedup();
     parting.sort_unstable();
@@ -966,30 +955,62 @@ fn every_narrow_argument_answers_what_llvms_own_evaluator_answers() {
     assert_eq!(
         refusing,
         STUBBED,
-        "the bodies this frontend refuses are not the ones written down"
+        "the bodies this frontend refuses are not the ones written down, of \
+         {agreed} agreed and {owed} owed over {} bodies with {} refused and \
+         {} otherwise; every refusal said:\n{}",
+        SUBJECTS.len(),
+        refused.len(),
+        otherwise.len(),
+        refused.join("\n")
     );
     assert_eq!(
         parting,
         APART,
-        "the bodies that answer otherwise are not the ones written down"
+        "the bodies that answer otherwise are not the ones written down, of \
+         {agreed} agreed and {owed} owed over {} bodies with {} refused and \
+         {} otherwise; every parting said:\n{}",
+        SUBJECTS.len(),
+        refused.len(),
+        otherwise.len(),
+        otherwise.join("\n")
     );
-    assert!(agreed > 0, "no argument was judged at all");
+    assert!(
+        agreed > 0,
+        "no argument was judged at all, of {owed} owed over {} bodies with \
+         {} refused and {} otherwise; every refusal said:\n{}",
+        SUBJECTS.len(),
+        refused.len(),
+        otherwise.len(),
+        refused.join("\n")
+    );
     assert_eq!(
         SUBJECTS.len(),
         JUDGED_BODIES,
         "this judgement asks a different number of bodies than is written \
-         down"
+         down, with {agreed} agreed of {owed} owed and {} refused and {} \
+         otherwise",
+        refused.len(),
+        otherwise.len()
     );
     assert_eq!(
         owed,
         JUDGED_ARGUMENTS,
         "this judgement asks a different number of arguments than is written \
-         down"
+         down, with {agreed} agreed over {} bodies and {} refused and {} \
+         otherwise",
+        SUBJECTS.len(),
+        refused.len(),
+        otherwise.len()
     );
     assert_eq!(
         agreed,
         AGREEING_ARGUMENTS,
         "a different number of arguments answers what {EVALUATOR} answers \
-         than is written down"
+         than is written down, of {owed} owed over {} bodies with {} refused \
+         and {} otherwise; every parting said:\n{}",
+        SUBJECTS.len(),
+        refused.len(),
+        otherwise.len(),
+        otherwise.join("\n")
     );
 }

@@ -4,7 +4,7 @@ use alloc::{string::String, vec::Vec};
 
 use polyasm_format::stable_enum;
 
-use crate::{Instruction, Section, ValueType};
+use crate::{Instruction, Register, Section, ValueType};
 
 stable_enum! {
     /// A source language preserved by PolyASM debug information.
@@ -34,43 +34,14 @@ stable_enum! {
 /// Original source bytes used for exact debug-profile recovery.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
-    contents: Vec<u8>,
-    language: SourceLanguage,
-    path: String,
-}
+    /// The exact source bytes.
+    pub contents: Vec<u8>,
 
-impl Source {
-    /// Creates source debug information.
-    #[inline]
-    pub fn new(
-        language: SourceLanguage,
-        path: impl Into<String>,
-        contents: impl Into<Vec<u8>>,
-    ) -> Self {
-        Self {
-            contents: contents.into(),
-            language,
-            path: path.into(),
-        }
-    }
+    /// The language the bytes are written in.
+    pub language: SourceLanguage,
 
-    /// Returns the exact source bytes.
-    #[inline]
-    pub fn contents(&self) -> &[u8] {
-        &self.contents
-    }
-
-    /// Returns the source language.
-    #[inline]
-    pub const fn language(&self) -> SourceLanguage {
-        self.language
-    }
-
-    /// Returns the source path.
-    #[inline]
-    pub fn path(&self) -> &str {
-        &self.path
-    }
+    /// The path the bytes were read from.
+    pub path: String,
 }
 
 /// One instruction-to-source mapping.
@@ -92,21 +63,8 @@ pub struct DebugRange {
 /// One compiler-authored lexical source scope.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DebugScope {
-    parent: Option<u32>,
-}
-
-impl DebugScope {
-    /// Creates a lexical scope whose parent is an earlier scope.
-    #[inline]
-    pub const fn new(parent: Option<u32>) -> Self {
-        Self { parent }
-    }
-
-    /// Returns the parent scope, or `None` for the function root.
-    #[inline]
-    pub const fn parent(&self) -> Option<u32> {
-        self.parent
-    }
+    /// The enclosing scope, or [`None`] for the function root.
+    pub parent: Option<u32>,
 }
 
 /// One typed projection from a MIR local to a debug-visible place.
@@ -150,7 +108,12 @@ pub struct DebugVariable {
     pub ranges: Vec<DebugRange>,
 
     /// The scalar virtual register, when the place has one.
-    pub register: Option<u16>,
+    ///
+    /// The same [`Register`] an instruction operand names, because it is the
+    /// same register table. It was an `Option<u16>` beside operands that were
+    /// bare `u16`s, so a debug variable's slot and an instruction's slot were
+    /// assignable to one another and to a length, an index and a count.
+    pub register: Option<Register>,
 
     /// The lexical source-scope index.
     pub scope: u32,
@@ -224,15 +187,46 @@ pub struct Function {
     source: Option<u32>,
 }
 
+/// What one typed function is defined out of.
+///
+/// Five fields and not five arguments. `params` and `registers` are both
+/// `Vec<ValueType>` and stood next to each other in a positional call, so a
+/// caller that transposed them declared a function whose signature is its
+/// register file — a well-formed module that verifies against the wrong
+/// arity. Named, the compiler holds the caller to which is which.
+///
+/// The debug columns, the hints and the scopes are not here: a function is
+/// defined with none of them and they are pushed afterwards through the
+/// mutators, which is what keeps a definition to what a producer always has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Definition {
+    /// The instruction stream the body runs.
+    pub code: Vec<Instruction>,
+
+    /// What the function is called.
+    pub name: String,
+
+    /// The types of the values the function is called with.
+    pub params: Vec<ValueType>,
+
+    /// The types of the virtual registers the body holds.
+    pub registers: Vec<ValueType>,
+
+    /// The type the function answers, and nothing where it answers none.
+    pub result: Option<ValueType>,
+}
+
 impl Function {
-    /// Creates a typed function.
-    pub fn new(
-        name: impl Into<String>,
-        params: Vec<ValueType>,
-        result: Option<ValueType>,
-        registers: Vec<ValueType>,
-        code: Vec<Instruction>,
-    ) -> Self {
+    /// A typed function with a body and nothing recorded about its source.
+    #[inline]
+    pub fn defined(definition: Definition) -> Self {
+        let Definition {
+            code,
+            name,
+            params,
+            registers,
+            result,
+        } = definition;
         Self {
             always_scopes: Vec::new(),
             code,
@@ -240,7 +234,7 @@ impl Function {
             debug_variables: Vec::new(),
             hints: Vec::new(),
             locations: Vec::new(),
-            name: name.into(),
+            name,
             params,
             registers,
             result,
@@ -390,60 +384,36 @@ impl Function {
 /// A self-contained executable PolyASM bytecode module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Module {
-    entry: Option<u32>,
-    functions: Vec<Function>,
-    memory_bytes: u64,
-    sections: Vec<Section>,
-    sources: Vec<Source>,
+    /// The function a run begins at, absent where this module names no entry
+    /// and is a library.
+    ///
+    /// An [`Option`] rather than the container's reserved ordinal: every
+    /// reader of this indexes [`Module::functions`] by what it answers, and a
+    /// reserved ordinal handed to one of them is a lookup past the end of
+    /// that table.
+    ///
+    /// A caller states it. A constructor stood here that named function zero
+    /// for every module it made, which is a decision — the commonest module
+    /// does begin at its first function, and the ones that do not were
+    /// carrying a live entry they never asked for until something later
+    /// happened to overwrite it.
+    pub entry: Option<u32>,
+
+    /// Every function this module defines, in the order they are encoded and
+    /// indexed by.
+    pub functions: Vec<Function>,
+
+    /// How many bytes of linear memory the module runs with.
+    pub memory_bytes: u64,
+
+    /// Every container section, in encoded order.
+    pub sections: Vec<Section>,
+
+    /// Every source debug record, indexed by the functions that name one.
+    pub sources: Vec<Source>,
 }
 
 impl Module {
-    /// Creates an empty module with fixed linear memory.
-    #[inline]
-    pub const fn new(memory_bytes: u64) -> Self {
-        Self {
-            entry: Some(0),
-            functions: Vec::new(),
-            memory_bytes,
-            sections: Vec::new(),
-            sources: Vec::new(),
-        }
-    }
-
-    /// Answers the function a run begins at, absent where this module names
-    /// no entry and is a library.
-    ///
-    /// An `Option` rather than the container's reserved ordinal: every reader
-    /// of this indexes [`Module::functions`] by what it answers, and a
-    /// reserved ordinal handed to one of them is a lookup past the end of
-    /// that table. A new module names function zero, which is what it named
-    /// before this is an `Option`.
-    #[inline]
-    pub const fn entry(&self) -> Option<u32> {
-        self.entry
-    }
-
-    /// Returns all functions.
-    #[inline]
-    pub fn functions(&self) -> &[Function] {
-        &self.functions
-    }
-
-    /// Returns all mutable functions.
-    #[inline]
-    pub fn functions_mut(&mut self) -> &mut Vec<Function> {
-        &mut self.functions
-    }
-
-    /// Returns the whole of this module's linear memory, in bytes.
-    ///
-    /// Fixed at link time and never grown, so this is both the size of the
-    /// memory and the one bound every access is checked against.
-    #[inline]
-    pub const fn memory_bytes(&self) -> u64 {
-        self.memory_bytes
-    }
-
     /// Appends a function and returns its stable index.
     ///
     /// Answers `None` where the module holds as many functions as an
@@ -480,23 +450,5 @@ impl Module {
         };
         self.sources.push(source);
         Some(index)
-    }
-
-    /// Returns all container sections in encoded order.
-    #[inline]
-    pub fn sections(&self) -> &[Section] {
-        &self.sections
-    }
-
-    /// Names the function a run begins at, or none to make this a library.
-    #[inline]
-    pub fn set_entry(&mut self, entry: Option<u32>) {
-        self.entry = entry
-    }
-
-    /// Returns all source debug records.
-    #[inline]
-    pub fn sources(&self) -> &[Source] {
-        &self.sources
     }
 }

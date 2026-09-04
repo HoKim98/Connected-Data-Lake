@@ -65,6 +65,30 @@ pub struct Trapped {
     pub site: Site,
 }
 
+/// What a machine writes where a call leaves it.
+///
+/// One argument and not two. The record and the placement are unrelated
+/// numbers that travelled side by side, and a machine reading them apart had
+/// nothing holding the pair together: a forwarding implementation that handed
+/// them on in the other order still type-checked wherever the placement was
+/// built inline, and the crates that answer this trait each wrote that
+/// forwarding once. Named fields cannot be handed on in the other order.
+///
+/// The record is the body being entered, in the numbering
+/// [`Emitter::open`] speaks.
+///
+/// The placement is a [`Placed`] and never a machine index, for the reason
+/// [`Emitter::emit_call_foreign`] states: "nowhere, stepped by the runtime" is
+/// one of its answers, and no reserved index says that.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Called {
+    /// The record the call enters.
+    pub record: u32,
+
+    /// Where the placement put the machine that holds it.
+    pub machine: Placed,
+}
+
 /// One cell of a record's own frame that a host register may stand for.
 ///
 /// A frame cell is the one piece of a guest's linear memory whose every
@@ -733,8 +757,10 @@ pub trait Emitter: Environment {
     /// No default stands here, for the reason no row's method has one: a
     /// machine that has never been placed beside another still has to say so
     /// itself, and a default would say it on behalf of a machine nobody asked.
-    fn emit_call_foreign(&mut self, record: u32, machine: Placed)
-    -> Result<()>;
+    ///
+    /// The two numbers cross as one [`Called`] and never as two arguments, for
+    /// the reason [`Trapped`] is one argument.
+    fn emit_call_foreign(&mut self, called: Called) -> Result<()>;
 
     /// Directs the refusal one guard decided on.
     ///
@@ -994,12 +1020,8 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     /// held implementation always defines one and there is nothing this could
     /// accidentally inherit.
     #[inline]
-    fn emit_call_foreign(
-        &mut self,
-        record: u32,
-        machine: Placed,
-    ) -> Result<()> {
-        (**self).emit_call_foreign(record, machine)
+    fn emit_call_foreign(&mut self, called: Called) -> Result<()> {
+        (**self).emit_call_foreign(called)
     }
 
     /// Forwards to the value held. The trait requires this method, so the
@@ -1174,12 +1196,8 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     /// held implementation always defines one and there is nothing this could
     /// accidentally inherit.
     #[inline]
-    fn emit_call_foreign(
-        &mut self,
-        record: u32,
-        machine: Placed,
-    ) -> Result<()> {
-        (**self).emit_call_foreign(record, machine)
+    fn emit_call_foreign(&mut self, called: Called) -> Result<()> {
+        (**self).emit_call_foreign(called)
     }
 
     /// Forwards to the value held. The trait requires this method, so the
@@ -1408,10 +1426,11 @@ mod tests {
     use ::polyasm_format::{
         executable::Opcode,
         operands::{OpCode, carried},
+        register::Register,
     };
     use ::wasm_direct_core::error::bail;
 
-    use super::{Emitter, Placed, Trapped};
+    use super::{Called, Emitter, Trapped};
     use crate::{Result, capability::Capabilities, environment::Environment};
 
     /// What one row's method was reached with.
@@ -1694,11 +1713,7 @@ mod tests {
         }
 
         #[inline]
-        fn emit_call_foreign(
-            &mut self,
-            _record: u32,
-            _machine: Placed,
-        ) -> Result<()> {
+        fn emit_call_foreign(&mut self, _called: Called) -> Result<()> {
             Ok(())
         }
 
@@ -1749,11 +1764,7 @@ mod tests {
         }
 
         #[inline]
-        fn emit_call_foreign(
-            &mut self,
-            _record: u32,
-            _machine: Placed,
-        ) -> Result<()> {
+        fn emit_call_foreign(&mut self, _called: Called) -> Result<()> {
             Ok(())
         }
 
@@ -1804,11 +1815,7 @@ mod tests {
         }
 
         #[inline]
-        fn emit_call_foreign(
-            &mut self,
-            _record: u32,
-            _machine: Placed,
-        ) -> Result<()> {
+        fn emit_call_foreign(&mut self, _called: Called) -> Result<()> {
             Ok(())
         }
 
@@ -1830,22 +1837,26 @@ mod tests {
         (
             [
                 OpCode::Nop(carried::Nop {}),
-                OpCode::XDiv32S(Default::default()),
+                OpCode::XDiv32S(carried::XDiv32S {
+                    into: Register::R0,
+                    lhs: Register::R1,
+                    rhs: Register::R2,
+                }),
                 OpCode::XLoad32LeO32(carried::XLoad32LeO32 {
-                    base: 7,
+                    base: Register::R7,
                     displacement: -16,
-                    value: 3,
+                    value: Register::R3,
                 }),
                 OpCode::XLoad32LeG32(carried::XLoad32LeG32 {
-                    address: 4,
-                    bound: 3,
+                    address: Register::R4,
+                    bound: Register::R3,
                     displacement: 5,
-                    memory: 2,
-                    value: 1,
+                    memory: Register::R2,
+                    value: Register::R1,
                 }),
                 OpCode::BrTable32(carried::BrTable32 {
                     arms: &LANDINGS,
-                    index: 1,
+                    index: Register::R1,
                 }),
                 OpCode::Call(carried::Call { record: 9 }),
                 OpCode::Trap(carried::Trap { site: 22 }),
@@ -1938,14 +1949,14 @@ mod tests {
     #[test]
     fn two_operands_of_one_type_reach_the_method_under_their_own_names() {
         let written = OpCode::XLoad32LeO32(carried::XLoad32LeO32 {
-            base: 7,
+            base: Register::R7,
             displacement: 0,
-            value: 3,
+            value: Register::R3,
         });
         let swapped = OpCode::XLoad32LeO32(carried::XLoad32LeO32 {
-            base: 3,
+            base: Register::R3,
             displacement: 0,
-            value: 7,
+            value: Register::R7,
         });
         let mut machine = Naming::default();
 
@@ -1954,8 +1965,16 @@ mod tests {
 
         assert_eq!(machine.reached[0].row, machine.reached[1].row);
         assert_ne!(machine.reached[0].operands, machine.reached[1].operands);
-        assert!(machine.reached[0].operands.contains("value: 3"));
-        assert!(machine.reached[0].operands.contains("base: 7"));
+        assert!(
+            machine.reached[0].operands.contains("value: R3"),
+            "value reached the method as something other than R3: {}",
+            machine.reached[0].operands,
+        );
+        assert!(
+            machine.reached[0].operands.contains("base: R7"),
+            "base reached the method as something other than R7: {}",
+            machine.reached[0].operands,
+        );
     }
 
     /// A borrow and a box reach the row the machine they hold would.

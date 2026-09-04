@@ -3,7 +3,7 @@ use core::ops::Range;
 use polyasm::Syscall;
 use polyasm_format::syscall::{self, Id};
 
-use ::polytime_core::portable::error::{Error, ErrorKind, Result};
+use ::polytime_core::portable::error::{Error, ErrorKind, InSite, Result};
 use ::polytime_core::portable::site::Site;
 use ::wasm_direct_core::primitive::BigPrimitive;
 
@@ -593,7 +593,7 @@ fn memory_range(
 
 #[inline]
 fn failure(kind: ErrorKind, site: Option<Site>) -> Error {
-    Error::in_site(kind, site)
+    Error::in_site(InSite { kind, site })
 }
 
 #[cfg(test)]

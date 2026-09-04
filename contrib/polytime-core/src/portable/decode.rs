@@ -606,8 +606,12 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
             }
             instruction.immediate = i64::from(cursor.target(pc)?);
         }
-        OperandLayout::Register => instruction.regs[0] = cursor.reg()?,
-        OperandLayout::RegisterIndirect => instruction.regs[0] = cursor.reg()?,
+        OperandLayout::Register => {
+            instruction.regs[0] = Some(cursor.reg()?);
+        }
+        OperandLayout::RegisterIndirect => {
+            instruction.regs[0] = Some(cursor.reg()?);
+        }
         OperandLayout::RegisterTarget => {
             instruction.regs[0] = Some(cursor.reg()?);
             instruction.immediate = i64::from(cursor.target(pc)?);
@@ -716,12 +720,14 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
         | OperandLayout::SelectRegisters
         | OperandLayout::WideMultiply
         | OperandLayout::CountedCompare => {
-            for register in &mut instruction.regs[..4] {
+            let [first, second, third, fourth, ..] = &mut instruction.regs;
+            for register in [first, second, third, fourth] {
                 *register = Some(cursor.reg()?);
             }
         }
         OperandLayout::CountedCopy | OperandLayout::CountedFill => {
-            for register in &mut instruction.regs[..3] {
+            let [first, second, third, ..] = &mut instruction.regs;
+            for register in [first, second, third] {
                 *register = Some(cursor.reg()?);
             }
         }
@@ -800,12 +806,14 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
             instruction.aux = cursor.u32()?;
         }
         OperandLayout::ThreeRegisters => {
-            for register in &mut instruction.regs[..3] {
+            let [first, second, third, ..] = &mut instruction.regs;
+            for register in [first, second, third] {
                 *register = Some(cursor.reg()?);
             }
         }
         OperandLayout::ThreeRegistersU8 => {
-            for register in &mut instruction.regs[..3] {
+            let [first, second, third, ..] = &mut instruction.regs;
+            for register in [first, second, third] {
                 *register = Some(cursor.reg()?);
             }
             instruction.aux = u32::from(cursor.byte()?);
@@ -815,7 +823,8 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
             instruction.mask = cursor.u128()?;
         }
         OperandLayout::ThreeRegistersU128 => {
-            for register in &mut instruction.regs[..3] {
+            let [first, second, third, ..] = &mut instruction.regs;
+            for register in [first, second, third] {
                 *register = Some(cursor.reg()?);
             }
             instruction.mask = cursor.u128()?;
@@ -1538,20 +1547,20 @@ mod tests {
     /// The four numbers below are distinct so that a promotion writing the
     /// right count of slots in the wrong order still fails: every slot holds
     /// a value no other slot holds.
-    const G32_ADDRESS: u8 = 4;
+    const G32_ADDRESS: Register = Register::R4;
 
     /// The linear-memory base register the guarded fixture word names.
-    const G32_BASE: u8 = 1;
+    const G32_BASE: Register = Register::R1;
 
     /// The bound register the guarded fixture word names.
-    const G32_BOUND: u8 = 2;
+    const G32_BOUND: Register = Register::R2;
 
     /// The immediate half the guarded fixture word carries.
     const G32_IMMEDIATE: u16 = 8;
 
     fn function(code: &[u8]) -> RawFunction {
         let stream = executable_records(code)
-            .and_then(|records| InstructionStream::new(&records).ok());
+            .and_then(|records| InstructionStream::try_encoded(&records).ok());
         RawFunction {
             code: stream.as_ref().map_or_else(
                 || code.to_vec(),
@@ -1605,7 +1614,7 @@ mod tests {
                     operand_offset: u16::try_from(prefix).ok()?,
                     operands: tail[..len].to_vec(),
                 };
-                InstructionStream::new(::core::slice::from_ref(&record))
+                InstructionStream::try_encoded(::core::slice::from_ref(&record))
                     .ok()
                     .map(|_| (record, len))
             })?;
@@ -1615,14 +1624,22 @@ mod tests {
         Some(records)
     }
 
+    /// One atomic access the fixture encodes and the decoder reads back.
+    ///
+    /// `destination` and `source` are absent for the rows whose schema does
+    /// not name them, which is the same absence the decoded slots carry.
+    /// They stood as bare bytes with zero standing for "this row omits it",
+    /// and zero is also register zero: the two readings agreed only because
+    /// an unnamed slot decoded to zero as well, and neither side was saying
+    /// which it meant.
     #[derive(Copy, Clone)]
     struct AtomicAccess {
         operation: AtomicOperation,
         spelling: AtomicSpelling,
-        destination: u8,
-        base: u8,
+        destination: Option<Register>,
+        base: Register,
         offset: i32,
-        source: u8,
+        source: Option<Register>,
     }
 
     impl AtomicAccess {
@@ -1634,11 +1651,11 @@ mod tests {
             self.spelling
         }
 
-        const fn destination(self) -> u8 {
+        const fn destination(self) -> Option<Register> {
             self.destination
         }
 
-        const fn base(self) -> u8 {
+        const fn base(self) -> Register {
             self.base
         }
 
@@ -1646,7 +1663,7 @@ mod tests {
             self.offset
         }
 
-        const fn source(self) -> u8 {
+        const fn source(self) -> Option<Register> {
             self.source
         }
     }
@@ -1763,14 +1780,10 @@ mod tests {
         let mut bytes = vec![220];
         bytes.extend_from_slice(&raw.to_le_bytes());
         if let AtomicInstruction::Access(access) = instruction {
-            if named(opcode).destination {
-                bytes.push(access.destination());
-            }
-            bytes.push(access.base());
+            bytes.extend(access.destination().map(Register::number));
+            bytes.push(access.base().number());
             bytes.extend_from_slice(&access.offset().to_le_bytes());
-            if named(opcode).source {
-                bytes.push(access.source());
-            }
+            bytes.extend(access.source().map(Register::number));
         }
         Some(bytes)
     }
@@ -1854,21 +1867,53 @@ mod tests {
             decode(&[function(&[72, 0, 0x84, 108, 0, 0xfc, 1])]).unwrap();
         let instructions = program.body(7);
 
-        assert_eq!(instructions[0].regs, [0, 0, 1, 0, 0, 0]);
-        assert_eq!(instructions[1].regs, [0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            instructions[0].regs,
+            [
+                Some(Register::R0),
+                Some(Register::R0),
+                Some(Register::R1),
+                None,
+                None,
+                None,
+            ],
+        );
+        assert_eq!(
+            instructions[1].regs,
+            [
+                Some(Register::R0),
+                Some(Register::R0),
+                None,
+                None,
+                None,
+                None,
+            ],
+        );
         assert_eq!(instructions[1].aux, 63);
     }
 
     #[test]
     fn decodes_every_wide_integer_extension_and_rejects_each_truncation() {
         let cases = [
-            (vec![220, 50, 1, 0, 1, 2, 3, 4, 5], 306, [0, 1, 2, 3, 4, 5]),
-            (vec![220, 51, 1, 5, 4, 3, 2, 1, 0], 307, [5, 4, 3, 2, 1, 0]),
-            (vec![220, 52, 1, 6, 7, 8, 9], 308, [6, 7, 8, 9, 0, 0]),
+            (
+                vec![220, 50, 1, 0, 1, 2, 3, 4, 5],
+                306,
+                [Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)],
+            ),
+            (
+                vec![220, 51, 1, 5, 4, 3, 2, 1, 0],
+                307,
+                [Some(5), Some(4), Some(3), Some(2), Some(1), Some(0)],
+            ),
+            (
+                vec![220, 52, 1, 6, 7, 8, 9],
+                308,
+                [Some(6), Some(7), Some(8), Some(9), None, None],
+            ),
             (
                 vec![220, 53, 1, 10, 11, 12, 13],
                 309,
-                [10, 11, 12, 13, 0, 0],
+                [Some(10), Some(11), Some(12), Some(13), None, None],
             ),
         ];
 
@@ -1885,7 +1930,10 @@ mod tests {
                 )
                 .unwrap(),
             );
-            assert_eq!(instruction.regs, registers);
+            assert_eq!(
+                instruction.regs,
+                registers.map(|slot| slot.and_then(Register::named)),
+            );
             for end in 1..code.len() {
                 let error = decode(&[function(&code[..end])]).unwrap_err();
                 assert_eq!(error.kind(), ErrorKind::InvalidModule);
@@ -1908,10 +1956,10 @@ mod tests {
         let instructions = program.body(7);
 
         assert_eq!(instructions[0].opcode, Opcode::FConst32);
-        assert_eq!(instructions[0].regs[0], 7);
+        assert_eq!(instructions[0].regs[0], Some(Register::R7));
         assert_eq!(instructions[0].aux, f32_bits);
         assert_eq!(instructions[1].opcode, Opcode::FConst64);
-        assert_eq!(instructions[1].regs[0], 11);
+        assert_eq!(instructions[1].regs[0], Some(Register::R11));
         assert_eq!(instructions[1].immediate.cast_unsigned(), f64_bits);
     }
 
@@ -2021,9 +2069,23 @@ mod tests {
                 }
             }
             let registers = if bitcast {
-                [5, 6, 0, 0, 0, 0]
+                [
+                    Some(Register::R5),
+                    Some(Register::R6),
+                    None,
+                    None,
+                    None,
+                    None,
+                ]
             } else {
-                [3, 4, 0, 0, 0, 0]
+                [
+                    Some(Register::R3),
+                    Some(Register::R4),
+                    None,
+                    None,
+                    None,
+                    None,
+                ]
             };
             let immediate = if bitcast { 0 } else { -8 };
 
@@ -2054,7 +2116,7 @@ mod tests {
     }
 
     /// Every instruction `polyasm-format` can encode, in table order, with a
-    /// register in each slot its operation names and a zero in each slot the
+    /// register in each slot its operation names and nothing in each slot the
     /// operation leaves unnamed and the encoding therefore omits.
     fn atomic_instructions() -> impl Iterator<Item = AtomicInstruction> {
         (Opcode::AtomicLoadI8.tag()..=Opcode::AtomicFence.tag()).map(|tag| {
@@ -2065,10 +2127,12 @@ mod tests {
             AtomicInstruction::Access(AtomicAccess {
                 operation,
                 spelling: AtomicSpelling::from_opcode(opcode).unwrap(),
-                destination: u8::from(named(opcode).destination) * 3,
-                base: 4,
+                destination: named(opcode)
+                    .destination
+                    .then_some(Register::R3),
+                base: Register::R4,
                 offset: -8,
-                source: u8::from(named(opcode).source) * 5,
+                source: named(opcode).source.then_some(Register::R5),
             })
         })
     }
@@ -2087,7 +2151,7 @@ mod tests {
                 assert_eq!(error.function(), Some(7));
             }
             let AtomicInstruction::Access(access) = instruction else {
-                assert_eq!(decoded.regs, [0; 6]);
+                assert_eq!(decoded.regs, [None; SCHEMA_SLOTS]);
                 assert_eq!(decoded.immediate, 0);
                 continue;
             };
@@ -2095,11 +2159,11 @@ mod tests {
                 decoded.regs,
                 [
                     access.destination(),
-                    access.base(),
+                    Some(access.base()),
                     access.source(),
-                    0,
-                    0,
-                    0,
+                    None,
+                    None,
+                    None,
                 ],
             );
             assert_eq!(decoded.immediate, i64::from(access.offset()));
@@ -2114,10 +2178,10 @@ mod tests {
             encode_atomic(AtomicInstruction::Access(AtomicAccess {
                 operation: AtomicOperation::CompareAndSwap,
                 spelling: AtomicSpelling::I32Little,
-                destination: 3,
-                base: 4,
+                destination: Some(Register::R3),
+                base: Register::R4,
                 offset: 0,
-                source: 5,
+                source: Some(Register::R5),
             }))
             .unwrap();
 
@@ -2177,11 +2241,18 @@ mod tests {
     /// `polyasm_format`'s own round trip, which walks every register the file
     /// can name through all three fields at once.
     fn float_instructions()
-    -> [(Vec<u8>, u32, [u8; 6], i64, u32, &'static [usize]); 13] {
+    -> [(
+        Vec<u8>,
+        u32,
+        [Option<Register>; SCHEMA_SLOTS],
+        i64,
+        u32,
+        &'static [usize],
+    ); 13] {
         let g32 = GuardedRegisters {
-            address: Register::new(G32_ADDRESS),
-            base: Register::new(G32_BASE),
-            bound: Register::new(G32_BOUND),
+            address: G32_ADDRESS,
+            base: G32_BASE,
+            bound: G32_BOUND,
         }
         .into_word(G32_IMMEDIATE)
         .expect("a fixture register fits the guarded word")
@@ -2190,7 +2261,14 @@ mod tests {
             (
                 vec![220, 45, 0, 3, 4],
                 45,
-                [3, 4, 0, 0, 0, 0],
+                [
+                    Some(Register::R3),
+                    Some(Register::R4),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 0,
                 0,
                 &[3, 4],
@@ -2198,7 +2276,14 @@ mod tests {
             (
                 vec![220, 60, 0, 5, 6],
                 60,
-                [5, 6, 0, 0, 0, 0],
+                [
+                    Some(Register::R5),
+                    Some(Register::R6),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 0,
                 0,
                 &[3, 4],
@@ -2206,16 +2291,37 @@ mod tests {
             (
                 vec![220, 128, 0, 7, 8],
                 128,
-                [7, 8, 0, 0, 0, 0],
+                [
+                    Some(Register::R7),
+                    Some(Register::R8),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 0,
                 0,
                 &[3, 4],
             ),
-            (vec![220, 86, 0, 131, 20], 86, [3, 4, 5, 0, 0, 0], 0, 0, &[]),
+            (vec![220, 86, 0, 131, 20], 86, [
+                    Some(Register::R3),
+                    Some(Register::R4),
+                    Some(Register::R5),
+                    None,
+                    None,
+                    None,
+                ], 0, 0, &[]),
             (
                 vec![220, 113, 0, 131, 20],
                 113,
-                [3, 4, 5, 0, 0, 0],
+                [
+                    Some(Register::R3),
+                    Some(Register::R4),
+                    Some(Register::R5),
+                    None,
+                    None,
+                    None,
+                ],
                 0,
                 0,
                 &[],
@@ -2223,7 +2329,14 @@ mod tests {
             (
                 vec![220, 20, 0, 3, 4, 248, 255, 255, 255],
                 20,
-                [3, 4, 0, 0, 0, 0],
+                [
+                    Some(Register::R3),
+                    Some(Register::R4),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 -8,
                 0,
                 &[3, 4],
@@ -2231,7 +2344,14 @@ mod tests {
             (
                 vec![220, 26, 0, 4, 8, 0, 0, 0, 3],
                 26,
-                [3, 4, 0, 0, 0, 0],
+                [
+                    Some(Register::R3),
+                    Some(Register::R4),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 8,
                 0,
                 &[3, 8],
@@ -2239,7 +2359,14 @@ mod tests {
             (
                 vec![220, 28, 0, 3, 4, 248, 255, 255, 255],
                 28,
-                [3, 4, 0, 0, 0, 0],
+                [
+                    Some(Register::R3),
+                    Some(Register::R4),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 -8,
                 0,
                 &[3, 4],
@@ -2247,7 +2374,14 @@ mod tests {
             (
                 vec![220, 31, 0, 4, 8, 0, 0, 0, 3],
                 31,
-                [3, 4, 0, 0, 0, 0],
+                [
+                    Some(Register::R3),
+                    Some(Register::R4),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 8,
                 0,
                 &[3, 8],
@@ -2255,7 +2389,14 @@ mod tests {
             (
                 vec![220, 32, 0, 3, g32[0], g32[1], g32[2], g32[3]],
                 32,
-                [3, G32_BASE, G32_BOUND, G32_ADDRESS, 0, 0],
+                [
+                    Some(Register::R3),
+                    Some(G32_BASE),
+                    Some(G32_BOUND),
+                    Some(G32_ADDRESS),
+                    None,
+                    None,
+                ],
                 0,
                 u32::from(G32_IMMEDIATE),
                 &[3],
@@ -2263,7 +2404,14 @@ mod tests {
             (
                 vec![220, 35, 0, g32[0], g32[1], g32[2], g32[3], 3],
                 35,
-                [3, G32_BASE, G32_BOUND, G32_ADDRESS, 0, 0],
+                [
+                    Some(Register::R3),
+                    Some(G32_BASE),
+                    Some(G32_BOUND),
+                    Some(G32_ADDRESS),
+                    None,
+                    None,
+                ],
                 0,
                 u32::from(G32_IMMEDIATE),
                 &[7],
@@ -2271,7 +2419,14 @@ mod tests {
             (
                 vec![220, 50, 0, 3, 4, 5],
                 50,
-                [3, 4, 5, 0, 0, 0],
+                [
+                    Some(Register::R3),
+                    Some(Register::R4),
+                    Some(Register::R5),
+                    None,
+                    None,
+                    None,
+                ],
                 0,
                 0,
                 &[3, 4, 5],
@@ -2279,7 +2434,14 @@ mod tests {
             (
                 vec![220, 58, 0, 3, 4, 5, 6],
                 58,
-                [3, 4, 5, 6, 0, 0],
+                [
+                    Some(Register::R3),
+                    Some(Register::R4),
+                    Some(Register::R5),
+                    Some(Register::R6),
+                    None,
+                    None,
+                ],
                 0,
                 0,
                 &[3, 4, 5, 6],

@@ -12,12 +12,15 @@ use alloc::vec::Vec;
 
 use ::polyasm_format::bank::Bank;
 use ::polyasm_format::executable::{Opcode, STACK_POINTER};
+use ::polyasm_format::register::Register;
 use ::polytime_core::Result;
 use ::polytime_core::portable::{container, decode, link};
 use ::wasm_direct_core::{
     error::bail,
     primitive::{Primitive, ShortPrimitive},
 };
+
+use crate::consts::OPERAND_SLOTS;
 
 /// Answers whether one opcode carries a wide immediate.
 ///
@@ -48,7 +51,12 @@ pub struct Rewritten {
     /// The registry row this step becomes.
     pub opcode: Opcode,
     /// The registers that row names, in schema order.
-    pub regs: [u8; 6],
+    ///
+    /// A slot the row's schema leaves unnamed is `None` and never register
+    /// zero, which is the format's own reading: `Register` names the
+    /// thirty-two the specification declares, and a slot carrying no register
+    /// carries no number either.
+    pub regs: [Option<Register>; OPERAND_SLOTS],
     /// The signed immediate that row names, where it names one.
     ///
     /// A row whose schema names none leaves the field the decoder would have
@@ -65,7 +73,12 @@ pub struct Step {
     /// The named instruction this step performs.
     pub opcode: Opcode,
     /// The registers the operand schema named, in schema order.
-    pub regs: [u8; 6],
+    ///
+    /// A slot the schema leaves unnamed is `None`. It stood as a `u8` array
+    /// where an unnamed slot decoded as zero, which is register zero's own
+    /// number, so every reader that counted registers counted a slot that
+    /// names none as naming `R0`.
+    pub regs: [Option<Register>; OPERAND_SLOTS],
     /// The signed immediate the operand schema named.
     pub immediate: i64,
     /// The unsigned immediate the operand schema named.
@@ -186,7 +199,9 @@ impl Step {
             .zip(self.regs.iter())
             .any(|(bank, register)| {
                 matches!(bank, Some(Bank::Integer))
-                    && usize::from(*register) == STACK_POINTER
+                    && register.is_some_and(|register| {
+                        usize::from(register.number()) == STACK_POINTER
+                    })
             })
     }
 
@@ -323,11 +338,11 @@ impl Bodies {
         else {
             bail!(InvalidData, "not a polyasm container")
         };
-        let linked = link::link(
-            &sections,
+        let linked = link::link(link::Linkable {
+            sections: &sections,
             header,
-            ::polytime_core::geometry::stack_base(),
-        )?;
+            heap_end: ::polytime_core::geometry::stack_base(),
+        })?;
         let decoded = decode::decode(&linked.functions)?;
         let mut opened = Self {
             data: linked.data.clone(),

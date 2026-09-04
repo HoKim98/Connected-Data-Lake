@@ -34,6 +34,7 @@ use ::polyasm_format::{
     bank,
     executable::{Opcode, OperandLayout},
     immediate,
+    register::Register,
 };
 use ::polytime_backend_jit::analysis::{
     Metrics, ShapeOptions, shape,
@@ -109,10 +110,16 @@ struct Counted {
 /// That is narrower than the lattice the walk runs — it follows no branch and
 /// crosses no join — so every count here is a floor on what the walk already
 /// knows and drops.
+///
+/// The bitmap is one bit per register the specification names, which is
+/// [`Register::WIDTH`]. It was `usize::BITS`, which is a property of this
+/// host's pointer and not of the guest's register file: on a thirty-two-bit
+/// host that array is exactly the file's width by coincidence, and the
+/// coincidence is the whole of what kept the indexing in range.
 fn counted(bodies: &Bodies) -> Counted {
     let mut answer = Counted::default();
     for body in bodies.bodies() {
-        let mut seated = [false; usize::BITS as usize];
+        let mut seated = [false; Register::WIDTH];
         let mut before: Option<&Step> = None;
         for step in bodies.window(body) {
             if !step.live {
@@ -126,9 +133,9 @@ fn counted(bodies: &Bodies) -> Counted {
                 if displacement(step) == 0 {
                     answer.at_zero_displacement += 1;
                 }
-                let base = step.regs.get(1).copied();
+                let base = step.regs.get(1).copied().flatten();
                 if base
-                    .map(usize::from)
+                    .map(|base| usize::from(base.number()))
                     .and_then(|base| seated.get(base))
                     .copied()
                     .unwrap_or(false)
@@ -138,15 +145,19 @@ fn counted(bodies: &Bodies) -> Counted {
                 if before.is_some_and(|previous| {
                     bank::banks(previous.opcode).named() > 1
                         && access::access(previous.opcode).is_none()
-                        && previous.regs.first().copied() == base
+                        && previous.regs.first().copied().flatten() == base
                 }) {
                     answer.base_written_by_the_step_before += 1;
                 }
                 before = Some(step);
                 continue;
             }
-            if let Some(written) =
-                step.regs.first().map(|first| usize::from(*first))
+            if let Some(written) = step
+                .regs
+                .first()
+                .copied()
+                .flatten()
+                .map(|first| usize::from(first.number()))
                 && bank::banks(step.opcode).named() != 0
                 && let Some(slot) = seated.get_mut(written)
             {
@@ -211,7 +222,7 @@ fn the_guest_addresses_through_registers_rather_than_displacements() {
 fn an_issue_carries_no_folded_offset() {
     let issue = ::polytime_backend_jit::rows::Issue {
         opcode: Opcode::Nop,
-        registers: [0; 6],
+        registers: [None; 6],
         immediate: 0,
         aux: 0,
         wide: None,

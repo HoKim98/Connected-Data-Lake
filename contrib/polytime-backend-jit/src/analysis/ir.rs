@@ -545,7 +545,7 @@ struct Carried<'a> {
 macro_rules! read_operand {
     ($held:ident $carried:ident $window:ident $c:ident $p:ident
         (register $slot:literal)) => {
-        $held.regs[$slot] = $c.$p;
+        $held.regs[$slot] = Some($c.$p);
     };
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (signed)) => {
         $held.immediate = i64::from($c.$p);
@@ -641,7 +641,7 @@ macro_rules! reading {
 /// a plugin believe it had rewritten a shuffle's mask while the mask stood.
 macro_rules! written_operand {
     ($held:ident $window:ident $c:ident $p:ident (register $slot:literal)) => {
-        $held.regs[$slot] = $c.$p;
+        $held.regs[$slot] = Some($c.$p);
     };
     ($held:ident $window:ident $c:ident $p:ident (signed)) => {
         $held.immediate = i64::from($c.$p);

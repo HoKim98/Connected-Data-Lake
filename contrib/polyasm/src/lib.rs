@@ -19,6 +19,7 @@ mod instruction;
 pub mod limits;
 mod model;
 pub mod property;
+mod register;
 mod verify;
 
 pub mod result {
@@ -39,14 +40,14 @@ pub use self::{
     encode::{Encoder, encode},
     error::{Error, ErrorKind},
     instruction::{
-        ByteOrder, INSTRUCTION_SIZE, Instruction, Opcode, Register, Syscall,
-        UNUSED_REGISTER, ValueType,
+        ByteOrder, INSTRUCTION_SIZE, Instruction, Opcode, Syscall, ValueType,
     },
     model::{
         AlwaysScope, AlwaysScopeKind, DebugLocation, DebugProjection,
-        DebugRange, DebugScope, DebugVariable, Function, Hint, HintKind,
-        Module, Source, SourceLanguage,
+        DebugRange, DebugScope, DebugVariable, Definition, Function, Hint,
+        HintKind, Module, Source, SourceLanguage,
     },
+    register::Register,
     result::Result,
     verify::{always_scopes, verify},
 };

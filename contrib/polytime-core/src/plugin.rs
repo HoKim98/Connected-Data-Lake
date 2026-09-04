@@ -894,12 +894,28 @@ impl<Ir: Program + ?Sized, T: Plugin<Ir> + ?Sized> Plugin<Ir> for Box<T> {
 /// or two links, so a set would cost an allocation to save nothing.
 #[inline]
 pub fn missing_plugin<G: Guard + ?Sized>(
-    capabilities: &Capabilities,
-    guard: &G,
+    demanded: Demanded<'_, G>,
 ) -> Option<Role> {
+    let Demanded {
+        capabilities,
+        guard,
+    } = demanded;
     capabilities.requires.iter().copied().find(|required| {
         let mut present = false;
         guard.names(&mut |name| present |= name == *required);
         !present
     })
+}
+
+/// What one image asks for, beside the guard that would answer it.
+///
+/// The two stood as neighbouring borrows. Nothing but their position said
+/// which was the demand and which the answer, and the question this asks is
+/// exactly the difference between them.
+pub struct Demanded<'a, G: Guard + ?Sized> {
+    /// What the image requires.
+    pub capabilities: &'a Capabilities,
+
+    /// The guard offered to meet it.
+    pub guard: &'a G,
 }

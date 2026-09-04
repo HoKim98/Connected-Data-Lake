@@ -69,7 +69,7 @@
 /// arena instead, which is where a table has always been written.
 macro_rules! carried {
     ($selected:ident, $value:expr, (register $slot:literal)) => {
-        $selected.registers[$slot] = $value;
+        $selected.registers[$slot] = Some($value);
     };
     ($selected:ident, $value:expr, (signed)) => {
         $selected.immediate = i64::from($value);

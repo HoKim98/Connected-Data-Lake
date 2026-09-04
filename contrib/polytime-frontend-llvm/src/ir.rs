@@ -10,4 +10,4 @@
 //! The name stays reachable at this path so that a caller holding
 //! `llvm::ir::Image` keeps working, and because this is still where a reader
 //! of this crate looks for what its `translate` answers.
-pub use ::polytime_core::ir::Image;
+pub use ::polytime_core::ir::{Image, LinkedBytes};

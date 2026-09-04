@@ -12,6 +12,7 @@ pub use ::polyasm_format::executable::{
     INTEGER_REGISTERS, REGISTER_SET_WIDTH, STACK_POINTER,
     VECTOR_ARGUMENT_REGISTERS,
 };
+use ::polyasm_format::register::Register;
 use polyasm_format::executable::{
     AbiParam, Purpose as AbiPurpose, ScalarType as AbiType,
 };
@@ -20,10 +21,82 @@ use crate::{
     consts::{BYTE_MASK, HALF_WORD_MASK, WORD_MASK},
     portable::{
         decode::Function,
-        error::{Error, ErrorKind, Result},
+        error::{AtSite, Error, ErrorKind, Result},
         site::Site,
     },
 };
+
+/// One call being entered: the body, and the step it is entered at.
+///
+/// The two stood as a `function: &Function` at one end of a parameter list and
+/// an `entry: u32` at the other, with three register banks between them, and
+/// every refusal in this module rebuilt the same [`Site`] out of them by hand.
+/// Bound into one value the pair travels together, the site is formed once,
+/// and a caller cannot hand over an entry belonging to some other body.
+#[derive(Copy, Clone, Debug)]
+pub struct Entered<'a> {
+    /// The body being entered.
+    pub function: &'a Function,
+
+    /// The step the body is entered at.
+    pub entry: u32,
+}
+
+impl Entered<'_> {
+    /// The place a refusal about this call belongs to.
+    #[inline]
+    const fn site(&self) -> Site {
+        Site {
+            function: self.function.record,
+            pc: self.entry,
+        }
+    }
+}
+
+/// One argument or result, and the declared width it is read at.
+///
+/// The width and the value stood as two parameters. They differ in type
+/// today, which is the only thing that caught a call written the other way
+/// round, and a width that ever became a number would leave nothing to catch
+/// it.
+#[derive(Copy, Clone, Debug)]
+pub struct Argument {
+    /// The declared type the value is narrowed to.
+    pub ty: AbiType,
+
+    /// The value as the register file carries it.
+    pub value: u64,
+}
+
+/// The register banks one entered call reads its result out of.
+#[derive(Copy, Clone, Debug)]
+pub struct RegisterFile<'a, const INTEGER: usize, const FLOAT: usize> {
+    /// The integer bank.
+    pub registers: &'a [u64; INTEGER],
+
+    /// The floating-point bank.
+    pub floating: &'a [u64; FLOAT],
+}
+
+/// One call's arguments, and the banks they are placed into.
+///
+/// Five parameters stood here, and two of them were the banks: both are
+/// `&mut [u64; _]` and only the const parameter tells them apart, so a call
+/// handing the floating bank where the integer bank belongs placed every
+/// integer argument in the wrong file whenever the two widths matched.
+pub struct Arguments<'a, const INTEGER: usize, const FLOAT: usize> {
+    /// The call being entered.
+    pub entered: Entered<'a>,
+
+    /// The arguments, in declaration order.
+    pub args: &'a [u64],
+
+    /// The integer bank the integer arguments are placed into.
+    pub registers: &'a mut [u64; INTEGER],
+
+    /// The floating-point bank the float arguments are placed into.
+    pub floating: &'a mut [u64; FLOAT],
+}
 
 /// Where one entered call leaves its result.
 #[derive(Copy, Clone, Debug)]
@@ -35,38 +108,30 @@ pub enum ResultRegister {
 
 impl ResultRegister {
     /// Classifies where one function's declared result is read back from.
-    pub fn of(function: &Function, entry: u32) -> Result<Self> {
-        match function.returns.as_slice() {
+    pub fn of(entered: Entered<'_>) -> Result<Self> {
+        let site = entered.site();
+        match entered.function.returns.as_slice() {
             [] => Ok(Self::None),
-            [result] if normal_scalar(*result) => match result.ty() {
+            [result] if normal_scalar(*result) => match result.ty {
                 AbiType::I8 | AbiType::I16 | AbiType::I32 | AbiType::I64 => {
-                    Ok(Self::Integer(result.ty()))
+                    Ok(Self::Integer(result.ty))
                 }
                 AbiType::F16 | AbiType::F32 | AbiType::F64 => {
-                    Ok(Self::Float(result.ty()))
+                    Ok(Self::Float(result.ty))
                 }
-                AbiType::I128 | AbiType::F128 => Err(failure(
-                    ErrorKind::InvalidArgument,
-                    Site {
-                        function: function.record,
-                        pc: entry,
-                    },
-                )),
+                AbiType::I128 | AbiType::F128 => Err(Error::at_site(AtSite {
+                    kind: ErrorKind::InvalidArgument,
+                    site,
+                })),
             },
-            [_] => Err(failure(
-                ErrorKind::InvalidArgument,
-                Site {
-                        function: function.record,
-                        pc: entry,
-                    },
-            )),
-            [_, _, ..] => Err(failure(
-                ErrorKind::InvalidArgument,
-                Site {
-                        function: function.record,
-                        pc: entry,
-                    },
-            )),
+            [_] => Err(Error::at_site(AtSite {
+                kind: ErrorKind::InvalidArgument,
+                site,
+            })),
+            [_, _, ..] => Err(Error::at_site(AtSite {
+                kind: ErrorKind::InvalidArgument,
+                site,
+            })),
         }
     }
 
@@ -79,122 +144,70 @@ impl ResultRegister {
     /// answer rather than one a comment can rule out.
     pub fn read<const INTEGER: usize, const FLOAT: usize>(
         self,
-        registers: &[u64; INTEGER],
-        floating: &[u64; FLOAT],
+        file: RegisterFile<'_, INTEGER, FLOAT>,
     ) -> Result<u64> {
         let (ty, bank) = match self {
             Self::None => return Ok(0),
-            Self::Float(ty) => (ty, floating.first()),
-            Self::Integer(ty) => (ty, registers.first()),
+            Self::Float(ty) => (ty, file.floating.first()),
+            Self::Integer(ty) => (ty, file.registers.first()),
         };
         bank.copied()
-            .and_then(|value| canonical_argument(ty, value))
+            .and_then(|value| canonical_argument(Argument { ty, value }))
             .ok_or_else(|| Error::in_module(ErrorKind::InvalidArgument))
     }
 }
 
 pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
-    function: &Function,
-    args: &[u64],
-    registers: &mut [u64; INTEGER],
-    floating: &mut [u64; FLOAT],
-    entry: u32,
+    arguments: Arguments<'_, INTEGER, FLOAT>,
 ) -> Result<()> {
-    if args.len() != function.params.len() {
-        return Err(failure(
-            ErrorKind::InvalidArgument,
-            Site {
-                        function: function.record,
-                        pc: entry,
-                    },
-        ));
+    let Arguments {
+        entered,
+        args,
+        registers,
+        floating,
+    } = arguments;
+    let site = entered.site();
+    let invalid = Error::at_site(AtSite {
+        kind: ErrorKind::InvalidArgument,
+        site,
+    });
+    if args.len() != entered.function.params.len() {
+        return Err(invalid);
     }
     let mut next_float = 0;
     let mut next_integer = 0;
-    for (&argument, &param) in args.iter().zip(&function.params) {
+    for (&value, &param) in args.iter().zip(&entered.function.params) {
         if !normal_scalar(param) {
-            return Err(failure(
-                ErrorKind::InvalidArgument,
-                Site {
-                        function: function.record,
-                        pc: entry,
-                    },
-            ));
+            return Err(invalid);
         }
-        match param.ty() {
+        match param.ty {
             AbiType::I8 | AbiType::I16 | AbiType::I32 | AbiType::I64 => {
                 if next_integer == INTEGER_ARGUMENT_REGISTERS {
-                    return Err(failure(
-                        ErrorKind::InvalidArgument,
-                        Site {
-                        function: function.record,
-                        pc: entry,
-                    },
-                    ));
+                    return Err(invalid);
                 }
                 let slot =
-                    registers.get_mut(next_integer).ok_or_else(|| {
-                        failure(
-                            ErrorKind::InvalidArgument,
-                            Site {
-                        function: function.record,
-                        pc: entry,
-                    },
-                        )
-                    })?;
-                *slot = canonical_argument(param.ty(), argument).ok_or_else(
-                    || {
-                        failure(
-                            ErrorKind::InvalidArgument,
-                            Site {
-                        function: function.record,
-                        pc: entry,
-                    },
-                        )
-                    },
-                )?;
+                    registers.get_mut(next_integer).ok_or(invalid)?;
+                *slot = canonical_argument(Argument {
+                    ty: param.ty,
+                    value,
+                })
+                .ok_or(invalid)?;
                 next_integer = next_integer.saturating_add(1);
             }
             AbiType::F16 | AbiType::F32 | AbiType::F64 => {
                 if next_float == FLOAT_ARGUMENT_REGISTERS {
-                    return Err(failure(
-                        ErrorKind::InvalidArgument,
-                        Site {
-                        function: function.record,
-                        pc: entry,
-                    },
-                    ));
+                    return Err(invalid);
                 }
-                let slot = floating.get_mut(next_float).ok_or_else(|| {
-                    failure(
-                        ErrorKind::InvalidArgument,
-                        Site {
-                        function: function.record,
-                        pc: entry,
-                    },
-                    )
-                })?;
-                *slot = canonical_argument(param.ty(), argument).ok_or_else(
-                    || {
-                        failure(
-                            ErrorKind::InvalidArgument,
-                            Site {
-                        function: function.record,
-                        pc: entry,
-                    },
-                        )
-                    },
-                )?;
+                let slot = floating.get_mut(next_float).ok_or(invalid)?;
+                *slot = canonical_argument(Argument {
+                    ty: param.ty,
+                    value,
+                })
+                .ok_or(invalid)?;
                 next_float = next_float.saturating_add(1);
             }
             AbiType::I128 | AbiType::F128 => {
-                return Err(failure(
-                    ErrorKind::InvalidArgument,
-                    Site {
-                        function: function.record,
-                        pc: entry,
-                    },
-                ));
+                return Err(invalid);
             }
         }
     }
@@ -209,19 +222,19 @@ pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
 /// unsupported signature, an invalid module), and each is better placed than
 /// this function to say which.
 #[inline]
-pub fn canonical_argument(ty: AbiType, argument: u64) -> Option<u64> {
-    match ty {
-        AbiType::I8 => Some(argument & BYTE_MASK),
-        AbiType::I16 | AbiType::F16 => Some(argument & HALF_WORD_MASK),
-        AbiType::I32 | AbiType::F32 => Some(argument & WORD_MASK),
-        AbiType::I64 | AbiType::F64 => Some(argument),
+pub fn canonical_argument(argument: Argument) -> Option<u64> {
+    match argument.ty {
+        AbiType::I8 => Some(argument.value & BYTE_MASK),
+        AbiType::I16 | AbiType::F16 => Some(argument.value & HALF_WORD_MASK),
+        AbiType::I32 | AbiType::F32 => Some(argument.value & WORD_MASK),
+        AbiType::I64 | AbiType::F64 => Some(argument.value),
         AbiType::I128 | AbiType::F128 => None,
     }
 }
 
 #[inline]
 pub fn normal_scalar(param: AbiParam) -> bool {
-    param.purpose() == AbiPurpose::Normal && param.struct_size().is_none()
+    param.purpose == AbiPurpose::Normal && param.struct_size.is_none()
 }
 
 /// Answers the integer register one scalar argument position arrives in.
@@ -232,19 +245,19 @@ pub fn normal_scalar(param: AbiParam) -> bool {
 /// numbering of its own: a caller that wants to name where an argument sits
 /// asks here, and the two cannot part.
 ///
+/// The answer is a [`Register`] and not a wire byte. A `u8` here named two
+/// hundred and fifty-six values where the format declares thirty-two, so a
+/// position past the end of the argument registers and a register the format
+/// names were the same type and only this function's own test told them
+/// apart.
+///
 /// `None` where the position reaches past [`INTEGER_ARGUMENT_REGISTERS`],
 /// which is an argument the register file does not carry at all and never a
 /// register number wrapped back into range.
 #[inline]
-pub fn integer_argument_register(position: usize) -> Option<u8> {
+pub fn integer_argument_register(position: usize) -> Option<Register> {
     if position >= INTEGER_ARGUMENT_REGISTERS {
         return None;
     }
-    u8::try_from(position).ok()
-}
-
-/// One ABI refusal at the parameter slot the walk had reached.
-#[inline]
-pub fn failure(kind: ErrorKind, site: Site) -> Error {
-    Error::at_site(kind, site)
+    u8::try_from(position).ok().and_then(Register::named)
 }

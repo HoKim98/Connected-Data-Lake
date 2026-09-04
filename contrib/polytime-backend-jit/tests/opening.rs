@@ -16,6 +16,7 @@
 //! So this reads a real compiled guest, opens it both ways, and holds the two
 //! against each other step by step.
 
+use ::polyasm_format::register::Register;
 use ::polytime_backend_jit::analysis::{
     Metrics, ShapeOptions, shape, shape_ir, steps::Bodies,
 };
@@ -37,7 +38,9 @@ fn opened(bytes: &[u8], options: &ShapeOptions) -> Bodies {
 /// The opcodes and the registers and nothing positional. A step index means
 /// something different in two shapes that dropped different steps, and the
 /// counter a guest gave a step is what survives either way.
-fn shown(bodies: &Bodies) -> Vec<(u32, Vec<(u32, u16, [u8; 6])>)> {
+fn shown(
+    bodies: &Bodies,
+) -> Vec<(u32, Vec<(u32, u16, [Option<Register>; 6])>)> {
     bodies
         .bodies()
         .iter()
@@ -65,7 +68,7 @@ fn shown(bodies: &Bodies) -> Vec<(u32, Vec<(u32, u16, [u8; 6])>)> {
 /// Reading both is what turns "they part" into "they part **here**": this
 /// one holds and [`shown`] does not, so what separates them is one field and
 /// not a pass reading something the opening left behind.
-fn spelled(bodies: &Bodies) -> Vec<(u32, Vec<(u16, [u8; 6])>)> {
+fn spelled(bodies: &Bodies) -> Vec<(u32, Vec<(u16, [Option<Register>; 6])>)> {
     bodies
         .bodies()
         .iter()

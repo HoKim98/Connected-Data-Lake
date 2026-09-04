@@ -46,7 +46,10 @@
 //! fixed-arena implementation refuses at [`Program::stage`]), so a rewriting
 //! plugin meets a refusal, and never an image that is half rewritten.
 
-use crate::portable::{decode::decode, link::link};
+use crate::portable::{
+    decode::decode,
+    link::{Linkable, link},
+};
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
     error::{Error, ErrorKind},
@@ -89,6 +92,22 @@ pub struct Image {
     program: crate::portable::decode::Program,
 }
 
+/// One encoded container, and the extent it was built against.
+///
+/// The bytes and the extent stood as two parameters, and the extent is an
+/// `Option<u64>` whose absence is a refusal rather than a default, so a
+/// caller that left it off did not get a permissive reading — it got an
+/// image turned away. Named at the call, the omission is a field nobody
+/// wrote and the compiler says so.
+pub struct LinkedBytes {
+    /// The container exactly as it is encoded.
+    pub bytes: Vec<u8>,
+
+    /// The extent the heap boundary records are placed against, and nothing
+    /// where the caller states none.
+    pub heap_end: Option<u64>,
+}
+
 impl Image {
     /// Reads one finished container back into the program it spells.
     ///
@@ -122,7 +141,8 @@ impl Image {
     ///
     /// An image carrying no boundary record is placed the same either way,
     /// so a caller that has genuinely nothing to state may still say so.
-    pub fn try_linked(bytes: Vec<u8>, heap_end: Option<u64>) -> Result<Self> {
+    pub fn try_linked(image: LinkedBytes) -> Result<Self> {
+        let LinkedBytes { bytes, heap_end } = image;
         let Ok(crate::portable::container::ExecutableContainer {
             header,
             sections,
@@ -130,7 +150,11 @@ impl Image {
         else {
             refuse!(InvalidData, "not a container")
         };
-        let linked = match link(&sections, header, heap_end) {
+        let linked = match link(Linkable {
+            sections: &sections,
+            header,
+            heap_end,
+        }) {
             Err(error) => {
                 refuse!(InvalidData, "the image does not link: {error}")
             }

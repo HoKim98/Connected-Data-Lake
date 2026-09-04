@@ -52,7 +52,7 @@ pub use ::polytime_core::{
     backend::{Backend, Extent, Reach, Reacher},
     capability::Capabilities,
     machine::{Emitter, Machine, Machines},
-    placement::{Demands, Placed, Placement},
+    placement::{Asked, Demands, Placed, Placement},
     plugin::{Guard, Refusal, Refused},
 };
 use ::wasm_direct_core::{
@@ -569,17 +569,17 @@ where
             continue;
         }
         *seen = true;
-        let placed = placement.machine_for(
+        let placed = placement.machine_for(Asked {
             program,
             record,
-            &demands_of(&Weighing {
+            demands: &demands_of(&Weighing {
                 shape,
                 program,
                 record,
             }),
-            &offers,
+            offers: &offers,
             from,
-        );
+        });
         *cell = placed;
         let here = placed.machine().unwrap_or(home);
         for index in 0..program.length(record) {
@@ -606,17 +606,17 @@ where
                 "this program names more records than an ordinal counts"
             )
         };
-        *cell = placement.machine_for(
+        *cell = placement.machine_for(Asked {
             program,
             record,
-            &demands_of(&Weighing {
+            demands: &demands_of(&Weighing {
                 shape,
                 program,
                 record,
             }),
-            &offers,
-            home,
-        );
+            offers: &offers,
+            from: home,
+        });
     }
     Ok(())
 }

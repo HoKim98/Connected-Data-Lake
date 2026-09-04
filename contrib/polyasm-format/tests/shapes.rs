@@ -71,6 +71,11 @@ fn sources() -> Vec<(String, String)> {
 /// so the field names it has just given the caller are hidden again before
 /// the step ends. That is an observation about the shape of a repair. What is
 /// gated is the count.
+///
+/// The gate is zero and no longer pinned. `AbiParam` took four arguments and
+/// now takes a literal over public fields, `InstructionStream::new` is named
+/// `try_encoded` for what it checks, and `Image::new` is `Image::empty` for
+/// what it answers; nothing is left for a pin to describe.
 #[test]
 fn no_step_adds_a_new() {
     let mut named = Vec::new();
@@ -81,18 +86,13 @@ fn no_step_adds_a_new() {
     }
     let spelled = named.len();
 
-    assert!(
-        spelled <= 3,
-        "this crate spells {spelled} `fn new`, and the gate is three. \
+    assert_eq!(
+        spelled,
+        0,
+        "this crate spells {spelled} `fn new`, and the gate is zero. \
          `::new` is forbidden: make the fields public and let the caller \
          write the literal, and name a checked construction `try_*` for what \
          it checks. Where they are: {named:?}",
-    );
-    assert_eq!(
-        spelled, 3,
-        "the gate is higher than what this crate spells, so it would let the \
-         next step put one back without saying anything. Lower it to \
-         {spelled}. What is left: {named:?}",
     );
 }
 

@@ -1,6 +1,6 @@
 use polyasm::ValueType;
 
-use ::polytime_core::portable::error::{Error, ErrorKind, Result};
+use ::polytime_core::portable::error::{Error, ErrorKind, InSite, Result};
 use ::polytime_core::portable::site::Site;
 use ::wasm_direct_core::primitive::{
     Primitive, SignedPrimitive, U64Primitive, UnsignedPrimitive,
@@ -37,13 +37,16 @@ macro_rules! define_values {
                 if self.ty == ValueType::$ty {
                     let $bits = self.bits;
                     $decode.ok_or_else(|| {
-                        Error::in_site(ErrorKind::InvalidArgument, site)
+                        Error::in_site(InSite {
+                            kind: ErrorKind::InvalidArgument,
+                            site,
+                        })
                     })
                 } else {
-                    Err(Error::in_site(
-                        ErrorKind::InvalidArgument,
+                    Err(Error::in_site(InSite {
+                        kind: ErrorKind::InvalidArgument,
                         site,
-                    ))
+                    }))
                 }
             }
         )*

@@ -29,22 +29,11 @@ pub struct TickSample {
 
 /// A function or closure paired with a runtime tick observation.
 pub struct RuntimeCallable<F> {
-    function: F,
-    sample: TickSample,
-}
+    /// The function or closure the observation was taken of.
+    pub function: F,
 
-impl<F> RuntimeCallable<F> {
-    /// Attaches a runtime tick observation to a function or closure.
-    #[inline]
-    pub const fn new(function: F, sample: TickSample) -> Self {
-        Self { function, sample }
-    }
-
-    /// Returns the runtime tick observation.
-    #[inline]
-    pub const fn sample(&self) -> TickSample {
-        self.sample
-    }
+    /// The observation.
+    pub sample: TickSample,
 }
 
 /// A function or closure carrying verified static-clock evidence.
@@ -779,26 +768,26 @@ mod tests {
     fn runtime_selection_uses_observed_ticks() {
         let left_calls = Cell::new(0_u32);
         let right_calls = Cell::new(0_u32);
-        let left = RuntimeCallable::new(
-            || {
+        let left = RuntimeCallable {
+            function: || {
                 left_calls.set(left_calls.get() + 1);
                 7
             },
-            TickSample {
+            sample: TickSample {
                 clock_hz: HZ_100,
                 ticks: 8,
             },
-        );
-        let right = RuntimeCallable::new(
-            || {
+        };
+        let right = RuntimeCallable {
+            function: || {
                 right_calls.set(right_calls.get() + 1);
                 42
             },
-            TickSample {
+            sample: TickSample {
                 clock_hz: HZ_100,
                 ticks: 3,
             },
-        );
+        };
         assert_eq!(invoke_runtime_faster(left, right), Some(42));
         assert_eq!(left_calls.get(), 0);
         assert_eq!(right_calls.get(), 1);

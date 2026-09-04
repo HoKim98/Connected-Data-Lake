@@ -37,7 +37,7 @@ mod common;
 fn stepped(opcode: Opcode) -> Step {
     Step {
         opcode,
-        regs: [0; 6],
+        regs: [None; 6],
         immediate: 0,
         aux: 0,
         target: None,

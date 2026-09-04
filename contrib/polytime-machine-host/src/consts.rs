@@ -921,36 +921,6 @@ pub const WORD_BYTES: u8 = 8;
 /// Six, from the same group-1 table as [`ADD_EXTENSION`].
 pub const XOR_EXTENSION: u8 = 6;
 
-/// How a comparison answers when it does not hold.
-///
-/// Zero. Every comparison this machine executes answers into a guest
-/// register, and a branch reads the same register back, so the two ends of
-/// that agreement are spelled once here, for both ends.
-pub(crate) const FALSE: u64 = 0;
-
-/// The fewest registers a cache can hold and still spell every step.
-///
-/// A step that reads two registers and writes a third needs three at once:
-/// evicting either operand to make room for the destination would spill the
-/// value the step is about to read. A machine that answers fewer than this in
-/// its capabilities is held to three anyway, because the alternative is
-/// refusing every three-operand step, which is to say almost every step. This
-/// is a consequence of what a step is, not a limit chosen here.
-pub(crate) const FLOOR: usize = 3;
-
-/// The bytes one byte-wide guest access touches.
-///
-/// One. PolyASM spells a byte load and a byte store as their own opcodes, so
-/// the width is fixed by the instruction rather than read off an operand.
-pub(crate) const NARROW_ACCESS_BYTES: usize = 1;
-
-/// The guest register a record answers through.
-///
-/// Zero, the first of the calling convention's registers: a record that
-/// returns leaves its answer there and this machine reads it from there, so a
-/// return is a read of one named register rather than of an arbitrary one.
-pub(crate) const RETURNED: u8 = 0;
-
 /// The bytes at the top of the private stack that a reset always scrubs.
 ///
 /// `reset_stack` zeroes from the lowest offset the last call dirtied, and
@@ -960,10 +930,3 @@ pub(crate) const RETURNED: u8 = 0;
 /// eight-megabyte stack, and it is one host page, so the scrub touches one
 /// page worth of lines and no more.
 pub(crate) const STACK_RESET_WINDOW: usize = 4 * 1024;
-
-/// How a comparison answers when it holds.
-///
-/// One, and not "any nonzero": a comparison this machine executes writes
-/// exactly this value, so a guest reading the register back sees one of two
-/// values rather than one of `2^64`.
-pub(crate) const TRUE: u64 = 1;

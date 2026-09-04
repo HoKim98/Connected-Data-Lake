@@ -62,17 +62,37 @@ pub struct LinkedImage {
     pub read_only: Vec<Range<usize>>,
 }
 
+/// One image offered to the linker.
+///
+/// The three stood as a parameter list, and the two that are not the section
+/// table are both about extent: a `Header` states what the image claims and
+/// `heap_end` states what the caller built against. Bound into one value they
+/// are named at the call, so a caller cannot state one where the other
+/// belongs, and the thirty call sites below this crate say which is which.
+pub struct Linkable<'a> {
+    /// The section table the image carries.
+    pub sections: &'a [Section],
+
+    /// What the image claims about itself.
+    pub header: Header,
+
+    /// The extent the heap boundary records are placed against, and nothing
+    /// where the caller states none.
+    pub heap_end: Option<u64>,
+}
+
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "link_image",
     level = tracing::Level::INFO,
-    skip(sections, header),
+    skip(linkable),
     err(Display),
 ))]
-pub fn link(
-    sections: &[Section],
-    header: Header,
-    heap_end: Option<u64>,
-) -> Result<LinkedImage> {
+pub fn link(linkable: Linkable<'_>) -> Result<LinkedImage> {
+    let Linkable {
+        sections,
+        header,
+        heap_end,
+    } = linkable;
     let mut executable_section = None;
     for section in sections {
         if section.standardized_kind() == SectionKind::PolytimeExecutable {
@@ -366,12 +386,12 @@ fn verify_work_abi(abi: WorkAbi<'_>) -> Result<()> {
         .pointer_width()
         .ok_or_else(|| module(ErrorKind::InvalidModule))?
         .address();
-    let guest_poll = AbiParam::new(
-        ScalarType::I8,
-        Extension::Unsigned,
-        Purpose::Normal,
-        None,
-    );
+    let guest_poll = AbiParam {
+        extension: Extension::Unsigned,
+        purpose: Purpose::Normal,
+        struct_size: None,
+        ty: ScalarType::I8,
+    };
     verify_signature(Signature {
         image,
         params: &[address, address],
@@ -1167,7 +1187,7 @@ mod tests {
     };
 
     fn constant_stream() -> (InstructionStream, u32) {
-        let stream = InstructionStream::new(&[
+        let stream = InstructionStream::try_encoded(&[
             InstructionRecord {
                 advance: 6,
                 opcode: Opcode::Xconst32,
@@ -1202,7 +1222,7 @@ mod tests {
     fn image(referencing: Referencing<'_>) -> Image {
         let Referencing { addend, name } = referencing;
         let (stream, immediate) = constant_stream();
-        let mut image = Image::new(Some(0));
+        let mut image = Image::empty(Some(0));
         image.push_function(Function::defined(DefinedFunction {
             alignment: 1,
             call_conv: CallingConvention::Fast,
@@ -1268,7 +1288,7 @@ mod tests {
 
     #[test]
     fn absent_entry_requires_lifecycle_authority() {
-        let mut image = Image::new(None);
+        let mut image = Image::empty(None);
         image.push_function(Function::defined(DefinedFunction {
             alignment: 1,
             call_conv: CallingConvention::Fast,
@@ -1276,7 +1296,7 @@ mod tests {
             name: "role".to_string(),
             params: vec![],
             returns: vec![],
-            stream: InstructionStream::new(&[InstructionRecord {
+            stream: InstructionStream::try_encoded(&[InstructionRecord {
                 advance: 1,
                 opcode: Opcode::Ret,
                 operand_offset: 1,
@@ -1340,7 +1360,7 @@ mod tests {
     #[test]
     fn executable_absolute_code_relocations_preserve_the_next_instruction() {
         let (stream, immediate) = constant_stream();
-        let mut image = Image::new(Some(0));
+        let mut image = Image::empty(Some(0));
         image.push_function(Function::defined(DefinedFunction {
             alignment: 1,
             call_conv: CallingConvention::Fast,
@@ -1367,7 +1387,7 @@ mod tests {
             name: "target".to_string(),
             params: vec![],
             returns: vec![],
-            stream: InstructionStream::new(&[InstructionRecord {
+            stream: InstructionStream::try_encoded(&[InstructionRecord {
                 advance: 1,
                 opcode: Opcode::Ret,
                 operand_offset: 1,
@@ -1432,8 +1452,8 @@ mod tests {
     /// relocation resolved to, from either site.
     #[test]
     fn a_function_pointer_in_data_is_reported_as_an_addressed_record() {
-        let mut image = Image::new(Some(0));
-        let body = InstructionStream::new(&[InstructionRecord {
+        let mut image = Image::empty(Some(0));
+        let body = InstructionStream::try_encoded(&[InstructionRecord {
             advance: 1,
             opcode: Opcode::Ret,
             operand_offset: 1,
@@ -1497,7 +1517,7 @@ mod tests {
     #[test]
     fn initialized_data_symbols_never_alias_the_null_pointer() {
         let (stream, immediate) = constant_stream();
-        let mut image = Image::new(Some(0));
+        let mut image = Image::empty(Some(0));
         image.push_function(Function::defined(DefinedFunction {
             alignment: 1,
             call_conv: CallingConvention::Fast,
@@ -1553,42 +1573,42 @@ mod tests {
         .unwrap();
 
         assert!(
-            link(
-                ::core::slice::from_ref(&section),
-                Header {
+            link(Linkable {
+                sections: ::core::slice::from_ref(&section),
+                header: Header {
                     memory_bytes: 1,
                     entry: Some(1),
                     function_count: 1,
                     source_count: 0,
                 },
-                None
-            )
+                heap_end: None,
+            })
             .is_err()
         );
         assert!(
-            link(
-                ::core::slice::from_ref(&section),
-                Header {
+            link(Linkable {
+                sections: ::core::slice::from_ref(&section),
+                header: Header {
                     memory_bytes: 1,
                     entry: Some(0),
                     function_count: 2,
                     source_count: 0,
                 },
-                None
-            )
+                heap_end: None,
+            })
             .is_err()
         );
         assert!(
-            link(
-                &[section],
-                Header {
+            link(Linkable {
+                sections: &[section],
+                header: Header {
                     memory_bytes: 1,
                     entry: Some(0),
                     function_count: 1,
                     source_count: 0,
                 },
-                None
-            )
+                heap_end: None,
+            })
             .is_ok()
         );
     }
@@ -1601,7 +1621,7 @@ mod tests {
             AbiParam::normal(ScalarType::F64),
             AbiParam::normal(ScalarType::I64),
         ];
-        let mut image = Image::new(Some(0));
+        let mut image = Image::empty(Some(0));
         image.push_function(Function::defined(DefinedFunction {
             alignment: 1,
             call_conv: CallingConvention::Fast,
@@ -1609,7 +1629,7 @@ mod tests {
             name: "entry".to_string(),
             params: params.clone(),
             returns: vec![AbiParam::normal(ScalarType::F64)],
-            stream: InstructionStream::new(&[InstructionRecord {
+            stream: InstructionStream::try_encoded(&[InstructionRecord {
                 advance: 1,
                 opcode: Opcode::Ret,
                 operand_offset: 1,
@@ -1620,16 +1640,16 @@ mod tests {
         }));
         let section = executable::encode(&image).unwrap();
 
-        let linked = link(
-            &[section],
-            Header {
+        let linked = link(Linkable {
+            sections: &[section],
+            header: Header {
                 memory_bytes: 1,
                 entry: Some(0),
                 function_count: 1,
                 source_count: 0,
             },
-            None,
-        )
+            heap_end: None,
+        })
         .unwrap();
 
         assert_eq!(linked.functions[0].params, params);

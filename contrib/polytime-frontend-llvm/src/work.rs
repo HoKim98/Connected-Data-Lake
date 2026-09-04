@@ -50,12 +50,12 @@ impl Contract {
     /// Answers the exact signature the linker checks this record against.
     pub fn signature(self) -> (Vec<AbiParam>, Vec<AbiParam>) {
         let word = AbiParam::normal(ScalarType::I32);
-        let outcome = AbiParam::new(
-            ScalarType::I8,
-            Extension::Unsigned,
-            Purpose::Normal,
-            None,
-        );
+        let outcome = AbiParam {
+            extension: Extension::Unsigned,
+            purpose: Purpose::Normal,
+            struct_size: None,
+            ty: ScalarType::I8,
+        };
         match self {
             Self::Alloc => (vec![word], vec![word]),
             Self::Advance => (vec![word], vec![outcome]),

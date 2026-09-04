@@ -65,10 +65,12 @@ pub struct Selected {
 
     /// The guest registers the step's schema named, in schema order.
     ///
-    /// As wide as [`SCHEMA_SLOTS`], so a schema naming six is carried
-    /// whole. A schema naming fewer leaves the rest zero, and the opcode's
-    /// own layout says how many are live.
-    pub registers: [u8; SCHEMA_SLOTS],
+    /// As wide as [`SCHEMA_SLOTS`], so a schema naming six is carried whole,
+    /// and every slot a schema does not name answers nothing. A number stood
+    /// here and left a schema's unnamed slots holding zero, which is the name
+    /// of a register: a reader could not tell the register the row named from
+    /// the slot the row left alone, and slot zero is `R0`.
+    pub registers: [Option<Register>; SCHEMA_SLOTS],
 
     /// The signed immediate the step's schema named.
     pub immediate: i64,
@@ -256,18 +258,14 @@ fn word(opcode: Opcode, selected: &Selected) -> Result<u32> {
             selected.auxiliary
         )
     };
-    let (Some(base), Some(bound), Some(address)) = (
+    let (Some(Some(base)), Some(Some(bound)), Some(Some(address))) = (
         selected.registers.get(1).copied(),
         selected.registers.get(2).copied(),
         selected.registers.get(3).copied(),
     ) else {
         bail!(InvalidData, "{opcode:?} names a register a step lacks")
     };
-    let named = GuardedRegisters {
-        address: Register::new(address),
-        base: Register::new(base),
-        bound: Register::new(bound),
-    };
+    let named = GuardedRegisters { address, base, bound };
     let Some(word) = named.into_word(immediate) else {
         bail!(
             InvalidInput,
@@ -333,27 +331,27 @@ pub fn encode(
                 None => length,
             };
             for index in 0..named {
-                let Some(register) = registers.get(index) else {
+                let Some(Some(register)) = registers.get(index) else {
                     bail!(
                         InvalidData,
                         "{opcode:?} names register {index}, and a step \
                          carries fewer"
                     )
                 };
-                byte(*register, &mut at, into)?;
+                byte(register.number(), &mut at, into)?;
             }
         }
         OperandLayout::ThreeRegistersU128 => {
             let named = length.saturating_sub(order_bytes());
             for index in 0..named {
-                let Some(register) = registers.get(index) else {
+                let Some(Some(register)) = registers.get(index) else {
                     bail!(
                         InvalidData,
                         "{opcode:?} names register {index}, and a step \
                          carries fewer"
                     )
                 };
-                byte(*register, &mut at, into)?;
+                byte(register.number(), &mut at, into)?;
             }
             for value in selected.mask.to_le_bytes() {
                 byte(value, &mut at, into)?;
@@ -361,82 +359,94 @@ pub fn encode(
         }
         OperandLayout::AtomicLoad => {
             let displacement = displacement_of(opcode, selected)?;
-            let named = registers
-                .first()
-                .copied()
-                .into_iter()
-                .chain(registers.get(1).copied())
-                .chain(displacement.to_le_bytes());
-            for value in named {
-                byte(value, &mut at, into)?;
+            let (Some(Some(value)), Some(Some(base))) =
+                (registers.first(), registers.get(1))
+            else {
+                bail!(InvalidData, "{opcode:?} names registers a step lacks")
+            };
+            byte(value.number(), &mut at, into)?;
+            byte(base.number(), &mut at, into)?;
+            for spelled in displacement.to_le_bytes() {
+                byte(spelled, &mut at, into)?;
             }
         }
         OperandLayout::AtomicStore => {
             let displacement = displacement_of(opcode, selected)?;
-            let named = registers
-                .get(1)
-                .copied()
-                .into_iter()
-                .chain(displacement.to_le_bytes())
-                .chain(registers.get(2).copied());
-            for value in named {
-                byte(value, &mut at, into)?;
+            let (Some(Some(base)), Some(Some(value))) =
+                (registers.get(1), registers.get(2))
+            else {
+                bail!(InvalidData, "{opcode:?} names registers a step lacks")
+            };
+            byte(base.number(), &mut at, into)?;
+            for spelled in displacement.to_le_bytes() {
+                byte(spelled, &mut at, into)?;
             }
+            byte(value.number(), &mut at, into)?;
         }
         OperandLayout::Atomic => {
             let displacement = displacement_of(opcode, selected)?;
-            let named = registers
-                .first()
-                .copied()
-                .into_iter()
-                .chain(registers.get(1).copied())
-                .chain(displacement.to_le_bytes())
-                .chain(registers.get(2).copied());
-            for value in named {
-                byte(value, &mut at, into)?;
+            let (Some(Some(into_register)), Some(Some(base)), Some(Some(value))) =
+                (registers.first(), registers.get(1), registers.get(2))
+            else {
+                bail!(InvalidData, "{opcode:?} names registers a step lacks")
+            };
+            byte(into_register.number(), &mut at, into)?;
+            byte(base.number(), &mut at, into)?;
+            for spelled in displacement.to_le_bytes() {
+                byte(spelled, &mut at, into)?;
             }
+            byte(value.number(), &mut at, into)?;
         }
         OperandLayout::AddressGuardedLoad => {
-            let Some(register) = registers.first() else {
+            let Some(Some(register)) = registers.first() else {
                 bail!(InvalidData, "{opcode:?} names a register a step lacks")
             };
-            byte(*register, &mut at, into)?;
+            byte(register.number(), &mut at, into)?;
             for value in word(opcode, selected)?.to_le_bytes() {
                 byte(value, &mut at, into)?;
             }
         }
         OperandLayout::AddressGuardedStore => {
-            let Some(register) = registers.first() else {
+            let Some(Some(register)) = registers.first() else {
                 bail!(InvalidData, "{opcode:?} names a register a step lacks")
             };
             for value in word(opcode, selected)?.to_le_bytes() {
                 byte(value, &mut at, into)?;
             }
-            byte(*register, &mut at, into)?;
+            byte(register.number(), &mut at, into)?;
         }
         OperandLayout::PackedU6 => {
-            let (Some(first), Some(second), Some(by)) =
-                (registers.first(), registers.get(1), registers.get(2))
+            let (Some(Some(first)), Some(Some(second))) =
+                (registers.first(), registers.get(1))
             else {
-                bail!(InvalidData, "{opcode:?} names too many registers")
+                bail!(InvalidData, "{opcode:?} names registers a step lacks")
             };
-            if u16::from(*first) > PACKED_REGISTER_MASK
-                || u16::from(*second) > PACKED_REGISTER_MASK
+            let Some(by) =
+                u16::try_from_usize(selected.auxiliary.to_usize_or_max())
+            else {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} shifts by {}, which its field cannot hold",
+                    selected.auxiliary
+                )
+            };
+            if u16::from(first.number()) > PACKED_REGISTER_MASK
+                || u16::from(second.number()) > PACKED_REGISTER_MASK
             {
                 bail!(
                     InvalidInput,
                     "{opcode:?} packs a register wider than its field"
                 )
             }
-            if u16::from(*by) > PACKED_SHIFT_AMOUNT_MASK {
+            if by > PACKED_SHIFT_AMOUNT_MASK {
                 bail!(
                     InvalidInput,
                     "{opcode:?} shifts by {by}, which its field cannot hold"
                 )
             }
-            let bits = u16::from(*first)
-                | (u16::from(*second) << PACKED_REGISTER_BITS)
-                | (u16::from(*by) << (2 * PACKED_REGISTER_BITS));
+            let bits = u16::from(first.number())
+                | (u16::from(second.number()) << PACKED_REGISTER_BITS)
+                | (by << (2 * PACKED_REGISTER_BITS));
             for value in bits.to_le_bytes() {
                 byte(value, &mut at, into)?;
             }
@@ -444,19 +454,19 @@ pub fn encode(
         OperandLayout::PackedRegisters => {
             let mut bits = 0_u16;
             for index in 0..PACKED_REGISTERS {
-                let Some(register) = registers.get(index) else {
+                let Some(Some(register)) = registers.get(index) else {
                     bail!(InvalidData, "{opcode:?} names too many registers")
                 };
-                if u16::from(*register) > PACKED_REGISTER_MASK {
+                if u16::from(register.number()) > PACKED_REGISTER_MASK {
                     bail!(
                         InvalidInput,
-                        "{opcode:?} packs register {register}, which is wider \
-                         than the field"
+                        "{opcode:?} packs register {register:?}, which is \
+                         wider than the field"
                     )
                 }
                 let shift = PACKED_REGISTER_BITS
                     .saturating_mul(u16::try_from_usize(index).unwrap_or(0));
-                bits |= u16::from(*register) << shift;
+                bits |= u16::from(register.number()) << shift;
             }
             for value in bits.to_le_bytes() {
                 byte(value, &mut at, into)?;
@@ -468,10 +478,10 @@ pub fn encode(
         | OperandLayout::RegisterI64
         | OperandLayout::RegisterImmediate8Target
         | OperandLayout::RegisterImmediate32Target => {
-            let Some(register) = registers.first() else {
+            let Some(Some(register)) = registers.first() else {
                 bail!(InvalidData, "{opcode:?} names a register a step lacks")
             };
-            byte(*register, &mut at, into)?;
+            byte(register.number(), &mut at, into)?;
             let carried = length.saturating_sub(size_of::<u8>());
             let width = match trailing_landing_bytes(opcode) {
                 Some(landing) => carried.saturating_sub(landing),
@@ -481,10 +491,10 @@ pub fn encode(
         }
         OperandLayout::TwoRegistersI8 | OperandLayout::TwoRegistersU8 => {
             for index in 0..2 {
-                let Some(register) = registers.get(index) else {
+                let Some(Some(register)) = registers.get(index) else {
                     bail!(InvalidData, "{opcode:?} names too many registers")
                 };
-                byte(*register, &mut at, into)?;
+                byte(register.number(), &mut at, into)?;
             }
             let value = match opcode.operand_layout() {
                 OperandLayout::TwoRegistersU8 => i64::from(selected.auxiliary),
@@ -494,10 +504,10 @@ pub fn encode(
         }
         OperandLayout::TwoRegistersU32 => {
             for index in 0..2 {
-                let Some(register) = registers.get(index) else {
+                let Some(Some(register)) = registers.get(index) else {
                     bail!(InvalidData, "{opcode:?} names too many registers")
                 };
-                byte(*register, &mut at, into)?;
+                byte(register.number(), &mut at, into)?;
             }
             for value in selected.auxiliary.to_le_bytes() {
                 byte(value, &mut at, into)?;
@@ -509,51 +519,51 @@ pub fn encode(
             }
         }
         OperandLayout::RegisterU32 => {
-            let Some(register) = registers.first() else {
+            let Some(Some(register)) = registers.first() else {
                 bail!(InvalidData, "{opcode:?} names a register a step lacks")
             };
-            byte(*register, &mut at, into)?;
+            byte(register.number(), &mut at, into)?;
             for value in word(opcode, selected)?.to_le_bytes() {
                 byte(value, &mut at, into)?;
             }
         }
         OperandLayout::AddressOffsetLoad => {
             let displacement = displacement_of(opcode, selected)?;
-            let (Some(first), Some(second)) =
+            let (Some(Some(first)), Some(Some(second))) =
                 (registers.first(), registers.get(1))
             else {
                 bail!(InvalidData, "{opcode:?} names registers a step lacks")
             };
-            byte(*first, &mut at, into)?;
-            byte(*second, &mut at, into)?;
+            byte(first.number(), &mut at, into)?;
+            byte(second.number(), &mut at, into)?;
             for value in displacement.to_le_bytes() {
                 byte(value, &mut at, into)?;
             }
         }
         OperandLayout::AddressOffsetStore => {
             let displacement = displacement_of(opcode, selected)?;
-            let (Some(first), Some(second)) =
+            let (Some(Some(first)), Some(Some(second))) =
                 (registers.first(), registers.get(1))
             else {
                 bail!(InvalidData, "{opcode:?} names registers a step lacks")
             };
-            byte(*second, &mut at, into)?;
+            byte(second.number(), &mut at, into)?;
             for value in displacement.to_le_bytes() {
                 byte(value, &mut at, into)?;
             }
-            byte(*first, &mut at, into)?;
+            byte(first.number(), &mut at, into)?;
         }
         OperandLayout::AddressIndexedLoad => {
             let displacement = displacement_of(opcode, selected)?;
             let scale = scale_of(opcode, selected)?;
-            let (Some(value), Some(base), Some(index)) =
+            let (Some(Some(value)), Some(Some(base)), Some(Some(index))) =
                 (registers.first(), registers.get(1), registers.get(2))
             else {
                 bail!(InvalidData, "{opcode:?} names registers a step lacks")
             };
-            byte(*value, &mut at, into)?;
-            byte(*base, &mut at, into)?;
-            byte(*index, &mut at, into)?;
+            byte(value.number(), &mut at, into)?;
+            byte(base.number(), &mut at, into)?;
+            byte(index.number(), &mut at, into)?;
             byte(scale, &mut at, into)?;
             for byte_of in displacement.to_le_bytes() {
                 byte(byte_of, &mut at, into)?;
@@ -562,18 +572,18 @@ pub fn encode(
         OperandLayout::AddressIndexedStore => {
             let displacement = displacement_of(opcode, selected)?;
             let scale = scale_of(opcode, selected)?;
-            let (Some(value), Some(base), Some(index)) =
+            let (Some(Some(value)), Some(Some(base)), Some(Some(index))) =
                 (registers.first(), registers.get(1), registers.get(2))
             else {
                 bail!(InvalidData, "{opcode:?} names registers a step lacks")
             };
-            byte(*base, &mut at, into)?;
-            byte(*index, &mut at, into)?;
+            byte(base.number(), &mut at, into)?;
+            byte(index.number(), &mut at, into)?;
             byte(scale, &mut at, into)?;
             for byte_of in displacement.to_le_bytes() {
                 byte(byte_of, &mut at, into)?;
             }
-            byte(*value, &mut at, into)?;
+            byte(value.number(), &mut at, into)?;
         }
         layout => bail!(
             Unsupported,

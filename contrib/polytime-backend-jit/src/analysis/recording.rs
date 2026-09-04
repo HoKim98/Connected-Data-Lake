@@ -30,7 +30,7 @@ use ::polytime_core::{
     Result,
     capability::Capabilities,
     environment::Environment,
-    machine::{Emitter, Machine, Trapped},
+    machine::{Called, Emitter, Machine, Trapped},
     placement::Placed,
 };
 use ::wasm_direct_core::{
@@ -469,11 +469,8 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
     }
 
     #[inline]
-    fn emit_call_foreign(
-        &mut self,
-        record: u32,
-        machine: Placed,
-    ) -> Result<()> {
+    fn emit_call_foreign(&mut self, called: Called) -> Result<()> {
+        let Called { record, machine } = called;
         self.push(Directive::Foreign { record, machine })
     }
 

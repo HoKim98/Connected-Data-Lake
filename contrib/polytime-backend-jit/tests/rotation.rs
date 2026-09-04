@@ -45,7 +45,7 @@ use ::polytime_backend_jit::{
     },
     walk::{Directing, Shape, direct},
 };
-use ::polytime_core::{Result, portable::site::Site};
+use ::polytime_core::{Result, plugin::Refused};
 
 mod common;
 
@@ -70,7 +70,7 @@ struct Declining {
     /// Whether an unguarded write is admitted.
     writes: bool,
     /// Every refusal this guard was handed, in the order it was handed them.
-    refused: RefCell<Vec<(Site, Refusal)>>,
+    refused: RefCell<Vec<Refused>>,
 }
 
 impl Guard for Declining {
@@ -86,8 +86,8 @@ impl Guard for Declining {
         self.writes
     }
 
-    fn refuse(&self, site: Site, refusal: Refusal) -> Result<()> {
-        self.refused.borrow_mut().push((site, refusal));
+    fn refuse(&self, refused: Refused) -> Result<()> {
+        self.refused.borrow_mut().push(refused);
         Ok(())
     }
 }
@@ -121,7 +121,7 @@ fn directed(bodies: &Bodies) -> usize {
 /// The same walk the backend runs, and the guard is the only thing that
 /// differs between calls. A count that moves between two calls of this moved
 /// because a permission was declined and for no other reason.
-fn declined(bodies: &Bodies, guard: &Declining) -> Vec<(Site, Refusal)> {
+fn declined(bodies: &Bodies, guard: &Declining) -> Vec<Refused> {
     let mut scratch: Vec<(u32, Shape)> = Vec::new();
     for body in bodies.bodies() {
         let mut recorder = Recorder {
@@ -517,8 +517,8 @@ fn a_guard_that_declines_is_what_makes_the_permissions_answerable() {
     let admitted = declined(&bodies, &admitting);
     let refused = declined(&bodies, &refusing);
 
-    let counted = |held: &[(Site, Refusal)], reason: Refusal| {
-        held.iter().filter(|(_, given)| *given == reason).count()
+    let counted = |held: &[Refused], reason: Refusal| {
+        held.iter().filter(|given| given.refusal == reason).count()
     };
 
     println!("refusals_under_a_guard_that_admits\t{}", admitted.len());

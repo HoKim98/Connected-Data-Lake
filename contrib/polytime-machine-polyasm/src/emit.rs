@@ -58,7 +58,6 @@ use ::polytime_core::{
     capability::{Capabilities, Instructions},
     environment::Environment,
     machine::{Emitter, Machine, Trapped},
-    placement::Placed,
 };
 use ::wasm_direct_core::{
     error::{bail, error},
@@ -630,11 +629,12 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_packed(
         &mut self,
         opcode: Opcode,
-        first: u8,
-        second: u8,
-        third: u8,
+        first: Register,
+        second: Register,
+        third: Register,
     ) -> Result<()> {
-        let packed = self.packed([first, second, third])?;
+        let packed =
+            self.packed([first.number(), second.number(), third.number()])?;
         self.write(opcode, &packed.to_le_bytes())?;
         self.stepped()
     }
@@ -643,11 +643,12 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_packed_shift(
         &mut self,
         opcode: Opcode,
-        first: u8,
-        second: u8,
+        first: Register,
+        second: Register,
         by: u8,
     ) -> Result<()> {
-        let packed = self.packed_shift([first, second], by)?;
+        let packed =
+            self.packed_shift([first.number(), second.number()], by)?;
         self.write(opcode, &packed.to_le_bytes())?;
         self.stepped()
     }
@@ -673,8 +674,8 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
 
     /// Writes one row whose only operand is a register.
     #[inline]
-    fn row_register(&mut self, opcode: Opcode, first: u8) -> Result<()> {
-        self.row(opcode, &[first])
+    fn row_register(&mut self, opcode: Opcode, first: Register) -> Result<()> {
+        self.row(opcode, &[first.number()])
     }
 
     /// Writes one row whose operands are two register bytes.
@@ -682,10 +683,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_two_registers(
         &mut self,
         opcode: Opcode,
-        first: u8,
-        second: u8,
+        first: Register,
+        second: Register,
     ) -> Result<()> {
-        self.row(opcode, &[first, second])
+        self.row(opcode, &[first.number(), second.number()])
     }
 
     /// Writes one row whose operands are three register bytes.
@@ -693,11 +694,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_three_registers(
         &mut self,
         opcode: Opcode,
-        first: u8,
-        second: u8,
-        third: u8,
+        first: Register,
+        second: Register,
+        third: Register,
     ) -> Result<()> {
-        self.row(opcode, &[first, second, third])
+        self.row(opcode, &[first.number(), second.number(), third.number()])
     }
 
     /// Writes one row whose operands are four register bytes.
@@ -705,12 +706,17 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_four_registers(
         &mut self,
         opcode: Opcode,
-        first: u8,
-        second: u8,
-        third: u8,
-        fourth: u8,
+        first: Register,
+        second: Register,
+        third: Register,
+        fourth: Register,
     ) -> Result<()> {
-        self.row(opcode, &[first, second, third, fourth])
+        self.row(opcode, &[
+            first.number(),
+            second.number(),
+            third.number(),
+            fourth.number(),
+        ])
     }
 
     /// Writes one row whose operands are six register bytes.
@@ -718,14 +724,21 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_six_registers(
         &mut self,
         opcode: Opcode,
-        first: u8,
-        second: u8,
-        third: u8,
-        fourth: u8,
-        fifth: u8,
-        sixth: u8,
+        first: Register,
+        second: Register,
+        third: Register,
+        fourth: Register,
+        fifth: Register,
+        sixth: Register,
     ) -> Result<()> {
-        self.row(opcode, &[first, second, third, fourth, fifth, sixth])
+        self.row(opcode, &[
+            first.number(),
+            second.number(),
+            third.number(),
+            fourth.number(),
+            fifth.number(),
+            sixth.number(),
+        ])
     }
 
     /// Writes one row that is a register and a signed immediate.
@@ -738,7 +751,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_register_signed<T>(
         &mut self,
         opcode: Opcode,
-        first: u8,
+        first: Register,
         immediate: T,
     ) -> Result<()>
     where
@@ -753,7 +766,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
                  step carries"
             )
         };
-        self.row_wide(opcode, &[first], carried)
+        self.row_wide(opcode, &[first.number()], carried)
     }
 
     /// Writes one row that is a register and an unsigned word.
@@ -761,10 +774,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_register_word(
         &mut self,
         opcode: Opcode,
-        into: u8,
+        into: Register,
         value: u32,
     ) -> Result<()> {
-        self.row_wide(opcode, &[into], &value.to_le_bytes())
+        self.row_wide(opcode, &[into.number()], &value.to_le_bytes())
     }
 
     /// Writes one row that is a register and a hundred and twenty-eight bits.
@@ -772,10 +785,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_register_wide(
         &mut self,
         opcode: Opcode,
-        first: u8,
+        first: Register,
         value: u128,
     ) -> Result<()> {
-        self.row_wide(opcode, &[first], &value.to_le_bytes())
+        self.row_wide(opcode, &[first.number()], &value.to_le_bytes())
     }
 
     /// Writes one row that is two registers and one byte.
@@ -783,11 +796,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_two_registers_byte(
         &mut self,
         opcode: Opcode,
-        first: u8,
-        second: u8,
+        first: Register,
+        second: Register,
         immediate: u8,
     ) -> Result<()> {
-        self.row(opcode, &[first, second, immediate])
+        self.row(opcode, &[first.number(), second.number(), immediate])
     }
 
     /// Writes one row that is two registers and one signed byte.
@@ -795,11 +808,15 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_two_registers_signed(
         &mut self,
         opcode: Opcode,
-        first: u8,
-        second: u8,
+        first: Register,
+        second: Register,
         immediate: i8,
     ) -> Result<()> {
-        self.row(opcode, &[first, second, immediate.cast_unsigned()])
+        self.row(opcode, &[
+            first.number(),
+            second.number(),
+            immediate.cast_unsigned(),
+        ])
     }
 
     /// Writes one row that is two registers and one unsigned word.
@@ -807,11 +824,15 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_two_registers_word(
         &mut self,
         opcode: Opcode,
-        first: u8,
-        second: u8,
+        first: Register,
+        second: Register,
         immediate: u32,
     ) -> Result<()> {
-        self.row_wide(opcode, &[first, second], &immediate.to_le_bytes())
+        self.row_wide(
+            opcode,
+            &[first.number(), second.number()],
+            &immediate.to_le_bytes(),
+        )
     }
 
     /// Writes one row that is three registers and one byte.
@@ -819,12 +840,17 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_three_registers_byte(
         &mut self,
         opcode: Opcode,
-        first: u8,
-        second: u8,
-        third: u8,
+        first: Register,
+        second: Register,
+        third: Register,
         immediate: u8,
     ) -> Result<()> {
-        self.row(opcode, &[first, second, third, immediate])
+        self.row(opcode, &[
+            first.number(),
+            second.number(),
+            third.number(),
+            immediate,
+        ])
     }
 
     /// Writes one row that is three registers and a lane order.
@@ -832,12 +858,16 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_three_registers_wide(
         &mut self,
         opcode: Opcode,
-        first: u8,
-        second: u8,
-        third: u8,
+        first: Register,
+        second: Register,
+        third: Register,
         mask: u128,
     ) -> Result<()> {
-        self.row_wide(opcode, &[first, second, third], &mask.to_le_bytes())
+        self.row_wide(
+            opcode,
+            &[first.number(), second.number(), third.number()],
+            &mask.to_le_bytes(),
+        )
     }
 
     /// Writes one row whose only operand is an ordinal byte.
@@ -890,7 +920,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_constant<T>(
         &mut self,
         opcode: Opcode,
-        register: u8,
+        register: Register,
         value: T,
     ) -> Result<()>
     where
@@ -1002,10 +1032,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_called_one(
         &mut self,
         opcode: Opcode,
-        first: u8,
+        first: Register,
         record: u32,
     ) -> Result<()> {
-        self.row_relocated(opcode, &[first], record)
+        self.row_relocated(opcode, &[first.number()], record)
     }
 
     /// Writes one direct call that names two argument registers.
@@ -1013,11 +1043,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_called_two(
         &mut self,
         opcode: Opcode,
-        first: u8,
-        second: u8,
+        first: Register,
+        second: Register,
         record: u32,
     ) -> Result<()> {
-        self.row_relocated(opcode, &[first, second], record)
+        self.row_relocated(opcode, &[first.number(), second.number()], record)
     }
 
     /// Writes one direct call that names three argument registers.
@@ -1025,12 +1055,16 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_called_three(
         &mut self,
         opcode: Opcode,
-        first: u8,
-        second: u8,
-        third: u8,
+        first: Register,
+        second: Register,
+        third: Register,
         record: u32,
     ) -> Result<()> {
-        self.row_relocated(opcode, &[first, second, third], record)
+        self.row_relocated(
+            opcode,
+            &[first.number(), second.number(), third.number()],
+            record,
+        )
     }
 
     /// Writes one direct call that names four argument registers.
@@ -1038,13 +1072,22 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_called_four(
         &mut self,
         opcode: Opcode,
-        first: u8,
-        second: u8,
-        third: u8,
-        fourth: u8,
+        first: Register,
+        second: Register,
+        third: Register,
+        fourth: Register,
         record: u32,
     ) -> Result<()> {
-        self.row_relocated(opcode, &[first, second, third, fourth], record)
+        self.row_relocated(
+            opcode,
+            &[
+                first.number(),
+                second.number(),
+                third.number(),
+                fourth.number(),
+            ],
+            record,
+        )
     }
 
     /// Writes one transfer that reads one register.
@@ -1052,10 +1095,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_register_target(
         &mut self,
         opcode: Opcode,
-        first: u8,
+        first: Register,
         target: u32,
     ) -> Result<()> {
-        self.row_transfer(opcode, &[first], &[], target)
+        self.row_transfer(opcode, &[first.number()], &[], target)
     }
 
     /// Writes one transfer that compares two registers.
@@ -1063,11 +1106,16 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_two_registers_target(
         &mut self,
         opcode: Opcode,
-        first: u8,
-        second: u8,
+        first: Register,
+        second: Register,
         target: u32,
     ) -> Result<()> {
-        self.row_transfer(opcode, &[first, second], &[], target)
+        self.row_transfer(
+            opcode,
+            &[first.number(), second.number()],
+            &[],
+            target,
+        )
     }
 
     /// Writes one transfer that compares a register against one byte.
@@ -1075,11 +1123,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_byte_target(
         &mut self,
         opcode: Opcode,
-        first: u8,
+        first: Register,
         immediate: u8,
         target: u32,
     ) -> Result<()> {
-        self.row_transfer(opcode, &[first, immediate], &[], target)
+        self.row_transfer(opcode, &[first.number(), immediate], &[], target)
     }
 
     /// Writes one transfer that compares a register against one word.
@@ -1087,11 +1135,16 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_word_target(
         &mut self,
         opcode: Opcode,
-        first: u8,
+        first: Register,
         immediate: u32,
         target: u32,
     ) -> Result<()> {
-        self.row_transfer(opcode, &[first], &immediate.to_le_bytes(), target)
+        self.row_transfer(
+            opcode,
+            &[first.number()],
+            &immediate.to_le_bytes(),
+            target,
+        )
     }
 
     /// Writes one arm-indexed transfer as the table PolyASM spells.
@@ -1102,7 +1155,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_jump_table(
         &mut self,
         opcode: Opcode,
-        first: u8,
+        first: Register,
         arms: &[Option<u32>],
     ) -> Result<()> {
         let Some(count) = u32::try_from_usize(arms.len()) else {
@@ -1119,7 +1172,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         let origin = self.pc;
         let at = self.write_runs(
             opcode,
-            &[&[first], &counted],
+            &[&[first.number()], &counted],
             DISPLACEMENT_BYTES.saturating_mul(arms.len()),
         )?;
         let arm_origin = origin
@@ -1155,13 +1208,17 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_address_offset_load(
         &mut self,
         opcode: Opcode,
-        value: u8,
-        base: u8,
+        value: Register,
+        base: Register,
         displacement: i32,
     ) -> Result<()> {
         self.write_runs(
             opcode,
-            &[&[value], &[base], &displacement.to_le_bytes()],
+            &[
+                &[value.number()],
+                &[base.number()],
+                &displacement.to_le_bytes(),
+            ],
             NOTHING_RESERVED,
         )?;
         self.stepped()
@@ -1171,13 +1228,17 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_address_offset_store(
         &mut self,
         opcode: Opcode,
-        value: u8,
-        base: u8,
+        value: Register,
+        base: Register,
         displacement: i32,
     ) -> Result<()> {
         self.write_runs(
             opcode,
-            &[&[base], &displacement.to_le_bytes(), &[value]],
+            &[
+                &[base.number()],
+                &displacement.to_le_bytes(),
+                &[value.number()],
+            ],
             NOTHING_RESERVED,
         )?;
         self.stepped()
@@ -1191,18 +1252,18 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_address_indexed_load(
         &mut self,
         opcode: Opcode,
-        value: u8,
-        base: u8,
-        index: u8,
+        value: Register,
+        base: Register,
+        index: Register,
         scale: u8,
         displacement: i32,
     ) -> Result<()> {
         self.write_runs(
             opcode,
             &[
-                &[value],
-                &[base],
-                &[index],
+                &[value.number()],
+                &[base.number()],
+                &[index.number()],
                 &[scale],
                 &displacement.to_le_bytes(),
             ],
@@ -1215,20 +1276,20 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_address_indexed_store(
         &mut self,
         opcode: Opcode,
-        value: u8,
-        base: u8,
-        index: u8,
+        value: Register,
+        base: Register,
+        index: Register,
         scale: u8,
         displacement: i32,
     ) -> Result<()> {
         self.write_runs(
             opcode,
             &[
-                &[base],
-                &[index],
+                &[base.number()],
+                &[index.number()],
                 &[scale],
                 &displacement.to_le_bytes(),
-                &[value],
+                &[value.number()],
             ],
             NOTHING_RESERVED,
         )?;
@@ -1242,9 +1303,9 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     /// with what comes back.
     fn guarded_word(
         opcode: Opcode,
-        memory: u8,
-        bound: u8,
-        address: u8,
+        memory: Register,
+        bound: Register,
+        address: Register,
         displacement: u32,
     ) -> Result<[u8; 4]> {
         let Ok(immediate) = u16::try_from(displacement) else {
@@ -1254,11 +1315,8 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
                  given {displacement}"
             )
         };
-        let named = GuardedRegisters {
-            address: Register::new(address),
-            base: Register::new(memory),
-            bound: Register::new(bound),
-        };
+        let named =
+            GuardedRegisters { address, base: memory, bound };
         let Some(word) = named.into_word(immediate) else {
             bail!(
                 InvalidInput,
@@ -1272,14 +1330,19 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_address_guarded_load(
         &mut self,
         opcode: Opcode,
-        value: u8,
-        memory: u8,
-        bound: u8,
-        address: u8,
+        value: Register,
+        memory: Register,
+        bound: Register,
+        address: Register,
         displacement: u32,
     ) -> Result<()> {
-        let word = Self::guarded_word(opcode, memory, bound, address, displacement)?;
-        self.write_runs(opcode, &[&[value], &word], NOTHING_RESERVED)?;
+        let word =
+            Self::guarded_word(opcode, memory, bound, address, displacement)?;
+        self.write_runs(
+            opcode,
+            &[&[value.number()], &word],
+            NOTHING_RESERVED,
+        )?;
         self.stepped()
     }
 
@@ -1287,14 +1350,19 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_address_guarded_store(
         &mut self,
         opcode: Opcode,
-        value: u8,
-        memory: u8,
-        bound: u8,
-        address: u8,
+        value: Register,
+        memory: Register,
+        bound: Register,
+        address: Register,
         displacement: u32,
     ) -> Result<()> {
-        let word = Self::guarded_word(opcode, memory, bound, address, displacement)?;
-        self.write_runs(opcode, &[&word, &[value]], NOTHING_RESERVED)?;
+        let word =
+            Self::guarded_word(opcode, memory, bound, address, displacement)?;
+        self.write_runs(
+            opcode,
+            &[&word, &[value.number()]],
+            NOTHING_RESERVED,
+        )?;
         self.stepped()
     }
 
@@ -1302,24 +1370,32 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_atomic_load(
         &mut self,
         opcode: Opcode,
-        into: u8,
-        base: u8,
+        into: Register,
+        base: Register,
         displacement: i32,
     ) -> Result<()> {
-        self.row_wide(opcode, &[into, base], &displacement.to_le_bytes())
+        self.row_wide(
+            opcode,
+            &[into.number(), base.number()],
+            &displacement.to_le_bytes(),
+        )
     }
 
     /// Writes one indivisible store, which names no destination.
     fn row_atomic_store(
         &mut self,
         opcode: Opcode,
-        base: u8,
+        base: Register,
         displacement: i32,
-        operand: u8,
+        operand: Register,
     ) -> Result<()> {
         self.write_runs(
             opcode,
-            &[&[base], &displacement.to_le_bytes(), &[operand]],
+            &[
+                &[base.number()],
+                &displacement.to_le_bytes(),
+                &[operand.number()],
+            ],
             NOTHING_RESERVED,
         )?;
         self.stepped()
@@ -1329,14 +1405,18 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     fn row_atomic_modify(
         &mut self,
         opcode: Opcode,
-        into: u8,
-        base: u8,
+        into: Register,
+        base: Register,
         displacement: i32,
-        operand: u8,
+        operand: Register,
     ) -> Result<()> {
         self.write_runs(
             opcode,
-            &[&[into, base], &displacement.to_le_bytes(), &[operand]],
+            &[
+                &[into.number(), base.number()],
+                &displacement.to_le_bytes(),
+                &[operand.number()],
+            ],
             NOTHING_RESERVED,
         )?;
         self.stepped()
@@ -1644,14 +1724,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     /// wrong body, and PolyASM spells no handshake to write instead.
     fn emit_call_foreign(
         &mut self,
-        record: u32,
-        machine: Placed,
+        called: ::polytime_core::machine::Called,
     ) -> Result<()> {
         bail!(
             Unsupported,
-            "this machine writes one container, and record {record} is \
-             placed on {:?}",
-            machine
+            "this machine writes one container, and record {} is placed on \
+             {:?}",
+            called.record,
+            called.machine
         )
     }
 

@@ -4,7 +4,7 @@ use alloc::string::String;
 use core::fmt::Write;
 
 use crate::{
-    ByteOrder, Module, Opcode, SectionKind, UNUSED_REGISTER, ValueType,
+    ByteOrder, Module, Opcode, Register, SectionKind, ValueType,
 };
 
 /// How a byte order is spelled in a disassembly, including its absence.
@@ -87,13 +87,13 @@ pub fn disassemble(module: &Module) -> String {
     let mut output = Dump(String::new());
     output.line(format_args!(
         "poly.module memory={} entry={} functions={} sources={}",
-        module.memory_bytes(),
-        Named(module.entry()),
-        module.functions().len(),
-        module.sources().len(),
+        module.memory_bytes,
+        Named(module.entry),
+        module.functions.len(),
+        module.sources.len(),
     ));
 
-    for section in module.sections() {
+    for section in module.sections {
         if section.standardized_kind() != SectionKind::PolytimeExecutable {
             continue;
         }
@@ -110,15 +110,15 @@ pub fn disassemble(module: &Module) -> String {
         }
     }
 
-    for (index, source) in module.sources().iter().enumerate() {
+    for (index, source) in module.sources.iter().enumerate() {
         output.line(format_args!(
             "source {index} {:?} path={:?} bytes={}",
-            source.language(),
-            source.path(),
-            source.contents().len(),
+            source.language,
+            source.path,
+            source.contents.len(),
         ));
     }
-    for (index, function) in module.functions().iter().enumerate() {
+    for (index, function) in module.functions.iter().enumerate() {
         output.part(format_args!("fn {index} {}(", function.name()));
         for (param, ty) in function.params().iter().enumerate() {
             if param > 0 {
@@ -246,17 +246,6 @@ pub fn disassemble(module: &Module) -> String {
                             .part(format_args!(" +{}", instruction.immediate));
                     }
                 }
-                Opcode::Select => {
-                    register(&mut output, instruction.dst);
-                    register(&mut output, instruction.src0);
-                    register(&mut output, instruction.src1);
-                    register(
-                        &mut output,
-                        u16::try_from(instruction.immediate)
-                            .unwrap_or(UNUSED_REGISTER),
-                    );
-                    output.part(format_args!(" {}", type_name(instruction.ty)));
-                }
                 Opcode::AtomicLoadLittle
                 | Opcode::AtomicLoadBig
                 | Opcode::LoadLittle
@@ -290,10 +279,9 @@ pub fn disassemble(module: &Module) -> String {
                 }
                 Opcode::Call | Opcode::Syscall => {
                     register(&mut output, instruction.dst);
+                    register(&mut output, instruction.src0);
                     output.part(format_args!(
-                        " args=r{}..+{} id={}",
-                        instruction.src0,
-                        instruction.src1,
+                        " id={}",
                         instruction.immediate,
                     ));
                 }
@@ -343,16 +331,20 @@ fn executable_image(output: &mut Dump, image: &crate::executable::Image) {
     }
 }
 
-/// Writes one register operand, spelling the unused sentinel as `_`.
+/// Writes one register operand, spelling an empty slot as `_`.
 ///
 /// Printing `r65535` instead would read as a real register that happens to be
 /// out of range, and a reader comparing two disassemblies would not see that
-/// the slot is empty by design.
-fn register(output: &mut Dump, register: u16) {
-    if register == UNUSED_REGISTER {
-        output.text(" _");
-    } else {
-        output.part(format_args!(" r{register}"));
+/// the slot is empty by design. The empty case is now [`None`] rather than a
+/// number compared against a sentinel, so the branch is over the operand's own
+/// shape and there is nowhere left for a reserved number to be printed as a
+/// register.
+fn register(output: &mut Dump, operand: Option<Register>) {
+    match operand {
+        Some(register) => {
+            output.part(format_args!(" r{}", register.number()));
+        }
+        None => output.text(" _"),
     }
 }
 
@@ -382,7 +374,7 @@ mod tests {
     use alloc::vec;
 
     use super::*;
-    use crate::{Function, Instruction};
+    use crate::{Definition, Function, Instruction};
 
     /// Pins the two things a reader orients by (which function is the entry and
     /// which registers an instruction touches), because a disassembly that gets
@@ -391,16 +383,34 @@ mod tests {
     fn disassembly_names_registers_and_entry() {
         let mut module = Module::new(1);
         let index = module
-            .push_function(Function::new(
-                "add",
-                vec![ValueType::I64, ValueType::I64],
-                Some(ValueType::I64),
-                vec![ValueType::I64, ValueType::I64, ValueType::I64],
-                vec![
-                    Instruction::binary(Opcode::Add, ValueType::I64, 2, 0, 1),
-                    Instruction::return_(ValueType::I64, 2),
+            .push_function(Function::defined(Definition {
+                code: vec![
+                    Instruction {
+                        opcode: Opcode::Add,
+                        ty: ValueType::I64,
+                        dst: Register::named(2),
+                        src0: Register::named(0),
+                        src1: Register::named(1),
+                        immediate: 0,
+                    },
+                    Instruction {
+                        opcode: Opcode::Return,
+                        ty: ValueType::I64,
+                        dst: None,
+                        src0: Register::named(2),
+                        src1: None,
+                        immediate: 0,
+                    },
                 ],
-            ))
+                name: String::from("add"),
+                params: vec![ValueType::I64, ValueType::I64],
+                registers: vec![
+                    ValueType::I64,
+                    ValueType::I64,
+                    ValueType::I64,
+                ],
+                result: Some(ValueType::I64),
+            }))
             .expect("a fresh module has room for one function");
         assert_eq!(index, 0);
 
@@ -422,16 +432,30 @@ mod tests {
                 b"fn answer() -> i64 { 42 }".as_slice(),
             ))
             .expect("a fresh module has room for one source");
-        let mut function = Function::new(
-            "answer",
-            vec![],
-            Some(ValueType::I64),
-            vec![ValueType::I64],
-            vec![
-                Instruction::constant(ValueType::I64, 0, 42),
-                Instruction::return_(ValueType::I64, 0),
+        let mut function = Function::defined(Definition {
+            code: vec![
+                Instruction {
+                    opcode: Opcode::Const,
+                    ty: ValueType::I64,
+                    dst: Register::named(0),
+                    src0: None,
+                    src1: None,
+                    immediate: 42,
+                },
+                Instruction {
+                    opcode: Opcode::Return,
+                    ty: ValueType::I64,
+                    dst: None,
+                    src0: Register::named(0),
+                    src1: None,
+                    immediate: 0,
+                },
             ],
-        );
+            name: String::from("answer"),
+            params: vec![],
+            registers: vec![ValueType::I64],
+            result: Some(ValueType::I64),
+        });
         function.set_source(Some(source));
         function.push_location(crate::DebugLocation {
             column: 22,

@@ -466,13 +466,23 @@ pub const NO_FUNCTION: u32 = u32::MAX;
 /// stops at the decoder: the model carries `Option<u32>`.
 pub const NO_PARENT_SCOPE: u32 = u32::MAX;
 
-/// The register field a debug variable that lives in no register is encoded
-/// as.
+/// The one spelling every absent register field is encoded as.
 ///
 /// A function's register count is written through a `u16`, so it is at most
 /// `u16::MAX` and its highest index is one below that. The reserved spelling
 /// can therefore never name a register a function actually has. It stops at
-/// the decoder: the model carries `Option<u16>`.
+/// the decoder: the model carries an `Option` of whatever names a register.
+///
+/// # Why one spelling and not one per field
+///
+/// Two fields carry an absent register — an instruction's unused operand
+/// slot and a debug variable that lives in no register — and this crate
+/// declared a constant for each, both `u16::MAX`, with two paragraphs of
+/// reasoning that were the same paragraph. A second statement of one number
+/// is right only while the two agree, and nothing was holding them together:
+/// a reader that took one and a writer that took the other would have parted
+/// silently at whichever one moved. There is one field shape here, so there
+/// is one spelling.
 pub const NO_REGISTER: u16 = u16::MAX;
 
 /// The result-type byte a function with no result is encoded as.
@@ -674,17 +684,6 @@ pub const SCHEMA_SLOTS: usize = 6;
 /// disagreement between the two would land every branch in a body one
 /// instruction away from where it is meant to.
 pub const TRANSFER_BYTES: usize = 4;
-
-/// A sentinel used when an instruction has no register operand.
-///
-/// Every instruction writes all three register fields whether or not it uses
-/// them, so an unused field needs a value no real register can take.
-/// `Register::MAX` is that value, and it is available because a register
-/// count written through a `u16` leaves its highest index one below it.
-/// Keeping the sentinel in band is what
-/// lets the instruction stay a fixed [`INSTRUCTION_SIZE`] with no per-opcode
-/// operand count on the wire.
-pub const UNUSED_REGISTER: u16 = u16::MAX;
 
 /// How many vector arguments one call lands in registers.
 ///
@@ -1072,8 +1071,12 @@ const ATOMIC_OPERATIONS: u16 = 14;
 /// unsigned because an eight-bit value passed in a machine register has to say
 /// how the upper bits are filled; a signed spelling would sign-extend a boolean
 /// flag into all ones. It is the shape every boolean syscall argument takes.
-const I8_U: AbiParam =
-    AbiParam::new(ScalarType::I8, Extension::Unsigned, Purpose::Normal, None);
+const I8_U: AbiParam = AbiParam {
+    extension: Extension::Unsigned,
+    purpose: Purpose::Normal,
+    struct_size: None,
+    ty: ScalarType::I8,
+};
 
 /// Holds the atomic run to the order [`FIRST_ATOMIC_OPCODE`] describes.
 ///

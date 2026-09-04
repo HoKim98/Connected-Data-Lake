@@ -244,8 +244,22 @@ fn shaped_bodies<P: Program>(program: &P) -> (Metrics, Vec<(String, usize, usize
     (metrics, held)
 }
 
+/// What one module's two readings answered, and where they parted.
+///
+/// The shape of a reading is a value the judge carries whether or not the two
+/// readings agree, so it is answered beside the partings rather than written
+/// somewhere a passing run throws away.
+struct Parted {
+    /// What each reading answered for this module, as one line.
+    pub tally: String,
+    /// Every body whose shaping opened more registers than it kept live.
+    pub shrank: Vec<String>,
+    /// Every place the two readings part, one line each.
+    pub told: Vec<String>,
+}
+
 /// Answers where the two readings of one module part, one line per parting.
-fn apart(twin: &Twin) -> Vec<String> {
+fn apart(twin: &Twin) -> Parted {
     let mut options = LlvmFrontendOptions::default();
     options.entry = twin.entry.into();
     options.opt_level = 0;
@@ -253,7 +267,11 @@ fn apart(twin: &Twin) -> Vec<String> {
     {
         Ok(program) => program,
         Err(error) => {
-            return vec![format!("{} does not lower: {error}", twin.entry)];
+            return Parted {
+                tally: format!("{}\tdoes not lower", twin.entry),
+                shrank: Vec::new(),
+                told: vec![format!("{} does not lower: {error}", twin.entry)],
+            };
         },
     };
     let encoded = encoded_bodies(&program);
@@ -263,7 +281,7 @@ fn apart(twin: &Twin) -> Vec<String> {
     let (metrics, shaped) = shaped_bodies(&program);
     let opened: usize = shaped.iter().map(|(_, opened, _)| opened).sum();
     let live: usize = shaped.iter().map(|(_, _, live)| live).sum();
-    println!(
+    let tally = format!(
         "{}\tencoded {}\twalked {}\tsteps {counted}\tshaped {}\topened \
          {opened}\tlive {live}\tin {}\tout {}",
         twin.entry,
@@ -273,12 +291,13 @@ fn apart(twin: &Twin) -> Vec<String> {
         metrics.steps_in,
         metrics.steps_out
     );
-    for (name, opened, live) in &shaped {
-        if opened == live {
-            continue;
-        }
-        println!("{}\tshrank {name}\t{opened}\t{live}", twin.entry);
-    }
+    let shrank: Vec<String> = shaped
+        .iter()
+        .filter(|(_, opened, live)| opened != live)
+        .map(|(name, opened, live)| {
+            format!("{}\tshrank {name}\t{opened}\t{live}", twin.entry)
+        })
+        .collect();
     let mut told = Vec::new();
     for (name, _, _) in &shaped {
         if !encoded.iter().any(|body| &body.name == name) {
@@ -365,22 +384,29 @@ fn apart(twin: &Twin) -> Vec<String> {
             ));
         }
     }
-    told
+    Parted { tally, shrank, told }
 }
 
 /// The bytes and the walk answer the same bodies, spelled the same way.
 #[test]
 fn the_bytes_and_the_walk_answer_one_program() {
     let mut told = Vec::new();
+    let mut tallies = Vec::new();
+    let mut shrank = Vec::new();
     for twin in TWINS {
         let parted = apart(twin);
-        println!("{}\t{}", twin.entry, parted.len());
-        told.extend(parted);
+        tallies.push(format!("{}\tparted {}", parted.tally, parted.told.len()));
+        shrank.extend(parted.shrank);
+        told.extend(parted.told);
     }
     assert!(
         told.is_empty(),
-        "the two readings part in {} places:\n{}",
+        "the two readings part in {} places, over {} modules:\n{}\n\nwhat \
+         each module answered:\n{}\n\nwhat shrank:\n{}",
         told.len(),
-        told.join("\n")
+        TWINS.len(),
+        told.join("\n"),
+        tallies.join("\n"),
+        shrank.join("\n")
     );
 }

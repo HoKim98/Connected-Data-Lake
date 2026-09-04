@@ -153,7 +153,9 @@ impl Body {
             operand_offset: self.operand_offset,
             operands,
         };
-        if InstructionStream::new(::core::slice::from_ref(&record)).is_err() {
+        if InstructionStream::try_encoded(::core::slice::from_ref(&record))
+            .is_err()
+        {
             bail!(
                 InvalidInput,
                 "no {opcode:?} carries {} operand bytes",
@@ -669,7 +671,7 @@ impl Body {
                 operands,
             });
         }
-        let stream = match InstructionStream::new(&records) {
+        let stream = match InstructionStream::try_encoded(&records) {
             Err(error) => bail!(InvalidData, "stream does not frame: {error}"),
             Ok(stream) => stream,
         };

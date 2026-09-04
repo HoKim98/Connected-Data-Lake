@@ -32,14 +32,6 @@ const _: () = assert!(size_of::<Instruction>() == INSTRUCTION_SIZE);
 /// literal in the middle of a checked multiplication.
 pub(crate) const NANOSECONDS_PER_SECOND: u128 = 1_000_000_000;
 
-/// How many argument registers an eDMA host operation reads.
-///
-/// The same count [`EDMA_PARAMETERS`] has, declared in the width the
-/// instruction's operand field carries. The assertion at the end of this file
-/// holds the two together, so a parameter added to the slice without a change
-/// here stops the build.
-pub(crate) const EDMA_ARITY: u16 = 4;
-
 /// The parameter types of every eDMA syscall.
 ///
 /// Four `u64`s, because an eDMA transfer names a source, a destination, a
@@ -54,12 +46,6 @@ pub(crate) const EDMA_PARAMETERS: [ValueType; 4] = [
     ValueType::U64,
 ];
 
-/// How many argument registers an ePipe host operation reads.
-///
-/// The counterpart of [`EDMA_ARITY`], held to [`EPIPE_PARAMETERS`] by the
-/// same assertion.
-pub(crate) const EPIPE_ARITY: u16 = 3;
-
 /// The parameter types of every ePipe syscall.
 ///
 /// Three `u64`s: a buffer offset, a length, and the endpoint the transfer is
@@ -69,14 +55,14 @@ pub(crate) const EPIPE_ARITY: u16 = 3;
 pub(crate) const EPIPE_PARAMETERS: [ValueType; 3] =
     [ValueType::U64, ValueType::U64, ValueType::U64];
 
-/// Holds each host operation's declared arity to its parameter slice.
+/// Holds the two host-operation parameter lists apart.
 ///
-/// The arity is declared in the operand field's own width so that a `const
-/// fn` never has to narrow a slice length, and this is what keeps the two
-/// spellings from drifting: adding a parameter without changing the arity
-/// stops the build here rather than emitting a call that reads one register
-/// too few.
-const _: () = {
-    assert!(usize::from(EDMA_ARITY) == EDMA_PARAMETERS.len());
-    assert!(usize::from(EPIPE_ARITY) == EPIPE_PARAMETERS.len());
-};
+/// A pair of arity constants stood here, one per family, each held to its
+/// slice by an assertion — needed only because the arity was narrowed to the
+/// width of the instruction's third register slot and written there. Nothing
+/// writes an arity on the wire now, so the arity is the slice's own length
+/// and the two constants are gone. What is left worth checking is that the
+/// two families are not the same list: they are read through one syscall
+/// number, and a change that made them agree would let a caller pass eDMA's
+/// four arguments to an ePipe operation with nothing to object.
+const _: () = assert!(EDMA_PARAMETERS.len() != EPIPE_PARAMETERS.len());

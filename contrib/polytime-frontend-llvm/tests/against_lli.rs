@@ -5377,14 +5377,11 @@ fn every_argument_answers_what_llvms_own_evaluator_answers() {
         otherwise.extend(wrong);
     }
 
-    println!(
-        "agreed {agreed} of {owed} arguments over {} bodies",
-        SUBJECTS.len()
-    );
     assert!(
         refused.is_empty() && otherwise.is_empty(),
-        "{} of {owed} arguments are refused and {} answer otherwise, over {} \
-         of {} bodies:\n{}\n\nrefused:\n{}\n\notherwise:\n{}",
+        "{} of {owed} arguments are refused and {} answer otherwise and \
+         {agreed} agreed, over {} of {} bodies:\n{}\n\nrefused:\n{}\n\n\
+         otherwise:\n{}",
         refused.len(),
         otherwise.len(),
         bodies.len(),
@@ -5393,6 +5390,21 @@ fn every_argument_answers_what_llvms_own_evaluator_answers() {
         refused.join("\n"),
         otherwise.join("\n")
     );
-    assert_eq!(agreed, owed);
-    assert!(agreed >= SUBJECTS.len());
+    assert_eq!(
+        agreed,
+        owed,
+        "{agreed} of {owed} arguments agreed over {} bodies, with {} refused \
+         and {} otherwise",
+        SUBJECTS.len(),
+        refused.len(),
+        otherwise.len()
+    );
+    assert!(
+        agreed >= SUBJECTS.len(),
+        "{agreed} arguments agreed of {owed} owed, fewer than the {} bodies \
+         asked, with {} refused and {} otherwise",
+        SUBJECTS.len(),
+        refused.len(),
+        otherwise.len()
+    );
 }

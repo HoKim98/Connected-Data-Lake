@@ -70,14 +70,14 @@ fn no_step_adds_a_new() {
         .sum();
 
     assert!(
-        spelled <= 6,
-        "this crate spells {spelled} `fn new`, and the gate is six. \
+        spelled <= 5,
+        "this crate spells {spelled} `fn new`, and the gate is five. \
          `::new` is forbidden: make the fields public and let the caller \
          write the literal, and let the type carry what a constructor was \
          checking.",
     );
     assert_eq!(
-        spelled, 6,
+        spelled, 5,
         "the gate is higher than what this crate spells, so it would let the \
          next step put one back without saying anything. Lower it to \
          {spelled}.",
@@ -128,12 +128,12 @@ fn no_step_adds_a_signature_with_two_adjacent_parameters_of_one_type() {
     }
 
     assert!(
-        silent <= 12,
+        silent <= 3,
         "this crate holds {silent} signatures with two adjacent parameters \
-         of one type, and the gate is twelve.",
+         of one type, and the gate is three.",
     );
     assert_eq!(
-        silent, 12,
+        silent, 3,
         "the gate is higher than what this crate holds. Lower it to \
          {silent}.",
     );

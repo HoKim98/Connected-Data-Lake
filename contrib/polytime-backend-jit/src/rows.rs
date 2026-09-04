@@ -37,6 +37,8 @@ use ::polyasm_format::executable::Opcode;
 use ::polytime_core::{Result, machine::Emitter};
 use ::wasm_direct_core::error::bail;
 
+use ::polyasm_format::register::Register;
+
 use crate::consts::OPERAND_SLOTS;
 
 /// Everything one directed row reads its operands out of.
@@ -58,7 +60,9 @@ pub struct Issue {
     /// The registry row being directed.
     pub opcode: Opcode,
     /// The registers the row's operand signature names, in schema order.
-    pub registers: [u8; OPERAND_SLOTS],
+    ///
+    /// A slot the signature leaves unnamed is `None`, and never register zero.
+    pub registers: [Option<Register>; OPERAND_SLOTS],
     /// The signed immediate the row's operand signature names.
     pub immediate: i64,
     /// The unsigned immediate the row's operand signature names.
@@ -129,6 +133,55 @@ pub fn record(issue: &Issue) -> Result<u32> {
         )
     };
     Ok(record)
+}
+
+/// One row being directed, and the machine it is directed into.
+///
+/// The pair [`issue`] took side by side. Both are references, so the compiler
+/// tells them apart, but the walk calls this ten times with a struct literal
+/// beside a machine and a call that reached for a *different* walk's issue
+/// would still type-check; the fields name which is which.
+pub struct Directing<'a, M>
+where
+    M: Emitter + ?Sized,
+{
+    /// The machine the row is directed into.
+    pub machine: &'a mut M,
+    /// The row, and everything its operands are read out of.
+    pub issued: &'a Issue,
+}
+
+/// One slot of one issued row.
+///
+/// A slot index beside the row it indexes, and not two parameters: the index
+/// is a `usize` and every other number reaching this file is one too.
+#[derive(Copy, Clone, Debug)]
+pub struct Slotted<'a> {
+    /// The row whose operands are being read.
+    pub issue: &'a Issue,
+    /// Which slot of its schema is being read.
+    pub slot: usize,
+}
+
+/// Answers the register one slot of one row names.
+///
+/// A row whose signature names a register in that slot is only ever issued by
+/// a walk that resolved one, so an absence here is the walk having spelled a
+/// row without the register its schema names — which is a refusal rather than
+/// register zero. That substitution is the whole reason the slots are
+/// `Option<Register>` and not a `u8` array: an unnamed slot decoded as zero,
+/// and zero is `R0`'s own number.
+pub fn register(named: &Slotted<'_>) -> Result<Register> {
+    let &Slotted { issue, slot } = named;
+    let Some(Some(register)) = issue.registers.get(slot).copied() else {
+        bail!(
+            InvalidData,
+            "{:?} names a register in slot {} and the walk spelled none",
+            issue.opcode,
+            slot
+        )
+    };
+    Ok(register)
 }
 
 /// Answers the wide constant one row carries, or refuses where there is none.
@@ -213,7 +266,10 @@ pub fn arms(issue: &Issue) -> Result<&'static [Option<u32>]> {
 /// list.
 macro_rules! operand {
     ($issued:ident [$kind:ty] (register $slot:literal)) => {
-        $issued.registers[$slot]
+        $crate::rows::register(&Slotted {
+            issue: $issued,
+            slot: $slot,
+        })?
     };
     ($issued:ident [$kind:ty] (signed)) => {
         $crate::rows::signed::<$kind>($issued)?
@@ -384,10 +440,11 @@ macro_rules! directed {
         /// is the row, and the row alone: no tag crosses into a machine, and a
         /// machine that has not answered a row is named by the compiler at the
         /// method rather than by a refusal at run time.
-        pub fn issue<M>(machine: &mut M, issued: &Issue) -> Result<()>
+        pub fn issue<M>(directed: Directing<'_, M>) -> Result<()>
         where
             M: Emitter + ?Sized,
         {
+            let Directing { machine, issued } = directed;
             match issued.opcode {
                 $(::polyasm_format::executable::Opcode::$name =>
                     ::polyasm_format::operand_signature! {

@@ -6,13 +6,13 @@ use polyasm_format::{decode_container, decode_sections, little_endian_cursor};
 
 use crate::verify;
 use polyasm_format::record::{
-    NO_PARENT_SCOPE, NO_REGISTER, NO_RESULT_TYPE, NO_SCOPE_SITE, NO_SOURCE,
+    NO_PARENT_SCOPE, NO_RESULT_TYPE, NO_SCOPE_SITE, NO_SOURCE,
 };
 
 use crate::{
     AlwaysScope, AlwaysScopeKind, DebugLocation, DebugProjection, DebugRange,
-    DebugScope, DebugVariable, Function, Hint, HintKind, Instruction, Module,
-    Opcode, Source, SourceLanguage, ValueType,
+    DebugScope, DebugVariable, Definition, Function, Hint, HintKind,
+    Instruction, Module, Opcode, Register, Source, SourceLanguage, ValueType,
     error::{Error, ErrorKind},
     format::{
         ALWAYS_SCOPE_SIZE, CONTAINER_HEADER_SIZE, DEBUG_PROJECTION_SIZE,
@@ -25,16 +25,11 @@ use crate::{
 /// A strict `.poly` bytecode decoder.
 #[derive(Copy, Clone, Debug)]
 pub struct Decoder<'a> {
-    bytes: &'a [u8],
+    /// One complete `.poly` container, magic through section table.
+    pub bytes: &'a [u8],
 }
 
-impl<'a> Decoder<'a> {
-    /// Creates a decoder for one complete `.poly` container.
-    #[inline]
-    pub const fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes }
-    }
-
+impl Decoder<'_> {
     /// Decodes and verifies the module.
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "decode_module",
@@ -95,7 +90,7 @@ impl<'a> Decoder<'a> {
 /// Decodes and verifies one complete `.poly` container.
 #[inline]
 pub fn decode(bytes: &[u8]) -> Result<Module> {
-    Decoder::new(bytes).decode()
+    Decoder { bytes }.decode()
 }
 
 /// Reads one function's header and body out of the container.
@@ -162,9 +157,9 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
             .ok_or_else(|| cursor.error(ErrorKind::InvalidInstruction))?;
         let ty = ValueType::from_byte(cursor.byte()?)
             .ok_or_else(|| cursor.error(ErrorKind::InvalidType))?;
-        let dst = cursor.u16()?;
-        let src0 = cursor.u16()?;
-        let src1 = cursor.u16()?;
+        let dst = Register::named(cursor.u16()?);
+        let src0 = Register::named(cursor.u16()?);
+        let src1 = Register::named(cursor.u16()?);
         let immediate = cursor.i64()?;
         code.push(Instruction {
             opcode,
@@ -176,7 +171,13 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         });
     }
 
-    let mut function = Function::new(name, params, result, registers, code);
+    let mut function = Function::defined(Definition {
+        code,
+        name,
+        params,
+        registers,
+        result,
+    });
     function.set_source(source);
     for _ in 0..always_scope_count {
         let kind = AlwaysScopeKind::from_byte(cursor.byte()?)
@@ -239,10 +240,7 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         let name_len = usize::from(cursor.u16()?);
         let projection_count = usize::from(cursor.u16()?);
         let range_count = usize::from(cursor.u16()?);
-        let register = match cursor.u16()? {
-            NO_REGISTER => None,
-            value => Some(value),
-        };
+        let register = Register::named(cursor.u16()?);
         let scope = cursor.u32()?;
         let local = cursor.u32()?;
         if cursor.u32()? != 0 {
@@ -397,13 +395,20 @@ mod tests {
     fn rejects_an_impossible_body_before_allocation() {
         let mut module = Module::new(1);
         assert_eq!(
-            module.push_function(Function::new(
-                "empty",
-                vec![],
-                None,
-                vec![],
-                vec![Instruction::return_void()],
-            )),
+            module.push_function(Function::defined(Definition {
+                code: vec![Instruction {
+                opcode: Opcode::Return,
+                ty: ValueType::I32,
+                dst: None,
+                src0: None,
+                src1: None,
+                immediate: 0,
+            }],
+                name: String::from("empty"),
+                params: vec![],
+                registers: vec![],
+                result: None,
+            })),
             Some(0)
         );
         let mut bytes = encode(&module).unwrap();
@@ -423,13 +428,20 @@ mod tests {
     #[test]
     fn rejects_noncanonical_debug_projection_records() {
         let mut module = Module::new(1);
-        let mut function = Function::new(
-            "debug",
-            vec![],
-            None,
-            vec![],
-            vec![Instruction::return_void()],
-        );
+        let mut function = Function::defined(Definition {
+            code: vec![Instruction {
+                opcode: Opcode::Return,
+                ty: ValueType::I32,
+                dst: None,
+                src0: None,
+                src1: None,
+                immediate: 0,
+            }],
+            name: String::from("debug"),
+            params: vec![],
+            registers: vec![],
+            result: None,
+        });
         function.push_debug_scope(DebugScope::new(None));
         function.push_debug_variable(DebugVariable {
             local: 0,

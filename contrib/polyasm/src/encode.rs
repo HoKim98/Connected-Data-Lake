@@ -2,15 +2,17 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use polyasm_format::{Header, encode_container, little_endian_writer};
+use polyasm_format::{
+    Container, Header, encode_container, little_endian_writer,
+};
 
 use crate::verify;
 use polyasm_format::record::{
-    NO_PARENT_SCOPE, NO_REGISTER, NO_RESULT_TYPE, NO_SCOPE_SITE, NO_SOURCE,
+    NO_PARENT_SCOPE, NO_RESULT_TYPE, NO_SCOPE_SITE, NO_SOURCE,
 };
 
 use crate::{
-    DebugProjection, Function, INSTRUCTION_SIZE, Module, ValueType,
+    DebugProjection, Function, INSTRUCTION_SIZE, Module, Register, ValueType,
     error::{Error, ErrorKind},
     format::{
         ALWAYS_SCOPE_SIZE, DEBUG_PROJECTION_SIZE, DEBUG_RANGE_SIZE,
@@ -36,37 +38,41 @@ impl Encoder {
         verify(module)?;
 
         let mut payload = Writer::default();
-        for source in module.sources() {
-            let path_len = u16::try_from(source.path().len())
+        for source in module.sources {
+            let path_len = u16::try_from(source.path.len())
                 .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
-            let contents_len = u32::try_from(source.contents().len())
+            let contents_len = u32::try_from(source.contents.len())
                 .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
 
             let start = payload.0.len();
-            payload.byte(source.language().to_byte());
+            payload.byte(source.language.to_byte());
             payload.byte(0);
             payload.u16(path_len);
             payload.u32(contents_len);
             if payload.0.len().checked_sub(start) != Some(SOURCE_HEADER_SIZE) {
                 return Err(Error::module(ErrorKind::InvalidSection));
             }
-            payload.bytes(source.path().as_bytes());
-            payload.bytes(source.contents());
+            payload.bytes(source.path.as_bytes());
+            payload.bytes(source.contents);
         }
-        for function in module.functions() {
+        for function in module.functions {
             encode_function(&mut payload, function)?;
         }
-        let function_count = u32::try_from(module.functions().len())
+        let function_count = u32::try_from(module.functions.len())
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
-        let source_count = u32::try_from(module.sources().len())
+        let source_count = u32::try_from(module.sources.len())
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
         let header = Header {
-            entry: module.entry(),
+            entry: module.entry,
             function_count,
-            memory_bytes: module.memory_bytes(),
+            memory_bytes: module.memory_bytes,
             source_count,
         };
-        Ok(encode_container(header, &payload.0, module.sections())?)
+        Ok(encode_container(Container {
+            domain: &payload.0,
+            header,
+            sections: &module.sections,
+        })?)
     }
 }
 
@@ -129,9 +135,9 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
         let start = writer.0.len();
         writer.byte(instruction.opcode.to_byte());
         writer.byte(instruction.ty.to_byte());
-        writer.u16(instruction.dst);
-        writer.u16(instruction.src0);
-        writer.u16(instruction.src1);
+        writer.u16(Register::spelling(instruction.dst));
+        writer.u16(Register::spelling(instruction.src0));
+        writer.u16(Register::spelling(instruction.src1));
         writer.i64(instruction.immediate);
         if writer.0.len().checked_sub(start) != Some(INSTRUCTION_SIZE) {
             return Err(Error::module(ErrorKind::InvalidSection));
@@ -171,7 +177,7 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
     }
     for scope in function.debug_scopes() {
         let start = writer.0.len();
-        writer.u32(scope.parent().unwrap_or(NO_PARENT_SCOPE));
+        writer.u32(scope.parent.unwrap_or(NO_PARENT_SCOPE));
         if writer.0.len().checked_sub(start) != Some(DEBUG_SCOPE_SIZE) {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
@@ -187,7 +193,7 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
         writer.u16(name_len);
         writer.u16(projection_count);
         writer.u16(range_count);
-        writer.u16(variable.register.unwrap_or(NO_REGISTER));
+        writer.u16(Register::spelling(variable.register));
         writer.u32(variable.scope);
         writer.u32(variable.local);
         writer.u32(0);

@@ -1,12 +1,10 @@
 use polyasm_format::stable_enum;
 
-use crate::consts::{
-    EDMA_ARITY, EDMA_PARAMETERS, EPIPE_ARITY, EPIPE_PARAMETERS,
+use crate::{
+    consts::{EDMA_PARAMETERS, EPIPE_PARAMETERS},
+    register::Register,
 };
-pub use polyasm_format::record::{INSTRUCTION_SIZE, UNUSED_REGISTER};
-
-/// A PolyASM virtual register index.
-pub type Register = u16;
+pub use polyasm_format::record::INSTRUCTION_SIZE;
 
 macro_rules! value_types {
     ($($variant:ident = $tag:literal: $bytes:literal, $float:literal,
@@ -58,7 +56,6 @@ macro_rules! value_types {
                 CompareLe = 0x23,
                 CompareLt = 0x24,
                 CompareNe = 0x25,
-                Select = 0x26,
                 LoadLittle = 0x30,
                 StoreLittle = 0x33,
                 LoadBig = 0x34,
@@ -190,16 +187,16 @@ impl Syscall {
 
     /// Returns how many argument registers this operation reads.
     ///
-    /// Answered in the width the instruction's operand field carries rather
-    /// than as the parameter slice's length, because a length is a `usize`
-    /// and narrowing one in a `const fn` has no spelling that refuses. The
-    /// two are held together by the assertion below this item.
+    /// The parameter slice's own length and not a number beside it. It was a
+    /// number beside it — a `u16` constant per family, narrowed by hand and
+    /// held to the slice by a compile-time assertion — because the arity was
+    /// written into the instruction's third register slot and had to fit that
+    /// slot's width. Nothing carries an arity on the wire any more, so the
+    /// second statement of it has no reason to exist and the assertion that
+    /// guarded the two has nothing left to guard.
     #[inline]
-    pub const fn arity(self) -> u16 {
-        match self {
-            Self::EdmaRead | Self::EdmaWrite => EDMA_ARITY,
-            Self::EpipeReceive | Self::EpipeSend => EPIPE_ARITY,
-        }
+    pub const fn arity(self) -> usize {
+        self.parameters().len()
     }
 
     /// Returns the canonical transferred-byte result type.
@@ -210,302 +207,55 @@ impl Syscall {
 }
 
 /// A fixed-width, hardware-friendly PolyASM instruction.
+///
+/// # Why there are no constructors
+///
+/// There were fifteen, and every one of them took its operands positionally:
+/// `binary(opcode, ty, dst, lhs, rhs)` put three same-typed registers side by
+/// side, where a caller that swapped two wrote a well-formed instruction that
+/// meant something else. A struct literal names every field it fills, so the
+/// same mistake stops being writable — the fields are public and the literal
+/// is the constructor.
+///
+/// The constructors were also where the opcode was chosen from a separate
+/// [`ByteOrder`] argument, which is a second statement of a fact the opcode
+/// already carries: `LoadLittle` *is* the little-endian load. A caller that
+/// names the opcode states the order once.
+///
+/// # Why every register slot is an [`Option`]
+///
+/// A slot that carried a plain number carried anything sixteen bits can
+/// spell, and three things that are not registers were riding in
+/// register-shaped storage: a call's argument count and a syscall's arity
+/// both sat in `src1`, and a fourth register sat in `immediate`. Each was a
+/// slot doing two jobs, and each type-checked. [`Register`] is a register and
+/// nothing else, and an empty slot is [`None`] rather than a reserved number
+/// a reader could spend as an index.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct Instruction {
+    /// Which operation this is, including its byte order where it has one.
     pub opcode: Opcode,
+
+    /// The type every register operand of this instruction is read at.
     pub ty: ValueType,
-    pub dst: Register,
-    pub src0: Register,
-    pub src1: Register,
+
+    /// The register this instruction writes, where it writes one.
+    pub dst: Option<Register>,
+
+    /// The first register this instruction reads, where it reads one.
+    pub src0: Option<Register>,
+
+    /// The second register this instruction reads, where it reads one.
+    pub src1: Option<Register>,
+
+    /// The immediate this instruction carries: a constant's bits, a branch
+    /// target, a memory offset, a callee index or a syscall number.
+    ///
+    /// Never a register. A fourth register operand rode here once, and the
+    /// only thing standing between that and a register allocator reading it
+    /// as a signed offset was that nobody had tried.
     pub immediate: i64,
-}
-
-macro_rules! operandless_instruction {
-    ($name:ident, $opcode:ident, $documentation:literal) => {
-        #[doc = $documentation]
-        #[inline]
-        pub const fn $name() -> Self {
-            Self {
-                opcode: Opcode::$opcode,
-                ty: ValueType::I32,
-                dst: UNUSED_REGISTER,
-                src0: UNUSED_REGISTER,
-                src1: UNUSED_REGISTER,
-                immediate: 0,
-            }
-        }
-    };
-}
-
-impl Instruction {
-    operandless_instruction!(nop, Nop, "Creates a no-operation instruction.");
-
-    operandless_instruction!(
-        return_void,
-        Return,
-        "Creates a return instruction without a result."
-    );
-
-    operandless_instruction!(trap, Trap, "Creates a trap instruction.");
-
-    /// Creates an atomic linear-memory load.
-    #[inline]
-    pub const fn atomic_load(
-        order: ByteOrder,
-        ty: ValueType,
-        dst: Register,
-        address: Register,
-        offset: i64,
-    ) -> Self {
-        let opcode = match order {
-            ByteOrder::Little => Opcode::AtomicLoadLittle,
-            ByteOrder::Big => Opcode::AtomicLoadBig,
-        };
-        Self {
-            opcode,
-            ty,
-            dst,
-            src0: address,
-            src1: UNUSED_REGISTER,
-            immediate: offset,
-        }
-    }
-
-    /// Creates an atomic linear-memory store.
-    #[inline]
-    pub const fn atomic_store(
-        order: ByteOrder,
-        ty: ValueType,
-        address: Register,
-        value: Register,
-        offset: i64,
-    ) -> Self {
-        let opcode = match order {
-            ByteOrder::Little => Opcode::AtomicStoreLittle,
-            ByteOrder::Big => Opcode::AtomicStoreBig,
-        };
-        Self {
-            opcode,
-            ty,
-            dst: UNUSED_REGISTER,
-            src0: address,
-            src1: value,
-            immediate: offset,
-        }
-    }
-
-    /// Creates a binary register operation.
-    #[inline]
-    pub const fn binary(
-        opcode: Opcode,
-        ty: ValueType,
-        dst: Register,
-        lhs: Register,
-        rhs: Register,
-    ) -> Self {
-        Self {
-            opcode,
-            ty,
-            dst,
-            src0: lhs,
-            src1: rhs,
-            immediate: 0,
-        }
-    }
-
-    /// Creates an unconditional branch.
-    #[inline]
-    pub const fn branch(target: u32) -> Self {
-        Self {
-            opcode: Opcode::Branch,
-            ty: ValueType::I32,
-            dst: UNUSED_REGISTER,
-            src0: UNUSED_REGISTER,
-            src1: UNUSED_REGISTER,
-            immediate: i64::from(target),
-        }
-    }
-
-    /// Creates a conditional branch.
-    #[inline]
-    pub const fn branch_if(condition: Register, target: u32) -> Self {
-        Self {
-            opcode: Opcode::BranchIf,
-            ty: ValueType::I32,
-            dst: UNUSED_REGISTER,
-            src0: condition,
-            src1: UNUSED_REGISTER,
-            immediate: i64::from(target),
-        }
-    }
-
-    /// Creates a local function call with contiguous argument registers.
-    #[inline]
-    pub const fn call(
-        ty: ValueType,
-        dst: Register,
-        first_arg: Register,
-        arg_count: u16,
-        function: u32,
-    ) -> Self {
-        let first_arg = if arg_count == 0 {
-            UNUSED_REGISTER
-        } else {
-            first_arg
-        };
-        Self {
-            opcode: Opcode::Call,
-            ty,
-            dst,
-            src0: first_arg,
-            src1: arg_count,
-            immediate: i64::from(function),
-        }
-    }
-
-    /// Creates a typed constant.
-    #[inline]
-    pub const fn constant(ty: ValueType, dst: Register, bits: i64) -> Self {
-        Self {
-            opcode: Opcode::Const,
-            ty,
-            dst,
-            src0: UNUSED_REGISTER,
-            src1: UNUSED_REGISTER,
-            immediate: bits,
-        }
-    }
-
-    /// Creates a linear-memory load.
-    #[inline]
-    pub const fn load(
-        order: ByteOrder,
-        ty: ValueType,
-        dst: Register,
-        address: Register,
-        offset: i64,
-    ) -> Self {
-        let opcode = match order {
-            ByteOrder::Little => Opcode::LoadLittle,
-            ByteOrder::Big => Opcode::LoadBig,
-        };
-        Self {
-            opcode,
-            ty,
-            dst,
-            src0: address,
-            src1: UNUSED_REGISTER,
-            immediate: offset,
-        }
-    }
-
-    /// Creates a cross-section transfer to the portable function at the same
-    /// dense function index.
-    #[inline]
-    pub const fn portable_fallback(function: u32) -> Self {
-        Self {
-            opcode: Opcode::PortableFallback,
-            ty: ValueType::I32,
-            dst: UNUSED_REGISTER,
-            src0: UNUSED_REGISTER,
-            src1: UNUSED_REGISTER,
-            immediate: i64::from(function),
-        }
-    }
-
-    /// Reinterprets one float/integer register under an explicit byte order.
-    #[inline]
-    pub const fn reinterpret(
-        order: ByteOrder,
-        ty: ValueType,
-        dst: Register,
-        src: Register,
-    ) -> Self {
-        let opcode = match order {
-            ByteOrder::Little => Opcode::ReinterpretLittle,
-            ByteOrder::Big => Opcode::ReinterpretBig,
-        };
-        Self {
-            opcode,
-            ty,
-            dst,
-            src0: src,
-            src1: UNUSED_REGISTER,
-            immediate: 0,
-        }
-    }
-
-    /// Creates a return instruction.
-    #[inline]
-    pub const fn return_(ty: ValueType, src: Register) -> Self {
-        Self {
-            opcode: Opcode::Return,
-            ty,
-            dst: UNUSED_REGISTER,
-            src0: src,
-            src1: UNUSED_REGISTER,
-            immediate: 0,
-        }
-    }
-
-    /// Creates a linear-memory store.
-    #[inline]
-    pub const fn store(
-        order: ByteOrder,
-        ty: ValueType,
-        address: Register,
-        value: Register,
-        offset: i64,
-    ) -> Self {
-        let opcode = match order {
-            ByteOrder::Little => Opcode::StoreLittle,
-            ByteOrder::Big => Opcode::StoreBig,
-        };
-        Self {
-            opcode,
-            ty,
-            dst: UNUSED_REGISTER,
-            src0: address,
-            src1: value,
-            immediate: offset,
-        }
-    }
-
-    /// Creates an eDMA/ePipe syscall with contiguous argument registers.
-    #[inline]
-    pub const fn syscall(
-        dst: Register,
-        first_arg: Register,
-        syscall: Syscall,
-    ) -> Self {
-        Self {
-            opcode: Opcode::Syscall,
-            ty: syscall.result(),
-            dst,
-            src0: first_arg,
-            src1: syscall.arity(),
-            immediate: i64::from(syscall.to_number()),
-        }
-    }
-
-    /// Creates a unary register operation.
-    #[inline]
-    pub const fn unary(
-        opcode: Opcode,
-        ty: ValueType,
-        dst: Register,
-        src: Register,
-    ) -> Self {
-        Self {
-            opcode,
-            ty,
-            dst,
-            src0: src,
-            src1: UNUSED_REGISTER,
-            immediate: 0,
-        }
-    }
 }
 
 impl Opcode {
@@ -574,32 +324,54 @@ impl Opcode {
 
 #[cfg(test)]
 mod tests {
-    use crate::instruction::{
-        ByteOrder, Instruction, Opcode, UNUSED_REGISTER, ValueType,
+    use core::mem::size_of;
+
+    use polyasm_format::record::INSTRUCTION_SIZE;
+
+    use crate::{
+        instruction::{ByteOrder, Instruction, Opcode, Syscall, ValueType},
+        register::Register,
     };
 
-    /// Byte order is part of the opcode here and not a flag beside it, so a
-    /// builder must select a different opcode for each order. This pins that,
-    /// and pins that the unused register slot is left at the sentinel, both are
-    /// what keep an instruction single-encoded.
+    /// Names one register for a test, refusing the reserved spelling.
+    ///
+    /// Written rather than unwrapping at each site so that a test that meant
+    /// to name a register cannot silently be testing the absent case, and so
+    /// that no test in this module spells a bare number where an operand
+    /// belongs.
+    fn named(number: u16) -> Option<Register> {
+        let register = Register::named(number);
+        assert!(register.is_some(), "{number} names no register");
+        register
+    }
+
+    /// Byte order is part of the opcode here and not a flag beside it, so an
+    /// instruction naming a different order is a different opcode. This pins
+    /// that, and pins that an unused slot is empty rather than holding a
+    /// number, both are what keep an instruction single-encoded.
     #[test]
     fn atomic_memory_instructions_carry_explicit_byte_order() {
-        let little = Instruction::atomic_load(
-            ByteOrder::Little,
-            ValueType::U32,
-            1,
-            0,
-            4,
-        );
-        let big =
-            Instruction::atomic_store(ByteOrder::Big, ValueType::U32, 0, 1, 8);
+        let little = Instruction {
+            opcode: Opcode::AtomicLoadLittle,
+            ty: ValueType::U32,
+            dst: named(1),
+            src0: named(0),
+            src1: None,
+            immediate: 4,
+        };
+        let big = Instruction {
+            opcode: Opcode::AtomicStoreBig,
+            ty: ValueType::U32,
+            dst: None,
+            src0: named(0),
+            src1: named(1),
+            immediate: 8,
+        };
 
-        assert_eq!(little.opcode, Opcode::AtomicLoadLittle);
         assert_eq!(little.opcode.byte_order(), Some(ByteOrder::Little));
-        assert_eq!(little.src1, UNUSED_REGISTER);
-        assert_eq!(big.opcode, Opcode::AtomicStoreBig);
+        assert_eq!(little.src1, None);
         assert_eq!(big.opcode.byte_order(), Some(ByteOrder::Big));
-        assert_eq!(big.dst, UNUSED_REGISTER);
+        assert_eq!(big.dst, None);
         assert!(little.opcode.is_atomic());
         assert!(big.opcode.is_atomic());
         assert!(!little.opcode.is_load());
@@ -612,15 +384,19 @@ mod tests {
     /// none.
     #[test]
     fn guest_memory_instructions_carry_explicit_byte_order() {
-        let little =
-            Instruction::load(ByteOrder::Little, ValueType::U32, 1, 0, 0);
-        let big = Instruction::store(ByteOrder::Big, ValueType::U32, 0, 1, 0);
-
-        assert_eq!(little.opcode, Opcode::LoadLittle);
-        assert_eq!(little.opcode.byte_order(), Some(ByteOrder::Little));
-        assert_eq!(big.opcode, Opcode::StoreBig);
-        assert_eq!(big.opcode.byte_order(), Some(ByteOrder::Big));
+        assert_eq!(
+            Opcode::LoadLittle.byte_order(),
+            Some(ByteOrder::Little),
+            "the little-endian load does not carry its own order",
+        );
+        assert_eq!(
+            Opcode::StoreBig.byte_order(),
+            Some(ByteOrder::Big),
+            "the big-endian store does not carry its own order",
+        );
         assert_eq!(Opcode::Add.byte_order(), None);
+        assert!(Opcode::LoadLittle.is_load());
+        assert!(Opcode::StoreBig.is_store());
     }
 
     /// Reinterpretation is where a byte-order mistake is invisible at run time
@@ -628,18 +404,62 @@ mod tests {
     /// fixed by the opcode and checked here rather than trusted.
     #[test]
     fn reinterpret_instructions_carry_order_and_exact_pair_authority() {
-        let little =
-            Instruction::reinterpret(ByteOrder::Little, ValueType::U32, 1, 0);
-        let big =
-            Instruction::reinterpret(ByteOrder::Big, ValueType::F64, 3, 2);
-
-        assert_eq!(little.opcode, Opcode::ReinterpretLittle);
-        assert_eq!(little.opcode.byte_order(), Some(ByteOrder::Little));
-        assert_eq!(big.opcode, Opcode::ReinterpretBig);
-        assert_eq!(big.opcode.byte_order(), Some(ByteOrder::Big));
+        assert_eq!(
+            Opcode::ReinterpretLittle.byte_order(),
+            Some(ByteOrder::Little),
+        );
+        assert_eq!(Opcode::ReinterpretBig.byte_order(), Some(ByteOrder::Big));
         assert!(ValueType::U32.reinterprets(ValueType::F32));
         assert!(ValueType::F64.reinterprets(ValueType::U64));
         assert!(!ValueType::I32.reinterprets(ValueType::F32));
         assert!(!ValueType::U64.reinterprets(ValueType::F32));
+    }
+
+    /// A host operation's arity is its parameter list's length and not a
+    /// second number.
+    ///
+    /// It was a second number, in the width the third register slot carried,
+    /// because the arity was written into that slot. This holds the one
+    /// answer against the list it is the length of, which is the check the
+    /// deleted constant needed a compile-time assertion to make.
+    #[test]
+    fn a_host_operation_answers_the_arity_its_parameter_list_has() {
+        let mut checked = 0_usize;
+        for syscall in [
+            Syscall::EdmaRead,
+            Syscall::EdmaWrite,
+            Syscall::EpipeReceive,
+            Syscall::EpipeSend,
+        ] {
+            checked += 1;
+            assert_eq!(
+                syscall.arity(),
+                syscall.parameters().len(),
+                "{syscall:?} answers an arity its parameter list does not",
+            );
+            let (offset, length) = syscall.memory_parameters();
+            assert!(
+                offset < syscall.arity() && length < syscall.arity(),
+                "{syscall:?} names memory parameters it does not read",
+            );
+        }
+
+        assert_eq!(checked, 4, "the walk did not cover every host operation");
+    }
+
+    /// Moving the absence into [`Option`] cost the record no width.
+    ///
+    /// The reserved spelling was in band precisely so the record could stay
+    /// fixed width, so replacing it has to be checked against that and not
+    /// against a comment. The crate's own compile-time assertion holds the
+    /// same number; this one says it out loud in the failure message.
+    #[test]
+    fn three_optional_register_slots_still_fit_the_declared_record() {
+        assert_eq!(
+            size_of::<Instruction>(),
+            INSTRUCTION_SIZE,
+            "the instruction record is no longer the width the format \
+             declares",
+        );
     }
 }

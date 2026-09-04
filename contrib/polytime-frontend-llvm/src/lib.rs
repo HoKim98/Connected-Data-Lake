@@ -355,7 +355,7 @@ impl LlvmFrontend {
             options: &self.options,
         };
 
-        let mut image = Image::new(self.entry(&index_of, &defined));
+        let mut image = Image::empty(self.entry(&index_of, &defined));
         let mut stubbed: Vec<&str> = Vec::new();
         for name in &records {
             let llvm =
@@ -543,7 +543,12 @@ impl LlvmFrontend {
             memory_bytes: self.declared_memory(&sections, provisional)?,
             source_count: 0,
         };
-        match encode_container(header, &[], &sections) {
+        let container = ::polyasm_format::container::Container {
+            domain: &[],
+            header,
+            sections: &sections,
+        };
+        match encode_container(container) {
             Err(error) => {
                 bail!(InvalidData, "the container does not encode: {error}")
             }
@@ -577,11 +582,12 @@ impl LlvmFrontend {
         sections: &[::polyasm_format::Section],
         header: Header,
     ) -> Result<u64> {
-        let linked = match ::polytime_core::portable::link::link(
+        let linkable = ::polytime_core::portable::link::Linkable {
             sections,
             header,
-            ::polytime_core::geometry::stack_base(),
-        ) {
+            heap_end: ::polytime_core::geometry::stack_base(),
+        };
+        let linked = match ::polytime_core::portable::link::link(linkable) {
             Err(error) => {
                 bail!(InvalidData, "the emitted image does not link: {error}")
             }
@@ -675,10 +681,10 @@ impl Frontend for LlvmFrontend {
     /// a truncated image would decode as a shorter one.
     #[inline]
     fn translate(&self, source: &[u8]) -> Result<Self::Output> {
-        ir::Image::try_linked(
-            self.image(source)?,
-            Some(self.options.memory_bytes),
-        )
+        ir::Image::try_linked(ir::LinkedBytes {
+            bytes: self.image(source)?,
+            heap_end: Some(self.options.memory_bytes),
+        })
     }
 }
 

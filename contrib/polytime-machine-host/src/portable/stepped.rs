@@ -23,8 +23,8 @@ use ::polytime_core::{
     geometry::{stack_base, stack_bytes},
     portable::{
         abi::{
-            FLOATING_REGISTERS, REGISTER_SET_WIDTH, ResultRegister,
-            initialize_arguments,
+            Arguments, Entered, FLOATING_REGISTERS, REGISTER_SET_WIDTH,
+            RegisterFile, ResultRegister, initialize_arguments,
         },
         decode::Function,
         error::Result as PortableResult,
@@ -126,14 +126,19 @@ where
         function: &Function,
         args: &[u64],
     ) -> PortableResult<ResultRegister> {
-        let result = ResultRegister::of(function, function.start)?;
-        initialize_arguments(
+        let result = ResultRegister::of(Entered {
             function,
+            entry: function.start,
+        })?;
+        initialize_arguments(Arguments {
+            entered: Entered {
+                function,
+                entry: function.start,
+            },
             args,
-            &mut self.registers,
-            &mut self.floating,
-            function.start,
-        )?;
+            registers: &mut self.registers,
+            floating: &mut self.floating,
+        })?;
         Ok(result)
     }
 
@@ -141,7 +146,10 @@ where
     /// result names.
     #[inline]
     pub fn result(&self, register: ResultRegister) -> PortableResult<u64> {
-        register.read(&self.registers, &self.floating)
+        register.read(RegisterFile {
+            registers: &self.registers,
+            floating: &self.floating,
+        })
     }
 }
 

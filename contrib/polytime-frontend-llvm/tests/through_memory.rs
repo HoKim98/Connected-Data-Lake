@@ -1974,28 +1974,34 @@ fn every_body_reached_through_memory_answers_what_llvm_answers() {
             }
         }
     }
-    println!("asked\t{asked}");
-    println!("refused\t{}", short.len());
-    println!("apart\t{}", wrong.len());
-    for refusal in &short {
-        println!("refusal\t{refusal}");
-    }
     refusing.sort_unstable();
     refusing.dedup();
     assert!(
         wrong.is_empty(),
-        "{} of the arguments answered apart:\n{}",
+        "{} of the arguments answered apart, of {asked} asked and {} \
+         refused:\n{}\nevery refusal said:\n{}",
         wrong.len(),
-        wrong.join("\n")
+        short.len(),
+        wrong.join("\n"),
+        short.join("\n")
     );
     assert_eq!(
         refusing,
         STUBBED,
-        "the bodies this frontend refuses are not the ones written down; \
-         every refusal said:\n{}",
+        "the bodies this frontend refuses are not the ones written down, of \
+         {asked} asked and {} refused and {} apart; every refusal said:\n{}",
+        short.len(),
+        wrong.len(),
         short.join("\n")
     );
-    assert!(asked > 0, "no argument was judged at all");
+    assert!(
+        asked > 0,
+        "no argument was judged at all, with {} refused and {} apart; every \
+         refusal said:\n{}",
+        short.len(),
+        wrong.len(),
+        short.join("\n")
+    );
 }
 
 /// Every lane something wrote agrees with LLVM's own evaluator.
@@ -2060,44 +2066,57 @@ fn every_settled_lane_answers_what_llvm_answers() {
             }
         }
     }
-    println!("asked\t{asked}");
-    println!("lanes\t{lanes}");
-    println!("refused\t{}", short.len());
-    println!("apart\t{}", wrong.len());
-    println!("nothing_to_read\t{}", NOTHING_TO_READ.len());
     for named in NOTHING_TO_READ {
         assert!(
             !PARTLIES.iter().any(|partly| partly.entry == *named),
             "{named} is asked here and is written down as a body with no \
-             lane to read, and one of the two is wrong"
+             lane to read, and one of the two is wrong; {} bodies are \
+             written down with no lane to read",
+            NOTHING_TO_READ.len()
         );
         assert!(
             !THROUGHS.iter().any(|through| through.entry == *named),
             "{named} is asked whole and is written down as a body with no \
-             lane to read, and one of the two is wrong"
+             lane to read, and one of the two is wrong; {} bodies are \
+             written down with no lane to read",
+            NOTHING_TO_READ.len()
         );
-    }
-    for refusal in &short {
-        println!("refusal\t{refusal}");
-    }
-    for held in &wrong {
-        println!("apart\t{held}");
     }
     refusing.sort_unstable();
     refusing.dedup();
     assert!(
         wrong.is_empty(),
-        "{} of the arguments answered apart:\n{}",
+        "{} of the arguments answered apart, of {asked} asked over {lanes} \
+         lanes with {} refused:\n{}\nevery refusal said:\n{}",
         wrong.len(),
-        wrong.join("\n")
+        short.len(),
+        wrong.join("\n"),
+        short.join("\n")
     );
     assert_eq!(
         refusing,
         PARTLY_STUBBED,
         "the partly written bodies this frontend refuses are not the ones \
-         written down; every refusal said:\n{}",
+         written down, of {asked} asked over {lanes} lanes with {} refused \
+         and {} apart; every refusal said:\n{}",
+        short.len(),
+        wrong.len(),
         short.join("\n")
     );
-    assert!(asked > 0, "no argument was judged at all");
-    assert!(lanes > 0, "no lane was read at all");
+    assert!(
+        asked > 0,
+        "no argument was judged at all, over {lanes} lanes with {} refused \
+         and {} apart; every refusal said:\n{}",
+        short.len(),
+        wrong.len(),
+        short.join("\n")
+    );
+    assert!(
+        lanes > 0,
+        "no lane was read at all, with {asked} asked and {} refused and {} \
+         apart; every refusal said:\n{}",
+        short.len(),
+        wrong.len(),
+        short.join("\n")
+    );
 }
