@@ -15,7 +15,8 @@ use ::polyasm_format::{
 };
 use ::polytime_core::{Result, portable::abi::STACK_POINTER};
 use ::polytime_machine_polyasm::{
-    Body, BrIf, PopFrameRestore, PushFrameSave, StackAlloc32, StackFree32,
+    Body, BrIf, FrameWord, PopFrameRestore, PushFrameSave, Retracted,
+    StackAlloc32, StackFree32,
 };
 use ::wasm_direct_core::{
     error::bail,
@@ -351,10 +352,29 @@ pub struct Environment<'a> {
     pub options: &'a LlvmFrontendOptions,
 }
 
+/// What one body's register file is opened against.
+///
+/// Three readings that decide the same list and read nothing alike, so they
+/// are named rather than ordered: a window and a file width are both counts
+/// of registers, and handing one where the other was meant is a mistake no
+/// signature of three positions can refuse.
+struct Opening<'a> {
+    /// Whether this body enters another, which is the only thing that makes
+    /// the bank worth its cost.
+    calls: bool,
+
+    /// How wide the file is and where the first allocatable register stands.
+    options: &'a LlvmFrontendOptions,
+
+    /// The leading registers this body's own calls pass arguments in.
+    window: u8,
+}
+
 /// The guest register file one body allocates out of.
 struct Registers {
     assigned: HashMap<usize, u8>,
     free: Vec<u8>,
+    handed: u32,
     preserved: u32,
     banked: usize,
 }
@@ -373,6 +393,7 @@ impl Registers {
         Self {
             assigned: HashMap::new(),
             free,
+            handed: 0,
             preserved: 0,
             banked: 0,
         }
@@ -461,8 +482,8 @@ impl Registers {
     /// `right_low` at 48 steps where 54 stood, because fifteen more seats is
     /// fifteen fewer evictions.
     ///
-    /// What it costs is the frame. Every body of the image writes a bank save
-    /// and a restore now, an empty body included, and `tests/scenarios.rs`
+    /// What it cost was the frame. Every body of the image wrote a bank save
+    /// and a restore, an empty body included, and `tests/scenarios.rs`
     /// held four statements that said otherwise — a body doing nothing never
     /// touches the stack pointer, a one-word copy needs no frame. Those were
     /// about what a call costs and not about what an answer is, so the count
@@ -491,8 +512,49 @@ impl Registers {
     /// measurement ruled out is the cost; what it could not rule out is the
     /// cost in a guest with more leaves in it, and a guest whose bodies are
     /// mostly leaves has yet to be put on the same four arms.
-    fn reserve(&mut self, window: u8, options: &LlvmFrontendOptions) {
+    /// # Why the order below is not the withholding this closed
+    ///
+    /// The two groups above are what withholding the bank from a leaf cost,
+    /// and neither of them is what an order costs. Withholding took the bank
+    /// out of a leaf's file: the leaf then ran out of the volatile half and
+    /// was refused, and where it did reach a bank register it wrote one it had
+    /// promised nothing about. The order below takes nothing out of anybody's
+    /// file. Every body still holds every register, a crowded leaf still
+    /// reaches the bank and `divide-pair.ll` still finds it, and every bank
+    /// register any body is handed is promised and saved — by
+    /// [`Lowering::settle_promises`], which reads what the finished selection
+    /// took rather than what the file could have given. What moves is which
+    /// end of the list the first value is served from.
+    ///
+    /// # Why only a body that calls hands the bank out first
+    ///
+    /// The bank is worth something to a body exactly when something can
+    /// destroy a register, and the only thing that destroys one is entering
+    /// another body. A body that enters none is handed a file nothing can
+    /// reach into, so every register in it is as safe as every other and the
+    /// bank's one property buys nothing.
+    ///
+    /// What it costs is not nothing. A register of the bank is one this body
+    /// then owes its caller a reading of, so touching one is a store at
+    /// entry, a load at exit and the frame to hold them — and the allocator
+    /// takes from the end of this list, so a bank-first order handed the
+    /// bank's highest register to the very first value every leaf defined.
+    /// Every leaf in the tree paid a frame for a promise it made only because
+    /// the list was in that order.
+    ///
+    /// So a leaf takes its volatile registers first and reaches the bank only
+    /// where its own pressure runs the volatile half out. The file is the
+    /// same size either way and no body loses a register: what moves is which
+    /// register a body is handed first, and for a leaf that is the whole
+    /// difference between a frame and none.
+    fn reserve(&mut self, opening: Opening<'_>) {
+        let Opening {
+            calls,
+            options,
+            window,
+        } = opening;
         self.free.clear();
+        self.handed = 0;
         self.preserved = 0;
         self.banked = 0;
         let mut volatile = Vec::new();
@@ -514,10 +576,19 @@ impl Registers {
             }
         }
         bank.sort_unstable();
+        volatile.sort_unstable();
         self.preserved = promised;
         self.banked = bank.len();
-        self.free = volatile;
-        self.free.extend(bank);
+        match calls {
+            true => {
+                self.free = volatile;
+                self.free.extend(bank);
+            }
+            false => {
+                self.free = bank;
+                self.free.extend(volatile);
+            }
+        }
     }
 
     /// Answers the mask of registers this body promises to give back, and
@@ -598,7 +669,42 @@ impl Registers {
             .free
             .iter()
             .rposition(|register| !beside.contains(register))?;
-        Some(self.free.remove(position))
+        let register = self.free.remove(position);
+        self.hand(register);
+        Some(register)
+    }
+
+    /// Records that one register has been given to a value of this body.
+    ///
+    /// A body destroys every register it is ever handed, and it owes its
+    /// caller a reading of the ones the bank promises back. This is the only
+    /// place that fact is written down, and both doors out of the free list
+    /// pass through it, so the set cannot be one door's opinion.
+    ///
+    /// It never forgets. A register handed out and given back is still a
+    /// register this body wrote, so the set only grows: what
+    /// [`Self::release`] returns is a seat, not the writing that happened in
+    /// it.
+    #[inline]
+    fn hand(&mut self, register: u8) {
+        if let Some(bit) = saved::naming(usize::from(register)) {
+            self.handed |= bit;
+        }
+    }
+
+    /// Answers the bank registers this body actually destroyed, and nothing
+    /// where it destroyed none.
+    ///
+    /// [`Self::preserving`] is what the file *may* hand out and this is what
+    /// it *did*, so the two are the same question asked before and after the
+    /// selection. The prologue is written before the answer exists, which is
+    /// why the row it writes is come back to rather than decided here.
+    #[inline]
+    const fn handed_bank(&self) -> Option<u32> {
+        match self.handed {
+            0 => None,
+            held => Some(held),
+        }
     }
 
     /// Answers a free register of the bank a call gives back that none of
@@ -617,7 +723,9 @@ impl Registers {
             saved::naming(usize::from(*register)).is_some()
                 && !beside.contains(register)
         })?;
-        Some(self.free.remove(position))
+        let register = self.free.remove(position);
+        self.hand(register);
+        Some(register)
     }
 
     /// Hands one register back, ignoring a free register.
@@ -884,6 +992,28 @@ struct Priced {
     replayed: usize,
 }
 
+/// One emitted frame row, and the two words it may end up carrying.
+///
+/// A frame row is written before the body is selected and states a promise
+/// only the finished selection knows the truth of. Both readings are settled
+/// here at the point the row is emitted, so the pass that comes back to it
+/// asks one question — did this body destroy any of the bank — and never has
+/// to work out again what the row was for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Promise {
+    /// Which emitted row this is, as `Body::position` answered it.
+    at: usize,
+
+    /// The frame extent the row carries where the body destroyed some of the
+    /// bank, which is the extent it was emitted with.
+    promised_extent: u32,
+
+    /// What becomes of the row where the body destroyed none of the bank:
+    /// the frame extent it is written again with, or its absence where the
+    /// row has nothing left to do.
+    unpromised_extent: Option<u32>,
+}
+
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 /// What one lowered body answers about its own frame and calls.
 pub struct Shape {
@@ -995,7 +1125,23 @@ pub struct Lowering<'a, 'ctx> {
     /// first.
     pending_spread: Option<(usize, Vec<u8>, Vec<(u32, u32, Bank)>)>,
     pinned: HashMap<usize, u8>,
+    /// Every frame row whose promise is written again once the body is
+    /// selected, in the order they were emitted.
+    ///
+    /// A body has one prologue and as many epilogues as it has returns, and
+    /// all of them state the same promise, so all of them are here and all of
+    /// them are settled together. A row missing from this list is a row that
+    /// would keep the promise the file could have made rather than the one
+    /// the body made.
+    promises: Vec<Promise>,
     registers: Registers,
+    /// How many frame bytes the promise of the whole bank reserved.
+    ///
+    /// [`Lowering::reserve_saves`] widened the frame by this much so that the
+    /// saved registers would land above every slot the plan handed out. A
+    /// body that promises nothing wants none of it back, and this is what
+    /// says how much that is.
+    saved_bytes: u32,
     shape: Shape,
     slots: HashMap<usize, u32>,
     /// Where the frame's one lane window sits, and how wide it is.
@@ -1114,7 +1260,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             pending: None,
             pending_spread: None,
             pinned: HashMap::new(),
+            promises: Vec::new(),
             registers: Registers::new(environment.options),
+            saved_bytes: 0,
             shape: Shape::default(),
             slots: HashMap::new(),
             lane_window: None,
@@ -1170,12 +1318,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.arrange();
         self.survey()?;
         self.window = self.window()?;
-        self.registers.reserve(self.window, self.environment.options);
+        self.registers.reserve(Opening {
+            calls: self.shape.calls,
+            options: self.environment.options,
+            window: self.window,
+        });
         self.plan();
         self.open_labels();
         self.prologue()?;
         self.preload()?;
         self.blocks()?;
+        self.settle_promises()?;
         self.dominated()?;
         Ok((self.body, self.shape))
     }
@@ -2383,6 +2536,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(bytes) = bank.checked_next_multiple_of(align) else {
             return;
         };
+        self.saved_bytes = bytes;
         self.shape.frame_bytes = self.shape.frame_bytes.saturating_add(bytes);
     }
 
@@ -3134,6 +3288,100 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
     }
 
+    /// Records the row about to be pushed as the one that opens or closes
+    /// this body's whole frame.
+    ///
+    /// It carries the frame's extent as well as the bank, so what it becomes
+    /// where the bank goes unpromised depends on whether anything but the
+    /// bank asked for that frame. Where nothing did — no call to make and no
+    /// slot to hold — there is no frame either and the row goes away, which
+    /// is the two steps a leaf body stops paying.
+    #[inline]
+    fn fused_promise(&self) -> Promise {
+        let bare = self.shape.frame_bytes.saturating_sub(self.saved_bytes);
+        Promise {
+            at: self.body.position(),
+            promised_extent: self.shape.frame_bytes,
+            unpromised_extent: (bare != 0 || self.shape.calls).then_some(bare),
+        }
+    }
+
+    /// Records the row about to be pushed as the one that carries this
+    /// body's bank and nothing else.
+    ///
+    /// The frame beside it is its own row, emitted whether or not the bank is
+    /// promised, so a body that promises nothing wants this row gone rather
+    /// than emptied: an emptied one would open a second frame over the first.
+    #[inline]
+    fn bare_promise(&self) -> Promise {
+        Promise {
+            at: self.body.position(),
+            promised_extent: 0,
+            unpromised_extent: None,
+        }
+    }
+
+    /// Writes every frame row again against the promise the body actually
+    /// made, and takes back the ones left with nothing to say.
+    ///
+    /// # Why the promise is settled here and not written correctly the first
+    /// time
+    ///
+    /// A body owes its caller the bank registers it destroys, and it has
+    /// destroyed none of them at the point its prologue is emitted. So the
+    /// prologue promised every register the file could hand out, which is
+    /// never the wrong promise and is very often a much larger one than the
+    /// body earns: a leaf that reads three argument registers and returns
+    /// promised fifteen, which is fifteen stores at entry, fifteen loads at
+    /// exit and a hundred and twenty bytes of frame to hold them, for a body
+    /// that writes none of the fifteen.
+    ///
+    /// Selecting the body twice and telling the second selection what the
+    /// first destroyed answers a promise about another body — two selections
+    /// of one function are not one function twice, and that is what it
+    /// measured. This is one selection, read after it finished, so the set is
+    /// the set of the body that is being emitted.
+    fn settle_promises(&mut self) -> Result<()> {
+        let handed = self.registers.handed_bank();
+        for promise in ::core::mem::take(&mut self.promises) {
+            let Some(mask) = handed else {
+                let Some(extent) = promise.unpromised_extent else {
+                    self.body.retract(Retracted { at: promise.at })?;
+                    continue;
+                };
+                let Some(word) = saved::carried(saved::FrameSave {
+                    extent_bytes: extent,
+                    preserved_mask: 0,
+                }) else {
+                    bail!(
+                        Unsupported,
+                        "a frame of {extent} bytes carries no empty promise"
+                    );
+                };
+                self.body.rewrite_frame_word(FrameWord {
+                    at: promise.at,
+                    carried: word,
+                })?;
+                continue;
+            };
+            let Some(word) = saved::carried(saved::FrameSave {
+                extent_bytes: promise.promised_extent,
+                preserved_mask: mask,
+            }) else {
+                bail!(
+                    Unsupported,
+                    "a frame of {} bytes carries no promise of {mask:#x}",
+                    promise.promised_extent
+                );
+            };
+            self.body.rewrite_frame_word(FrameWord {
+                at: promise.at,
+                carried: word,
+            })?;
+        }
+        Ok(())
+    }
+
     /// Emits the frame and binds the body's parameters.
     ///
     /// Arguments past the register window arrive through the caller's frame,
@@ -3160,6 +3408,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 preserved_mask: preserved,
             })
         {
+            self.promises.push(self.fused_promise());
             self.body.push_frame_save(PushFrameSave { carried: word })?;
         } else {
             if self.shape.calls || self.shape.frame_bytes != 0 {
@@ -3171,6 +3420,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     preserved_mask: preserved,
                 })
             {
+                self.promises.push(self.bare_promise());
                 self.body.push_frame_save(PushFrameSave { carried: word })?;
             }
             if self.shape.frame_bytes != 0 {
@@ -11757,6 +12007,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 preserved_mask: preserved,
             })
         {
+            self.promises.push(self.fused_promise());
             self.body.pop_frame_restore(PopFrameRestore { carried: word })?;
         } else {
             if self.shape.frame_bytes != 0 {
@@ -11770,6 +12021,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     preserved_mask: preserved,
                 })
             {
+                self.promises.push(self.bare_promise());
                 self.body
                     .pop_frame_restore(PopFrameRestore { carried: word })?;
             }
@@ -13001,7 +13253,7 @@ fn spelled_type(ty: BasicTypeEnum<'_>) -> String {
 /// ask here, so none of them can hold a different opinion of what a call is.
 fn enters_another_body(instruction: InstructionValue<'_>) -> bool {
     if instruction.get_opcode() == InstructionOpcode::Call {
-        return !transparent(instruction) && !answered_by_rows_disabled(instruction);
+        return !transparent(instruction) && !answered_by_rows(instruction);
     }
     entered_as_operator(instruction)
 }

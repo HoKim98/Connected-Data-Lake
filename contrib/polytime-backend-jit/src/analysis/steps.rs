@@ -334,6 +334,27 @@ impl Bodies {
     /// A host that lends nothing answers nothing, and an image that carries no
     /// boundary record is placed the same either way, so a program with no
     /// allocator opens exactly as it did.
+    ///
+    /// # Why each door reads the refusal it was handed
+    ///
+    /// The three passes below refuse in some forty places between them and
+    /// every one of those refusals carries a source coordinate as a **value**:
+    /// [`::polytime_core::portable::error::Error`] holds a
+    /// [`::core::panic::Location`] its `Display` writes out, which is the one
+    /// thing that says which of the forty answered. That value reached this
+    /// door and did not leave it. The envelope was matched with `let Ok(..)
+    /// else` and the other two with `?`, and both spellings drop the whole
+    /// error: the `else` never binds it, and the `From` that `?` runs answers
+    /// `Error::from_kind`, which carries a category and writes nothing. So a
+    /// guest that would not open said `invalid data` and named this line,
+    /// which is the line that says a door refused and never which refusal it
+    /// was — one coordinate replacing another and telling a reader less.
+    ///
+    /// Each door now reads the refusal it was handed into its own words, so
+    /// the upstream coordinate travels in the message the log carries. The
+    /// category narrows to `InvalidData` at all three because that is what a
+    /// door onto an image answers, and no caller of this reads a kind off it;
+    /// what was missing was never the category but the place.
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "open_bodies",
         level = tracing::Level::INFO,
@@ -341,17 +362,32 @@ impl Bodies {
         err(Display),
     ))]
     pub fn open(program: &[u8]) -> Result<Self> {
-        let Ok(container::ExecutableContainer { header, sections }) =
-            container::decode(program)
-        else {
-            bail!(InvalidData, "not a polyasm container")
-        };
-        let linked = link::link(link::Linkable {
+        let container::ExecutableContainer { header, sections } =
+            match container::decode(program) {
+                Ok(opened) => opened,
+                Err(refused) => {
+                    bail!(InvalidData, "not a polyasm container: {refused}")
+                }
+            };
+        let linked = match link::link(link::Linkable {
             sections: &sections,
             header,
             heap_end: ::polytime_core::geometry::stack_base(),
-        })?;
-        let decoded = decode::decode(&linked.functions)?;
+        }) {
+            Ok(linked) => linked,
+            Err(refused) => {
+                bail!(InvalidData, "the image will not link: {refused}")
+            }
+        };
+        let decoded = match decode::decode(&linked.functions) {
+            Ok(decoded) => decoded,
+            Err(refused) => {
+                bail!(
+                    InvalidData,
+                    "the linked bodies will not decode: {refused}"
+                )
+            }
+        };
         let mut opened = Self {
             data: linked.data.clone(),
             entry: header.entry,

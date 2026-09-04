@@ -111,6 +111,13 @@ path = "src/bin/polyasm-llvm-emit/main.rs"
 # code with nothing said, so it is declared to need what it reports through.
 required-features = ["tracing"]
 
+# Stands only while `[dev-dependencies]` cannot be built, which is what shuts
+# `tests/steps.rs` and `tests/memory_runs.rs`. It answers the same question
+# they do and is removed the day they open again.
+[[bin]]
+name = "shape-census"
+path = "src/bin/shape-census/main.rs"
+
 [[bench]]
 harness = false
 name = "scenarios"

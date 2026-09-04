@@ -598,7 +598,14 @@ impl ModRm {
 }
 
 /// How far apart the elements a scaled index steps over sit.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive)]
+///
+/// The discriminant is the shift and not the factor, which is what a registry
+/// row states, so a row's scale arrives here through the derived conversion
+/// and a scale this processor cannot spell is refused by that conversion
+/// rather than folded into one it can.
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
+)]
 #[repr(u8)]
 pub enum Scale {
     /// One byte apart.
@@ -645,6 +652,18 @@ impl Sib {
             | (self.index.bits << index_field_bit())
             | self.base.bits
     }
+}
+
+/// The memory field that says a scaled index byte follows the operand byte.
+///
+/// The stack pointer's own field, which this encoding spends on saying "not
+/// this register, read the next byte instead". Stated here, beside the byte
+/// it announces, so a site forming an indexed address says what it means and
+/// no site anywhere writes the number.
+#[inline]
+#[must_use]
+pub fn scaled_index_follows() -> Field {
+    Register::Rsp.field()
 }
 
 /// One instruction of the arithmetic and logic group, named by the field it
@@ -871,6 +890,14 @@ pub enum Primary {
     CompareWithMemory = 0x39,
     /// Subtracts the memory field from the register field keeping the flags.
     CompareWithRegister = 0x3b,
+    /// Widens the doubleword the memory field names into the register field,
+    /// filling with its sign.
+    ///
+    /// The one widening this processor spells in the one-byte space, and the
+    /// only way a thirty-two-bit value reaches sixty-four bits carrying its
+    /// sign: every other widening of that width fills with zero, which a row
+    /// asking for the sign would be answered wrongly by.
+    SignExtendDoubleword = 0x63,
     /// Multiplies, reading the value as signed, by a doubleword that follows.
     MultiplySignedByImmediate = 0x69,
     /// The group of arithmetic and logic operations against a byte-wide
@@ -884,6 +911,13 @@ pub enum Primary {
     TestRegisterAgainstMemory = 0x85,
     /// Exchanges the register field with the memory field.
     Exchange = 0x87,
+    /// Writes the low byte of the register field into the memory field.
+    ///
+    /// Stated apart from [`Self::Store`] because the two are different
+    /// opcodes and not one opcode at two widths: no prefix narrows a store to
+    /// a single byte, so a row writing one byte writes this and a row that
+    /// reached for the wide spelling would write four.
+    StoreByte = 0x88,
     /// Writes the register field into the memory field.
     Store = 0x89,
     /// Writes the memory field into the register field.
@@ -1074,6 +1108,19 @@ impl Escaped {
     pub fn conditioned(self, conditioned: Conditioned) -> u8 {
         u8::from(self) | u8::from(conditioned.condition)
     }
+
+    /// The byte this opcode is when the register it names is folded into its
+    /// own low bits.
+    ///
+    /// The two-byte space's own [`Primary::folded`]: one opcode here carries
+    /// a register in its low bits rather than in an operand byte, the upper
+    /// half of the file is still named by the prefix, and so the fold takes
+    /// the low three bits and the caller writes the prefix beside it.
+    #[inline]
+    #[must_use]
+    pub fn folded(self, folded: Folded) -> u8 {
+        u8::from(self) | folded.register.field().bits
+    }
 }
 
 /// The condition one opcode carries in its own low bits.
@@ -1158,6 +1205,47 @@ impl Selector {
 #[must_use]
 pub const fn lock() -> u8 {
     0xf0
+}
+
+/// The prefix that makes a bit-scanning opcode count rather than scan.
+///
+/// Three opcodes of the two-byte space carry two instructions apiece, told
+/// apart by this byte. Without it they scan for a set bit and say nothing at
+/// all about a word that has none; with it they count, and a word of nothing
+/// counts to the width. The counting spelling is the one a guest's rows
+/// mean, because a guest asks what a word of nothing counts and the scanning
+/// spelling has no answer to give.
+///
+/// [`Escaped::CountSetBits`] has no scanning spelling at all and is reached
+/// only through this byte, which is why the byte is named here rather than
+/// left for each row to write: an opcode that cannot be spelled without a
+/// prefix is an opcode whose prefix is part of naming it.
+///
+/// Stated apart from [`repeat`] and from [`Selector`] though all three are
+/// the same byte, for the reason those two are stated apart from each other.
+/// A site reaching this one through the string prefix would be saying
+/// "repeat" about an instruction that runs once, and a site reaching it
+/// through the selector would be naming a floating-point precision to count
+/// the set bits of an integer.
+#[inline]
+#[must_use]
+pub const fn counting() -> u8 {
+    0xf3
+}
+
+/// The prefix that makes the operands of the instruction after it two bytes
+/// wide.
+///
+/// Stated apart from [`Selector`] even though the two are the same byte, for
+/// the reason [`repeat`] is stated apart from it: before an opcode of the
+/// two-byte space that byte selects a packed spelling, and before one of the
+/// one-byte space it narrows the operands to a word. A row that reached the
+/// narrowing through the selector would be naming a floating-point choice to
+/// write two bytes of an integer.
+#[inline]
+#[must_use]
+pub const fn operand_word() -> u8 {
+    0x66
 }
 
 /// The prefix that runs a string operation until the counter reaches nothing.
@@ -1356,6 +1444,23 @@ pub const fn linear_memory() -> Register {
 #[must_use]
 pub const fn scratch() -> Register {
     Register::Rax
+}
+
+/// The host register this machine forms an address in.
+///
+/// [`scratch`] is one register, and a row that reaches the guest's memory
+/// holds two things at once: where it is writing and what it is writing
+/// there. This is the first of those, and it is a role of its own rather
+/// than a second use of [`scratch`] because a row that folded the two would
+/// have formed its address and then written over it.
+///
+/// It stands outside [`HELD`], so a guest register is never what a row finds
+/// here; and this platform obliges a body to leave it as it was found, so a
+/// row that writes it puts it on the stack first and takes it back after.
+#[inline]
+#[must_use]
+pub const fn address_scratch() -> Register {
+    Register::R15
 }
 
 /// The host register the guest's frame pointer sits in.
@@ -1688,6 +1793,57 @@ impl Assembler<'_> {
         }
     }
 
+    /// Writes the operand byte, the scaled index and the displacement one
+    /// address formed from a base and a shifted index needs.
+    ///
+    /// [`Self::address`] one register further. That one spells a scaled index
+    /// only where the base's own field would otherwise be unreadable and puts
+    /// nothing in it; this one is written where a row *has* an index, so the
+    /// byte is always spent and carries the register and the shift the row
+    /// named.
+    ///
+    /// The mode is read off the displacement through [`Memory::mode`], the
+    /// same reading the unindexed spelling takes, because the rule that a
+    /// base whose field names the base pointer has no displacement-free
+    /// spelling holds on this side of the scaled index byte too.
+    #[inline]
+    pub fn indexed_address(&mut self, address: IndexedAddress) -> Result<()> {
+        let memory = Memory {
+            base: address.base,
+            displacement: address.displacement,
+        };
+        let mode = memory.mode();
+        self.modrm(ModRm {
+            mode,
+            register: address.register,
+            memory: scaled_index_follows(),
+        })?;
+        self.sib(Sib {
+            scale: address.scale,
+            index: address.index.field(),
+            base: address.base.field(),
+        })?;
+        match mode {
+            Mode::Indirect | Mode::Direct => Ok(()),
+            Mode::DisplacementByte => {
+                let Ok(value) = i8::try_from(address.displacement) else {
+                    bail!(
+                        InvalidInput,
+                        "an indexed address said one byte of displacement and \
+                         carried {}",
+                        address.displacement
+                    )
+                };
+                self.displacement_byte(DisplacementByte { value })
+            }
+            Mode::DisplacementDoubleword => {
+                self.displacement_doubleword(DisplacementDoubleword {
+                    value: address.displacement,
+                })
+            }
+        }
+    }
+
     /// Leaves four empty bytes where a transfer's displacement belongs and
     /// answers where the hole sits.
     ///
@@ -1771,6 +1927,27 @@ pub struct Address {
     pub register: Field,
     /// The address the memory field and what follows it name.
     pub memory: Memory,
+}
+
+/// One address formed from a base, an index shifted by a scale and a
+/// displacement, and the register field the operand byte carries beside it.
+///
+/// A type of its own rather than a slot added to [`Address`]: an address with
+/// an index and one without are spelled by different bytes, and a single type
+/// carrying an optional index would make every site that formed an address
+/// say whether it had one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct IndexedAddress {
+    /// The register field of the operand byte.
+    pub register: Field,
+    /// The register the address is formed from.
+    pub base: Register,
+    /// The register the index is read out of.
+    pub index: Register,
+    /// How far the index is shifted before it is added.
+    pub scale: Scale,
+    /// How far from base and index together the address sits.
+    pub displacement: i32,
 }
 
 #[cfg(test)]

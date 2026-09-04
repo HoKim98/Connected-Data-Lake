@@ -32,17 +32,53 @@
 //! six each. Fifteen more seats is fifteen fewer evictions, and an eviction
 //! is a store and a load at every reading.
 //!
-//! One got longer, and it is the one that says what the promise costs where
-//! nothing needs it: `broadcast_from_a_load` is four steps of work and is now
-//! six, the two being the frame row that carries the promise and the restore
-//! that pays it. A body with nothing to spill pays them anyway. That is the
-//! whole cost, it is two steps, and `benchmarks/progressing/reserve-arm-bench.sh`
-//! measured it at nothing a guest can see — with the sentence that narrows
-//! how far the measurement reaches written where the change is, in
-//! `Registers::reserve`.
-//!
 //! `lowest_lane_that_differs` did not move at all, which is the lane file
 //! saying the bank is an integer question.
+//!
+//! # What a leaf stopped paying for the bank
+//!
+//! Handing every body the bank cost the one body below that needs none of it.
+//! `broadcast_from_a_load` is four steps of work and was six, the two being
+//! the frame row that carried the promise and the restore that paid it, and
+//! a body with nothing to spill paid them anyway.
+//!
+//! It pays neither now, and neither does any other leaf. Two readings that
+//! were guesses became answers, and the numbers below moved only where a
+//! guess had been wrong.
+//!
+//! The promise is the set of bank registers a body destroys, and the prologue
+//! that states it is written before the body has destroyed anything, so it
+//! promised every register the file could hand out. `Lowering::settle_promises`
+//! writes those rows again once the body is selected, against the set the
+//! selection actually took, and takes the row back where that set is empty
+//! and the frame had no other reason to exist. One selection, read after it
+//! finished — not the body selected twice, which answers a promise about
+//! another body.
+//!
+//! The order is the second. The allocator takes from the end of the free
+//! list, the bank sat at the end, and so the bank's highest register went to
+//! the first value every body defined — including every body that enters no
+//! other body, where nothing can destroy a register and the bank's one
+//! property buys nothing at all. A leaf now takes its volatile registers
+//! first and reaches the bank only where its own pressure runs them out.
+//!
+//! What that is worth is not the two steps. A promise of fifteen registers is
+//! fifteen stores at entry, fifteen loads at exit and a hundred and twenty
+//! bytes of frame; the four counted runs over memory below were four steps
+//! and thirty accesses each, and are two steps and none.
+//!
+//! # The counted runs
+//!
+//! `memory_runs.rs` beside this one judges that each of the five names for a
+//! run over memory becomes exactly one row and no call and no loop, and says
+//! nothing about what stands around that row. The four recorded here are what
+//! the surroundings cost: a copy that is one row in a body of two is a copy
+//! whose whole body is the row and the return.
+//!
+//! `a_run_is_ordered` is three and not two because `MemoryCompare` is the one
+//! of the four that answers a register, and the register the selection seats
+//! its answer in is not the one the convention returns in, so a move stands
+//! between them.
 
 #![feature(const_trait_impl)]
 
@@ -70,6 +106,9 @@ const LANE_ELSEWHERE: &str = include_str!("fixtures/vector-lane-elsewhere.ll");
 
 /// One lane written where the register's own width is named.
 const LANE_WRITTEN: &str = include_str!("fixtures/vector-lane-written.ll");
+
+/// Each counted run over memory, asked alone with a count no pass can fold.
+const MEMORY_RUNS: &str = include_str!("fixtures/memory-runs.ll");
 
 /// One body, and how many steps this frontend spells it as.
 struct Shaped {
@@ -154,13 +193,37 @@ const SHAPES: &[Shaped] = &[
         source: LANE_ELSEWHERE,
         entry: "broadcast_from_a_load",
         body: "broadcast_from_a_load",
-        steps: steps(6),
+        steps: steps(4),
     },
     Shaped {
         source: LANE_WRITTEN,
         entry: "lanes_written_into_a_register",
         body: "lanes_written_into_a_register",
         steps: steps(16),
+    },
+    Shaped {
+        source: MEMORY_RUNS,
+        entry: "a_run_is_copied",
+        body: "a_run_is_copied",
+        steps: steps(2),
+    },
+    Shaped {
+        source: MEMORY_RUNS,
+        entry: "a_run_is_moved",
+        body: "a_run_is_moved",
+        steps: steps(2),
+    },
+    Shaped {
+        source: MEMORY_RUNS,
+        entry: "a_run_is_filled",
+        body: "a_run_is_filled",
+        steps: steps(2),
+    },
+    Shaped {
+        source: MEMORY_RUNS,
+        entry: "a_run_is_ordered",
+        body: "a_run_is_ordered",
+        steps: steps(3),
     },
 ];
 

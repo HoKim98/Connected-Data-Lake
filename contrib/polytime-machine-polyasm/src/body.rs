@@ -53,6 +53,14 @@ struct Pending {
     operands: Vec<u8>,
     /// Where its transfer's distance is to be written, if it has one.
     patch: Option<Patch>,
+    /// Whether the body took this row back before it closed.
+    ///
+    /// A retracted row is still in this list because everything that names a
+    /// row names it by the position it was pushed at — a bound label, a
+    /// relocation's instruction — and removing an element would move every
+    /// one of those. It contributes no bytes and becomes no record, so a
+    /// label bound to it lands on the next row that does.
+    retracted: bool,
 }
 
 /// Where a label's resolved displacement is written.
@@ -107,6 +115,45 @@ pub struct PushFrameSave {
 pub struct PopFrameRestore {
     /// The packed extent and preserved set, as the format spells it.
     pub carried: u32,
+}
+
+/// One already-pushed row's four-byte word, written again.
+///
+/// # Why a body writes a word twice
+///
+/// A prologue states what the body promises its caller, and a body promises
+/// exactly the callee-saved registers it destroys. Which those are is not
+/// known while the prologue is being written — the first row of the body is
+/// emitted before the register that decides the promise has been handed to
+/// anything — so the frontend writes what it can and comes back.
+///
+/// The alternative is to select the body twice and tell the second selection
+/// what the first destroyed, and that answers a promise about another body:
+/// two selections of one function are not the same function twice. This is
+/// one selection, read after it finished.
+///
+/// The word is four bytes and stays four bytes, so nothing this moves can
+/// change where any other row lands.
+pub struct FrameWord {
+    /// Which pushed row is written again, as [`Body::position`] answered it.
+    pub at: usize,
+    /// The word that row is to carry instead of the one it was pushed with.
+    pub carried: u32,
+}
+
+/// One already-pushed row the body takes back before it closes.
+///
+/// A prologue that promises nothing is a prologue with no row in it, and a
+/// row carrying an empty promise is not the same thing: it is a step a
+/// machine performs, and a leaf body that saves nothing and allocates nothing
+/// pays two of them, one at each end. So the emptiness is answered by the
+/// row's absence.
+///
+/// The row keeps its position and contributes nothing. See [`Pending`] for
+/// why it is not removed.
+pub struct Retracted {
+    /// Which pushed row is taken back, as [`Body::position`] answered it.
+    pub at: usize,
 }
 
 /// How far a row opens the stack.
@@ -226,6 +273,7 @@ impl Body {
             opcode,
             operands: record.operands,
             patch,
+            retracted: false,
         });
         Ok(())
     }
@@ -536,6 +584,58 @@ impl Body {
         )
     }
 
+    /// Answers the position the next row pushed will take.
+    ///
+    /// What [`FrameWord`] and [`Retracted`] name a row by. It is asked before
+    /// the row is pushed rather than answered by the push, so that every
+    /// emitter here keeps the one return type it has and a caller that wants
+    /// no position pays nothing for one.
+    #[inline]
+    #[must_use]
+    pub fn position(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Writes one already-pushed row's four-byte word again.
+    ///
+    /// Refuses a position no row stands at, and refuses a row whose operands
+    /// are not one four-byte word: a rewrite that changed an operand length
+    /// would move every row after it, and every distance already measured
+    /// against them.
+    pub fn rewrite_frame_word(&mut self, row: FrameWord) -> Result<()> {
+        let FrameWord { at, carried } = row;
+        let Some(pending) = self.pending.get_mut(at) else {
+            bail!(InvalidInput, "no row stands at {at}");
+        };
+        let written = carried.to_le_bytes();
+        if pending.operands.len() != written.len() {
+            bail!(
+                InvalidInput,
+                "the row at {at} carries {} operand bytes and not one word",
+                pending.operands.len()
+            );
+        }
+        pending.operands.copy_from_slice(&written);
+        Ok(())
+    }
+
+    /// Takes one already-pushed row back.
+    ///
+    /// Refuses a position no row stands at. A row already taken back is taken
+    /// back again without complaint, because the question the caller asked is
+    /// whether the row is gone and it is.
+    pub fn retract(&mut self, row: Retracted) -> Result<()> {
+        let Retracted { at } = row;
+        let Some(pending) = self.pending.get_mut(at) else {
+            bail!(InvalidInput, "no row stands at {at}");
+        };
+        if pending.patch.is_some() {
+            bail!(InvalidInput, "the row at {at} carries a transfer");
+        }
+        pending.retracted = true;
+        Ok(())
+    }
+
     /// Emits the row that grows the frame by a length in bytes.
     #[inline]
     pub fn stack_alloc32(&mut self, row: StackAlloc32) -> Result<()> {
@@ -749,9 +849,17 @@ impl Body {
     /// the operand instead would land every call short by the opcode width.
     pub fn finish(mut self) -> Result<Emitted> {
         let mut starts = Vec::with_capacity(self.pending.len() + 1);
+        let mut placed = Vec::with_capacity(self.pending.len());
         let mut pc = 0_u32;
+        let mut written = 0;
         for pending in &self.pending {
             starts.push(pc);
+            if pending.retracted {
+                placed.push(None);
+                continue;
+            }
+            placed.push(Some(written));
+            written += 1;
             let advance = u32::from(self.operand_offset)
                 + u32::from_usize_or_max(pending.operands.len());
             match pc.checked_add(advance) {
@@ -790,6 +898,9 @@ impl Body {
         }
         let mut records = Vec::with_capacity(self.pending.len());
         for pending in &self.pending {
+            if pending.retracted {
+                continue;
+            }
             let operands = pending.operands.clone();
             let advance =
                 self.operand_offset + u16::from_usize_or_max(operands.len());
@@ -806,8 +917,12 @@ impl Body {
         };
         let mut relocations = Vec::with_capacity(self.sites.len());
         for site in &self.sites {
+            let Some(Some(record)) = placed.get(site.instruction).copied()
+            else {
+                bail!(InvalidData, "relocation names a row the body took back");
+            };
             let Some(offset) = stream.operand_wire_offset(OperandSite {
-                instruction: site.instruction,
+                instruction: record,
                 operand: site.operand,
             }) else {
                 bail!(InvalidData, "relocation names no emitted operand");
