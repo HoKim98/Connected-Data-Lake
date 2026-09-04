@@ -37,7 +37,10 @@ use ::polytime_core::{
     environment::Environment,
     machine::{Called, Emitter, Machine, Promoted, Trapped},
     placement::{Demands, Needs, Placed},
-    plugin::{Guard, Refusal, Refused},
+    plugin::{
+        Admitting, Counted, Guard, Refusal, Refused, Stretch, Touched,
+        admitted,
+    },
     portable::site::Site,
 };
 use ::wasm_direct_core::{
@@ -239,7 +242,7 @@ pub enum Shape {
     /// *are* the moves as well as the entry. Directing all five as one shape
     /// that dropped the registers entered every callee with whatever its
     /// argument registers last held.
-    Call(u8),
+    Call(usize),
     /// Whatever record a register names is entered.
     CallIndirect,
     /// A host operation is entered.
@@ -322,7 +325,13 @@ pub struct Framed {
     /// How many bytes the frame moves by.
     pub bytes: u32,
     /// The callee-saved bank this directive moves between file and frame.
-    pub preserved: u32,
+    ///
+    /// A [`::polyasm_format::register::RegisterSet`] and not the wire word it
+    /// arrives as, for the reason the two fields are named at all: the extent
+    /// beside it is a `u32` too, and a set of registers written into a byte
+    /// count type-checks. The word is spelled back out only where the format
+    /// itself stores one.
+    pub preserved: ::polyasm_format::register::RegisterSet,
 }
 
 /// Answers whether one step combines its left operand with a constant.
@@ -363,21 +372,30 @@ const fn combines_constant(opcode: Opcode) -> bool {
 /// columns are what the registry will still be saying after the next row
 /// joins it.
 ///
+/// **Which** of the three a schema is answering is
+/// [`crate::schema::Constant`] and no longer a `match` here with a `_` arm.
+/// That arm read the immediate field for every schema nobody had placed,
+/// which is a silent answer and not a refusal: a schema added afterwards that
+/// puts its constant in the auxiliary word would have been read as whatever
+/// the immediate field happened to hold, at every row of it, with nothing
+/// saying so. The placement now happens in the one exhaustive match over the
+/// schema column, where a new schema stops the build.
+///
 /// Public because this is the one statement of where an arithmetic step's
 /// constant lives, and it is read twice: once here, on the way to a machine,
 /// and once by `polytime-backend-interpret`, on the way to being performed. A
 /// second copy of it stood in the interpreter and disagreed with this one at
 /// two shapes, which no round trip through the decoder could tell apart.
 pub fn immediate_of(step: &Step) -> i64 {
-    match step.opcode.operand_layout() {
-        OperandLayout::PackedU6 => step.aux.to_i64(),
-        OperandLayout::TwoRegistersU32 => {
+    match crate::schema::schema(step.opcode).constant {
+        crate::schema::Constant::Immediate => step.immediate,
+        crate::schema::Constant::Packed => step.aux.to_i64(),
+        crate::schema::Constant::Auxiliary => {
             match immediate::immediate(step.opcode) {
                 Some(Immediate::Signed) => step.aux.to_signed().to_i64(),
                 Some(Immediate::Unsigned) | None => step.aux.to_i64(),
             }
         }
-        _ => step.immediate,
     }
 }
 
@@ -414,7 +432,10 @@ fn constant_of(step: &Step) -> Option<u64> {
             | OperandLayout::Site
             | OperandLayout::Target
             | OperandLayout::Record
-            | OperandLayout::RegistersTarget(_)
+            | OperandLayout::OneRegisterRecord
+            | OperandLayout::TwoRegistersRecord
+            | OperandLayout::ThreeRegistersRecord
+            | OperandLayout::FourRegistersRecord
             | OperandLayout::Register
             | OperandLayout::RegisterTarget
             | OperandLayout::RegisterDisplacement
@@ -730,7 +751,9 @@ pub fn framed(step: &Step) -> Result<Option<Moves>> {
         direction,
         framed: Framed {
             bytes,
-            preserved: step.aux,
+            preserved: ::polyasm_format::register::RegisterSet::from_word(
+                step.aux,
+            ),
         },
     }))
 }
@@ -772,27 +795,48 @@ struct Neighbours<'a> {
 /// [`framed`]'s answer and is not read again here.
 ///
 /// An access is held to **every** permission its direction names, and the
-/// registry names three directions. This asked `admits_access` where the
-/// direction was `Read` and `admits_write` everywhere else, which is two
-/// answers to three questions: a read-modify-write touches the cell both ways
-/// and was never held to the read permission at all, so a guard that admitted
-/// writes in a range and refused reads outside it let every atomic accumulate
-/// read wherever it liked. Two `bool`s read off the three, and the refusal
-/// names which half was declined.
+/// registry names three directions. Which permissions those are is
+/// [`::polytime_core::plugin::admitted`]'s answer and is not read again here:
+/// this walk hands over the touch and the direction and receives the first
+/// refusal, so a direction added to the registry is a compile error in that
+/// one place rather than a pair of `bool`s here that silently answers two of
+/// three. A counted run is the one shape whose halves name **different**
+/// bytes, so it asks twice — the write permission at the destination base and
+/// the read permission at the source base — and each half hands over the one
+/// direction it is.
 ///
-/// The registry's memory column has two shapes and only one of them is bounded
-/// here. A fixed-width access names a [`Span`], which is what
-/// `admits_access` and `admits_write` are declared to take; a **counted run**
-/// names none, because its length arrives in a register and is not a fact
-/// about the instruction. So the four counted-run rows pass through this with
-/// `admits_opcode` asked and neither range permission asked at all, and no
-/// guard in this tree can bound where a `memcpy` writes. That is not something
-/// this crate can close: it is a method `::polytime_core::plugin::Guard` does
-/// not declare, and the parameters it would take (a base register and a count
-/// register) are not numbers a walk holds. It is measured rather than papered
-/// over — see the permission adjudication beside this crate's tests — and
-/// refusing every counted run instead would be a default that trades a hole
-/// for a machine handed nothing.
+/// The permission is asked off the registry's **own** memory column and not
+/// off [`passes::access`]. Those two answers are not the same question.
+/// `passes::access` is a *placement* filter — it says whether this pass's cell
+/// model can fold the row — and it drops every atomic, every address this
+/// model cannot form, and every big-endian row. Asking the guard through it
+/// made a row's bound depend on whether a constant-folding pass understood the
+/// row, so a row the pass declined to fold reached the tail as a plain shape
+/// and was bounded by nothing. On this guest that was seven live steps — four
+/// atomic read-modify-writes, one atomic load and two atomic stores — every
+/// one of which names a [`Span`] the guard was declared to take and none of
+/// which was ever handed one. The gate is now the registry's column, and the
+/// placement filters below decide only the shape.
+///
+/// The registry's memory column has two shapes and **both** are bounded here.
+/// A fixed-width access states its own byte count; a counted run states none,
+/// because its length arrives in a register. That second shape used to pass
+/// through with `admits_opcode` asked and neither range permission asked at
+/// all, so no guard in this tree could bound where a `memcpy` wrote — the
+/// permission took a byte count and a run had none to give.
+/// `::polytime_core::plugin::Stretch` is that pair closed, and a run is now
+/// handed over as the two registers that are the whole of what it states: the
+/// base its first byte is addressed through and the count carrying how far it
+/// reaches.
+///
+/// Which register is which is the row's own operand schema and is resolved
+/// here rather than by the guard. Both counted-run schemas name the written
+/// base at slot zero and the count at slot two; slot one is a **source
+/// address** where the row copies and a **fill value** where it fills, which
+/// `Run::fill` is what tells apart. So a copy asks the write permission at its
+/// destination and the read permission at its source, and a fill asks the
+/// write permission alone — asking a read at a fill's slot one would be
+/// bounding an address the row does not have.
 fn shape_of<G>(named: &Shaping<'_, G>) -> Result<Shape>
 where
     G: Guard + ?Sized,
@@ -814,63 +858,96 @@ where
         })?;
         return Ok(Shape::Refused);
     }
+    if let Some(bounded) = ::polyasm_format::access::access(step.opcode) {
+        if let Some(refusal) = admitted(Admitting {
+            guard: plugin,
+            touched: Touched {
+                offset: step.immediate,
+                stretch: Stretch::Fixed(bounded.width),
+                atomic: bounded.atomic,
+            },
+            direction: bounded.direction,
+        }) {
+            plugin.refuse(Refused {
+                site: Site {
+                    function: record,
+                    pc: step.pc,
+                },
+                refusal,
+            })?;
+            return Ok(Shape::Refused);
+        }
+    }
     if let Some(access) = passes::access(step.opcode) {
-        let reads = !matches!(access.direction, Direction::Write);
-        let writes = !matches!(access.direction, Direction::Read);
-        if reads && !plugin.admits_access(step.immediate, access.width) {
-            plugin.refuse(Refused {
-                site: Site {
-                    function: record,
-                    pc: step.pc,
-                },
-                refusal: Refusal::Access,
-            })?;
-            return Ok(Shape::Refused);
-        }
-        if writes && !plugin.admits_write(step.immediate, access.width) {
-            plugin.refuse(Refused {
-                site: Site {
-                    function: record,
-                    pc: step.pc,
-                },
-                refusal: Refusal::Write,
-            })?;
-            return Ok(Shape::Refused);
-        }
         return Ok(match access.direction {
             Direction::Read => Shape::Load,
             Direction::Write | Direction::ReadModifyWrite => Shape::Store,
         });
     }
     if let Some(access) = passes::vector_access(step.opcode) {
-        let reads = !matches!(access.direction, Direction::Write);
-        let writes = !matches!(access.direction, Direction::Read);
-        if reads && !plugin.admits_access(step.immediate, access.width) {
-            plugin.refuse(Refused {
-                site: Site {
-                    function: record,
-                    pc: step.pc,
-                },
-                refusal: Refusal::Access,
-            })?;
-            return Ok(Shape::Refused);
-        }
-        if writes && !plugin.admits_write(step.immediate, access.width) {
-            plugin.refuse(Refused {
-                site: Site {
-                    function: record,
-                    pc: step.pc,
-                },
-                refusal: Refusal::Write,
-            })?;
-            return Ok(Shape::Refused);
-        }
         return Ok(match access.direction {
             Direction::Read => Shape::Load,
             Direction::Write | Direction::ReadModifyWrite => Shape::Store,
         });
     }
-    if ::polyasm_format::access::run(step.opcode).is_some() {
+    if let Some(run) = ::polyasm_format::access::run(step.opcode) {
+        let (Some(destination), Some(beside), Some(count)) = (
+            step.regs.first().copied().flatten(),
+            step.regs.get(1).copied().flatten(),
+            step.regs.get(2).copied().flatten(),
+        ) else {
+            bail!(
+                InvalidData,
+                "a counted run carries fewer registers than the three its \
+                 operand schema declares, so there is no base and no count to \
+                 bound it by"
+            )
+        };
+        if let Some(refusal) = admitted(Admitting {
+            guard: plugin,
+            touched: Touched {
+                offset: step.immediate,
+                stretch: Stretch::Run(Counted {
+                    base: destination,
+                    count,
+                }),
+                atomic: None,
+            },
+            direction: Direction::Write,
+        }) {
+            plugin.refuse(Refused {
+                site: Site {
+                    function: record,
+                    pc: step.pc,
+                },
+                refusal,
+            })?;
+            return Ok(Shape::Refused);
+        }
+        let read = run.fill.is_none().then_some(Touched {
+            offset: step.immediate,
+            stretch: Stretch::Run(Counted {
+                base: beside,
+                count,
+            }),
+            atomic: None,
+        });
+        if let Some(refusal) = read.and_then(|touched| {
+            admitted(Admitting {
+                guard: plugin,
+                touched,
+                direction: Direction::Read,
+            })
+        }) {
+            plugin.refuse(Refused {
+                site: Site {
+                    function: record,
+                    pc: step.pc,
+                },
+                refusal,
+            })?;
+            return Ok(Shape::Refused);
+        }
         return Ok(Shape::MemoryRun);
     }
     Ok(match step.opcode {
@@ -955,8 +1032,13 @@ where
         }
         opcode if ::polyasm_format::transfer::calls_direct(opcode) => {
             match opcode.operand_layout() {
-                OperandLayout::Record => Shape::Call(0),
-                OperandLayout::RegistersTarget(named) => Shape::Call(named),
+                OperandLayout::Record
+                | OperandLayout::OneRegisterRecord
+                | OperandLayout::TwoRegistersRecord
+                | OperandLayout::ThreeRegistersRecord
+                | OperandLayout::FourRegistersRecord => {
+                    Shape::Call(step.call_arguments())
+                }
                 _ => {
                     plugin.refuse(Refused {
                         site: Site {
@@ -1061,7 +1143,7 @@ where
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "direct_record",
     level = tracing::Level::INFO,
-    skip(bodies, body, plugin, machine, scratch),
+    skip(named),
     err(Display),
 ))]
 pub fn direct<M, G>(named: Directing<'_, '_, M, G>) -> Result<u32>
@@ -1195,7 +1277,7 @@ where
             registers: step.regs,
             immediate: step.immediate,
             aux: step.aux,
-            wide: Some(bodies.mask_of(step)),
+            wide: bodies.mask_of(step),
             site: step.pc,
             target: if step.reads_target()
                 && !::polyasm_format::transfer::calls(step.opcode)
@@ -1214,7 +1296,7 @@ where
                 issued: &Issue {
                     opcode: FRAME_OPENED,
                     immediate: i64::from(framed.bytes),
-                    aux: framed.preserved,
+                    aux: framed.preserved.word(),
                     wide: None,
                     target: None,
                     ..spelled
@@ -1225,7 +1307,7 @@ where
                 issued: &Issue {
                     opcode: FRAME_CLOSED,
                     immediate: i64::from(framed.bytes),
-                    aux: framed.preserved,
+                    aux: framed.preserved.word(),
                     wide: None,
                     target: None,
                     ..spelled
@@ -1915,13 +1997,28 @@ fn liveness(named: Liveness<'_, '_>) -> Result<()> {
             let leaving = match (surrenders(shape), shape) {
                 (true, _) => EVERY_REGISTER,
                 (false, Shape::Jump) => match at(step.target) {
-                    Some(there) => into.get(there).copied().unwrap_or_default(),
+                    Some(there) => {
+                        let Some(landed) = into.get(there).copied() else {
+                            bail!(
+                                InvalidData,
+                                "a jump lands where no arriving set is held"
+                            )
+                        };
+                        landed
+                    }
                     None => EVERY_REGISTER,
                 },
                 (false, Shape::Branch) => {
                     let taken = match at(step.target) {
                         Some(there) => {
-                            into.get(there).copied().unwrap_or_default()
+                            let Some(landed) = into.get(there).copied() else {
+                                bail!(
+                                    InvalidData,
+                                    "a branch lands where no arriving set is \
+                                     held"
+                                )
+                            };
+                            landed
                         }
                         None => EVERY_REGISTER,
                     };
@@ -1936,8 +2033,12 @@ fn liveness(named: Liveness<'_, '_>) -> Result<()> {
                     None => EVERY_REGISTER,
                 },
             };
-            let reads = read.get(position).copied().unwrap_or(EVERY_REGISTER);
-            let writes = written.get(position).copied().unwrap_or_default();
+            let Some(reads) = read.get(position).copied() else {
+                bail!(InvalidData, "a planned position names no read set")
+            };
+            let Some(writes) = written.get(position).copied() else {
+                bail!(InvalidData, "a planned position names no written set")
+            };
             let arriving = reads | (leaving & !writes);
             let Some(before) = out.get_mut(position) else {
                 bail!(InvalidData, "a planned position holds no leaving set")
@@ -2062,16 +2163,26 @@ fn chained(named: Chaining<'_, '_>) -> Result<()> {
             for writes in span {
                 defined |= *writes;
             }
-            let entering =
-                arriving.get(*head).copied().unwrap_or(EVERY_REGISTER);
+            let Some(entering) = arriving.get(*head).copied() else {
+                bail!(
+                    InvalidData,
+                    "a back edge names a head holding no arriving set"
+                )
+            };
             let carried = entering & defined;
             if carried == 0 {
                 continue;
             }
             for position in *head..=tail {
-                let writes = written.get(position).copied().unwrap_or_default();
-                let reads =
-                    read.get(position).copied().unwrap_or(EVERY_REGISTER);
+                let Some(writes) = written.get(position).copied() else {
+                    bail!(
+                        InvalidData,
+                        "a spanned position names no written set"
+                    )
+                };
+                let Some(reads) = read.get(position).copied() else {
+                    bail!(InvalidData, "a spanned position names no read set")
+                };
                 if writes & carried == 0 || reads & carried == 0 {
                     continue;
                 }
@@ -2421,9 +2532,7 @@ impl Environment for Counting {
     #[inline]
     fn call(
         &mut self,
-        _ordinal: u32,
-        _arguments: &[u64],
-        _answers: &mut [u64],
+        _calling: ::polytime_core::environment::Calling<'_>,
     ) -> Result<usize> {
         bail!(Unsupported, "a counter runs nothing")
     }
@@ -2477,15 +2586,17 @@ impl Emitter for Counting {
     #[inline]
     fn select(
         &self,
-        _opcode: &::polyasm_format::operands::OpCode<'_>,
-        _into: &mut [Self::Emit],
+        _selecting: ::polytime_core::machine::Selecting<'_, '_, Self::Emit>,
     ) -> Result<usize> {
         bail!(Unsupported, "a counter selects no instruction")
     }
 
     /// Refuses, for the reason [`Emitter::select`] does here.
     #[inline]
-    fn finish(&self, _emits: &[Self::Emit], _into: &mut [u8]) -> Result<usize> {
+    fn finish(
+        &self,
+        _finishing: ::polytime_core::machine::Finishing<'_, Self::Emit>,
+    ) -> Result<usize> {
         bail!(Unsupported, "a counter writes no byte")
     }
 
@@ -2571,7 +2682,7 @@ fn escapes_through(named: &Moving<'_>) -> u32 {
         }
         Shape::Call(carried) => {
             let mut named = 0_u32;
-            for slot in 0..usize::from(*carried) {
+            for slot in 0..*carried {
                 named |= bit(slot);
             }
             named
@@ -2948,28 +3059,29 @@ fn narrowed(named: Narrowing<'_, '_>) -> Result<()> {
             into: &mut leaving,
         })?;
         for there in leaving.iter() {
-            let Some(seen) = visited.get(*there).copied() else {
+            let Some(seen) = visited.get_mut(*there) else {
                 bail!(InvalidData, "a transfer names a position off the plan")
             };
             let Some(state) = into.get_mut(*there) else {
                 bail!(InvalidData, "a reached position carries no counted set")
             };
-            let agreed = match seen {
+            let agreed = match *seen {
                 true => *state & carried,
                 false => carried,
             };
-            let moved = !seen || agreed != *state;
+            let moved = !*seen || agreed != *state;
             *state = agreed;
-            if let Some(slot) = visited.get_mut(*there) {
-                *slot = true;
-            }
+            *seen = true;
             if moved {
                 pending.push(*there);
             }
         }
     }
     for (position, slot) in into.iter_mut().enumerate() {
-        if !visited.get(position).copied().unwrap_or(false) {
+        let Some(reached) = visited.get(position).copied() else {
+            bail!(InvalidData, "a counted position carries no visit answer")
+        };
+        if !reached {
             *slot = 0;
         }
     }
@@ -3001,12 +3113,13 @@ fn reaches(named: Reaching<'_, '_>) -> Result<()> {
         if Some(*start) == blocked {
             continue;
         }
-        if seen.get(*start).copied().unwrap_or(true) {
+        let Some(already) = seen.get_mut(*start) else {
+            bail!(InvalidData, "a starting position lies off the plan")
+        };
+        if *already {
             continue;
         }
-        if let Some(slot) = seen.get_mut(*start) {
-            *slot = true;
-        }
+        *already = true;
         pending.push(*start);
     }
     while let Some(position) = pending.pop() {
@@ -3021,12 +3134,13 @@ fn reaches(named: Reaching<'_, '_>) -> Result<()> {
             if Some(*there) == blocked {
                 continue;
             }
-            if seen.get(*there).copied().unwrap_or(true) {
+            let Some(already) = seen.get_mut(*there) else {
+                bail!(InvalidData, "a transfer names a position off the plan")
+            };
+            if *already {
                 continue;
             }
-            if let Some(slot) = seen.get_mut(*there) {
-                *slot = true;
-            }
+            *already = true;
             pending.push(*there);
         }
     }
@@ -3559,7 +3673,10 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
     let mut reached: Vec<Reached> = Vec::new();
     let mut alien = false;
     for (position, (index, shape)) in plan.iter().enumerate() {
-        if !visited.get(position).copied().unwrap_or(false) {
+        let Some(was_visited) = visited.get(position).copied() else {
+            bail!(InvalidData, "a planned position carries no visit answer")
+        };
+        if !was_visited {
             continue;
         }
         let Some(step) = bodies.steps().get(index.to_usize()) else {
@@ -3663,7 +3780,7 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
         return Ok(None);
     };
 
-    let mut bases = 0_u32;
+    let mut bases = ::polyasm_format::register::RegisterSet::EMPTY;
     let mut touches = 0_usize;
     let mut writes = 0_usize;
     let mut positions = Vec::new();
@@ -3684,13 +3801,13 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
         if access.signed && !access.writes && access.bytes != 8 {
             return Ok(None);
         }
-        let Some(named) = u32::try_from(access.base.number())
+        let Some(_within) = u32::try_from(access.base.number())
             .ok()
             .filter(|register| register.to_usize() < width)
         else {
             return Ok(None);
         };
-        bases |= 1_u32 << named;
+        bases = bases.with(access.base);
         touches += 1;
         if access.writes {
             writes += 1;
@@ -3732,16 +3849,21 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
             seen: &mut seen,
         })?;
         for position in positions.iter() {
-            if seen.get(*position).copied().unwrap_or(true) {
+            let Some(reachable) = seen.get(*position).copied() else {
+                bail!(InvalidData, "an access lies off the plan it was read \
+                                    from")
+            };
+            if reachable {
                 return Ok(None);
             }
         }
     }
 
     for position in positions.iter() {
-        if let Some(slot) = at_cell.get_mut(*position) {
-            *slot = true;
-        }
+        let Some(slot) = at_cell.get_mut(*position) else {
+            bail!(InvalidData, "a promoted access lies off the plan")
+        };
+        *slot = true;
     }
     Ok(Some(Promoted {
         bases,
@@ -3762,7 +3884,10 @@ impl<P: Program + ?Sized> Machine<P> for Counting {
     /// right until [`Machine::select`] answers instructions rather than
     /// refusing.
     #[inline]
-    fn upper_bound(&self, _program: &P, _record: u32) -> usize {
+    fn upper_bound(
+        &self,
+        _bounding: ::polytime_core::machine::Bounding<'_, P>,
+    ) -> usize {
         0
     }
 }

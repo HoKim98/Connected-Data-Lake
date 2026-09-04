@@ -19,6 +19,8 @@
 //! decision a virtual call in a loop; asking once makes it a value the backend
 //! can branch on, cache, and reason about.
 
+use ::core::num::NonZeroU32;
+
 use polyasm_format::syscall::PointerWidth;
 
 use crate::Result;
@@ -310,8 +312,15 @@ impl Arch {
 
 /// What a machine's cache costs, where it has one.
 ///
-/// Zero means unknown or absent, which a backend reads as "do not tune for
-/// it", and never as a claim.
+/// Every size here is absent where the machine names none, and the absence is
+/// the type's. These fields spelled it as zero and said so in this paragraph,
+/// which made the sentence "do not tune for it" a rule a reader had to
+/// remember rather than one the compiler holds: zero is also a size, so a
+/// backend dividing a body by the line it was handed divided by nothing at
+/// all, and [`Capabilities::checked`] had to write `!= 0` beside its
+/// power-of-two test to keep a machine with no line from being refused for
+/// having an unaligned one. `None` is the one spelling of "this machine names
+/// no cache", and it is a value no arithmetic reaches through.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "serde",
@@ -319,12 +328,15 @@ impl Arch {
     serde(rename_all = "kebab-case")
 )]
 pub struct Cache {
-    /// Bytes in one line, which is the unit a copy wants to be aligned to.
-    pub line_bytes: u32,
-    /// Bytes in the first level, which bounds what a loop may hold.
-    pub first_level_bytes: u32,
-    /// Bytes in the last level, which bounds what a body may stream.
-    pub last_level_bytes: u32,
+    /// Bytes in one line, which is the unit a copy wants to be aligned to,
+    /// and `None` where this machine names no line to align to.
+    pub line_bytes: Option<NonZeroU32>,
+    /// Bytes in the first level, which bounds what a loop may hold, and
+    /// `None` where this machine names no such level.
+    pub first_level_bytes: Option<NonZeroU32>,
+    /// Bytes in the last level, which bounds what a body may stream, and
+    /// `None` where this machine names no such level.
+    pub last_level_bytes: Option<NonZeroU32>,
     /// Whether a store to one line is seen by every reader without a flush.
     pub coherent: bool,
 }
@@ -631,12 +643,32 @@ pub struct Capabilities {
     pub instructions: Instructions,
     /// What its cache costs.
     pub cache: Cache,
-    /// Most bytes a copy is worth expanding in place rather than calling for.
-    /// Zero refuses every expansion.
-    pub inline_copy_bytes: u32,
-    /// How many registers a body may hold at once before it spills. Zero
-    /// where the machine does not say.
-    pub held_registers: u32,
+    /// Most bytes a copy is worth expanding in place rather than calling for,
+    /// and `None` where no copy is worth expanding here at all.
+    ///
+    /// The absence is the type's. As a `u32` this field spelled "expand
+    /// nothing" as zero, and zero is also a length: [`Self::expands_copy`]
+    /// read `bytes <= 0` and answered `true` for the empty copy on a machine
+    /// that had just said it expands none, so the one value meant to refuse
+    /// every expansion admitted one. `Some(n)` carries a limit a copy can be
+    /// measured against and `None` carries no limit to measure against, which
+    /// are the two different questions the number was answering at once.
+    ///
+    /// [`NonZeroU32`] and not a plain `u32` inside the `Some`, because
+    /// "expands copies of up to zero bytes" is the same sentence as "expands
+    /// none" written where a reader has already been told a limit exists.
+    pub inline_copy_bytes: Option<NonZeroU32>,
+    /// How many registers a body may hold at once before it spills, and
+    /// `None` where this machine names no register file to hold them in.
+    ///
+    /// The absence is the type's, for the reason
+    /// [`Self::inline_copy_bytes`] states: zero stood for "does not say" and
+    /// is also a count, so every reader comparing a register number against
+    /// it got the answer that refuses everything without being told that was
+    /// a machine declining to answer rather than a file of no registers.
+    /// Refusing every register is what both mean here, and `None` is the
+    /// spelling that says so once.
+    pub held_registers: Option<NonZeroU32>,
     /// How wide the two banks beside the integer file are, and how they
     /// divide the storage where they share it.
     pub banks: Banks,
@@ -710,13 +742,13 @@ impl Capabilities {
             .union(Instructions::FOLD_IMMEDIATE)
             .union(Instructions::ATOMIC),
         cache: Cache {
-            line_bytes: 0,
-            first_level_bytes: 0,
-            last_level_bytes: 0,
+            line_bytes: None,
+            first_level_bytes: None,
+            last_level_bytes: None,
             coherent: true,
         },
-        inline_copy_bytes: 0,
-        held_registers: 10,
+        inline_copy_bytes: None,
+        held_registers: NonZeroU32::new(10),
         banks: Banks {
             floating: None,
             vector: None,
@@ -747,13 +779,13 @@ impl Capabilities {
             .union(Instructions::FLOATING)
             .union(Instructions::ATOMIC),
         cache: Cache {
-            line_bytes: 64,
-            first_level_bytes: 64 << 10,
-            last_level_bytes: 16 << 20,
+            line_bytes: NonZeroU32::new(64),
+            first_level_bytes: NonZeroU32::new(64 << 10),
+            last_level_bytes: NonZeroU32::new(16 << 20),
             coherent: true,
         },
-        inline_copy_bytes: 64,
-        held_registers: 29,
+        inline_copy_bytes: NonZeroU32::new(64),
+        held_registers: NonZeroU32::new(29),
         banks: Banks {
             floating: Some(32),
             vector: None,
@@ -786,13 +818,13 @@ impl Capabilities {
             .union(Instructions::FLOATING)
             .union(Instructions::ATOMIC),
         cache: Cache {
-            line_bytes: 128,
-            first_level_bytes: 64 << 10,
-            last_level_bytes: 6 << 20,
+            line_bytes: NonZeroU32::new(128),
+            first_level_bytes: NonZeroU32::new(64 << 10),
+            last_level_bytes: NonZeroU32::new(6 << 20),
             coherent: false,
         },
-        inline_copy_bytes: 16,
-        held_registers: 32,
+        inline_copy_bytes: NonZeroU32::new(16),
+        held_registers: NonZeroU32::new(32),
         banks: Banks {
             floating: Some(32),
             vector: None,
@@ -830,13 +862,13 @@ impl Capabilities {
             .union(Instructions::FLOATING)
             .union(Instructions::ATOMIC),
         cache: Cache {
-            line_bytes: 64,
-            first_level_bytes: 32 << 10,
-            last_level_bytes: 32 << 20,
+            line_bytes: NonZeroU32::new(64),
+            first_level_bytes: NonZeroU32::new(32 << 10),
+            last_level_bytes: NonZeroU32::new(32 << 20),
             coherent: true,
         },
-        inline_copy_bytes: 64,
-        held_registers: 15,
+        inline_copy_bytes: NonZeroU32::new(64),
+        held_registers: NonZeroU32::new(15),
         banks: Banks {
             floating: Some(16),
             vector: Some(16),
@@ -909,13 +941,13 @@ impl Capabilities {
             .union(Instructions::FLOATING)
             .union(Instructions::ATOMIC),
         cache: Cache {
-            line_bytes: 0,
-            first_level_bytes: 0,
-            last_level_bytes: 0,
+            line_bytes: None,
+            first_level_bytes: None,
+            last_level_bytes: None,
             coherent: true,
         },
-        inline_copy_bytes: 64,
-        held_registers: 32,
+        inline_copy_bytes: NonZeroU32::new(64),
+        held_registers: NonZeroU32::new(32),
         banks: Banks {
             floating: Some(32),
             vector: Some(32),
@@ -944,13 +976,13 @@ impl Capabilities {
         instructions: Instructions::FUSED_BRANCH
             .union(Instructions::FOLD_IMMEDIATE),
         cache: Cache {
-            line_bytes: 0,
-            first_level_bytes: 0,
-            last_level_bytes: 0,
+            line_bytes: None,
+            first_level_bytes: None,
+            last_level_bytes: None,
             coherent: true,
         },
-        inline_copy_bytes: 0,
-        held_registers: 0,
+        inline_copy_bytes: None,
+        held_registers: None,
         banks: Banks {
             floating: None,
             vector: None,
@@ -1000,13 +1032,13 @@ impl Capabilities {
             .union(Instructions::INTEGER_DIVIDE)
             .union(Instructions::FLOATING),
         cache: Cache {
-            line_bytes: 0,
-            first_level_bytes: 0,
-            last_level_bytes: 0,
+            line_bytes: None,
+            first_level_bytes: None,
+            last_level_bytes: None,
             coherent: true,
         },
-        inline_copy_bytes: 0,
-        held_registers: 0,
+        inline_copy_bytes: None,
+        held_registers: None,
         banks: Banks {
             floating: None,
             vector: None,
@@ -1077,24 +1109,44 @@ impl Capabilities {
         }
     }
 
-    /// The widest vector this machine spells in one step, in bytes, or zero.
+    /// The widest vector this machine spells in one step, in bytes, and
+    /// `None` where it spells no vector at all.
+    ///
+    /// The absence is the type's, for the reason
+    /// [`Self::inline_copy_bytes`] states. As a `u32` this answered zero for
+    /// a machine with no vector family, and zero is also a width: every
+    /// reader sizing a lane against it divided by what the machine had just
+    /// said it does not have, and every reader comparing against it wrote the
+    /// comparison twice — once for "narrower than the vector" and once,
+    /// separately and from memory, for "has a vector at all". `Some(width)`
+    /// carries a width to measure against and `None` carries nothing to
+    /// measure against, which are the two different questions the number was
+    /// answering at once.
     #[inline]
-    pub const fn vector_bytes(&self) -> u32 {
+    pub const fn vector_bytes(&self) -> Option<NonZeroU32> {
         if self.instructions.contains(Instructions::VECTOR512) {
-            64
+            NonZeroU32::new(64)
         } else if self.instructions.contains(Instructions::VECTOR256) {
-            32
+            NonZeroU32::new(32)
         } else if self.instructions.contains(Instructions::VECTOR128) {
-            16
+            NonZeroU32::new(16)
         } else {
-            0
+            None
         }
     }
 
     /// Whether a copy of `bytes` is worth expanding in place here.
+    ///
+    /// A machine that names no limit expands no copy, and that includes the
+    /// empty one: it is the answer the machine gave, and an emission that
+    /// wants the empty copy to cost nothing has a shorter way to say so than
+    /// asking a machine whether to expand it.
     #[inline]
     pub const fn expands_copy(&self, bytes: u64) -> bool {
-        bytes <= u64::from(self.inline_copy_bytes)
+        match self.inline_copy_bytes {
+            None => false,
+            Some(limit) => bytes <= u64::from(limit.get()),
+        }
     }
 
     /// Whether a byte search is worth vectorising here.
@@ -1105,7 +1157,7 @@ impl Capabilities {
     #[inline]
     pub const fn vectorises_search(&self) -> bool {
         self.instructions.contains(Instructions::VECTOR_BITMASK)
-            && self.vector_bytes() != 0
+            && self.vector_bytes().is_some()
     }
 
     /// Whether a guest address has to be biased before it is a host address.
@@ -1164,8 +1216,8 @@ impl Capabilities {
         {
             refuse!(InvalidInput, "a paged machine pages by a power of two")
         }
-        if self.cache.line_bytes != 0
-            && !self.cache.line_bytes.is_power_of_two()
+        if let Some(line_bytes) = self.cache.line_bytes
+            && !line_bytes.get().is_power_of_two()
         {
             refuse!(InvalidInput, "a cached machine lines by a power of two")
         }
@@ -1203,13 +1255,13 @@ impl Default for Capabilities {
             ordering: Ordering::Single,
             instructions: Instructions::empty(),
             cache: Cache {
-                line_bytes: 0,
-                first_level_bytes: 0,
-                last_level_bytes: 0,
+                line_bytes: None,
+                first_level_bytes: None,
+                last_level_bytes: None,
                 coherent: false,
             },
-            inline_copy_bytes: 0,
-            held_registers: 0,
+            inline_copy_bytes: None,
+            held_registers: None,
             banks: Banks {
                 floating: None,
                 vector: None,
@@ -1260,5 +1312,114 @@ mod pointer_width_bits {
     {
         let bits = u8::deserialize(deserializer)?;
         PointerWidth::try_from(bits).map_err(::serde::de::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ::core::num::NonZeroU32;
+
+    use super::{Cache, Capabilities, Instructions};
+
+    #[test]
+    fn a_machine_with_no_vector_family_names_no_vector_width() {
+        assert_eq!(Capabilities::VERILOG.vector_bytes(), None);
+        assert_eq!(Capabilities::default().vector_bytes(), None);
+    }
+
+    #[test]
+    fn each_vector_family_names_the_width_it_is_named_for() {
+        let narrow = Capabilities {
+            instructions: Instructions::VECTOR128,
+            ..Capabilities::default()
+        };
+        let wide = Capabilities {
+            instructions: Instructions::VECTOR128
+                .union(Instructions::VECTOR256),
+            ..Capabilities::default()
+        };
+        let widest = Capabilities {
+            instructions: Instructions::VECTOR128
+                .union(Instructions::VECTOR256)
+                .union(Instructions::VECTOR512),
+            ..Capabilities::default()
+        };
+        assert_eq!(narrow.vector_bytes(), NonZeroU32::new(16));
+        assert_eq!(wide.vector_bytes(), NonZeroU32::new(32));
+        assert_eq!(widest.vector_bytes(), NonZeroU32::new(64));
+    }
+
+    /// The absence and the narrowest width were one value before, and a
+    /// reader that only asked "is it zero" could not tell a machine that
+    /// declines to vectorise from one whose lane it had yet to divide by.
+    #[test]
+    fn the_absent_width_is_not_a_width_a_reader_can_divide_by() {
+        let vectorless = Capabilities::VERILOG.vector_bytes();
+        let narrowest = Capabilities {
+            instructions: Instructions::VECTOR128,
+            ..Capabilities::default()
+        }
+        .vector_bytes();
+        assert!(vectorless.is_none());
+        assert!(narrowest.is_some_and(|width| width.get() == 16));
+    }
+
+    /// A search vectorises on a lane mask *and* a lane to mask, and the
+    /// second half was the zero comparison this type now carries.
+    #[test]
+    fn a_lane_mask_over_no_vector_vectorises_no_search() {
+        let masked_without_lanes = Capabilities {
+            instructions: Instructions::VECTOR_BITMASK,
+            ..Capabilities::default()
+        };
+        let masked_with_lanes = Capabilities {
+            instructions: Instructions::VECTOR_BITMASK
+                .union(Instructions::VECTOR128),
+            ..Capabilities::default()
+        };
+        assert!(!masked_without_lanes.vectorises_search());
+        assert!(masked_with_lanes.vectorises_search());
+    }
+
+    /// The line test read `!= 0` beside itself because zero was standing in
+    /// for a machine that names no line. With the absence in the type the
+    /// guard is the absence itself, and the two answers are still apart.
+    #[test]
+    fn a_machine_naming_no_cache_line_is_not_a_machine_lining_unevenly() {
+        let lineless = Capabilities {
+            cache: Cache {
+                line_bytes: None,
+                ..Capabilities::default().cache
+            },
+            ..Capabilities::default()
+        };
+        let uneven = Capabilities {
+            cache: Cache {
+                line_bytes: NonZeroU32::new(48),
+                ..Capabilities::default().cache
+            },
+            ..Capabilities::default()
+        };
+        let even = Capabilities {
+            cache: Cache {
+                line_bytes: NonZeroU32::new(64),
+                ..Capabilities::default().cache
+            },
+            ..Capabilities::default()
+        };
+        assert!(lineless.checked().is_ok());
+        assert!(uneven.checked().is_err());
+        assert!(even.checked().is_ok());
+    }
+
+    /// A machine that has not spoken names no level of cache, and the sizes
+    /// it does not name are absent rather than zero-sized.
+    #[test]
+    fn the_machine_that_promises_nothing_names_no_cache_at_all() {
+        let cache = Capabilities::default().cache;
+        assert_eq!(cache.line_bytes, None);
+        assert_eq!(cache.first_level_bytes, None);
+        assert_eq!(cache.last_level_bytes, None);
+        assert_eq!(Cache::default(), cache);
     }
 }

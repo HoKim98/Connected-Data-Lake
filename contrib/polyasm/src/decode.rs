@@ -51,8 +51,13 @@ impl Decoder<'_> {
             bytes: container.payload(),
             position: 0,
         };
-        let mut module = Module::new(memory_bytes);
-        module.set_entry(entry);
+        let mut module = Module {
+            entry,
+            functions: Vec::new(),
+            memory_bytes,
+            sections: Vec::new(),
+            sources: Vec::new(),
+        };
 
         for _ in 0..source_count {
             let language = SourceLanguage::from_byte(cursor.byte()?)
@@ -67,7 +72,11 @@ impl Decoder<'_> {
                 .map_err(|_| cursor.error(ErrorKind::InvalidSource))?;
             let contents = cursor.take(contents_len)?.to_vec();
             module
-                .push_source(Source::new(language, path, contents))
+                .push_source(Source {
+                    contents,
+                    language,
+                    path,
+                })
                 .ok_or_else(|| cursor.error(ErrorKind::LimitExceeded))?;
         }
         for _ in 0..function_count {
@@ -234,7 +243,7 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
             NO_PARENT_SCOPE => None,
             value => Some(value),
         };
-        function.push_debug_scope(DebugScope::new(parent));
+        function.push_debug_scope(DebugScope { parent });
     }
     for _ in 0..debug_variable_count {
         let name_len = usize::from(cursor.u16()?);
@@ -393,17 +402,23 @@ mod tests {
     /// short of it are refused alike, and both before a reservation.
     #[test]
     fn rejects_an_impossible_body_before_allocation() {
-        let mut module = Module::new(1);
+        let mut module = Module {
+            entry: Some(0),
+            functions: Vec::new(),
+            memory_bytes: 1,
+            sections: Vec::new(),
+            sources: Vec::new(),
+        };
         assert_eq!(
             module.push_function(Function::defined(Definition {
                 code: vec![Instruction {
-                opcode: Opcode::Return,
-                ty: ValueType::I32,
-                dst: None,
-                src0: None,
-                src1: None,
-                immediate: 0,
-            }],
+                    opcode: Opcode::Return,
+                    ty: ValueType::I32,
+                    dst: None,
+                    src0: None,
+                    src1: None,
+                    immediate: 0,
+                }],
                 name: String::from("empty"),
                 params: vec![],
                 registers: vec![],
@@ -427,7 +442,13 @@ mod tests {
     /// spelling and re-encoding reproduces the input.
     #[test]
     fn rejects_noncanonical_debug_projection_records() {
-        let mut module = Module::new(1);
+        let mut module = Module {
+            entry: Some(0),
+            functions: Vec::new(),
+            memory_bytes: 1,
+            sections: Vec::new(),
+            sources: Vec::new(),
+        };
         let mut function = Function::defined(Definition {
             code: vec![Instruction {
                 opcode: Opcode::Return,
@@ -442,7 +463,7 @@ mod tests {
             registers: vec![],
             result: None,
         });
-        function.push_debug_scope(DebugScope::new(None));
+        function.push_debug_scope(DebugScope { parent: None });
         function.push_debug_variable(DebugVariable {
             local: 0,
             name: String::from("x"),

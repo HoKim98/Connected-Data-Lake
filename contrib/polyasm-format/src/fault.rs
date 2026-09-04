@@ -355,11 +355,7 @@ mod tests {
                 "{trapping:?} is decoded by a schema {plain:?} is not",
             );
             assert_eq!(trapping.banks(), plain.banks(), "{trapping:?}");
-            assert_eq!(
-                trapping.immediate(),
-                plain.immediate(),
-                "{trapping:?}",
-            );
+            assert_eq!(trapping.immediate(), plain.immediate(), "{trapping:?}",);
             assert_eq!(width(trapping), width(plain), "{trapping:?}");
             assert_eq!(trapping.access(), plain.access(), "{trapping:?}");
 

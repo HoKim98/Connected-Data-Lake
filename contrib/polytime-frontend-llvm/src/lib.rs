@@ -407,9 +407,7 @@ impl LlvmFrontend {
                             stubbed.push(name.as_str());
                             let mut stub =
                                 Body::new(self.options.operand_offset);
-                            stub.nullary(
-                                ::polyasm_format::executable::Opcode::Trap,
-                            )?;
+                            stub.trap()?;
                             stub.finish()?
                         }
                         Err(error) => return Err(error),
@@ -1075,7 +1073,8 @@ fn signature(
         flatten(param, layout, &mut params)?;
     }
     let window = INTEGER_ARGUMENT_REGISTERS;
-    let (carried, spilled) = lower::split(params.len(), window);
+    let lower::Divided { carried, spilled } =
+        lower::split(params.len(), window);
     if spilled != 0 {
         params.truncate(carried);
         params.push(AbiParam::normal(scalar(None, layout)?));

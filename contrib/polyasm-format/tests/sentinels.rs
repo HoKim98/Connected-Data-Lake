@@ -57,11 +57,13 @@ fn every_reserved_spelling_is_reachable_from_the_module_that_owns_its_field() {
 /// every test this crate has.
 #[test]
 fn a_work_role_that_names_the_reserved_index_is_refused() {
-    use polyasm_format::work::{
-        NO_FUNCTION, Table, Work, verify,
-    };
+    use polyasm_format::work::{NO_FUNCTION, Table, Work, verify};
 
-    let mut table = Table { heap_alloc: 0, heap_dealloc: 1, works: Vec::new() };
+    let mut table = Table {
+        heap_alloc: 0,
+        heap_dealloc: 1,
+        works: Vec::new(),
+    };
     table.works.push(Work {
         id: 7,
         alloc: 2,

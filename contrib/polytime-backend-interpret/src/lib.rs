@@ -59,7 +59,9 @@ pub use ::polytime_backend_jit::analysis::{self, Metrics};
 use ::polytime_backend_jit::analysis::{shape, shape_ir};
 pub use ::polytime_core::{
     Result,
-    backend::{Backend, Extent, Reach, Reacher},
+    backend::{
+        Backend, Compiling, Directing, Extending, Extent, Reach, Reacher,
+    },
     capability::Capabilities,
     environment::{Environment, Vectors},
     machine::{Emitter, Machine},
@@ -175,13 +177,7 @@ impl Reacher for InterpretBackend {
     /// backend answers a count it has to keep in step with its own walk; this
     /// one has no walk to keep in step with.
     #[inline]
-    fn extent<G>(
-        &self,
-        _program: &[u8],
-        _reach: Reach,
-        _plugin: &G,
-        _capabilities: &Capabilities,
-    ) -> Result<Extent>
+    fn extent<G>(&self, _extending: Extending<'_, [u8], G>) -> Result<Extent>
     where
         G: Guard + ?Sized,
     {
@@ -201,17 +197,17 @@ impl Reacher for InterpretBackend {
         skip(self, program, plugin, machine),
         err(Display),
     ))]
-    fn reach<G, D>(
-        &self,
-        program: &[u8],
-        reach: Reach,
-        plugin: &G,
-        machine: &mut D,
-    ) -> Result<usize>
+    fn reach<G, D>(&self, directing: Directing<'_, [u8], G, D>) -> Result<usize>
     where
         G: Guard + ?Sized,
         D: Machine + ?Sized,
     {
+        let Directing {
+            program,
+            reach,
+            plugin,
+            machine,
+        } = directing;
         let mut metrics = Metrics::default();
         let bodies = shape(program, &self.options.shape, &mut metrics)?;
         let record = match reach {
@@ -253,9 +249,7 @@ impl<P: Program + ?Sized> Backend<P> for InterpretBackend {
     #[inline]
     fn compile(
         &self,
-        _program: &P,
-        _machines: &Self::Machines,
-        _placement: &Self::Placement,
+        _compiling: Compiling<'_, P, Self>,
     ) -> Result<Self::Artifact> {
         Ok(())
     }

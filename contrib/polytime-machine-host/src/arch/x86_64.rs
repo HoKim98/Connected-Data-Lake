@@ -40,15 +40,30 @@
 //! on every processor and belong above this module. A body that asks the
 //! registry a question does not live here, and a body that writes a byte does
 //! not live anywhere else.
+//!
+//! # The one emitter this module exposes
+//!
+//! [`emitter`] is where the second half of that sentence lands. The rows are
+//! answered by bodies that write bytes, so they are written in this
+//! architecture's own alphabet and nowhere else, and they stand under this
+//! module for that reason alone. Everything they *read* — which step a jump
+//! lands on, which registers a record was entered with, where a body was
+//! placed — comes from [`crate::record`] and [`crate::native`], which a
+//! second architecture inherits rather than restates.
+
+pub mod emitter;
 
 use ::core::mem;
 
 use ::num_enum::{IntoPrimitive, TryFromPrimitive};
+use ::polyasm_format::register::Register as GuestRegister;
 use ::wasm_direct_core::{
     error::{bail, error},
     primitive::SignedPrimitive,
     result::Result,
 };
+
+use crate::record::{Resolved, Transfer};
 
 /// How many bits of a register's name one operand byte field carries.
 ///
@@ -792,6 +807,34 @@ impl MoveExtension {
     }
 }
 
+/// The field a conditional set puts where a register would sit.
+///
+/// The encoding reads the operand byte's register field for nothing here —
+/// the condition travels in the opcode's own low bits — so the field carries
+/// one name and the set is closed at one. It is stated rather than borrowed
+/// from [`MoveExtension`] because the two are different instructions, and a
+/// site reaching a move's field to write a set would be naming the wrong
+/// group to say the same number.
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
+)]
+#[repr(u8)]
+pub enum SetExtension {
+    /// The only field this group carries.
+    Unread = 0,
+}
+
+impl SetExtension {
+    /// The operand byte field this operation is named by.
+    #[inline]
+    #[must_use]
+    pub fn field(self) -> Field {
+        Field {
+            bits: u8::from(self) & field_mask(),
+        }
+    }
+}
+
 /// One opcode of this processor's one-byte space.
 ///
 /// Named for what the instruction does and for which way its operands run,
@@ -881,6 +924,20 @@ pub enum Primary {
     PushRegister = 0x50,
     /// Pops into the register the opcode's own low bits name.
     PopRegister = 0x58,
+    /// Copies one byte from the address the source index holds to the address
+    /// the destination index holds, stepping both the way the direction flag
+    /// says.
+    MoveStringByte = 0xa4,
+    /// Subtracts the byte the destination index holds from the byte the source
+    /// index holds keeping the flags, stepping both.
+    CompareStringByte = 0xa6,
+    /// Writes the accumulator's low byte to the address the destination index
+    /// holds, stepping it.
+    StoreStringByte = 0xaa,
+    /// Makes a string operation step towards the high end.
+    ClearDirection = 0xfc,
+    /// Makes a string operation step towards the low end.
+    SetDirection = 0xfd,
 }
 
 impl Primary {
@@ -1103,6 +1160,24 @@ pub const fn lock() -> u8 {
     0xf0
 }
 
+/// The prefix that runs a string operation until the counter reaches nothing.
+///
+/// It also stops early where the operation it carries compares — the
+/// comparing spelling repeats only while the two bytes agree — so one prefix
+/// serves the copy, the fill and the comparison, and which of the two rules
+/// applies is the opcode's and not this byte's.
+///
+/// Stated apart from [`Selector`] even though the two are the same byte.
+/// Before an opcode of the two-byte space that byte selects a scalar
+/// spelling, and before one of these it repeats: a site that reached the
+/// repetition through the selector would be naming a floating-point choice to
+/// copy bytes.
+#[inline]
+#[must_use]
+pub const fn repeat() -> u8 {
+    0xf3
+}
+
 /// One byte written on its own.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Byte {
@@ -1198,68 +1273,6 @@ impl Memory {
     }
 }
 
-/// One jump whose landing is not a byte offset yet.
-///
-/// A jump is written before the step it reaches has been written, so the four
-/// bytes of its displacement are left empty and this says where they sit and
-/// what they are waiting for. [`Assembler::resolve`] fills them once the
-/// landing is a byte.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct Transfer {
-    /// The step of the record this jump lands on.
-    pub landing: u32,
-    /// Where in the bytes written the four-byte displacement begins.
-    pub patch: usize,
-    /// Where the instruction carrying that displacement ends, which is what
-    /// the displacement is measured from.
-    pub after: usize,
-}
-
-/// One transfer, given the byte its landing turned out to sit at.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Resolved {
-    /// The jump whose displacement is being written.
-    pub transfer: Transfer,
-    /// Where in the bytes written the landing sits.
-    pub landing: usize,
-}
-
-/// Which shape a record's entry was written in.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// Entered by a call from another record of the same program, which
-    /// leaves the standing registers as it found them.
-    Internal,
-    /// Entered from outside the program, which has to be handed the
-    /// standing registers before the body may run.
-    External,
-}
-
-/// The host registers a record's body reads without loading them.
-///
-/// Named apart from the roles below because a record is free to be entered
-/// with a different arrangement than the one the roles state: the roles are
-/// what this machine chooses, and this is what one record was actually
-/// written against.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Standing {
-    /// The register the guest register file is entered through.
-    pub file: Register,
-    /// The register the base of the guest's linear memory sits in.
-    pub memory: Register,
-    /// The register the guest's frame pointer sits in.
-    pub frame: Register,
-}
-
-/// What one record's entry point is, as the assembler wrote it.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Entry {
-    /// The host registers the entry leaves standing for the body.
-    pub names: Standing,
-    /// Which shape the entry was written in.
-    pub kind: Kind,
-}
-
 /// The host register the guest register file is entered through.
 ///
 /// A role and not a number. Every site that wants the file calls this, so the
@@ -1270,6 +1283,65 @@ pub struct Entry {
 #[must_use]
 pub const fn register_file() -> Register {
     Register::Rdi
+}
+
+/// One slot of the guest register file, named by the register that indexes it.
+///
+/// One named field and not a bare register, so a second thing added beside it
+/// cannot be filled by this one's value.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Slot {
+    /// The guest register whose cell of the file is wanted.
+    pub guest: GuestRegister,
+}
+
+/// The address one slot of the guest register file sits at.
+///
+/// The file is one run of machine words reached through [`register_file`],
+/// and where a slot sits in it is the register's own number times the width
+/// of a word — both read from something that answers rather than written as a
+/// figure, so a file that changes width or moves register moves here and
+/// nowhere else.
+///
+/// # Why a guest register is named in the alphabet
+///
+/// It is not a registry row. What a *row* means — which of its operands is an
+/// address, how wide it reads, where a body is placed — stays above this
+/// module and always did. Where a guest register lives is the other kind of
+/// fact: it is this machine's own layout for the file it was lent, it is
+/// spelled in this processor's addressing and nothing else, and an
+/// architecture added beside this one answers it differently. So it stands
+/// with [`register_file`], which is the same fact said one register earlier.
+///
+/// # A piece, and never a frame
+///
+/// It writes no byte and names no instruction. A row calls it to say *which
+/// address* it wants and then spells its own instruction around the answer;
+/// this cannot know which row asked and has nothing to branch on if it did.
+#[inline]
+pub fn slot(slot: Slot) -> Result<Memory> {
+    let Slot { guest } = slot;
+    let stride = i32::try_from(word_bytes()).map_err(|_| {
+        error!(
+            Unsupported,
+            "one machine word is {} bytes, which is further than an address \
+             reaches from its base",
+            word_bytes()
+        )
+    })?;
+    let Some(displacement) = i32::from(guest.number()).checked_mul(stride)
+    else {
+        bail!(
+            Unsupported,
+            "the guest register numbered {} sits further into the file than \
+             an address reaches from its base",
+            guest.number()
+        )
+    };
+    Ok(Memory {
+        base: register_file(),
+        displacement,
+    })
 }
 
 /// The host register the base of the guest's linear memory sits in.
@@ -1300,6 +1372,22 @@ pub const fn host_stack() -> Register {
     Register::Rsp
 }
 
+/// The host register a body leaves its status in when it returns.
+///
+/// Not this machine's choice either: a body is entered by the process that
+/// holds it, so what it answers in is the calling convention this platform
+/// runs, and a body that answered somewhere else would be read as whatever
+/// that register happened to hold. Stated apart from [`quotient`] even though
+/// both are the accumulator today, because they are two different facts —
+/// one is what a division is obliged to write into, the other is what a
+/// caller is obliged to read — and a machine that folded them would follow
+/// one of them when the other moved.
+#[inline]
+#[must_use]
+pub const fn answer() -> Register {
+    Register::Rax
+}
+
 /// The host register a variable shift is obliged to read its count from.
 ///
 /// Not a choice this machine makes: the encoding of a shift by a register
@@ -1309,6 +1397,45 @@ pub const fn host_stack() -> Register {
 #[must_use]
 pub const fn shift_count() -> Register {
     Register::Rcx
+}
+
+/// The host register a repeated string operation counts down.
+///
+/// Not a choice this machine makes. The encoding of a string operation names
+/// no register at all — the counter, the source and the destination are all
+/// implicit — so a body spelling one puts its values where the instruction
+/// already reads them. Stated apart from [`shift_count`] though both are the
+/// counter today, because they are two obligations of two different
+/// instructions and a machine that folded them would follow one when the
+/// other moved.
+#[inline]
+#[must_use]
+pub const fn string_count() -> Register {
+    Register::Rcx
+}
+
+/// The host register a repeated string operation reads through.
+///
+/// It is the register [`linear_memory`] is also held in, and that is why a
+/// row spelling a string operation saves the memory base before it writes
+/// here and restores it after: the two roles want the same register at the
+/// same time, one because this machine chose it and one because the encoding
+/// gives no choice.
+#[inline]
+#[must_use]
+pub const fn string_source() -> Register {
+    Register::Rsi
+}
+
+/// The host register a repeated string operation writes through.
+///
+/// It is the register [`register_file`] is also held in, for the reason
+/// [`string_source`] collides with [`linear_memory`], and it is saved and
+/// restored for the same reason.
+#[inline]
+#[must_use]
+pub const fn string_destination() -> Register {
+    Register::Rdi
 }
 
 /// The host register a division writes its quotient into.
@@ -1561,16 +1688,22 @@ impl Assembler<'_> {
         }
     }
 
-    /// Leaves four empty bytes where a jump's displacement belongs and
-    /// answers what has to be filled in later.
+    /// Leaves four empty bytes where a transfer's displacement belongs and
+    /// answers where the hole sits.
+    ///
+    /// It is handed nothing and asks nothing, because the two facts a hole is
+    /// — where it begins and what it is measured from — are both this
+    /// assembler's own count. What the transfer was *for* is the caller's and
+    /// travels beside the answer, so the same hole serves a jump waiting on a
+    /// step, a call waiting on a placement, and a jump that lands inside the
+    /// row now spelling it.
     #[inline]
-    pub fn pending(&mut self, pending: Pending) -> Result<Transfer> {
+    pub fn pending(&mut self) -> Result<Transfer> {
         let patch = self.written;
         self.displacement_doubleword(DisplacementDoubleword {
             value: i32::default(),
         })?;
         Ok(Transfer {
-            landing: pending.landing,
             patch,
             after: self.written,
         })
@@ -1638,13 +1771,6 @@ pub struct Address {
     pub register: Field,
     /// The address the memory field and what follows it name.
     pub memory: Memory,
-}
-
-/// The landing one jump about to be written is waiting for.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Pending {
-    /// The step of the record the jump lands on.
-    pub landing: u32,
 }
 
 #[cfg(test)]
@@ -1880,9 +2006,7 @@ mod tests {
         });
         assert!(opened.is_ok(), "one byte of sixteen was refused");
 
-        let opened = assembler.pending(Pending {
-            landing: u32::default(),
-        });
+        let opened = assembler.pending();
         assert!(opened.is_ok(), "four bytes of sixteen were refused");
         let Ok(transfer) = opened else { return };
         let landing = assembler.written;
@@ -2197,6 +2321,57 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every guest register has a slot of its own, one word from its
+    /// neighbour.
+    ///
+    /// The whole file is walked against itself, so the denominator is every
+    /// register the format names: a slot shared by two of them would hand a
+    /// body the value another register holds, and a stride read from
+    /// somewhere other than [`word_bytes`] would leave the last registers of
+    /// the file overlapping the first ones of whatever follows it.
+    #[test]
+    fn every_guest_register_has_a_slot_of_its_own_one_word_apart() {
+        let measured = i32::try_from(word_bytes());
+        assert!(
+            measured.is_ok(),
+            "one machine word does not fit the displacement it is counted in",
+        );
+        let Ok(stride) = measured else { return };
+        let mut walked = 0_usize;
+        let mut seen: Vec<i32> = Vec::new();
+        for guest in GuestRegister::EVERY {
+            let addressed = slot(Slot { guest });
+            assert!(
+                addressed.is_ok(),
+                "{guest:?} was refused a slot of the file it indexes",
+            );
+            let Ok(memory) = addressed else { return };
+            assert_eq!(
+                memory.base,
+                register_file(),
+                "{guest:?} was addressed through something other than the \
+                 file",
+            );
+            assert!(
+                !seen.contains(&memory.displacement),
+                "{guest:?} shares the byte {} with another register",
+                memory.displacement,
+            );
+            assert_eq!(
+                Some(memory.displacement),
+                i32::from(guest.number()).checked_mul(stride),
+                "{guest:?} sits at a byte no stride of one word reaches",
+            );
+            seen.push(memory.displacement);
+            walked = walked.saturating_add(1);
+        }
+        assert_eq!(
+            walked,
+            GuestRegister::EVERY.len(),
+            "the file was not walked whole",
+        );
     }
 
     /// No register a guest register may be held in carries a role.

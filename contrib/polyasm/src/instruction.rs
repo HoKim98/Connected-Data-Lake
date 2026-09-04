@@ -210,7 +210,7 @@ impl Syscall {
 ///
 /// # Why there are no constructors
 ///
-/// There were fifteen, and every one of them took its operands positionally:
+/// There were seventeen, and each took its operands positionally:
 /// `binary(opcode, ty, dst, lhs, rhs)` put three same-typed registers side by
 /// side, where a caller that swapped two wrote a well-formed instruction that
 /// meant something else. A struct literal names every field it fills, so the

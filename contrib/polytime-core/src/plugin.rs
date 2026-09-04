@@ -100,9 +100,10 @@
 //!   which is what the image *claimed*.
 
 use ::alloc::boxed::Box;
-use ::polyasm_format::access::Span;
-use ::polyasm_format::executable::Opcode;
+use ::polyasm_format::access::{Direction, Span};
+use ::polyasm_format::executable::{AtomicOperation, Opcode};
 use ::polyasm_format::ir::{Attributes, Program};
+use ::polyasm_format::register::Register;
 
 use ::polyasm_format::plugin::Role;
 
@@ -172,6 +173,103 @@ pub struct Refused {
 
     /// Which of this guard's answers the lowering acted on.
     pub refusal: Refusal,
+}
+
+/// A run of guest bytes whose length arrives in a register.
+///
+/// The other thing a row may say about memory, and the one a [`Span`] cannot
+/// state. A `memcpy` row names no width at all, because the byte count is a
+/// value the guest computes and hands over; the instruction says only which
+/// register carries it and which register the run begins at.
+///
+/// Both registers are named because a guard bounding a run needs both and
+/// neither on its own says anything. The count alone says how far without
+/// saying from where; the base alone says from where without saying how far.
+/// Which slot of a row is which is the row's own operand schema and is
+/// resolved by the walk that asks, so what arrives here is already named.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Counted {
+    /// The register the run's first byte is addressed through.
+    pub base: Register,
+
+    /// The register carrying how many bytes the run covers.
+    pub count: Register,
+}
+
+/// How far one touch of guest memory reaches.
+///
+/// Two shapes and not one, for the reason
+/// [`::polyasm_format::access::Touch`] is two: a fixed-width access answers a
+/// byte count the instruction itself states, and a counted run has none to
+/// give. The width stood here as a bare [`Span`], which is the whole of why no
+/// guard in this tree could bound a `memcpy`: the four counted-run rows have
+/// no `Span` to hand over, so they were never asked, and an access nobody asks
+/// about is an access every guard admits.
+///
+/// Naming the widest [`Span`] for them would have been worse than silence. A
+/// counted run reaches as far as a register says, and sixty-four bytes is not
+/// a bound on that, it is a smaller number wearing the shape of one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Stretch {
+    /// The row states the byte count itself, as one of the seven widths
+    /// [`Span`] names.
+    Fixed(Span),
+
+    /// The row states none, and the count arrives at run time.
+    ///
+    /// A guard that admits this is admitting a run of **every** length. There
+    /// is no length here to compare against a window, so a guard holding a
+    /// window answers `false` and the bound is planted into the body instead,
+    /// which is the one answer that is true whatever the register holds.
+    Run(Counted),
+}
+
+/// One touch of guest memory, whole.
+///
+/// The offset and the width stood side by side as `offset: i64, width: Span`
+/// at eight frames of this file, and the pair could say only one of the two
+/// things the registry's memory column says. This is that pair closed, and it
+/// carries the third fact the pair had nowhere to put.
+///
+/// # Why the indivisible operation is here
+///
+/// An atomic read-modify-write is a load and a store at one cell that nothing
+/// observes the middle of, and to a guard reading an offset and a width it
+/// looked exactly like a plain access of the same width at the same place.
+/// So a guard that must refuse an indivisible touch of a cell it otherwise
+/// admits reading and writing had no way to say so, and every atomic row went
+/// through the same two answers as its plain twin. Naming the operation makes
+/// the difference one a guard can act on, and `None` is the ordinary load or
+/// store.
+///
+/// A read-modify-write is still held to **both** permissions: the direction is
+/// the walk's to read and both questions are asked, because a touch that reads
+/// and writes the same bytes is not admitted by either answer alone.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Touched {
+    /// The row's own displacement from whatever base it addresses through.
+    pub offset: i64,
+
+    /// How far the touch reaches from there.
+    pub stretch: Stretch,
+
+    /// The indivisible operation this touch performs, absent where it
+    /// performs none.
+    pub atomic: Option<AtomicOperation>,
+}
+
+/// One IR, handed to the one stage permitted to rewrite it.
+///
+/// Two borrows side by side, and a rewrite is the one decision that may depend
+/// on what the silicon has, so both are always present and nothing but their
+/// order said which was which.
+pub struct Transforming<'a, Ir: Program + ?Sized> {
+    /// The IR the frontend produced, held mutably because a rewrite is an edit
+    /// of what stands there and costs no second copy.
+    pub ir: &'a mut Ir,
+
+    /// The only thing a plugin is ever told about the target.
+    pub capabilities: &'a Capabilities,
 }
 
 /// A decision about what one guest body may do.
@@ -244,13 +342,19 @@ pub trait Guard {
 
     /// Whether one memory access can be lowered without a bound test.
     ///
-    /// The width is a [`Span`], which is the closed name `polyasm-format`
-    /// gives the seven widths a row can spell. A byte count is the same
-    /// widening [`Self::admits_opcode`] refuses: a guard asked about three
-    /// bytes, or about `u32::MAX`, has to invent an answer for a width no
-    /// instruction of the ISA names.
+    /// The whole touch arrives as one value. The width inside it is a
+    /// [`Span`] where the row states one, which is the closed name
+    /// `polyasm-format` gives the seven widths a row can spell: a byte count
+    /// is the same widening [`Self::admits_opcode`] refuses, and a guard asked
+    /// about three bytes has to invent an answer for a width no instruction of
+    /// the ISA names. Where the row states none, [`Stretch::Run`] says so
+    /// rather than naming a width that is not the run's.
+    ///
+    /// Asked of every touch whose direction reads, which is a plain load, a
+    /// counted run that is read from, and an atomic read-modify-write. The
+    /// last of those is asked [`Self::admits_write`] as well.
     #[inline]
-    fn admits_access(&self, _offset: i64, _width: Span) -> bool {
+    fn admits_access(&self, _touched: Touched) -> bool {
         true
     }
 
@@ -282,11 +386,16 @@ pub trait Guard {
         true
     }
 
-    /// Whether one store may write the cell it names.
+    /// Whether one store may write the cells it names.
     ///
-    /// The width is a [`Span`], for the reason [`Self::admits_access`] states.
+    /// The touch arrives whole, for the reason [`Self::admits_access`] states.
+    ///
+    /// Asked of every touch whose direction writes, which is a plain store, a
+    /// counted run that is written to, and an atomic read-modify-write. This
+    /// is the question a `memcpy` was never asked: its destination is a
+    /// [`Stretch::Run`] and there was no shape here to carry one.
     #[inline]
-    fn admits_write(&self, _offset: i64, _width: Span) -> bool {
+    fn admits_write(&self, _touched: Touched) -> bool {
         true
     }
 
@@ -366,11 +475,7 @@ pub trait Plugin<Ir: Program + ?Sized>: Guard {
     /// [`Refusal`]: a refusal names a site inside a body that is lowered,
     /// and nothing is lowered yet.
     #[inline]
-    fn transform(
-        &self,
-        _ir: &mut Ir,
-        _capabilities: &Capabilities,
-    ) -> Result<()> {
+    fn transform(&self, _transforming: Transforming<'_, Ir>) -> Result<()> {
         Ok(())
     }
 }
@@ -503,9 +608,8 @@ impl<T1: Guard, T2: Guard> Guard for ChainPlugin<T1, T2> {
     /// what it is asked about will not see the accesses the first one
     /// refuses, which is the same rule the refusal path states.
     #[inline]
-    fn admits_access(&self, offset: i64, width: Span) -> bool {
-        self.first.admits_access(offset, width)
-            && self.second.admits_access(offset, width)
+    fn admits_access(&self, touched: Touched) -> bool {
+        self.first.admits_access(touched) && self.second.admits_access(touched)
     }
 
     /// Both must agree a record may go unmetered, so a chain containing any
@@ -533,9 +637,8 @@ impl<T1: Guard, T2: Guard> Guard for ChainPlugin<T1, T2> {
     /// [`Self::admits_access`] so a guard can be read-permissive and
     /// write-restrictive, which a single predicate could not express.
     #[inline]
-    fn admits_write(&self, offset: i64, width: Span) -> bool {
-        self.first.admits_write(offset, width)
-            && self.second.admits_write(offset, width)
+    fn admits_write(&self, touched: Touched) -> bool {
+        self.first.admits_write(touched) && self.second.admits_write(touched)
     }
 
     /// Both must admit division, so a chain containing a guard that guards it
@@ -583,13 +686,10 @@ where
     /// gave up. Nothing downstream reads it, because the failure is answered
     /// to the caller.
     #[inline]
-    fn transform(
-        &self,
-        ir: &mut Ir,
-        capabilities: &Capabilities,
-    ) -> Result<()> {
-        self.first.transform(ir, capabilities)?;
-        self.second.transform(ir, capabilities)
+    fn transform(&self, transforming: Transforming<'_, Ir>) -> Result<()> {
+        let Transforming { ir, capabilities } = transforming;
+        self.first.transform(Transforming { ir, capabilities })?;
+        self.second.transform(Transforming { ir, capabilities })
     }
 }
 
@@ -656,8 +756,8 @@ impl<T: Guard + ?Sized> Guard for &mut T {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn admits_access(&self, offset: i64, width: Span) -> bool {
-        (**self).admits_access(offset, width)
+    fn admits_access(&self, touched: Touched) -> bool {
+        (**self).admits_access(touched)
     }
 
     /// Forwarded rather than inherited. The trait supplies a default for this
@@ -689,8 +789,8 @@ impl<T: Guard + ?Sized> Guard for &mut T {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn admits_write(&self, offset: i64, width: Span) -> bool {
-        (**self).admits_write(offset, width)
+    fn admits_write(&self, touched: Touched) -> bool {
+        (**self).admits_write(touched)
     }
 
     /// Forwarded rather than inherited. The trait supplies a default for this
@@ -732,12 +832,8 @@ impl<Ir: Program + ?Sized, T: Plugin<Ir> + ?Sized> Plugin<Ir> for &mut T {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn transform(
-        &self,
-        ir: &mut Ir,
-        capabilities: &Capabilities,
-    ) -> Result<()> {
-        (**self).transform(ir, capabilities)
+    fn transform(&self, transforming: Transforming<'_, Ir>) -> Result<()> {
+        (**self).transform(transforming)
     }
 }
 
@@ -796,8 +892,8 @@ impl<T: Guard + ?Sized> Guard for Box<T> {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn admits_access(&self, offset: i64, width: Span) -> bool {
-        (**self).admits_access(offset, width)
+    fn admits_access(&self, touched: Touched) -> bool {
+        (**self).admits_access(touched)
     }
 
     /// Forwarded rather than inherited. The trait supplies a default for this
@@ -829,8 +925,8 @@ impl<T: Guard + ?Sized> Guard for Box<T> {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn admits_write(&self, offset: i64, width: Span) -> bool {
-        (**self).admits_write(offset, width)
+    fn admits_write(&self, touched: Touched) -> bool {
+        (**self).admits_write(touched)
     }
 
     /// Forwarded rather than inherited. The trait supplies a default for this
@@ -871,12 +967,8 @@ impl<Ir: Program + ?Sized, T: Plugin<Ir> + ?Sized> Plugin<Ir> for Box<T> {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn transform(
-        &self,
-        ir: &mut Ir,
-        capabilities: &Capabilities,
-    ) -> Result<()> {
-        (**self).transform(ir, capabilities)
+    fn transform(&self, transforming: Transforming<'_, Ir>) -> Result<()> {
+        (**self).transform(transforming)
     }
 }
 
@@ -907,6 +999,83 @@ pub fn missing_plugin<G: Guard + ?Sized>(
     })
 }
 
+/// One touch, offered to a guard for every permission its direction names.
+///
+/// The direction stands beside the touch and not inside it, because it is not
+/// a fact about the bytes: [`Touched`] says where the touch lands and how far
+/// it reaches, and this says what is done to what lands there. A row's own
+/// [`::polyasm_format::access::Access::direction`] is what fills it.
+pub struct Admitting<'a, G: Guard + ?Sized> {
+    /// The guard being asked.
+    pub guard: &'a G,
+
+    /// The touch being offered.
+    pub touched: Touched,
+
+    /// What the touch does to the bytes it names.
+    pub direction: Direction,
+}
+
+/// Asks one guard every range permission one touch's direction names, and
+/// answers the first one refused.
+///
+/// **The one statement of which questions a touch is held to.** It stood
+/// nowhere and was written by hand at every walk instead, as a pair of
+/// `bool`s read off the direction — and written differently in each, which is
+/// how the hole below survived being looked at three times.
+///
+/// # What the indivisible rows were never asked
+///
+/// The registry names three directions and the walks answered two. An access
+/// was held to the read permission where its direction was `Read` and to the
+/// write permission everywhere else, so
+/// [`::polyasm_format::access::Direction::ReadModifyWrite`] — which touches
+/// the cell **both** ways — was never held to the read permission at all. A
+/// guard that admitted writes inside a window and refused reads outside it
+/// therefore let every atomic accumulate read wherever it liked, and the same
+/// rows were dropped from the walks' own access filters besides, so in
+/// practice neither permission was asked of them.
+///
+/// Named here and exhaustive over [`Direction`], the read-modify-write arm
+/// asks both, a direction added to the registry is a compile error in this
+/// one place, and no walk decides for itself which half of a touch it will
+/// bound. `None` is every permission the direction names being admitted.
+#[inline]
+pub fn admitted<G: Guard + ?Sized>(
+    admitting: Admitting<'_, G>,
+) -> Option<Refusal> {
+    let Admitting {
+        guard,
+        touched,
+        direction,
+    } = admitting;
+    match direction {
+        Direction::Read => {
+            if guard.admits_access(touched) {
+                None
+            } else {
+                Some(Refusal::Access)
+            }
+        }
+        Direction::Write => {
+            if guard.admits_write(touched) {
+                None
+            } else {
+                Some(Refusal::Write)
+            }
+        }
+        Direction::ReadModifyWrite => {
+            if !guard.admits_access(touched) {
+                Some(Refusal::Access)
+            } else if !guard.admits_write(touched) {
+                Some(Refusal::Write)
+            } else {
+                None
+            }
+        }
+    }
+}
+
 /// What one image asks for, beside the guard that would answer it.
 ///
 /// The two stood as neighbouring borrows. Nothing but their position said
@@ -918,4 +1087,645 @@ pub struct Demanded<'a, G: Guard + ?Sized> {
 
     /// The guard offered to meet it.
     pub guard: &'a G,
+}
+
+#[cfg(test)]
+mod tests {
+    use ::core::cell::Cell;
+    use ::polyasm_format::access::{access, run};
+    use ::polyasm_format::executable::AtomicOperation;
+    use ::polyasm_format::register::Register;
+
+    use super::*;
+
+    /// How many times each range permission was asked.
+    ///
+    /// Counted and not merely answered, because the failure these judges are
+    /// written for is a permission that is never **asked**, and a guard that
+    /// only answers cannot tell "admitted" from "not consulted". Every judge
+    /// below asserts the count as well as the verdict.
+    #[derive(Default)]
+    struct Asked {
+        /// How many times [`Guard::admits_access`] was reached.
+        reads: Cell<u32>,
+
+        /// How many times [`Guard::admits_write`] was reached.
+        writes: Cell<u32>,
+    }
+
+    /// A guard that admits every read and refuses every write.
+    #[derive(Default)]
+    struct RefusingWrites {
+        /// What this guard was asked.
+        asked: Asked,
+    }
+
+    impl Guard for RefusingWrites {
+        fn name(&self) -> Role {
+            Role::Noop
+        }
+
+        fn admits_access(&self, _touched: Touched) -> bool {
+            self.asked.reads.set(self.asked.reads.get() + 1);
+            true
+        }
+
+        fn admits_write(&self, _touched: Touched) -> bool {
+            self.asked.writes.set(self.asked.writes.get() + 1);
+            false
+        }
+    }
+
+    /// A guard that admits every write and refuses every read.
+    #[derive(Default)]
+    struct RefusingReads {
+        /// What this guard was asked.
+        asked: Asked,
+    }
+
+    impl Guard for RefusingReads {
+        fn name(&self) -> Role {
+            Role::Noop
+        }
+
+        fn admits_access(&self, _touched: Touched) -> bool {
+            self.asked.reads.set(self.asked.reads.get() + 1);
+            false
+        }
+
+        fn admits_write(&self, _touched: Touched) -> bool {
+            self.asked.writes.set(self.asked.writes.get() + 1);
+            true
+        }
+    }
+
+    /// A guard that admits a width the row states and refuses one it does not.
+    ///
+    /// What a guard holding a window actually answers: a fixed access it can
+    /// compare against the window is let through, and a run whose length
+    /// arrives in a register is not, because there is no length here to
+    /// compare and the bound has to be planted into the body instead.
+    #[derive(Default)]
+    struct RefusingRuns {
+        /// What this guard was asked.
+        asked: Asked,
+    }
+
+    impl Guard for RefusingRuns {
+        fn name(&self) -> Role {
+            Role::Noop
+        }
+
+        fn admits_access(&self, touched: Touched) -> bool {
+            self.asked.reads.set(self.asked.reads.get() + 1);
+            match touched.stretch {
+                Stretch::Fixed(_) => true,
+                Stretch::Run(_) => false,
+            }
+        }
+
+        fn admits_write(&self, touched: Touched) -> bool {
+            self.asked.writes.set(self.asked.writes.get() + 1);
+            match touched.stretch {
+                Stretch::Fixed(_) => true,
+                Stretch::Run(_) => false,
+            }
+        }
+    }
+
+    /// A guard that admits a plain touch and refuses an indivisible one.
+    #[derive(Default)]
+    struct RefusingAtomics {
+        /// What this guard was asked.
+        asked: Asked,
+    }
+
+    impl Guard for RefusingAtomics {
+        fn name(&self) -> Role {
+            Role::Noop
+        }
+
+        fn admits_access(&self, touched: Touched) -> bool {
+            self.asked.reads.set(self.asked.reads.get() + 1);
+            touched.atomic.is_none()
+        }
+
+        fn admits_write(&self, touched: Touched) -> bool {
+            self.asked.writes.set(self.asked.writes.get() + 1);
+            touched.atomic.is_none()
+        }
+    }
+
+    /// A guard that admits every touch, and counts what it was asked.
+    ///
+    /// Every other guard here holds a refusal apart from an admission. This
+    /// one refuses nothing on purpose: a walk over the whole registry has to
+    /// read how many questions each direction produced, and a refusal cuts
+    /// [`admitted`] short at the first one, so a refusing guard can never show
+    /// that the second question was reached.
+    #[derive(Default)]
+    struct RefusingNothing {
+        /// What this guard was asked.
+        asked: Asked,
+    }
+
+    impl Guard for RefusingNothing {
+        fn name(&self) -> Role {
+            Role::Noop
+        }
+
+        fn admits_access(&self, _touched: Touched) -> bool {
+            self.asked.reads.set(self.asked.reads.get() + 1);
+            true
+        }
+
+        fn admits_write(&self, _touched: Touched) -> bool {
+            self.asked.writes.set(self.asked.writes.get() + 1);
+            true
+        }
+    }
+
+    /// How many of each range permission one direction names.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    struct Questions {
+        /// How many times [`Guard::admits_access`] must be reached.
+        reads: u32,
+
+        /// How many times [`Guard::admits_write`] must be reached.
+        writes: u32,
+    }
+
+    /// Names the permissions one direction is held to.
+    ///
+    /// The compile-time half of the judge below, and the reason that judge is
+    /// a statement about **every** direction rather than about the three
+    /// somebody remembered to write down. [`admitted`] reads a direction and
+    /// asks; this reads the same direction and says what asking it means, and
+    /// neither is written out of the other. A direction added to
+    /// `polyasm-format` stops the build in both places, so no registry row can
+    /// arrive carrying a direction whose permissions nothing states.
+    const fn questions(direction: Direction) -> Questions {
+        match direction {
+            Direction::Read => Questions {
+                reads: 1,
+                writes: 0,
+            },
+            Direction::Write => Questions {
+                reads: 0,
+                writes: 1,
+            },
+            Direction::ReadModifyWrite => Questions {
+                reads: 1,
+                writes: 1,
+            },
+        }
+    }
+
+    /// How many rows of the registry each direction claims.
+    ///
+    /// Counted per name and not as one total, because the failure being
+    /// judged is a direction the walk never reaches: a total says the walk
+    /// ran and says nothing about which arm it ran through, and the arm that
+    /// was never reached is exactly the one the hole lived in.
+    #[derive(Debug, Default)]
+    struct Declared {
+        /// Rows whose access only reads.
+        reads: usize,
+
+        /// Rows whose access only writes.
+        writes: usize,
+
+        /// Rows whose access reads and writes the same bytes indivisibly.
+        read_modify_writes: usize,
+    }
+
+    /// One eight-byte touch of the cell at offset zero, performing no
+    /// indivisible operation.
+    fn plainly() -> Touched {
+        Touched {
+            offset: 0,
+            stretch: Stretch::Fixed(Span::Eight),
+            atomic: None,
+        }
+    }
+
+    /// The same cell and the same width, touched indivisibly.
+    fn indivisibly() -> Touched {
+        Touched {
+            atomic: Some(AtomicOperation::Add),
+            ..plainly()
+        }
+    }
+
+    /// A run of the length one register carries, beginning at another.
+    fn counted() -> Touched {
+        Touched {
+            stretch: Stretch::Run(Counted {
+                base: Register::R1,
+                count: Register::R2,
+            }),
+            ..plainly()
+        }
+    }
+
+    /// An indivisible touch is held to the write permission a load is not.
+    ///
+    /// Both halves are asserted. A judge that showed only the refusal would
+    /// pass against a guard that refuses everything, and it is the difference
+    /// between the two answers that is the gate.
+    #[test]
+    fn an_indivisible_touch_is_held_to_the_write_permission_a_load_is_not() {
+        let guard = RefusingWrites::default();
+
+        assert_eq!(
+            admitted(Admitting {
+                guard: &guard,
+                touched: plainly(),
+                direction: Direction::Read,
+            }),
+            None,
+            "a plain load was refused by a guard that admits every read",
+        );
+        assert_eq!(
+            guard.asked.writes.get(),
+            0,
+            "a plain load was asked the write permission",
+        );
+
+        assert_eq!(
+            admitted(Admitting {
+                guard: &guard,
+                touched: indivisibly(),
+                direction: Direction::ReadModifyWrite,
+            }),
+            Some(Refusal::Write),
+            "a read-modify-write was admitted by a guard that refuses every \
+             write",
+        );
+        assert_eq!(
+            guard.asked.writes.get(),
+            1,
+            "a read-modify-write never reached the write permission",
+        );
+    }
+
+    /// An indivisible touch is held to the read permission a store is not.
+    ///
+    /// **The hole this call was written to close.** A store was held to the
+    /// write permission alone, and a read-modify-write was read as a store,
+    /// so a guard that refuses reads outside its window admitted every atomic
+    /// accumulate anywhere the guest liked. The plain store still passes,
+    /// which is what says this judge is not simply refusing everything.
+    #[test]
+    fn an_indivisible_touch_is_held_to_the_read_permission_a_store_is_not() {
+        let guard = RefusingReads::default();
+
+        assert_eq!(
+            admitted(Admitting {
+                guard: &guard,
+                touched: plainly(),
+                direction: Direction::Write,
+            }),
+            None,
+            "a plain store was refused by a guard that admits every write",
+        );
+        assert_eq!(
+            guard.asked.reads.get(),
+            0,
+            "a plain store was asked the read permission",
+        );
+
+        assert_eq!(
+            admitted(Admitting {
+                guard: &guard,
+                touched: indivisibly(),
+                direction: Direction::ReadModifyWrite,
+            }),
+            Some(Refusal::Access),
+            "a read-modify-write was admitted by a guard that refuses every \
+             read",
+        );
+        assert_eq!(
+            guard.asked.reads.get(),
+            1,
+            "a read-modify-write never reached the read permission",
+        );
+    }
+
+    /// A guard tells an indivisible touch from the plain one at the same cell.
+    ///
+    /// The same offset and the same width answer differently, so what decides
+    /// is the operation the touch carries and not the place it lands. Before
+    /// that fact travelled, these two were one question with one answer.
+    #[test]
+    fn an_indivisible_touch_is_told_apart_from_a_plain_one_at_one_cell() {
+        let guard = RefusingAtomics::default();
+
+        assert_eq!(
+            admitted(Admitting {
+                guard: &guard,
+                touched: plainly(),
+                direction: Direction::Write,
+            }),
+            None,
+            "a plain store was refused where nothing indivisible happened",
+        );
+        assert_eq!(
+            admitted(Admitting {
+                guard: &guard,
+                touched: indivisibly(),
+                direction: Direction::Write,
+            }),
+            Some(Refusal::Write),
+            "one cell answered the same for a plain touch and an indivisible \
+             one, so the operation never reached the guard",
+        );
+    }
+
+    /// A counted run reaches a permission no [`Span`] could have carried.
+    ///
+    /// The owner's `memcpy` is here. A run names no width, so it had nothing
+    /// to hand a guard declared to take one, and every counted row went
+    /// through the walk with neither range permission asked. Both answers are
+    /// taken from one guard so the difference is the run and not the guard.
+    #[test]
+    fn a_counted_run_reaches_a_permission_a_span_could_not_carry() {
+        let guard = RefusingRuns::default();
+
+        assert_eq!(
+            admitted(Admitting {
+                guard: &guard,
+                touched: plainly(),
+                direction: Direction::Write,
+            }),
+            None,
+            "a fixed-width store was refused by a guard that admits one",
+        );
+        assert_eq!(
+            admitted(Admitting {
+                guard: &guard,
+                touched: counted(),
+                direction: Direction::Write,
+            }),
+            Some(Refusal::Write),
+            "a counted run was admitted by a guard that can bound no run, so \
+             nothing bounds where a memcpy writes",
+        );
+        assert_eq!(
+            guard.asked.writes.get(),
+            2,
+            "a counted run never reached the write permission at all",
+        );
+    }
+
+    /// A counted run that is read from is held to the read permission.
+    ///
+    /// A `memcpy` names two runs and a `memcmp` reads both, so the run shape
+    /// has to reach the read side as well; a surface that carried it to one
+    /// question only would bound a copy's destination and leave its source
+    /// unbounded.
+    #[test]
+    fn a_counted_run_that_is_read_from_reaches_the_read_permission() {
+        let guard = RefusingRuns::default();
+
+        assert_eq!(
+            admitted(Admitting {
+                guard: &guard,
+                touched: counted(),
+                direction: Direction::Read,
+            }),
+            Some(Refusal::Access),
+            "a counted run that is read from was never bounded",
+        );
+        assert_eq!(
+            guard.asked.reads.get(),
+            1,
+            "a counted run never reached the read permission",
+        );
+        assert_eq!(
+            guard.asked.writes.get(),
+            0,
+            "a run that only reads was asked the write permission",
+        );
+    }
+
+    /// A chain refuses what either link refuses, through the whole touch.
+    ///
+    /// Conjunction is what keeps a chain at least as strict as its strictest
+    /// member, and it is asserted over the folded record rather than over the
+    /// pair of numbers that stood there, because a field added to the record
+    /// reaches both links or neither.
+    #[test]
+    fn a_chain_refuses_a_run_either_link_refuses() {
+        let chain = ChainPlugin {
+            first: (),
+            second: RefusingRuns::default(),
+        };
+
+        assert_eq!(
+            admitted(Admitting {
+                guard: &chain,
+                touched: plainly(),
+                direction: Direction::Write,
+            }),
+            None,
+            "a chain refused what both of its links admit",
+        );
+        assert_eq!(
+            admitted(Admitting {
+                guard: &chain,
+                touched: counted(),
+                direction: Direction::Write,
+            }),
+            Some(Refusal::Write),
+            "a chain admitted a run its second link refuses",
+        );
+    }
+
+    /// Every direction the registry declares asks the permissions it names.
+    ///
+    /// **The judge the four above could not be.** Each of those offers one
+    /// touch somebody wrote by hand, so together they say that three
+    /// directions behave; none of them says those three are all the
+    /// directions there are, and none of them says a real registry row ever
+    /// carries the third. The hole [`admitted`] closed survived being looked
+    /// at three times precisely because nothing walked the set.
+    ///
+    /// The denominator is the whole instruction set, recovered from the tag
+    /// space through the registry's own [`Opcode::from_tag`]. No list of rows
+    /// is written here, so a row added to `polyasm-format` is walked by this
+    /// in the same edit, and a row whose direction nothing states cannot be
+    /// added at all: [`questions`] is exhaustive over [`Direction`] and stops
+    /// the build first.
+    ///
+    /// Three counts are held besides the verdict. Every direction must claim
+    /// at least one row, or the arm that was never asked is still never
+    /// asked; the three counts must sum to the rows that access memory, or a
+    /// direction was counted under no name; and the accessing rows must be
+    /// fewer than the registry, or the filter let everything through and the
+    /// walk proves nothing about which rows touch memory.
+    #[test]
+    fn every_direction_the_registry_declares_asks_the_permissions_it_names() {
+        let guard = RefusingNothing::default();
+        let mut rows = 0_usize;
+        let mut accessing = 0_usize;
+        let mut declared = Declared::default();
+
+        for tag in 0..=u16::MAX {
+            let Some(opcode) = Opcode::from_tag(tag) else {
+                continue;
+            };
+            rows += 1;
+            let Some(shape) = access(opcode) else {
+                continue;
+            };
+            accessing += 1;
+            match shape.direction {
+                Direction::Read => declared.reads += 1,
+                Direction::Write => declared.writes += 1,
+                Direction::ReadModifyWrite => declared.read_modify_writes += 1,
+            }
+
+            let asked_before =
+                (guard.asked.reads.get(), guard.asked.writes.get());
+            assert_eq!(
+                admitted(Admitting {
+                    guard: &guard,
+                    touched: Touched {
+                        offset: 0,
+                        stretch: Stretch::Fixed(shape.width),
+                        atomic: shape.atomic,
+                    },
+                    direction: shape.direction,
+                }),
+                None,
+                "a guard that admits every touch refused {opcode:?}",
+            );
+            let asked_after =
+                (guard.asked.reads.get(), guard.asked.writes.get());
+            let named = questions(shape.direction);
+            assert_eq!(
+                (
+                    asked_after.0 - asked_before.0,
+                    asked_after.1 - asked_before.1,
+                ),
+                (named.reads, named.writes),
+                "{opcode:?} was not held to the permissions its direction \
+                 names",
+            );
+        }
+
+        assert_eq!(
+            declared.reads + declared.writes + declared.read_modify_writes,
+            accessing,
+            "a row that accesses memory was counted under no direction",
+        );
+        assert!(
+            declared.reads > 0
+                && declared.writes > 0
+                && declared.read_modify_writes > 0,
+            "the registry walk never reached one of the directions, so the \
+             permission that was never asked is still never asked: {declared:?}",
+        );
+        assert!(
+            accessing < rows,
+            "every row of the registry answers an access, so the walk \
+             filtered nothing and holds no row apart from any other",
+        );
+    }
+
+    /// Every counted run the registry declares reaches both permissions.
+    ///
+    /// **The owner's `memcpy` family, walked rather than sampled.** The judge
+    /// above it offers one run written by hand, which says the surface can
+    /// carry a run and says nothing about how many rows are runs or whether
+    /// the rows that are ever reach a guard. This walks the registry and
+    /// holds every counted run to both range permissions through
+    /// [`admitted`], against a guard that admits a width it can compare and
+    /// refuses a length that arrives in a register.
+    ///
+    /// The fixed touch beside them is the canary: the same guard admits it,
+    /// so the refusals below are the run's doing and not a guard that refuses
+    /// everything.
+    ///
+    /// It also holds the memory column's own claim, which no reader of one
+    /// row could check: a row answers an access **or** a run and never both,
+    /// so "does this row touch memory" stays one question with one answer.
+    #[test]
+    fn every_counted_run_the_registry_declares_reaches_both_permissions() {
+        let guard = RefusingRuns::default();
+        let mut rows = 0_usize;
+        let mut runs = 0_usize;
+        let mut copying = 0_usize;
+        let mut filling = 0_usize;
+
+        assert_eq!(
+            admitted(Admitting {
+                guard: &guard,
+                touched: plainly(),
+                direction: Direction::ReadModifyWrite,
+            }),
+            None,
+            "the guard this walk uses refuses a width it can compare, so \
+             every refusal below would be the guard and not the run",
+        );
+
+        for tag in 0..=u16::MAX {
+            let Some(opcode) = Opcode::from_tag(tag) else {
+                continue;
+            };
+            rows += 1;
+            let Some(moved) = run(opcode) else {
+                continue;
+            };
+            runs += 1;
+            match moved.fill {
+                None => copying += 1,
+                Some(_) => filling += 1,
+            }
+            assert!(
+                access(opcode).is_none(),
+                "{opcode:?} answers a fixed access and a counted run at once, \
+                 so what it does to memory has two answers",
+            );
+
+            assert_eq!(
+                admitted(Admitting {
+                    guard: &guard,
+                    touched: counted(),
+                    direction: Direction::Read,
+                }),
+                Some(Refusal::Access),
+                "{opcode:?} reads a run of the length a register carries and \
+                 a guard that can bound no run admitted it",
+            );
+            assert_eq!(
+                admitted(Admitting {
+                    guard: &guard,
+                    touched: counted(),
+                    direction: Direction::Write,
+                }),
+                Some(Refusal::Write),
+                "{opcode:?} writes a run of the length a register carries and \
+                 a guard that can bound no run admitted it, so nothing bounds \
+                 where it writes",
+            );
+        }
+
+        assert_eq!(
+            copying + filling,
+            runs,
+            "a counted run was counted as neither a copy nor a fill",
+        );
+        assert!(
+            copying > 0 && filling > 0,
+            "the registry declares only one shape of counted run, so a walk \
+             over it holds a copy and a fill to the same answer",
+        );
+        assert!(
+            runs > 0 && runs < rows,
+            "the registry declares no counted run, or declares nothing else, \
+             so this walk says nothing about the rows a memcpy is",
+        );
+    }
 }

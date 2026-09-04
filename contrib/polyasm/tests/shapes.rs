@@ -62,6 +62,11 @@ fn sources() -> Vec<String> {
 ///
 /// Counted at every visibility, because a private one is the same shape and
 /// becomes public the first time something outside needs it.
+///
+/// The gate is zero, which is where `polyasm-format`'s has been. It was five
+/// while five constructors were still standing, and lowering it is the whole
+/// point of writing the number down: the five are gone, so nothing about this
+/// crate justifies a gate that would accept one back.
 #[test]
 fn no_step_adds_a_new() {
     let spelled: usize = sources()
@@ -69,18 +74,12 @@ fn no_step_adds_a_new() {
         .map(|source| source.matches("fn new(").count())
         .sum();
 
-    assert!(
-        spelled <= 5,
-        "this crate spells {spelled} `fn new`, and the gate is five. \
+    assert_eq!(
+        spelled, 0,
+        "this crate spells {spelled} `fn new`, and the gate is zero. \
          `::new` is forbidden: make the fields public and let the caller \
          write the literal, and let the type carry what a constructor was \
          checking.",
-    );
-    assert_eq!(
-        spelled, 5,
-        "the gate is higher than what this crate spells, so it would let the \
-         next step put one back without saying anything. Lower it to \
-         {spelled}.",
     );
 }
 
@@ -127,14 +126,13 @@ fn no_step_adds_a_signature_with_two_adjacent_parameters_of_one_type() {
         }
     }
 
-    assert!(
-        silent <= 3,
-        "this crate holds {silent} signatures with two adjacent parameters \
-         of one type, and the gate is three.",
-    );
     assert_eq!(
-        silent, 3,
-        "the gate is higher than what this crate holds. Lower it to \
-         {silent}.",
+        silent, 0,
+        "this crate holds {silent} signatures with two adjacent parameters \
+         of one type, and the gate is zero. The three that stood here are \
+         gone: an instruction-level error took a kind and two `u32` ordinals \
+         and now takes a `Site`, and the two runtime tick comparisons took \
+         two `TickSample` and now take a `TickPair`. Nothing about this \
+         crate justifies a gate that would accept one back.",
     );
 }

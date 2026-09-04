@@ -164,8 +164,10 @@ pub struct Fields<'a> {
 /// five hundred and fifty rows.
 macro_rules! read {
     ($fields:ident, $kind:ty, (register $slot:literal)) => {
-        $fields.registers[$slot]
-            .ok_or(Error::module(ErrorKind::InvalidSection))?
+        <$kind>::holding(
+            $fields.registers[$slot]
+                .ok_or(Error::module(ErrorKind::InvalidSection))?,
+        )
     };
     ($fields:ident, $kind:ty, (signed)) => {
         <$kind>::try_from($fields.immediate)
@@ -211,11 +213,15 @@ macro_rules! row_reader {
             reason = "a reader is named for the registry row it builds, and \
                       a row's name is the wire's own spelling"
         )]
+        #[allow(
+            unused_variables,
+            reason = "a row that carries no operands reads no field, and the \
+                      one rule writes every row's reader"
+        )]
         #[inline]
         pub(super) fn $name<'a>(
             fields: &Fields<'a>,
         ) -> Result<OpCode<'a>> {
-            let _ = fields;
             Ok(OpCode::$name(carried::$name {
                 $($parameter: read!(fields, $kind, $source),)*
             }))
@@ -240,7 +246,7 @@ mod row {
 /// Builds the dispatch from a row to its own reader.
 macro_rules! dispatch {
     ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
-        => $banks:expr => $immediate:expr
+        => $banks:tt => $immediate:expr
         $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
         /// Answers the whole instruction one decoder's fields spell.
         ///
@@ -296,12 +302,16 @@ mod tests {
     macro_rules! row_body {
         ([$($carried:tt)*] $name:ident [$($banks:tt)*] [#[inline]]
             [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {
+            #[allow(
+                unused_variables,
+                reason = "this machine answers the row's name and reads none \
+                          of what the row carries"
+            )]
             #[inline]
             fn $name(
                 &mut self,
                 operands: &crate::operands::carried::$name<'_>,
             ) -> Self::Answer {
-                let _ = operands;
                 Opcode::$name
             }
         };

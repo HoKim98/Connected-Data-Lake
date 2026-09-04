@@ -34,6 +34,42 @@ use ::core::num::NonZeroUsize;
 
 use crate::{Result, capability::Capabilities};
 
+/// One range of guest bytes, named by where it starts and how far it runs.
+///
+/// Two open integers stood side by side, and a call that handed the length
+/// where the address belongs compiled at every one of the six frames that
+/// declare or forward these two methods. The widths differ today and that is
+/// not what keeps them apart: a `u64` address and a `usize` length are both
+/// numbers a caller holds, and the conversion between them is one the caller
+/// writes anyway.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Ranged {
+    /// The guest address the range begins at.
+    pub at: u64,
+
+    /// How many bytes it covers from there.
+    pub len: usize,
+}
+
+/// One host call, whole: which one, what it is handed, and where it answers.
+///
+/// The two slices are the same element type and differ only in whether they
+/// are held mutably, so a call that swapped them was refused by a borrow rule
+/// and not by anything that says which is which. Named, the reading side and
+/// the writing side are told apart on the page.
+#[derive(Debug)]
+pub struct Calling<'a> {
+    /// Which host call the guest syscall names.
+    pub ordinal: u32,
+
+    /// What the guest handed over.
+    pub arguments: &'a [u64],
+
+    /// Where the answer is written, so an environment without a heap can
+    /// serve one.
+    pub answers: &'a mut [u64],
+}
+
 /// A guest's vector register file, and the width of one of its registers.
 ///
 /// The third file [`::polyasm_format::bank::Bank`] names, and the one that
@@ -165,7 +201,8 @@ pub trait Environment {
     /// Nothing where the range is not wholly inside an extent this
     /// environment lends, which is what a caller reads as out of bounds.
     #[inline]
-    fn read_at(&mut self, at: u64, len: usize) -> Option<&[u8]> {
+    fn read_at(&mut self, ranged: Ranged) -> Option<&[u8]> {
+        let Ranged { at, len } = ranged;
         let linear = self.linear();
         let start = usize::try_from(at).ok()?;
         let end = start.checked_add(len)?;
@@ -177,7 +214,8 @@ pub trait Environment {
     /// The writing half of [`Environment::read_at`], and absent for the same
     /// reasons.
     #[inline]
-    fn write_at(&mut self, at: u64, len: usize) -> Option<&mut [u8]> {
+    fn write_at(&mut self, ranged: Ranged) -> Option<&mut [u8]> {
+        let Ranged { at, len } = ranged;
         let linear = self.linear();
         let start = usize::try_from(at).ok()?;
         let end = start.checked_add(len)?;
@@ -244,12 +282,7 @@ pub trait Environment {
     ///
     /// The answer is written into `answers` and its length returned, so an
     /// environment without a heap can serve one.
-    fn call(
-        &mut self,
-        ordinal: u32,
-        arguments: &[u64],
-        answers: &mut [u64],
-    ) -> Result<usize>;
+    fn call(&mut self, calling: Calling<'_>) -> Result<usize>;
 }
 
 /// The environment that holds nothing.
@@ -292,12 +325,7 @@ impl Environment for () {
     /// Writes no answers and reports a length of zero, since there is no host
     /// behind this environment to have answered.
     #[inline]
-    fn call(
-        &mut self,
-        _ordinal: u32,
-        _arguments: &[u64],
-        _answers: &mut [u64],
-    ) -> Result<usize> {
+    fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
         Ok(0)
     }
 }
@@ -328,15 +356,15 @@ impl<T: Environment + ?Sized> Environment for &mut T {
     /// that inherited it would answer the linear memory alone for a value
     /// that lends a private stack beside it.
     #[inline]
-    fn read_at(&mut self, at: u64, len: usize) -> Option<&[u8]> {
-        (**self).read_at(at, len)
+    fn read_at(&mut self, ranged: Ranged) -> Option<&[u8]> {
+        (**self).read_at(ranged)
     }
 
     /// Forwards to the value borrowed, for the reason
     /// [`Environment::read_at`] is forwarded.
     #[inline]
-    fn write_at(&mut self, at: u64, len: usize) -> Option<&mut [u8]> {
-        (**self).write_at(at, len)
+    fn write_at(&mut self, ranged: Ranged) -> Option<&mut [u8]> {
+        (**self).write_at(ranged)
     }
 
     /// Forwards to the value borrowed.
@@ -373,13 +401,8 @@ impl<T: Environment + ?Sized> Environment for &mut T {
 
     /// Forwards to the value borrowed.
     #[inline]
-    fn call(
-        &mut self,
-        ordinal: u32,
-        arguments: &[u64],
-        answers: &mut [u64],
-    ) -> Result<usize> {
-        (**self).call(ordinal, arguments, answers)
+    fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
+        (**self).call(calling)
     }
 }
 
@@ -404,15 +427,15 @@ impl<T: Environment + ?Sized> Environment for Box<T> {
     /// Forwards to the value held, for the reason the borrowing
     /// implementation above forwards it.
     #[inline]
-    fn read_at(&mut self, at: u64, len: usize) -> Option<&[u8]> {
-        (**self).read_at(at, len)
+    fn read_at(&mut self, ranged: Ranged) -> Option<&[u8]> {
+        (**self).read_at(ranged)
     }
 
     /// Forwards to the value held, for the reason the borrowing
     /// implementation above forwards it.
     #[inline]
-    fn write_at(&mut self, at: u64, len: usize) -> Option<&mut [u8]> {
-        (**self).write_at(at, len)
+    fn write_at(&mut self, ranged: Ranged) -> Option<&mut [u8]> {
+        (**self).write_at(ranged)
     }
 
     /// Forwards to the value held.
@@ -443,13 +466,8 @@ impl<T: Environment + ?Sized> Environment for Box<T> {
 
     /// Forwards to the value held.
     #[inline]
-    fn call(
-        &mut self,
-        ordinal: u32,
-        arguments: &[u64],
-        answers: &mut [u64],
-    ) -> Result<usize> {
-        (**self).call(ordinal, arguments, answers)
+    fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
+        (**self).call(calling)
     }
 }
 
@@ -506,12 +524,7 @@ mod tests {
             Ok(0)
         }
 
-        fn call(
-            &mut self,
-            _ordinal: u32,
-            _arguments: &[u64],
-            _answers: &mut [u64],
-        ) -> Result<usize> {
+        fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
             Ok(0)
         }
     }

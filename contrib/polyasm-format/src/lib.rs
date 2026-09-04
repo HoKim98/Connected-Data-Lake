@@ -311,9 +311,9 @@ pub mod access;
 pub mod answer;
 pub mod bank;
 pub mod board;
+pub mod compose;
 mod consts;
 pub mod container;
-pub mod compose;
 pub mod convert;
 pub mod decode;
 pub mod error;
@@ -337,6 +337,7 @@ pub mod signature;
 pub mod syscall;
 pub mod transfer;
 pub mod width;
+pub mod wire;
 pub mod work;
 
 /// Results produced by canonical wire-format codecs.

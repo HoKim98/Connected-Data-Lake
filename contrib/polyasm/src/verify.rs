@@ -6,10 +6,9 @@ use polyasm_format::work;
 
 use crate::{
     AlwaysScope, AlwaysScopeKind, Function, HintKind, INSTRUCTION_SIZE,
-    Instruction, Module, Opcode, Register, SectionKind, Syscall,
-    ValueType,
+    Instruction, Module, Opcode, Register, SectionKind, Syscall, ValueType,
     block::{always_block_starts, terminates_block},
-    error::{Error, ErrorKind},
+    error::{Error, ErrorKind, Site},
     format::{
         ALWAYS_SCOPE_SIZE, DEBUG_PROJECTION_SIZE, DEBUG_RANGE_SIZE,
         DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE, HINT_SIZE, LOCATION_SIZE,
@@ -32,7 +31,7 @@ pub fn verify(module: &Module) -> Result<()> {
     let function_count = u32::try_from(module.functions.len())
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
     let has_work =
-        work::decode_for_module(module.sections, function_count)?.is_some();
+        work::decode_for_module(&module.sections, function_count)?.is_some();
     let valid_entry = match module.entry {
         None => has_work,
         Some(entry) => usize::try_from(entry)
@@ -51,22 +50,22 @@ pub fn verify(module: &Module) -> Result<()> {
         let ordinal = u32::try_from(index)
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
         if function.name().is_empty() {
-            return Err(Error::instruction(
-                ErrorKind::InvalidInstruction,
-                ordinal,
-                0,
-            ));
+            return Err(Error::instruction(Site {
+                kind: ErrorKind::InvalidInstruction,
+                function: ordinal,
+                instruction: 0,
+            }));
         }
         let earlier = module
-            .functions()
+            .functions
             .get(..index)
             .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))?;
         if earlier.iter().any(|other| other.name() == function.name()) {
-            return Err(Error::instruction(
-                ErrorKind::DuplicateFunction,
-                ordinal,
-                0,
-            ));
+            return Err(Error::instruction(Site {
+                kind: ErrorKind::DuplicateFunction,
+                function: ordinal,
+                instruction: 0,
+            }));
         }
         verify_function(module, ordinal, function)?;
     }
@@ -89,22 +88,22 @@ fn verify_function(
         != Some(function.params())
         || function.code().is_empty()
     {
-        return Err(Error::instruction(
-            ErrorKind::InvalidType,
-            function_index,
-            0,
-        ));
+        return Err(Error::instruction(Site {
+            kind: ErrorKind::InvalidType,
+            function: function_index,
+            instruction: 0,
+        }));
     }
     if let Some(source) = function.source()
         && usize::try_from(source)
             .ok()
             .is_none_or(|source| source >= module.sources.len())
     {
-        return Err(Error::instruction(
-            ErrorKind::InvalidSource,
-            function_index,
-            0,
-        ));
+        return Err(Error::instruction(Site {
+            kind: ErrorKind::InvalidSource,
+            function: function_index,
+            instruction: 0,
+        }));
     }
 
     for (pc, instruction) in function.code().iter().enumerate() {
@@ -113,11 +112,11 @@ fn verify_function(
         verify_instruction(module, function_index, function, pc, instruction)?;
     }
     let Some(last) = function.code().last() else {
-        return Err(Error::instruction(
-            ErrorKind::InvalidInstruction,
-            function_index,
-            0,
-        ));
+        return Err(Error::instruction(Site {
+            kind: ErrorKind::InvalidInstruction,
+            function: function_index,
+            instruction: 0,
+        }));
     };
     if !matches!(
         last.opcode,
@@ -126,11 +125,11 @@ fn verify_function(
             | Opcode::Return
             | Opcode::Trap
     ) {
-        return Err(Error::instruction(
-            ErrorKind::InvalidBranch,
-            function_index,
-            code_length(function)?.saturating_sub(1),
-        ));
+        return Err(Error::instruction(Site {
+            kind: ErrorKind::InvalidBranch,
+            function: function_index,
+            instruction: code_length(function)?.saturating_sub(1),
+        }));
     }
 
     let code_len = code_length(function)?;
@@ -140,11 +139,11 @@ fn verify_function(
             || hint.end > code_len
             || hint.kind == HintKind::Machine && hint.value == 0
         {
-            return Err(Error::instruction(
-                ErrorKind::InvalidHint,
-                function_index,
-                hint.start,
-            ));
+            return Err(Error::instruction(Site {
+                kind: ErrorKind::InvalidHint,
+                function: function_index,
+                instruction: hint.start,
+            }));
         }
     }
 
@@ -158,11 +157,11 @@ fn verify_function(
             || location.column == 0
             || previous_pc.is_some_and(|pc| location.pc < pc)
         {
-            return Err(Error::instruction(
-                ErrorKind::InvalidDebugInfo,
-                function_index,
-                location.pc,
-            ));
+            return Err(Error::instruction(Site {
+                kind: ErrorKind::InvalidDebugInfo,
+                function: function_index,
+                instruction: location.pc,
+            }));
         }
         previous_pc = Some(location.pc);
     }
@@ -183,7 +182,11 @@ fn verify_debug_variables(
     code_len: u32,
 ) -> Result<()> {
     let error = |pc| {
-        Error::instruction(ErrorKind::InvalidDebugInfo, function_index, pc)
+        Error::instruction(Site {
+            kind: ErrorKind::InvalidDebugInfo,
+            function: function_index,
+            instruction: pc,
+        })
     };
     for (index, scope) in function.debug_scopes().iter().enumerate() {
         match (index, scope.parent) {
@@ -261,7 +264,13 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
     {
         let ordinal = u32::try_from(index)
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
-        let error = |kind| Error::instruction(kind, ordinal, 0);
+        let error = |kind| {
+            Error::instruction(Site {
+                kind,
+                function: ordinal,
+                instruction: 0,
+            })
+        };
         if function.name() != portable.name() {
             return Err(error(ErrorKind::InvalidType));
         }
@@ -403,7 +412,11 @@ fn verify_always_scopes(
         return Ok(());
     }
     let error = |instruction| {
-        Error::instruction(ErrorKind::InvalidProof, function_index, instruction)
+        Error::instruction(Site {
+            kind: ErrorKind::InvalidProof,
+            function: function_index,
+            instruction,
+        })
     };
     let root = scopes[0];
     if !matches!(
@@ -553,7 +566,13 @@ fn verify_instruction(
     pc: u32,
     instruction: &crate::Instruction,
 ) -> Result<()> {
-    let error = |kind| Error::instruction(kind, function_index, pc);
+    let error = |kind| {
+        Error::instruction(Site {
+            kind,
+            function: function_index,
+            instruction: pc,
+        })
+    };
     let ty = instruction.ty;
     canonical(instruction, error)?;
 
@@ -752,9 +771,7 @@ fn canonical(
         | Opcode::VectorBitmask8 => {
             instruction.src1.is_none() && instruction.immediate == 0
         }
-        Opcode::VectorLoad | Opcode::VectorStore => {
-            instruction.src1.is_none()
-        }
+        Opcode::VectorLoad | Opcode::VectorStore => instruction.src1.is_none(),
         Opcode::VectorCompareEq8 | Opcode::VectorAnd | Opcode::VectorOr => {
             instruction.immediate == 0
         }
@@ -859,12 +876,12 @@ fn encoded_payload_len(module: &Module) -> Option<usize> {
         };
     }
 
-    for source in module.sources {
+    for source in &module.sources {
         add!(SOURCE_HEADER_SIZE);
         add!(source.path.len());
         add!(source.contents.len());
     }
-    for function in module.functions {
+    for function in &module.functions {
         add!(RECORD_FUNCTION_HEADER_BYTES);
         add!(function.name().len());
         add!(function.params().len());
@@ -1033,11 +1050,23 @@ fn require_integer(
     }
 }
 
+/// Answers how many instructions one function carries, in the width every
+/// program counter in this file is spelled in.
+///
+/// A code array longer than the counter spells is unencodable, so this
+/// refusal is the one `crate::encode` states, and every valid module stays
+/// below it. It refuses where a saturation would let a branch past the end
+/// compare as inside it.
+fn code_length(function: &Function) -> Result<u32> {
+    u32::try_from(function.code().len())
+        .map_err(|_| Error::module(ErrorKind::LimitExceeded))
+}
+
 #[cfg(test)]
 mod tests {
     extern crate alloc;
 
-    use alloc::{string::String, vec};
+    use alloc::{string::String, vec, vec::Vec};
 
     use polyasm_format::work::{self, Table, Work};
 
@@ -1109,7 +1138,13 @@ mod tests {
             result: Some(ValueType::I32),
         };
 
-        let mut empty = Module::new(1);
+        let mut empty = Module {
+            entry: Some(0),
+            functions: Vec::new(),
+            memory_bytes: 1,
+            sections: Vec::new(),
+            sources: Vec::new(),
+        };
         assert_eq!(
             empty.push_function(Function::defined(callee("constant"))),
             Some(0)
@@ -1118,7 +1153,7 @@ mod tests {
             empty.push_function(Function::defined(caller(None))),
             Some(1)
         );
-        empty.set_entry(Some(1));
+        empty.entry = Some(1);
         assert_eq!(
             verify(&empty),
             Ok(()),
@@ -1126,18 +1161,23 @@ mod tests {
              refused",
         );
 
-        let mut occupied = Module::new(1);
+        let mut occupied = Module {
+            entry: Some(0),
+            functions: Vec::new(),
+            memory_bytes: 1,
+            sections: Vec::new(),
+            sources: Vec::new(),
+        };
         assert_eq!(
             occupied.push_function(Function::defined(callee("constant"))),
             Some(0)
         );
         assert_eq!(
-            occupied.push_function(Function::defined(caller(
-                Register::named(0)
-            ))),
+            occupied
+                .push_function(Function::defined(caller(Register::named(0)))),
             Some(1)
         );
-        occupied.set_entry(Some(1));
+        occupied.entry = Some(1);
         assert_eq!(
             verify(&occupied).unwrap_err().kind(),
             ErrorKind::InvalidRegister,
@@ -1150,7 +1190,13 @@ mod tests {
     /// the test below needs and which is easy to get subtly wrong by
     /// leaving an entry at zero where absence belongs.
     fn entryless_work_module() -> Module {
-        let mut module = Module::new(1);
+        let mut module = Module {
+            entry: Some(0),
+            functions: Vec::new(),
+            memory_bytes: 1,
+            sections: Vec::new(),
+            sources: Vec::new(),
+        };
         assert_eq!(
             module.push_function(Function::defined(Definition {
                 code: vec![Instruction {
@@ -1182,7 +1228,7 @@ mod tests {
             }],
         };
         assert!(module.push_section(work::encode(&table).unwrap()).is_some());
-        module.set_entry(None);
+        module.entry = None;
         module
     }
 
@@ -1198,13 +1244,19 @@ mod tests {
         assert_eq!(crate::decode(&encoded).unwrap(), module);
 
         let mut out_of_range = module.clone();
-        out_of_range.set_entry(Some(1));
+        out_of_range.entry = Some(1);
         assert_eq!(
             verify(&out_of_range).unwrap_err().kind(),
             ErrorKind::InvalidEntry
         );
 
-        let mut ordinary = Module::new(1);
+        let mut ordinary = Module {
+            entry: Some(0),
+            functions: Vec::new(),
+            memory_bytes: 1,
+            sections: Vec::new(),
+            sources: Vec::new(),
+        };
         assert_eq!(
             ordinary.push_function(Function::defined(Definition {
                 code: vec![Instruction {
@@ -1222,7 +1274,7 @@ mod tests {
             })),
             Some(0)
         );
-        ordinary.set_entry(None);
+        ordinary.entry = None;
         assert_eq!(
             verify(&ordinary).unwrap_err().kind(),
             ErrorKind::InvalidEntry
@@ -1231,7 +1283,7 @@ mod tests {
         let mut duplicate = module;
         assert!(
             duplicate
-                .push_section(duplicate.sections()[0].clone())
+                .push_section(duplicate.sections[0].clone())
                 .is_some()
         );
         assert_eq!(
@@ -1239,16 +1291,4 @@ mod tests {
             ErrorKind::InvalidSection
         );
     }
-}
-
-/// Answers how many instructions one function carries, in the width every
-/// program counter in this file is spelled in.
-///
-/// A code array longer than the counter spells is unencodable, so this
-/// refusal is the one `crate::encode` states, and every valid module stays
-/// below it. It refuses where a saturation would let a branch past the end
-/// compare as inside it.
-fn code_length(function: &Function) -> Result<u32> {
-    u32::try_from(function.code().len())
-        .map_err(|_| Error::module(ErrorKind::LimitExceeded))
 }

@@ -41,7 +41,7 @@ pub fn decode(bytes: &[u8]) -> Result<ExecutableContainer> {
 
     let domain = ::polyasm::decode(bytes)
         .ok()
-        .map(|module| module.sections().to_vec());
+        .map(|module| module.sections);
     let section_only = (header.source_count == 0)
         .then(|| decode_sections(view.payload()).ok())
         .flatten();
@@ -158,7 +158,13 @@ mod tests {
 
     #[test]
     fn separates_source_domain_records_from_their_section_table() {
-        let mut module = Module::new(1);
+        let mut module = Module {
+            entry: Some(0),
+            functions: Vec::new(),
+            memory_bytes: 1,
+            sections: Vec::new(),
+            sources: Vec::new(),
+        };
         module.push_function(explicit_function(Explicit {
             code: vec![
                 Instruction {
@@ -187,7 +193,7 @@ mod tests {
         let decoded = decode(&::polyasm::encode(&module).unwrap()).unwrap();
 
         assert_eq!(decoded.header.function_count, 1);
-        assert_eq!(decoded.sections, module.sections());
+        assert_eq!(decoded.sections, module.sections);
     }
 
     #[test]

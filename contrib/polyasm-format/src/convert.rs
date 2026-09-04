@@ -124,12 +124,8 @@ impl Conversion {
             return None;
         };
         Some(match (destination, signed) {
-            (Width::Low, true) => {
-                (i128::from(i32::MIN), i128::from(i32::MAX))
-            }
-            (Width::Low, false) => {
-                (i128::from(u32::MIN), i128::from(u32::MAX))
-            }
+            (Width::Low, true) => (i128::from(i32::MIN), i128::from(i32::MAX)),
+            (Width::Low, false) => (i128::from(u32::MIN), i128::from(u32::MAX)),
             (Width::Whole, true) => {
                 (i128::from(i64::MIN), i128::from(i64::MAX))
             }
@@ -154,8 +150,7 @@ impl Conversion {
     /// [`Conversion::range`] answers nothing there.
     #[inline]
     pub fn above(self) -> Option<i128> {
-        self.range()
-            .and_then(|(_low, high)| high.checked_add(1))
+        self.range().and_then(|(_low, high)| high.checked_add(1))
     }
 
     /// Answers how many bits of significand the float this conversion writes
@@ -196,63 +191,38 @@ impl Conversion {
 /// it.
 #[inline]
 pub fn converted(opcode: Opcode) -> Option<Conversion> {
-    let to_integer = |source, destination, signed, out_of_range| {
-        Conversion::ToInteger {
+    let to_integer =
+        |source, destination, signed, out_of_range| Conversion::ToInteger {
             source,
             destination,
             signed,
             out_of_range,
-        }
-    };
+        };
     Some(match opcode {
-        Opcode::X32FromF32S => to_integer(
-            Width::Low,
-            Width::Low,
-            true,
-            OutOfRange::Refuses,
-        ),
-        Opcode::X32FromF32U => to_integer(
-            Width::Low,
-            Width::Low,
-            false,
-            OutOfRange::Refuses,
-        ),
-        Opcode::X32FromF64S => to_integer(
-            Width::Whole,
-            Width::Low,
-            true,
-            OutOfRange::Refuses,
-        ),
-        Opcode::X32FromF64U => to_integer(
-            Width::Whole,
-            Width::Low,
-            false,
-            OutOfRange::Refuses,
-        ),
-        Opcode::X64FromF32S => to_integer(
-            Width::Low,
-            Width::Whole,
-            true,
-            OutOfRange::Refuses,
-        ),
-        Opcode::X64FromF32U => to_integer(
-            Width::Low,
-            Width::Whole,
-            false,
-            OutOfRange::Refuses,
-        ),
-        Opcode::X64FromF64S => to_integer(
-            Width::Whole,
-            Width::Whole,
-            true,
-            OutOfRange::Refuses,
-        ),
-        Opcode::X64FromF64U => to_integer(
-            Width::Whole,
-            Width::Whole,
-            false,
-            OutOfRange::Refuses,
-        ),
+        Opcode::X32FromF32S => {
+            to_integer(Width::Low, Width::Low, true, OutOfRange::Refuses)
+        }
+        Opcode::X32FromF32U => {
+            to_integer(Width::Low, Width::Low, false, OutOfRange::Refuses)
+        }
+        Opcode::X32FromF64S => {
+            to_integer(Width::Whole, Width::Low, true, OutOfRange::Refuses)
+        }
+        Opcode::X32FromF64U => {
+            to_integer(Width::Whole, Width::Low, false, OutOfRange::Refuses)
+        }
+        Opcode::X64FromF32S => {
+            to_integer(Width::Low, Width::Whole, true, OutOfRange::Refuses)
+        }
+        Opcode::X64FromF32U => {
+            to_integer(Width::Low, Width::Whole, false, OutOfRange::Refuses)
+        }
+        Opcode::X64FromF64S => {
+            to_integer(Width::Whole, Width::Whole, true, OutOfRange::Refuses)
+        }
+        Opcode::X64FromF64U => {
+            to_integer(Width::Whole, Width::Whole, false, OutOfRange::Refuses)
+        }
         Opcode::X32FromF32SSat => {
             to_integer(Width::Low, Width::Low, true, OutOfRange::Clamps)
         }

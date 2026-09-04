@@ -14,7 +14,7 @@
 use core::fmt;
 
 use ::polytime_core::{
-    plugin::{Guard, Refusal},
+    plugin::{Guard, Refusal, Refused},
     portable::site::Site,
 };
 use ::wasm_direct_core::result::Result;
@@ -158,7 +158,8 @@ impl Guard for Causes {
     /// nothing. A borrow that cannot be taken drops the refusal rather than
     /// trapping, and nothing re-enters this guard, so the borrow is free
     /// whenever it is asked for.
-    fn refuse(&self, site: Site, refusal: Refusal) -> Result<()> {
+    fn refuse(&self, refused: Refused) -> Result<()> {
+        let Refused { site, refusal } = refused;
         if let Ok(mut seen) = self.seen.try_borrow_mut()
             && !seen.iter().any(|(held, _, _)| *held == site.function)
         {

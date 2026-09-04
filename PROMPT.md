@@ -18,7 +18,7 @@ opcode 추가 변경 삭제 등은 자유롭게 하라. 벤치마킹 우위 도�
 
 `fn emit_*` 구현 시 `fn branches`, `fn named`, `fn step`, `fn unary`, `fn binary` 등을 만들어 delegate 하는 방식을 금지한다. 명령 위반이다. 일체의 패턴화를 금지한다.
 
-`polytime-machine-host` 등은 x86_64 외에 다른 아키텍처도 지원할 수 있도록 `src/arch/x86_64.rs` 등 mod 로 나누어 작성해야 한다. 당연하겠지만 mod arch 별로 하나의 `Emitter` 구현을 노출해야 하며, 그 외의 다른 어떠한 pub 도 허용하지 않겠다.
+`polytime-machine-host` 등은 x86_64 외에 다른 아키텍처도 지원할 수 있도록 `src/arch/x86_64.rs` 등 mod 로 나누어 작성해야 한다. 당연하겠지만 mod arch 별로 하나의 `Emitter` 및 `Machine` 구현을 노출해야 하며, 그 외의 다른 어떠한 pub 도 허용하지 않겠다. `NativeEmitter` 는 `src/arch/<target_arch>.rs` 의 emitter impl 의 type alias 이다. `NativeMachine` 은 `src/arch/<target_arch>.rs` 의 machine impl 의 type alias 이다. OS 의존성은 `src/sys/<os>.rs` 로 구분해야 한다. `emit.rs` 등 mod 별로 별도의 `.rs` 파일을 가질 수 있다.
 
 모든 레지스터 표현은 전용 enum 을 만들어 사용해야만 한다. `u8` 표현을 금한다.
 

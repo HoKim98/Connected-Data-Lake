@@ -211,31 +211,34 @@ where
 /// signatures or schedules happen to match. This boundary is unsafe because
 /// Rust cannot name the compiler graph identity in a stable source type.
 ///
-/// ```compile_fail
+/// The error code is named, so this canary cannot go quiet by starting to
+/// fail for some unrelated reason.
+///
+/// ```compile_fail,E0133
 /// use polyasm::property::{
 ///     ClockSchedule, Proof, StaticClock, StaticClockProof, arch,
 ///     bind_static_clock_unchecked,
 /// };
-
+///
 /// let schedule = ClockSchedule {
 ///     clock_hz: core::num::NonZeroU64::new(300_000_000).unwrap(),
 ///     cycles: 3,
 /// };
-
+///
 /// let property = unsafe {
 ///     Proof::<StaticClock, arch::IntelAgilexAt300Mhz>::new_unchecked()
 /// };
-
+///
 /// let proof = unsafe {
 ///     StaticClockProof::new_unchecked(property, schedule)
 /// };
-
+///
 /// // Compiler evidence cannot be attached to a callable through safe code.
-/// let _ = bind_static_clock_unchecked::<_, arch::IntelAgilexAt300Mhz, 3>(
+/// let bound = bind_static_clock_unchecked::<_, arch::IntelAgilexAt300Mhz, 3>(
 ///     || 42,
 ///     proof,
 /// );
-
+/// assert!(bound.is_some());
 /// ```
 #[inline(always)]
 pub const unsafe fn bind_static_clock_unchecked<F, Arch, const CYCLES: u64>(
@@ -269,7 +272,11 @@ where
     Lhs: FnOnce() -> Output,
     Rhs: FnOnce() -> Output,
 {
-    match runtime_tick_cmp(lhs.sample, rhs.sample)? {
+    let pair = TickPair {
+        lhs: lhs.sample,
+        rhs: rhs.sample,
+    };
+    match runtime_tick_cmp(pair)? {
         Ordering::Less | Ordering::Equal => Some((lhs.function)()),
         Ordering::Greater => Some((rhs.function)()),
     }
@@ -449,12 +456,25 @@ where
     }
 }
 
+/// The two runtime tick observations one comparison is asked about.
+///
+/// A struct and not two parameters because both are a [`TickSample`]: written
+/// side by side they accept each other's value, the compiler has nothing to
+/// check the order against, and the answer a comparison gives is the order.
+/// Named sides make a swap a different sentence.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TickPair {
+    /// The observation the answer is given from the side of.
+    pub lhs: TickSample,
+
+    /// The observation it is compared against.
+    pub rhs: TickSample,
+}
+
 /// Compares two runtime tick observations without rounding.
 #[inline]
-pub const fn runtime_tick_cmp(
-    lhs: TickSample,
-    rhs: TickSample,
-) -> Option<Ordering> {
+pub const fn runtime_tick_cmp(pair: TickPair) -> Option<Ordering> {
+    let TickPair { lhs, rhs } = pair;
     let lhs = ClockSchedule {
         clock_hz: lhs.clock_hz,
         cycles: lhs.ticks,
@@ -471,8 +491,8 @@ pub const fn runtime_tick_cmp(
 
 /// Tests two runtime tick observations for exact elapsed-time equality.
 #[inline]
-pub const fn runtime_tick_eq(lhs: TickSample, rhs: TickSample) -> Option<bool> {
-    match runtime_tick_cmp(lhs, rhs) {
+pub const fn runtime_tick_eq(pair: TickPair) -> Option<bool> {
+    match runtime_tick_cmp(pair) {
         Some(ordering) => Some(matches!(ordering, Ordering::Equal)),
         None => None,
     }
@@ -567,6 +587,18 @@ mod tests {
         7
     }
 
+    /// [`fast_value`] named at the pointer type every fixture below stores.
+    ///
+    /// The coercion from a function item to a pointer is written once, here,
+    /// as an ascription rather than a cast: a cast would silently accept a
+    /// body whose signature merely happened to be castable, and the
+    /// ascription makes the pointer type the compiler checks the body
+    /// against.
+    const FAST_BODY: fn() -> u32 = fast_value;
+
+    /// [`slow_value`] named at the same pointer type, for the same reason.
+    const SLOW_BODY: fn() -> u32 = slow_value;
+
     // SAFETY: This test-only witness reaches the ordinary-host marker body to
     // prove that it fails closed instead of selecting either function.
     unsafe impl CompilerEvidence<StaticClock, arch::Host> for fn() -> u32 {}
@@ -583,7 +615,7 @@ mod tests {
         arch::IntelAgilexAt300Mhz,
         3,
     > = StaticCallable {
-        function: fast_value as fn() -> u32,
+        function: FAST_BODY,
         proof: proof(ClockSchedule {
             clock_hz: MHZ_300,
             cycles: 3,
@@ -598,7 +630,7 @@ mod tests {
         arch::XilinxZynq7000At100Mhz,
         3,
     > = StaticCallable {
-        function: slow_value as fn() -> u32,
+        function: SLOW_BODY,
         proof: proof(ClockSchedule {
             clock_hz: MHZ_100,
             cycles: 3,
@@ -639,8 +671,9 @@ mod tests {
             clock_hz: MHZ_200,
             ticks: 3,
         };
-        assert_eq!(runtime_tick_cmp(lhs, rhs), Some(Ordering::Less));
-        assert_eq!(runtime_tick_eq(lhs, rhs), Some(false));
+        let pair = TickPair { lhs, rhs };
+        assert_eq!(runtime_tick_cmp(pair), Some(Ordering::Less));
+        assert_eq!(runtime_tick_eq(pair), Some(false));
     }
 
     /// Reads back values computed at compile time, so the test body only checks
@@ -702,8 +735,7 @@ mod tests {
     #[test]
     fn architecture_relative_selection_never_guesses_on_an_ordinary_host() {
         let answer = invoke_static_faster_on::<_, _, arch::Current, _>(
-            fast_value as fn() -> u32,
-            slow_value as fn() -> u32,
+            FAST_BODY, SLOW_BODY,
         );
         assert_eq!(
             answer.expect_err("an ordinary host cannot select").kind(),
@@ -810,9 +842,9 @@ mod tests {
                 bind_static_clock_unchecked::<_, arch::IntelAgilexAt300Mhz, 2>(
                     || 42,
                     proof(ClockSchedule {
-                    clock_hz: MHZ_300,
-                    cycles: 3,
-                }),
+                        clock_hz: MHZ_300,
+                        cycles: 3,
+                    }),
                 )
             }
             .is_none()

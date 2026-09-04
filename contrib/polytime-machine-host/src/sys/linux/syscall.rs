@@ -3,9 +3,9 @@ use wasm_direct_core::{
     primitive::{SignedPrimitive, UnsignedPrimitive},
 };
 
-use crate::linux::Result;
+use crate::sys::linux::Result;
 
-pub use crate::consts::{
+pub use crate::sys::linux::{
     CLOCK_GET_TIME, CLOSE, EXIT_GROUP, OPEN_AT, READ, WRITE,
 };
 

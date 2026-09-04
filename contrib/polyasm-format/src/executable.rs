@@ -13,8 +13,7 @@ pub use crate::consts::{
     LAST_ATOMIC_OPCODE, NO_ENTRY, NO_STRUCT_SIZE, NO_SYSCALL_ID,
     NO_TARGET_INDEX, PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
     PACKED_REGISTERS, PACKED_SHIFT_AMOUNT_MASK, REGISTER_SET_WIDTH,
-    STACK_POINTER, STACK_SLOT_BYTES,
-    TRANSFER_BYTES, VECTOR_ARGUMENT_REGISTERS,
+    STACK_POINTER, STACK_SLOT_BYTES, TRANSFER_BYTES, VECTOR_ARGUMENT_REGISTERS,
 };
 use crate::{
     Section, SectionKind,
@@ -172,7 +171,6 @@ impl AbiParam {
             ty,
         }
     }
-
 }
 
 /// One closed relocation over PolyASM instruction operands or data bytes.
@@ -725,7 +723,7 @@ impl Image {
     /// Verification asks this to settle whether the image belongs to a target
     /// at all, and a linker asks it again to spell the ABI of the entries the
     /// guest publishes. Both read the one rule stated in
-    /// [`image_pointer_width`], so an image and the entries linked out of it
+    /// `image_pointer_width`, so an image and the entries linked out of it
     /// are held to the same width.
     #[inline]
     pub fn pointer_width(&self) -> Option<crate::syscall::PointerWidth> {
@@ -932,9 +930,7 @@ fn encode_data(writer: &mut Writer, data: &Data) -> Result<()> {
     let name_len = name_len(&data.name)?;
     let bytes_len = u32_len(data.bytes.len())?;
     let relocation_count = u32_len(data.relocations.len())?;
-    let flags = 1
-        | (u8::from(data.writable) << 1)
-        | (u8::from(data.tls) << 2);
+    let flags = 1 | (u8::from(data.writable) << 1) | (u8::from(data.tls) << 2);
     let start = writer.0.len();
     writer.u16(name_len);
     writer.byte(data.linkage.to_byte());
@@ -1019,8 +1015,7 @@ fn decode_params(
         params.push(AbiParam {
             extension,
             purpose,
-            struct_size: (struct_size != NO_STRUCT_SIZE)
-                .then_some(struct_size),
+            struct_size: (struct_size != NO_STRUCT_SIZE).then_some(struct_size),
             ty,
         });
     }
@@ -1085,76 +1080,17 @@ fn decode_relocations(
     Ok(relocations)
 }
 
+/// How many operand bytes one row spends, read off its schema's wire map.
+///
+/// A table of one number per schema stood here. It said `RegisterDisplacement
+/// | RegisterU32 => 5` and stopped, so the length of a schema was declared and
+/// **which byte is which operand was declared nowhere** — the encoder and the
+/// decoder each decided, and a disagreement between them had no judge. The map
+/// in [`crate::wire`] states the fields, this is their sum, and the two
+/// readings cannot part because there is only one of them now.
+#[inline]
 fn operand_len(opcode: Opcode, operands: &[u8]) -> Result<usize> {
-    let fixed = match opcode.operand_layout() {
-        OperandLayout::None | OperandLayout::Site => 0,
-        OperandLayout::Target
-        | OperandLayout::Record
-        | OperandLayout::U32
-        | OperandLayout::TwoU16 => 4,
-        OperandLayout::RegistersTarget(registers) => usize::from(registers) + 4,
-        OperandLayout::Register
-        | OperandLayout::RegisterIndirect
-        | OperandLayout::SyscallId => 1,
-        OperandLayout::RegisterTarget
-        | OperandLayout::RegisterDisplacement
-        | OperandLayout::RegisterU32 => 5,
-        OperandLayout::TwoRegistersTarget
-        | OperandLayout::RegisterImmediate8Target
-        | OperandLayout::AddressOffsetLoad
-        | OperandLayout::AddressOffsetStore
-        | OperandLayout::SixRegisters => 6,
-        OperandLayout::AddressIndexedLoad
-        | OperandLayout::AddressIndexedStore => 8,
-        OperandLayout::RegisterImmediate32Target
-        | OperandLayout::RegisterI64
-        | OperandLayout::RegisterF64 => 9,
-        OperandLayout::JumpTable => {
-            let count = operands
-                .get(1..5)
-                .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
-                .map(u32::from_le_bytes)
-                .filter(|count| *count != 0)
-                .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
-            5_usize
-                .checked_add(
-                    usize::try_from(count)
-                        .map_err(|_| Error::module(ErrorKind::LimitExceeded))?
-                        .checked_mul(4)
-                        .ok_or_else(|| {
-                            Error::module(ErrorKind::LimitExceeded)
-                        })?,
-                )
-                .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))?
-        }
-        OperandLayout::TwoRegisters
-        | OperandLayout::PackedRegisters
-        | OperandLayout::PackedU6
-        | OperandLayout::RegisterI8 => 2,
-        OperandLayout::RegisterI16
-        | OperandLayout::TwoRegistersU8
-        | OperandLayout::TwoRegistersI8
-        | OperandLayout::ThreeRegisters
-        | OperandLayout::CountedCopy
-        | OperandLayout::CountedFill => 3,
-        OperandLayout::RegisterI32
-        | OperandLayout::AddressGuardedLoad
-        | OperandLayout::AddressGuardedStore => 5,
-        OperandLayout::TwoRegistersU32 => 6,
-        OperandLayout::RegisterU128 => 17,
-        OperandLayout::ThreeRegistersU128 => 19,
-        OperandLayout::ThreeRegistersU8
-        | OperandLayout::AccumulateRegisters
-        | OperandLayout::SelectRegisters
-        | OperandLayout::WideMultiply
-        | OperandLayout::CountedCompare => 4,
-        OperandLayout::AtomicLoad | OperandLayout::AtomicStore => 6,
-        OperandLayout::Atomic => 7,
-    };
-    if operands.len() < fixed {
-        return Err(Error::module(ErrorKind::UnexpectedEnd));
-    }
-    Ok(fixed)
+    crate::wire::extent(opcode.operand_layout(), operands)
 }
 
 const fn atomic_index(opcode: Opcode) -> Option<u16> {
@@ -1188,14 +1124,12 @@ fn image_pointer_width(image: &Image) -> Option<crate::syscall::PointerWidth> {
     .find(|width| {
         image.functions.iter().all(|function| {
             function.syscall_id.is_none_or(|id| {
-                crate::syscall::matches_executable(
-                    crate::syscall::Offered {
-                        id,
-                        params: &function.params,
-                        returns: &function.returns,
-                        width: *width,
-                    },
-                )
+                crate::syscall::matches_executable(crate::syscall::Offered {
+                    id,
+                    params: &function.params,
+                    returns: &function.returns,
+                    width: *width,
+                })
             })
         })
     })

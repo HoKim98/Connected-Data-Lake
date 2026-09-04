@@ -18,7 +18,6 @@
 
 use ::polyasm_format::{
     access::{AddressFamily, GuardedRegisters, access},
-    bank::nothing,
     executable::{
         Opcode, OperandLayout, PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
         PACKED_REGISTERS, PACKED_SHIFT_AMOUNT_MASK, TRANSFER_BYTES,
@@ -43,8 +42,9 @@ use crate::{
 /// Read off `polyasm-format`'s own bank width rather than restated, because
 /// the widest register schema in the registry is the format's number and a
 /// second spelling of it here would be a second thing to keep in agreement.
-/// The empty bank set is the cheapest value that carries the width.
-const SCHEMA_SLOTS: usize = nothing().slots().len();
+/// The format declares it, so it is taken by its name and never rebuilt out
+/// of a value that happens to carry the width.
+const SCHEMA_SLOTS: usize = ::polyasm_format::bank::SCHEMA_SLOTS;
 
 /// One instruction this machine has decided to write.
 ///
@@ -212,8 +212,17 @@ pub fn operand_bytes(opcode: Opcode) -> Option<usize> {
         OperandLayout::RegisterU128 => {
             1_usize.saturating_add(size_of::<u128>())
         }
-        OperandLayout::RegistersTarget(registers) => {
-            registers.to_usize().saturating_add(TRANSFER_BYTES)
+        OperandLayout::OneRegisterRecord => {
+            1_usize.saturating_add(TRANSFER_BYTES)
+        }
+        OperandLayout::TwoRegistersRecord => {
+            2_usize.saturating_add(TRANSFER_BYTES)
+        }
+        OperandLayout::ThreeRegistersRecord => {
+            3_usize.saturating_add(TRANSFER_BYTES)
+        }
+        OperandLayout::FourRegistersRecord => {
+            4_usize.saturating_add(TRANSFER_BYTES)
         }
         OperandLayout::JumpTable => return None,
     })
@@ -325,7 +334,10 @@ pub fn encode(
         | OperandLayout::SixRegisters
         | OperandLayout::RegisterTarget
         | OperandLayout::TwoRegistersTarget
-        | OperandLayout::RegistersTarget(_) => {
+        | OperandLayout::OneRegisterRecord
+        | OperandLayout::TwoRegistersRecord
+        | OperandLayout::ThreeRegistersRecord
+        | OperandLayout::FourRegistersRecord => {
             let named = match trailing_landing_bytes(opcode) {
                 Some(landing) => length.saturating_sub(landing),
                 None => length,

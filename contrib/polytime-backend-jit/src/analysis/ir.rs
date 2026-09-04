@@ -143,7 +143,12 @@ impl Bodies {
                     landed: false,
                     pc: 0,
                 };
-                self::read(&mut step, &mut carried, held, &opcode)?;
+                self::read(Reading {
+                    carried: &mut carried,
+                    held: &mut step,
+                    opcode: &opcode,
+                    window: held,
+                })?;
                 if let Some(counter) = program.counter(site) {
                     step.pc = counter;
                 }
@@ -329,6 +334,17 @@ impl Program for Bodies {
     /// refusal here and the refusal the format makes on the read are the same
     /// statement made twice rather than a number invented once.
     ///
+    /// **A row that names a wide constant this arena cannot resolve is
+    /// refused the same way.** [`Bodies::mask_of`] answers `Option<u128>`
+    /// because zero is a shuffle's own lawful constant and cannot also mean
+    /// there is none, and the refusal above is what keeps an unresolved one
+    /// from reaching the format as a number. What a row naming no wide
+    /// constant is handed here is never read — the row's schema says so —
+    /// and it is a placed value only because [`Fields::mask`] is a bare
+    /// `u128`. When that field carries its own absence, as
+    /// [`Fields::landing`] already does, this refusal and this placement both
+    /// go away.
+    ///
     /// **The relocated address is its own field and no longer the landing.**
     /// [`Step::address`] is handed over as it stands, the way an immediate is,
     /// because nothing here resolves it: both doors read it out of the bytes a
@@ -363,12 +379,18 @@ impl Program for Bodies {
         {
             return None;
         }
+        let carried = self.mask_of(step);
+        if crate::analysis::steps::carries_mask(step.opcode)
+            && carried.is_none()
+        {
+            return None;
+        }
         self::decoded(&Fields {
             opcode: step.opcode,
             registers: step.regs,
             immediate: step.immediate,
             auxiliary: step.aux,
-            mask: self.mask_of(step),
+            mask: carried.unwrap_or_default(),
             landing,
             address: step.address,
             arms: self.table(step),
@@ -460,7 +482,11 @@ impl Program for Bodies {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
         held.opcode = opcode.opcode();
-        self::written(held, window, opcode)
+        self::written(Writing {
+            held,
+            opcode,
+            window,
+        })
     }
 
     /// Refuses to stage an insertion.
@@ -521,6 +547,38 @@ struct Carried<'a> {
     callee: Option<u32>,
 }
 
+/// One instruction being read into a fresh step and what stands beside it.
+///
+/// A struct and not four arguments. `held` and `window` are the two the order
+/// mattered most for: the call site's own name for the record window is
+/// `held`, so an argument list put one binding called `held` in the slot
+/// meant for the other, and both slots would still have type-checked on the
+/// day either type became the other's.
+struct Reading<'a, 'reader> {
+    /// The arenas and second resolutions the row hands over.
+    carried: &'reader mut Carried<'a>,
+    /// The step the row is read into.
+    held: &'reader mut Step,
+    /// The row being read.
+    opcode: &'reader OpCode<'a>,
+    /// The record the row stands in, which every landing is rebased against.
+    window: Window,
+}
+
+/// One instruction being written back over the step already at a site.
+///
+/// A struct for the reason [`Reading`] is one, and separate from it because
+/// this door reaches no arena: three of the format's sources have nowhere to
+/// land here and every one of them refuses.
+struct Writing<'a, 'writer> {
+    /// The step being written over.
+    held: &'writer mut Step,
+    /// The row being written.
+    opcode: &'writer OpCode<'a>,
+    /// The record the row stands in, which every landing is rebased against.
+    window: Window,
+}
+
 /// Reads one operand into the field of a step, or the arena, that holds it.
 ///
 /// The source column of [`::polyasm_format::signature`], read the way in.
@@ -545,7 +603,7 @@ struct Carried<'a> {
 macro_rules! read_operand {
     ($held:ident $carried:ident $window:ident $c:ident $p:ident
         (register $slot:literal)) => {
-        $held.regs[$slot] = Some($c.$p);
+        $held.regs[$slot] = Some($c.$p.register);
     };
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (signed)) => {
         $held.immediate = i64::from($c.$p);
@@ -599,19 +657,20 @@ macro_rules! read_row {
 /// Reads every row of the registry, one match arm each.
 macro_rules! reading {
     ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
-        => $banks:expr => $immediate:expr
+        => $banks:tt => $immediate:expr
         $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
         /// Reads one instruction into a fresh step and what stands beside it.
         ///
         /// One arm per registry row and no `_`, so a row added to the
         /// registry is a compile error here rather than a step opened with
         /// every operand of the row it names left blank.
-        fn read<'a>(
-            held: &mut Step,
-            carried: &mut Carried<'a>,
-            window: Window,
-            opcode: &OpCode<'a>,
-        ) -> Result<()> {
+        fn read(reading: Reading<'_, '_>) -> Result<()> {
+            let Reading {
+                carried,
+                held,
+                opcode,
+                window,
+            } = reading;
             match opcode {
                 $(OpCode::$name(_row) =>
                     ::polyasm_format::operand_signature! {
@@ -639,66 +698,95 @@ macro_rules! reading {
 /// that turned some other step into a call would inherit a branch's
 /// destination and reach the wrong body. Dropping any of the three would let
 /// a plugin believe it had rewritten a shuffle's mask while the mask stood.
+///
+/// Every arm **answers** a [`FormatResult`] rather than returning out of the
+/// row that expanded it. The refusing three used to expand to `return`, which
+/// made the row's own trailing `Ok(())` dead code in exactly the eleven
+/// registry rows that carry one of the three — `Call`, `Call1` through
+/// `Call4`, `BrTable32`, `Vconst128`, `VShuffle`, and `VectorShuffle8X128`,
+/// `X256` and `X512` — and those eleven expansions were the eleven
+/// `unreachable expression` warnings this file carried. In all eleven the
+/// refusing source is the row's **last** operand, so answering instead of
+/// returning writes back exactly what returning wrote back and refuses on
+/// exactly the same rows.
 macro_rules! written_operand {
-    ($held:ident $window:ident $c:ident $p:ident (register $slot:literal)) => {
-        $held.regs[$slot] = Some($c.$p);
-    };
-    ($held:ident $window:ident $c:ident $p:ident (signed)) => {
+    ($held:ident $window:ident $c:ident $p:ident (register $slot:literal)) => {{
+        $held.regs[$slot] = Some($c.$p.register);
+        Ok(())
+    }};
+    ($held:ident $window:ident $c:ident $p:ident (signed)) => {{
         $held.immediate = i64::from($c.$p);
-    };
-    ($held:ident $window:ident $c:ident $p:ident (unsigned)) => {
+        Ok(())
+    }};
+    ($held:ident $window:ident $c:ident $p:ident (unsigned)) => {{
         $held.aux = u32::from($c.$p);
-    };
-    ($held:ident $window:ident $c:ident $p:ident (pc)) => {
+        Ok(())
+    }};
+    ($held:ident $window:ident $c:ident $p:ident (pc)) => {{
         $held.pc = $c.$p;
-    };
-    ($held:ident $window:ident $c:ident $p:ident (target)) => {
+        Ok(())
+    }};
+    ($held:ident $window:ident $c:ident $p:ident (target)) => {{
         $held.target = self::program_target(
             $crate::analysis::steps::Rebasing {
                 index: Some($c.$p),
                 window: $window,
             }
         );
-    };
-    ($held:ident $window:ident $c:ident $p:ident (address)) => {
+        Ok(())
+    }};
+    ($held:ident $window:ident $c:ident $p:ident (address)) => {{
         $held.address = $c.$p;
-    };
+        Ok(())
+    }};
     ($held:ident $window:ident $c:ident $p:ident (record)) => {
-        return Err(Error::module(ErrorKind::InvalidSection));
+        Err(Error::module(ErrorKind::InvalidSection))
     };
     ($held:ident $window:ident $c:ident $p:ident (wide)) => {
-        return Err(Error::module(ErrorKind::InvalidSection));
+        Err(Error::module(ErrorKind::InvalidSection))
     };
     ($held:ident $window:ident $c:ident $p:ident (arms)) => {
-        return Err(Error::module(ErrorKind::InvalidSection));
+        Err(Error::module(ErrorKind::InvalidSection))
     };
 }
 
 /// Writes one row's operands, read off that row's own signature.
+///
+/// The row's answer is the first refusal any of its operands answered, held
+/// by [`Result::and`], which takes the earlier `Err` and otherwise takes the
+/// later answer. `and` is not lazy, so every operand of the row is written
+/// whether or not one before it refused — which is what the `return` this
+/// replaced already did, since the opcode itself is written over the step
+/// before any operand is read.
 macro_rules! written_row {
     ([$held:ident $window:ident $c:ident] $name:ident [$($banks:tt)*]
         [$($attribute:tt)*]
         [$($parameter:ident: $kind:ty = $source:tt),*]) => {{
-        $(written_operand!($held $window $c $parameter $source);)*
-        Ok(())
+        let answered: FormatResult<()> = Ok(());
+        $(
+            let answered = answered
+                .and(written_operand!($held $window $c $parameter $source));
+        )*
+        answered
     }};
 }
 
 /// Writes every row of the registry, one match arm each.
 macro_rules! writing {
     ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
-        => $banks:expr => $immediate:expr
+        => $banks:tt => $immediate:expr
         $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
         /// Writes one instruction over the step held at a site.
         ///
         /// One arm per registry row and no `_`, so a row added to the
         /// registry is a compile error here rather than a replacement that
         /// silently changed nothing.
-        fn written(
-            held: &mut Step,
-            window: Window,
-            opcode: &OpCode<'_>,
-        ) -> FormatResult<()> {
+        fn written(writing: Writing<'_, '_>) -> FormatResult<()> {
+            let Writing {
+                held,
+                opcode,
+                window,
+            } = writing;
             match opcode {
                 $(OpCode::$name(_carried) =>
                     ::polyasm_format::operand_signature! {

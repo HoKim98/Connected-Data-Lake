@@ -20,22 +20,33 @@ use crate::{
     access::{
         Access,
         AddressFamily::{Guarded, Indexed, Offset, Zero},
+        AtomicAccess,
         Direction::{Read, ReadModifyWrite, Write},
-        AtomicAccess, FloatAccess, IntegerAccess, Packing, Run,
+        FloatAccess, IntegerAccess, Packing, Run,
         Span::{Eight, Four, One, Sixteen, SixtyFour, ThirtyTwo, Two},
         Touch, atomic, compares, copies, fills, float, integer, vector,
     },
-    bank::{
-        Bank::{Float, Integer, Vector},
-        Banks, FourFiles, ThreeFiles, TwoFiles, floats, four, integers, nothing,
-        three, two, vectors,
-    },
+    bank::Banks,
     executable::{AtomicOperation, ByteOrder},
     immediate::Immediate::{self, Signed, Unsigned},
     packed::Lane,
 };
 
 /// Operand schema attached to one named PolyASM instruction.
+///
+/// Every variant is a name and none carries a payload. One did: the call
+/// schemas were `RegistersTarget(u8)`, a family parameterised by an arity,
+/// and the byte accepted two hundred and fifty-six values where four exist.
+/// Every reader had to match it with a binding and answer arithmetic, and
+/// every such match needed a catch-all arm for the two hundred and fifty-two
+/// arities no row spells — an arm that answers something for a schema that
+/// does not exist. The four are named, so the catch-alls are gone and a
+/// reader that leaves one out fails to compile.
+///
+/// They are named `Record` and not `Target` because what their trailing four
+/// bytes reach is a record in the image's own table, which is the distinction
+/// [`crate::signature`] already draws between the `(target)` source and the
+/// `(record)` one.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[doc(hidden)]
 pub enum OperandLayout {
@@ -43,7 +54,10 @@ pub enum OperandLayout {
     Site,
     Target,
     Record,
-    RegistersTarget(u8),
+    OneRegisterRecord,
+    TwoRegistersRecord,
+    ThreeRegistersRecord,
+    FourRegistersRecord,
     Register,
     RegisterIndirect,
     RegisterTarget,
@@ -91,8 +105,8 @@ pub enum OperandLayout {
 
 macro_rules! define_opcodes {
     (
-        $($name:ident = $tag:literal => $layout:ident $(($value:literal))?
-            => $banks:expr => $immediate:expr
+        $($name:ident = $tag:literal => $layout:ident
+            => $banks:tt => $immediate:expr
             $(, $packed:expr)? $(=> $access:expr)?;)+
     ) => {
         /// A named instruction in the public PolyASM executable ISA.
@@ -213,9 +227,16 @@ macro_rules! define_opcodes {
             /// this is per slot and not per opcode, and `FSelect32` is why it
             /// cannot even be a destination paired with a source: its
             /// condition is an integer sitting between three floats.
+            ///
+            /// The column is spelled as tokens — one file per slot, `_` for a
+            /// slot that names none — and this is one of its two readings.
+            /// The other is [`crate::bank_file`], which reads the same tokens
+            /// as the type a row's register operand carries, so what a
+            /// machine asks here and what the compiler holds a field to are
+            /// the one statement.
             pub const fn banks(self) -> Banks {
                 match self {
-                    $(Self::$name => $banks,)+
+                    $(Self::$name => $crate::bank_slots!($banks),)+
                 }
             }
 
@@ -262,7 +283,7 @@ macro_rules! define_opcodes {
             #[doc(hidden)]
             pub const fn operand_layout(self) -> OperandLayout {
                 match self {
-                    $(Self::$name => OperandLayout::$layout $(($value))?,)+
+                    $(Self::$name => OperandLayout::$layout,)+
                 }
             }
         }
@@ -284,631 +305,611 @@ macro_rules! define_opcodes {
 macro_rules! opcode_registry {
     ($macro:ident) => {
         $macro! {
-                Nop = 4096 => None => nothing() => None;
-                Ret = 4097 => None => nothing() => None;
-                Call = 4098 => Record => nothing() => None;
-                Call1 = 4099 => RegistersTarget(1) => integers(1) => None;
-                Call2 = 4100 => RegistersTarget(2) => integers(2) => None;
-                Call3 = 4101 => RegistersTarget(3) => integers(3) => None;
-                Call4 = 4102 => RegistersTarget(4) => integers(4) => None;
-                CallIndirect = 4103 => RegisterIndirect => integers(1)
+                Nop = 4096 => None => [] => None;
+                Ret = 4097 => None => [] => None;
+                Call = 4098 => Record => [] => None;
+                Call1 = 4099 => OneRegisterRecord => [Integer] => None;
+                Call2 = 4100 => TwoRegistersRecord => [Integer Integer] => None;
+                Call3 = 4101 => ThreeRegistersRecord => [Integer Integer Integer] => None;
+                Call4 = 4102 => FourRegistersRecord => [Integer Integer Integer Integer] => None;
+                CallIndirect = 4103 => RegisterIndirect => [Integer]
                     => None;
-                Jump = 4104 => Target => nothing() => None;
-                BrIf = 4106 => RegisterTarget => integers(1) => None;
-                BrIfNot = 4107 => RegisterTarget => integers(1) => None;
-                BrIfXeq32 = 4108 => TwoRegistersTarget => integers(2) => None;
-                BrIfXneq32 = 4109 => TwoRegistersTarget => integers(2) => None;
-                BrIfXslt32 = 4110 => TwoRegistersTarget => integers(2) => None;
-                BrIfXslteq32 = 4111 => TwoRegistersTarget => integers(2)
+                Jump = 4104 => Target => [] => None;
+                BrIf = 4106 => RegisterTarget => [Integer] => None;
+                BrIfNot = 4107 => RegisterTarget => [Integer] => None;
+                BrIfXeq32 = 4108 => TwoRegistersTarget => [Integer Integer] => None;
+                BrIfXneq32 = 4109 => TwoRegistersTarget => [Integer Integer] => None;
+                BrIfXslt32 = 4110 => TwoRegistersTarget => [Integer Integer] => None;
+                BrIfXslteq32 = 4111 => TwoRegistersTarget => [Integer Integer]
                     => None;
-                BrIfXult32 = 4112 => TwoRegistersTarget => integers(2) => None;
-                BrIfXulteq32 = 4113 => TwoRegistersTarget => integers(2)
+                BrIfXult32 = 4112 => TwoRegistersTarget => [Integer Integer] => None;
+                BrIfXulteq32 = 4113 => TwoRegistersTarget => [Integer Integer]
                     => None;
-                BrIfXeq64 = 4114 => TwoRegistersTarget => integers(2) => None;
-                BrIfXneq64 = 4115 => TwoRegistersTarget => integers(2) => None;
-                BrIfXslt64 = 4116 => TwoRegistersTarget => integers(2) => None;
-                BrIfXslteq64 = 4117 => TwoRegistersTarget => integers(2)
+                BrIfXeq64 = 4114 => TwoRegistersTarget => [Integer Integer] => None;
+                BrIfXneq64 = 4115 => TwoRegistersTarget => [Integer Integer] => None;
+                BrIfXslt64 = 4116 => TwoRegistersTarget => [Integer Integer] => None;
+                BrIfXslteq64 = 4117 => TwoRegistersTarget => [Integer Integer]
                     => None;
-                BrIfXult64 = 4118 => TwoRegistersTarget => integers(2) => None;
-                BrIfXulteq64 = 4119 => TwoRegistersTarget => integers(2)
+                BrIfXult64 = 4118 => TwoRegistersTarget => [Integer Integer] => None;
+                BrIfXulteq64 = 4119 => TwoRegistersTarget => [Integer Integer]
                     => None;
-                BrIfXeq32I8 = 4120 => RegisterImmediate8Target => integers(1)
+                BrIfXeq32I8 = 4120 => RegisterImmediate8Target => [Integer]
                     => Some(Signed);
-                BrIfXeq32I32 = 4121 => RegisterImmediate32Target => integers(1)
+                BrIfXeq32I32 = 4121 => RegisterImmediate32Target => [Integer]
                     => Some(Signed);
-                BrIfXneq32I8 = 4122 => RegisterImmediate8Target => integers(1)
+                BrIfXneq32I8 = 4122 => RegisterImmediate8Target => [Integer]
                     => Some(Signed);
-                BrIfXneq32I32 = 4123 => RegisterImmediate32Target => integers(1)
+                BrIfXneq32I32 = 4123 => RegisterImmediate32Target => [Integer]
                     => Some(Signed);
-                BrIfXslt32I8 = 4124 => RegisterImmediate8Target => integers(1)
+                BrIfXslt32I8 = 4124 => RegisterImmediate8Target => [Integer]
                     => Some(Signed);
-                BrIfXslt32I32 = 4125 => RegisterImmediate32Target => integers(1)
+                BrIfXslt32I32 = 4125 => RegisterImmediate32Target => [Integer]
                     => Some(Signed);
-                BrIfXsgt32I8 = 4126 => RegisterImmediate8Target => integers(1)
+                BrIfXsgt32I8 = 4126 => RegisterImmediate8Target => [Integer]
                     => Some(Signed);
-                BrIfXsgt32I32 = 4127 => RegisterImmediate32Target => integers(1)
+                BrIfXsgt32I32 = 4127 => RegisterImmediate32Target => [Integer]
                     => Some(Signed);
-                BrIfXslteq32I8 = 4128 => RegisterImmediate8Target => integers(1)
+                BrIfXslteq32I8 = 4128 => RegisterImmediate8Target => [Integer]
                     => Some(Signed);
                 BrIfXslteq32I32 = 4129 => RegisterImmediate32Target
-                    => integers(1)
+                    => [Integer]
                     => Some(Signed);
-                BrIfXsgteq32I8 = 4130 => RegisterImmediate8Target => integers(1)
+                BrIfXsgteq32I8 = 4130 => RegisterImmediate8Target => [Integer]
                     => Some(Signed);
                 BrIfXsgteq32I32 = 4131 => RegisterImmediate32Target
-                    => integers(1)
+                    => [Integer]
                     => Some(Signed);
-                BrIfXult32U8 = 4132 => RegisterImmediate8Target => integers(1)
+                BrIfXult32U8 = 4132 => RegisterImmediate8Target => [Integer]
                     => Some(Unsigned);
-                BrIfXult32U32 = 4133 => RegisterImmediate32Target => integers(1)
+                BrIfXult32U32 = 4133 => RegisterImmediate32Target => [Integer]
                     => Some(Unsigned);
-                BrIfXulteq32U8 = 4134 => RegisterImmediate8Target => integers(1)
+                BrIfXulteq32U8 = 4134 => RegisterImmediate8Target => [Integer]
                     => Some(Unsigned);
                 BrIfXulteq32U32 = 4135 => RegisterImmediate32Target
-                    => integers(1)
+                    => [Integer]
                     => Some(Unsigned);
-                BrIfXugt32U8 = 4136 => RegisterImmediate8Target => integers(1)
+                BrIfXugt32U8 = 4136 => RegisterImmediate8Target => [Integer]
                     => Some(Unsigned);
-                BrIfXugt32U32 = 4137 => RegisterImmediate32Target => integers(1)
+                BrIfXugt32U32 = 4137 => RegisterImmediate32Target => [Integer]
                     => Some(Unsigned);
-                BrIfXugteq32U8 = 4138 => RegisterImmediate8Target => integers(1)
+                BrIfXugteq32U8 = 4138 => RegisterImmediate8Target => [Integer]
                     => Some(Unsigned);
                 BrIfXugteq32U32 = 4139 => RegisterImmediate32Target
-                    => integers(1)
+                    => [Integer]
                     => Some(Unsigned);
-                BrIfXeq64I8 = 4140 => RegisterImmediate8Target => integers(1)
+                BrIfXeq64I8 = 4140 => RegisterImmediate8Target => [Integer]
                     => Some(Signed);
-                BrIfXeq64I32 = 4141 => RegisterImmediate32Target => integers(1)
+                BrIfXeq64I32 = 4141 => RegisterImmediate32Target => [Integer]
                     => Some(Signed);
-                BrIfXneq64I8 = 4142 => RegisterImmediate8Target => integers(1)
+                BrIfXneq64I8 = 4142 => RegisterImmediate8Target => [Integer]
                     => Some(Signed);
-                BrIfXneq64I32 = 4143 => RegisterImmediate32Target => integers(1)
+                BrIfXneq64I32 = 4143 => RegisterImmediate32Target => [Integer]
                     => Some(Signed);
-                BrIfXslt64I8 = 4144 => RegisterImmediate8Target => integers(1)
+                BrIfXslt64I8 = 4144 => RegisterImmediate8Target => [Integer]
                     => Some(Signed);
-                BrIfXslt64I32 = 4145 => RegisterImmediate32Target => integers(1)
+                BrIfXslt64I32 = 4145 => RegisterImmediate32Target => [Integer]
                     => Some(Signed);
-                BrIfXsgt64I8 = 4146 => RegisterImmediate8Target => integers(1)
+                BrIfXsgt64I8 = 4146 => RegisterImmediate8Target => [Integer]
                     => Some(Signed);
-                BrIfXsgt64I32 = 4147 => RegisterImmediate32Target => integers(1)
+                BrIfXsgt64I32 = 4147 => RegisterImmediate32Target => [Integer]
                     => Some(Signed);
-                BrIfXslteq64I8 = 4148 => RegisterImmediate8Target => integers(1)
+                BrIfXslteq64I8 = 4148 => RegisterImmediate8Target => [Integer]
                     => Some(Signed);
                 BrIfXslteq64I32 = 4149 => RegisterImmediate32Target
-                    => integers(1)
+                    => [Integer]
                     => Some(Signed);
-                BrIfXsgteq64I8 = 4150 => RegisterImmediate8Target => integers(1)
+                BrIfXsgteq64I8 = 4150 => RegisterImmediate8Target => [Integer]
                     => Some(Signed);
                 BrIfXsgteq64I32 = 4151 => RegisterImmediate32Target
-                    => integers(1)
+                    => [Integer]
                     => Some(Signed);
-                BrIfXult64U8 = 4152 => RegisterImmediate8Target => integers(1)
+                BrIfXult64U8 = 4152 => RegisterImmediate8Target => [Integer]
                     => Some(Unsigned);
-                BrIfXult64U32 = 4153 => RegisterImmediate32Target => integers(1)
+                BrIfXult64U32 = 4153 => RegisterImmediate32Target => [Integer]
                     => Some(Unsigned);
-                BrIfXulteq64U8 = 4154 => RegisterImmediate8Target => integers(1)
+                BrIfXulteq64U8 = 4154 => RegisterImmediate8Target => [Integer]
                     => Some(Unsigned);
                 BrIfXulteq64U32 = 4155 => RegisterImmediate32Target
-                    => integers(1)
+                    => [Integer]
                     => Some(Unsigned);
-                BrIfXugt64U8 = 4156 => RegisterImmediate8Target => integers(1)
+                BrIfXugt64U8 = 4156 => RegisterImmediate8Target => [Integer]
                     => Some(Unsigned);
-                BrIfXugt64U32 = 4157 => RegisterImmediate32Target => integers(1)
+                BrIfXugt64U32 = 4157 => RegisterImmediate32Target => [Integer]
                     => Some(Unsigned);
-                BrIfXugteq64U8 = 4158 => RegisterImmediate8Target => integers(1)
+                BrIfXugteq64U8 = 4158 => RegisterImmediate8Target => [Integer]
                     => Some(Unsigned);
                 BrIfXugteq64U32 = 4159 => RegisterImmediate32Target
-                    => integers(1)
+                    => [Integer]
                     => Some(Unsigned);
-                BrTable32 = 4160 => JumpTable => integers(1) => Some(Unsigned);
-                Xmov = 4161 => TwoRegisters => integers(2) => None;
-                Xzero = 4162 => Register => integers(1) => None;
-                Xone = 4163 => Register => integers(1) => None;
-                Xconst8 = 4164 => RegisterI8 => integers(1) => Some(Signed);
-                Xconst16 = 4165 => RegisterI16 => integers(1) => Some(Signed);
-                Xconst32 = 4166 => RegisterI32 => integers(1) => Some(Signed);
-                Xconst64 = 4167 => RegisterI64 => integers(1) => Some(Signed);
-                Xadd32 = 4168 => PackedRegisters => integers(3) => None;
-                Xadd32U8 = 4169 => TwoRegistersU8 => integers(2)
+                BrTable32 = 4160 => JumpTable => [Integer] => Some(Unsigned);
+                Xmov = 4161 => TwoRegisters => [Integer Integer] => None;
+                Xzero = 4162 => Register => [Integer] => None;
+                Xone = 4163 => Register => [Integer] => None;
+                Xconst8 = 4164 => RegisterI8 => [Integer] => Some(Signed);
+                Xconst16 = 4165 => RegisterI16 => [Integer] => Some(Signed);
+                Xconst32 = 4166 => RegisterI32 => [Integer] => Some(Signed);
+                Xconst64 = 4167 => RegisterI64 => [Integer] => Some(Signed);
+                Xadd32 = 4168 => PackedRegisters => [Integer Integer Integer] => None;
+                Xadd32U8 = 4169 => TwoRegistersU8 => [Integer Integer]
                     => Some(Unsigned);
-                Xadd32U32 = 4170 => TwoRegistersU32 => integers(2)
+                Xadd32U32 = 4170 => TwoRegistersU32 => [Integer Integer]
                     => Some(Unsigned);
-                Xadd64 = 4171 => PackedRegisters => integers(3) => None;
-                Xadd64U8 = 4172 => TwoRegistersU8 => integers(2)
+                Xadd64 = 4171 => PackedRegisters => [Integer Integer Integer] => None;
+                Xadd64U8 = 4172 => TwoRegistersU8 => [Integer Integer]
                     => Some(Unsigned);
-                Xadd64U32 = 4173 => TwoRegistersU32 => integers(2)
+                Xadd64U32 = 4173 => TwoRegistersU32 => [Integer Integer]
                     => Some(Unsigned);
-                Xmadd32 = 4174 => AccumulateRegisters => integers(4) => None;
-                Xmadd64 = 4175 => AccumulateRegisters => integers(4) => None;
-                Xsub32 = 4176 => PackedRegisters => integers(3) => None;
-                Xsub32U8 = 4177 => TwoRegistersU8 => integers(2)
+                Xmadd32 = 4174 => AccumulateRegisters => [Integer Integer Integer Integer] => None;
+                Xmadd64 = 4175 => AccumulateRegisters => [Integer Integer Integer Integer] => None;
+                Xsub32 = 4176 => PackedRegisters => [Integer Integer Integer] => None;
+                Xsub32U8 = 4177 => TwoRegistersU8 => [Integer Integer]
                     => Some(Unsigned);
-                Xsub32U32 = 4178 => TwoRegistersU32 => integers(2)
+                Xsub32U32 = 4178 => TwoRegistersU32 => [Integer Integer]
                     => Some(Unsigned);
-                Xsub64 = 4179 => PackedRegisters => integers(3) => None;
-                Xsub64U8 = 4180 => TwoRegistersU8 => integers(2)
+                Xsub64 = 4179 => PackedRegisters => [Integer Integer Integer] => None;
+                Xsub64U8 = 4180 => TwoRegistersU8 => [Integer Integer]
                     => Some(Unsigned);
-                Xsub64U32 = 4181 => TwoRegistersU32 => integers(2)
+                Xsub64U32 = 4181 => TwoRegistersU32 => [Integer Integer]
                     => Some(Unsigned);
-                XMul32 = 4182 => PackedRegisters => integers(3) => None;
-                Xmul32S8 = 4183 => TwoRegistersI8 => integers(2)
+                XMul32 = 4182 => PackedRegisters => [Integer Integer Integer] => None;
+                Xmul32S8 = 4183 => TwoRegistersI8 => [Integer Integer]
                     => Some(Signed);
-                Xmul32S32 = 4184 => TwoRegistersU32 => integers(2)
+                Xmul32S32 = 4184 => TwoRegistersU32 => [Integer Integer]
                     => Some(Signed);
-                XMul64 = 4185 => PackedRegisters => integers(3) => None;
-                Xmul64S8 = 4186 => TwoRegistersI8 => integers(2)
+                XMul64 = 4185 => PackedRegisters => [Integer Integer Integer] => None;
+                Xmul64S8 = 4186 => TwoRegistersI8 => [Integer Integer]
                     => Some(Signed);
-                Xmul64S32 = 4187 => TwoRegistersU32 => integers(2)
+                Xmul64S32 = 4187 => TwoRegistersU32 => [Integer Integer]
                     => Some(Signed);
-                Xctz32 = 4188 => TwoRegisters => integers(2) => None;
-                Xctz64 = 4189 => TwoRegisters => integers(2) => None;
-                Xclz32 = 4190 => TwoRegisters => integers(2) => None;
-                Xclz64 = 4191 => TwoRegisters => integers(2) => None;
-                Xpopcnt32 = 4192 => TwoRegisters => integers(2) => None;
-                Xpopcnt64 = 4193 => TwoRegisters => integers(2) => None;
-                Xrotl32 = 4194 => PackedRegisters => integers(3) => None;
-                Xrotl64 = 4195 => PackedRegisters => integers(3) => None;
-                Xrotr32 = 4196 => PackedRegisters => integers(3) => None;
-                Xrotr64 = 4197 => PackedRegisters => integers(3) => None;
-                Xshl32 = 4198 => PackedRegisters => integers(3) => None;
-                Xshr32S = 4199 => PackedRegisters => integers(3) => None;
-                Xshr32U = 4200 => PackedRegisters => integers(3) => None;
-                Xshl64 = 4201 => PackedRegisters => integers(3) => None;
-                Xshr64S = 4202 => PackedRegisters => integers(3) => None;
-                Xshr64U = 4203 => PackedRegisters => integers(3) => None;
-                Xshl32U6 = 4204 => PackedU6 => integers(2) => Some(Unsigned);
-                Xshr32SU6 = 4205 => PackedU6 => integers(2) => Some(Unsigned);
-                Xshr32UU6 = 4206 => PackedU6 => integers(2) => Some(Unsigned);
-                Xshl64U6 = 4207 => PackedU6 => integers(2) => Some(Unsigned);
-                Xshr64SU6 = 4208 => PackedU6 => integers(2) => Some(Unsigned);
-                Xshr64UU6 = 4209 => PackedU6 => integers(2) => Some(Unsigned);
-                Xneg32 = 4210 => TwoRegisters => integers(2) => None;
-                Xneg64 = 4211 => TwoRegisters => integers(2) => None;
-                Xeq64 = 4212 => PackedRegisters => integers(3) => None;
-                Xneq64 = 4213 => PackedRegisters => integers(3) => None;
-                Xslt64 = 4214 => PackedRegisters => integers(3) => None;
-                Xslteq64 = 4215 => PackedRegisters => integers(3) => None;
-                Xult64 = 4216 => PackedRegisters => integers(3) => None;
-                Xulteq64 = 4217 => PackedRegisters => integers(3) => None;
-                Xeq32 = 4218 => PackedRegisters => integers(3) => None;
-                Xneq32 = 4219 => PackedRegisters => integers(3) => None;
-                Xslt32 = 4220 => PackedRegisters => integers(3) => None;
-                Xslteq32 = 4221 => PackedRegisters => integers(3) => None;
-                Xult32 = 4222 => PackedRegisters => integers(3) => None;
-                Xulteq32 = 4223 => PackedRegisters => integers(3) => None;
-                XLoad8U32O32 = 4224 => AddressOffsetLoad => integers(2)
+                Xctz32 = 4188 => TwoRegisters => [Integer Integer] => None;
+                Xctz64 = 4189 => TwoRegisters => [Integer Integer] => None;
+                Xclz32 = 4190 => TwoRegisters => [Integer Integer] => None;
+                Xclz64 = 4191 => TwoRegisters => [Integer Integer] => None;
+                Xpopcnt32 = 4192 => TwoRegisters => [Integer Integer] => None;
+                Xpopcnt64 = 4193 => TwoRegisters => [Integer Integer] => None;
+                Xrotl32 = 4194 => PackedRegisters => [Integer Integer Integer] => None;
+                Xrotl64 = 4195 => PackedRegisters => [Integer Integer Integer] => None;
+                Xrotr32 = 4196 => PackedRegisters => [Integer Integer Integer] => None;
+                Xrotr64 = 4197 => PackedRegisters => [Integer Integer Integer] => None;
+                Xshl32 = 4198 => PackedRegisters => [Integer Integer Integer] => None;
+                Xshr32S = 4199 => PackedRegisters => [Integer Integer Integer] => None;
+                Xshr32U = 4200 => PackedRegisters => [Integer Integer Integer] => None;
+                Xshl64 = 4201 => PackedRegisters => [Integer Integer Integer] => None;
+                Xshr64S = 4202 => PackedRegisters => [Integer Integer Integer] => None;
+                Xshr64U = 4203 => PackedRegisters => [Integer Integer Integer] => None;
+                Xshl32U6 = 4204 => PackedU6 => [Integer Integer] => Some(Unsigned);
+                Xshr32SU6 = 4205 => PackedU6 => [Integer Integer] => Some(Unsigned);
+                Xshr32UU6 = 4206 => PackedU6 => [Integer Integer] => Some(Unsigned);
+                Xshl64U6 = 4207 => PackedU6 => [Integer Integer] => Some(Unsigned);
+                Xshr64SU6 = 4208 => PackedU6 => [Integer Integer] => Some(Unsigned);
+                Xshr64UU6 = 4209 => PackedU6 => [Integer Integer] => Some(Unsigned);
+                Xneg32 = 4210 => TwoRegisters => [Integer Integer] => None;
+                Xneg64 = 4211 => TwoRegisters => [Integer Integer] => None;
+                Xeq64 = 4212 => PackedRegisters => [Integer Integer Integer] => None;
+                Xneq64 = 4213 => PackedRegisters => [Integer Integer Integer] => None;
+                Xslt64 = 4214 => PackedRegisters => [Integer Integer Integer] => None;
+                Xslteq64 = 4215 => PackedRegisters => [Integer Integer Integer] => None;
+                Xult64 = 4216 => PackedRegisters => [Integer Integer Integer] => None;
+                Xulteq64 = 4217 => PackedRegisters => [Integer Integer Integer] => None;
+                Xeq32 = 4218 => PackedRegisters => [Integer Integer Integer] => None;
+                Xneq32 = 4219 => PackedRegisters => [Integer Integer Integer] => None;
+                Xslt32 = 4220 => PackedRegisters => [Integer Integer Integer] => None;
+                Xslteq32 = 4221 => PackedRegisters => [Integer Integer Integer] => None;
+                Xult32 = 4222 => PackedRegisters => [Integer Integer Integer] => None;
+                Xulteq32 = 4223 => PackedRegisters => [Integer Integer Integer] => None;
+                XLoad8U32O32 = 4224 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 4, width: One,
                         signed: false, order: ByteOrder::Little });
-                XLoad8S32O32 = 4225 => AddressOffsetLoad => integers(2)
+                XLoad8S32O32 = 4225 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 4, width: One,
                         signed: true, order: ByteOrder::Little });
-                XLoad16LeU32O32 = 4226 => AddressOffsetLoad => integers(2)
+                XLoad16LeU32O32 = 4226 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 4, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XLoad16LeS32O32 = 4227 => AddressOffsetLoad => integers(2)
+                XLoad16LeS32O32 = 4227 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 4, width: Two,
                         signed: true, order: ByteOrder::Little });
-                XLoad32LeO32 = 4228 => AddressOffsetLoad => integers(2)
+                XLoad32LeO32 = 4228 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 4, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XLoad64LeO32 = 4229 => AddressOffsetLoad => integers(2)
+                XLoad64LeO32 = 4229 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 4, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                XStore8O32 = 4230 => AddressOffsetStore => integers(2)
+                XStore8O32 = 4230 => AddressOffsetStore => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Offset, address_bytes: 4, width: One,
                         signed: false, order: ByteOrder::Little });
-                XStore16LeO32 = 4231 => AddressOffsetStore => integers(2)
+                XStore16LeO32 = 4231 => AddressOffsetStore => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Offset, address_bytes: 4, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XStore32LeO32 = 4232 => AddressOffsetStore => integers(2)
+                XStore32LeO32 = 4232 => AddressOffsetStore => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Offset, address_bytes: 4, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XStore64LeO32 = 4233 => AddressOffsetStore => integers(2)
+                XStore64LeO32 = 4233 => AddressOffsetStore => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Offset, address_bytes: 4, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                XLoad8U32Z = 4234 => AddressOffsetLoad => integers(2)
+                XLoad8U32Z = 4234 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Zero, address_bytes: 4, width: One,
                         signed: false, order: ByteOrder::Little });
-                XLoad8S32Z = 4235 => AddressOffsetLoad => integers(2)
+                XLoad8S32Z = 4235 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Zero, address_bytes: 4, width: One,
                         signed: true, order: ByteOrder::Little });
-                XLoad16LeU32Z = 4236 => AddressOffsetLoad => integers(2)
+                XLoad16LeU32Z = 4236 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Zero, address_bytes: 4, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XLoad16LeS32Z = 4237 => AddressOffsetLoad => integers(2)
+                XLoad16LeS32Z = 4237 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Zero, address_bytes: 4, width: Two,
                         signed: true, order: ByteOrder::Little });
-                XLoad32LeZ = 4238 => AddressOffsetLoad => integers(2)
+                XLoad32LeZ = 4238 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Zero, address_bytes: 4, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XLoad64LeZ = 4239 => AddressOffsetLoad => integers(2)
+                XLoad64LeZ = 4239 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Zero, address_bytes: 4, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                XStore8Z = 4240 => AddressOffsetStore => integers(2)
+                XStore8Z = 4240 => AddressOffsetStore => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Zero, address_bytes: 4, width: One,
                         signed: false, order: ByteOrder::Little });
-                XStore16LeZ = 4241 => AddressOffsetStore => integers(2)
+                XStore16LeZ = 4241 => AddressOffsetStore => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Zero, address_bytes: 4, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XStore32LeZ = 4242 => AddressOffsetStore => integers(2)
+                XStore32LeZ = 4242 => AddressOffsetStore => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Zero, address_bytes: 4, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XStore64LeZ = 4243 => AddressOffsetStore => integers(2)
+                XStore64LeZ = 4243 => AddressOffsetStore => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Zero, address_bytes: 4, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                XLoad8U32G32 = 4244 => AddressGuardedLoad => integers(4)
+                XLoad8U32G32 = 4244 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 4, width: One,
                         signed: false, order: ByteOrder::Little });
-                XLoad8S32G32 = 4245 => AddressGuardedLoad => integers(4)
+                XLoad8S32G32 = 4245 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 4, width: One,
                         signed: true, order: ByteOrder::Little });
-                XLoad16LeU32G32 = 4246 => AddressGuardedLoad => integers(4)
+                XLoad16LeU32G32 = 4246 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 4, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XLoad16LeS32G32 = 4247 => AddressGuardedLoad => integers(4)
+                XLoad16LeS32G32 = 4247 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 4, width: Two,
                         signed: true, order: ByteOrder::Little });
-                XLoad32LeG32 = 4248 => AddressGuardedLoad => integers(4)
+                XLoad32LeG32 = 4248 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 4, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XLoad64LeG32 = 4249 => AddressGuardedLoad => integers(4)
+                XLoad64LeG32 = 4249 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 4, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                XStore8G32 = 4250 => AddressGuardedStore => integers(4)
+                XStore8G32 = 4250 => AddressGuardedStore => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Write, family: Guarded, address_bytes: 4, width: One,
                         signed: false, order: ByteOrder::Little });
-                XStore16LeG32 = 4251 => AddressGuardedStore => integers(4)
+                XStore16LeG32 = 4251 => AddressGuardedStore => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Write, family: Guarded, address_bytes: 4, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XStore32LeG32 = 4252 => AddressGuardedStore => integers(4)
+                XStore32LeG32 = 4252 => AddressGuardedStore => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Write, family: Guarded, address_bytes: 4, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XStore64LeG32 = 4253 => AddressGuardedStore => integers(4)
+                XStore64LeG32 = 4253 => AddressGuardedStore => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Write, family: Guarded, address_bytes: 4, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                XLoad8U32G32Bne = 4254 => AddressGuardedLoad => integers(4)
+                XLoad8U32G32Bne = 4254 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 4, width: One,
                         signed: false, order: ByteOrder::Little });
-                XLoad8S32G32Bne = 4255 => AddressGuardedLoad => integers(4)
+                XLoad8S32G32Bne = 4255 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 4, width: One,
                         signed: true, order: ByteOrder::Little });
-                XLoad16LeU32G32Bne = 4256 => AddressGuardedLoad => integers(4)
+                XLoad16LeU32G32Bne = 4256 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 4, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XLoad16LeS32G32Bne = 4257 => AddressGuardedLoad => integers(4)
+                XLoad16LeS32G32Bne = 4257 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 4, width: Two,
                         signed: true, order: ByteOrder::Little });
-                XLoad32LeG32Bne = 4258 => AddressGuardedLoad => integers(4)
+                XLoad32LeG32Bne = 4258 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 4, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XLoad64LeG32Bne = 4259 => AddressGuardedLoad => integers(4)
+                XLoad64LeG32Bne = 4259 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 4, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                XStore8G32Bne = 4260 => AddressGuardedStore => integers(4)
+                XStore8G32Bne = 4260 => AddressGuardedStore => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Write, family: Guarded, address_bytes: 4, width: One,
                         signed: false, order: ByteOrder::Little });
-                XStore16LeG32Bne = 4261 => AddressGuardedStore => integers(4)
+                XStore16LeG32Bne = 4261 => AddressGuardedStore => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Write, family: Guarded, address_bytes: 4, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XStore32LeG32Bne = 4262 => AddressGuardedStore => integers(4)
+                XStore32LeG32Bne = 4262 => AddressGuardedStore => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Write, family: Guarded, address_bytes: 4, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XStore64LeG32Bne = 4263 => AddressGuardedStore => integers(4)
+                XStore64LeG32Bne = 4263 => AddressGuardedStore => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Write, family: Guarded, address_bytes: 4, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                PushFrame = 4264 => None => nothing() => None;
-                PopFrame = 4265 => None => nothing() => None;
-                PushFrameSave = 4266 => TwoU16 => nothing()
+                PushFrame = 4264 => None => [] => None;
+                PopFrame = 4265 => None => [] => None;
+                PushFrameSave = 4266 => TwoU16 => []
                     => Some(Unsigned);
-                PopFrameRestore = 4267 => TwoU16 => nothing()
+                PopFrameRestore = 4267 => TwoU16 => []
                     => Some(Unsigned);
-                StackAlloc32 = 4268 => U32 => nothing() => Some(Unsigned);
-                StackFree32 = 4269 => U32 => nothing() => Some(Unsigned);
-                Zext8 = 4270 => TwoRegisters => integers(2) => None;
-                Zext16 = 4271 => TwoRegisters => integers(2) => None;
-                Zext32 = 4272 => TwoRegisters => integers(2) => None;
-                Sext8 = 4273 => TwoRegisters => integers(2) => None;
-                Sext16 = 4274 => TwoRegisters => integers(2) => None;
-                Sext32 = 4275 => TwoRegisters => integers(2) => None;
-                XAbs32 = 4276 => TwoRegisters => integers(2) => None;
-                XAbs64 = 4277 => TwoRegisters => integers(2) => None;
-                XDiv32S = 4278 => PackedRegisters => integers(3) => None;
-                XDiv64S = 4279 => PackedRegisters => integers(3) => None;
-                XDiv32U = 4280 => PackedRegisters => integers(3) => None;
-                XDiv64U = 4281 => PackedRegisters => integers(3) => None;
-                XRem32S = 4282 => PackedRegisters => integers(3) => None;
-                XRem64S = 4283 => PackedRegisters => integers(3) => None;
-                XRem32U = 4284 => PackedRegisters => integers(3) => None;
-                XRem64U = 4285 => PackedRegisters => integers(3) => None;
-                XBand32 = 4286 => PackedRegisters => integers(3) => None;
-                Xband32S8 = 4287 => TwoRegistersI8 => integers(2)
+                StackAlloc32 = 4268 => U32 => [] => Some(Unsigned);
+                StackFree32 = 4269 => U32 => [] => Some(Unsigned);
+                Zext8 = 4270 => TwoRegisters => [Integer Integer] => None;
+                Zext16 = 4271 => TwoRegisters => [Integer Integer] => None;
+                Zext32 = 4272 => TwoRegisters => [Integer Integer] => None;
+                Sext8 = 4273 => TwoRegisters => [Integer Integer] => None;
+                Sext16 = 4274 => TwoRegisters => [Integer Integer] => None;
+                Sext32 = 4275 => TwoRegisters => [Integer Integer] => None;
+                XAbs32 = 4276 => TwoRegisters => [Integer Integer] => None;
+                XAbs64 = 4277 => TwoRegisters => [Integer Integer] => None;
+                XDiv32S = 4278 => PackedRegisters => [Integer Integer Integer] => None;
+                XDiv64S = 4279 => PackedRegisters => [Integer Integer Integer] => None;
+                XDiv32U = 4280 => PackedRegisters => [Integer Integer Integer] => None;
+                XDiv64U = 4281 => PackedRegisters => [Integer Integer Integer] => None;
+                XRem32S = 4282 => PackedRegisters => [Integer Integer Integer] => None;
+                XRem64S = 4283 => PackedRegisters => [Integer Integer Integer] => None;
+                XRem32U = 4284 => PackedRegisters => [Integer Integer Integer] => None;
+                XRem64U = 4285 => PackedRegisters => [Integer Integer Integer] => None;
+                XBand32 = 4286 => PackedRegisters => [Integer Integer Integer] => None;
+                Xband32S8 = 4287 => TwoRegistersI8 => [Integer Integer]
                     => Some(Signed);
-                Xband32S32 = 4288 => TwoRegistersU32 => integers(2)
+                Xband32S32 = 4288 => TwoRegistersU32 => [Integer Integer]
                     => Some(Signed);
-                XBand64 = 4289 => PackedRegisters => integers(3) => None;
-                Xband64S8 = 4290 => TwoRegistersI8 => integers(2)
+                XBand64 = 4289 => PackedRegisters => [Integer Integer Integer] => None;
+                Xband64S8 = 4290 => TwoRegistersI8 => [Integer Integer]
                     => Some(Signed);
-                Xband64S32 = 4291 => TwoRegistersU32 => integers(2)
+                Xband64S32 = 4291 => TwoRegistersU32 => [Integer Integer]
                     => Some(Signed);
-                XBor32 = 4292 => PackedRegisters => integers(3) => None;
-                Xbor32S8 = 4293 => TwoRegistersI8 => integers(2)
+                XBor32 = 4292 => PackedRegisters => [Integer Integer Integer] => None;
+                Xbor32S8 = 4293 => TwoRegistersI8 => [Integer Integer]
                     => Some(Signed);
-                Xbor32S32 = 4294 => TwoRegistersU32 => integers(2)
+                Xbor32S32 = 4294 => TwoRegistersU32 => [Integer Integer]
                     => Some(Signed);
-                XBor64 = 4295 => PackedRegisters => integers(3) => None;
-                Xbor64S8 = 4296 => TwoRegistersI8 => integers(2)
+                XBor64 = 4295 => PackedRegisters => [Integer Integer Integer] => None;
+                Xbor64S8 = 4296 => TwoRegistersI8 => [Integer Integer]
                     => Some(Signed);
-                Xbor64S32 = 4297 => TwoRegistersU32 => integers(2)
+                Xbor64S32 = 4297 => TwoRegistersU32 => [Integer Integer]
                     => Some(Signed);
-                XBxor32 = 4298 => PackedRegisters => integers(3) => None;
-                Xbxor32S8 = 4299 => TwoRegistersI8 => integers(2)
+                XBxor32 = 4298 => PackedRegisters => [Integer Integer Integer] => None;
+                Xbxor32S8 = 4299 => TwoRegistersI8 => [Integer Integer]
                     => Some(Signed);
-                Xbxor32S32 = 4300 => TwoRegistersU32 => integers(2)
+                Xbxor32S32 = 4300 => TwoRegistersU32 => [Integer Integer]
                     => Some(Signed);
-                XBxor64 = 4301 => PackedRegisters => integers(3) => None;
-                Xbxor64S8 = 4302 => TwoRegistersI8 => integers(2)
+                XBxor64 = 4301 => PackedRegisters => [Integer Integer Integer] => None;
+                Xbxor64S8 = 4302 => TwoRegistersI8 => [Integer Integer]
                     => Some(Signed);
-                Xbxor64S32 = 4303 => TwoRegistersU32 => integers(2)
+                Xbxor64S32 = 4303 => TwoRegistersU32 => [Integer Integer]
                     => Some(Signed);
-                XBnot32 = 4304 => TwoRegisters => integers(2) => None;
-                XBnot64 = 4305 => TwoRegisters => integers(2) => None;
-                Xmin32U = 4306 => PackedRegisters => integers(3) => None;
-                Xmin32S = 4307 => PackedRegisters => integers(3) => None;
-                Xmax32U = 4308 => PackedRegisters => integers(3) => None;
-                Xmax32S = 4309 => PackedRegisters => integers(3) => None;
-                Xmin64U = 4310 => PackedRegisters => integers(3) => None;
-                Xmin64S = 4311 => PackedRegisters => integers(3) => None;
-                Xmax64U = 4312 => PackedRegisters => integers(3) => None;
-                Xmax64S = 4313 => PackedRegisters => integers(3) => None;
-                XSelect32 = 4314 => SelectRegisters => integers(4) => None;
-                XSelect64 = 4315 => SelectRegisters => integers(4) => None;
-                Trap = 4316 => Site => nothing() => None;
-                CallIndirectHost = 4317 => SyscallId => nothing()
+                XBnot32 = 4304 => TwoRegisters => [Integer Integer] => None;
+                XBnot64 = 4305 => TwoRegisters => [Integer Integer] => None;
+                Xmin32U = 4306 => PackedRegisters => [Integer Integer Integer] => None;
+                Xmin32S = 4307 => PackedRegisters => [Integer Integer Integer] => None;
+                Xmax32U = 4308 => PackedRegisters => [Integer Integer Integer] => None;
+                Xmax32S = 4309 => PackedRegisters => [Integer Integer Integer] => None;
+                Xmin64U = 4310 => PackedRegisters => [Integer Integer Integer] => None;
+                Xmin64S = 4311 => PackedRegisters => [Integer Integer Integer] => None;
+                Xmax64U = 4312 => PackedRegisters => [Integer Integer Integer] => None;
+                Xmax64S = 4313 => PackedRegisters => [Integer Integer Integer] => None;
+                XSelect32 = 4314 => SelectRegisters => [Integer Integer Integer Integer] => None;
+                XSelect64 = 4315 => SelectRegisters => [Integer Integer Integer Integer] => None;
+                Trap = 4316 => Site => [] => None;
+                CallIndirectHost = 4317 => SyscallId => []
                     => Some(Unsigned);
-                Xpcadd = 4318 => RegisterDisplacement => integers(1) => None;
-                XmovFp = 4319 => Register => integers(1) => None;
-                XmovLr = 4320 => Register => integers(1) => None;
-                Bswap32 = 4321 => TwoRegisters => integers(2) => None;
-                Bswap64 = 4322 => TwoRegisters => integers(2) => None;
-                Xadd32UoverflowTrap = 4323 => PackedRegisters => integers(3)
+                Xpcadd = 4318 => RegisterDisplacement => [Integer] => None;
+                XmovFp = 4319 => Register => [Integer] => None;
+                XmovLr = 4320 => Register => [Integer] => None;
+                Bswap32 = 4321 => TwoRegisters => [Integer Integer] => None;
+                Bswap64 = 4322 => TwoRegisters => [Integer Integer] => None;
+                Xadd32UoverflowTrap = 4323 => PackedRegisters => [Integer Integer Integer]
                     => None;
-                Xadd64UoverflowTrap = 4324 => PackedRegisters => integers(3)
+                Xadd64UoverflowTrap = 4324 => PackedRegisters => [Integer Integer Integer]
                     => None;
-                XMulHi64S = 4325 => PackedRegisters => integers(3) => None;
-                XMulHi64U = 4326 => PackedRegisters => integers(3) => None;
-                Xbmask32 = 4327 => TwoRegisters => integers(2) => None;
-                Xbmask64 = 4328 => TwoRegisters => integers(2) => None;
-                XLoad16BeU32O32 = 4329 => AddressOffsetLoad => integers(2)
+                XMulHi64S = 4325 => PackedRegisters => [Integer Integer Integer] => None;
+                XMulHi64U = 4326 => PackedRegisters => [Integer Integer Integer] => None;
+                Xbmask32 = 4327 => TwoRegisters => [Integer Integer] => None;
+                Xbmask64 = 4328 => TwoRegisters => [Integer Integer] => None;
+                XLoad16BeU32O32 = 4329 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 4, width: Two,
                         signed: false, order: ByteOrder::Big });
-                XLoad16BeS32O32 = 4330 => AddressOffsetLoad => integers(2)
+                XLoad16BeS32O32 = 4330 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 4, width: Two,
                         signed: true, order: ByteOrder::Big });
-                XLoad32BeO32 = 4331 => AddressOffsetLoad => integers(2)
+                XLoad32BeO32 = 4331 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 4, width: Four,
                         signed: false, order: ByteOrder::Big });
-                XLoad64BeO32 = 4332 => AddressOffsetLoad => integers(2)
+                XLoad64BeO32 = 4332 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 4, width: Eight,
                         signed: false, order: ByteOrder::Big });
-                XStore16BeO32 = 4333 => AddressOffsetStore => integers(2)
+                XStore16BeO32 = 4333 => AddressOffsetStore => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Offset, address_bytes: 4, width: Two,
                         signed: false, order: ByteOrder::Big });
-                XStore32BeO32 = 4334 => AddressOffsetStore => integers(2)
+                XStore32BeO32 = 4334 => AddressOffsetStore => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Offset, address_bytes: 4, width: Four,
                         signed: false, order: ByteOrder::Big });
-                XStore64BeO32 = 4335 => AddressOffsetStore => integers(2)
+                XStore64BeO32 = 4335 => AddressOffsetStore => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Offset, address_bytes: 4, width: Eight,
                         signed: false, order: ByteOrder::Big });
                 Fload32BeO32 = 4336 => AddressOffsetLoad
-                    => two(TwoFiles { first: Float, second: Integer })
+                    => [Float Integer]
                     => Some(Signed)
                     => float(FloatAccess {
                         direction: Read, family: Offset, address_bytes: 4,
                         width: Four, order: ByteOrder::Big });
                 Fload64BeO32 = 4337 => AddressOffsetLoad
-                    => two(TwoFiles { first: Float, second: Integer })
+                    => [Float Integer]
                     => Some(Signed)
                     => float(FloatAccess {
                         direction: Read, family: Offset, address_bytes: 4,
                         width: Eight, order: ByteOrder::Big });
                 Fstore32BeO32 = 4338 => AddressOffsetStore
-                    => two(TwoFiles { first: Float, second: Integer })
+                    => [Float Integer]
                     => Some(Signed)
                     => float(FloatAccess {
                         direction: Write, family: Offset, address_bytes: 4,
                         width: Four, order: ByteOrder::Big });
                 Fstore64BeO32 = 4339 => AddressOffsetStore
-                    => two(TwoFiles { first: Float, second: Integer })
+                    => [Float Integer]
                     => Some(Signed)
                     => float(FloatAccess {
                         direction: Write, family: Offset, address_bytes: 4,
                         width: Eight, order: ByteOrder::Big });
                 Fload32LeO32 = 4340 => AddressOffsetLoad
-                    => two(TwoFiles { first: Float, second: Integer })
+                    => [Float Integer]
                     => Some(Signed)
                     => float(FloatAccess {
                         direction: Read, family: Offset, address_bytes: 4,
                         width: Four, order: ByteOrder::Little });
                 Fload64LeO32 = 4341 => AddressOffsetLoad
-                    => two(TwoFiles { first: Float, second: Integer })
+                    => [Float Integer]
                     => Some(Signed)
                     => float(FloatAccess {
                         direction: Read, family: Offset, address_bytes: 4,
                         width: Eight, order: ByteOrder::Little });
                 Fstore32LeO32 = 4342 => AddressOffsetStore
-                    => two(TwoFiles { first: Float, second: Integer })
+                    => [Float Integer]
                     => Some(Signed)
                     => float(FloatAccess {
                         direction: Write, family: Offset, address_bytes: 4,
                         width: Four, order: ByteOrder::Little });
                 Fstore64LeO32 = 4343 => AddressOffsetStore
-                    => two(TwoFiles { first: Float, second: Integer })
+                    => [Float Integer]
                     => Some(Signed)
                     => float(FloatAccess {
                         direction: Write, family: Offset, address_bytes: 4,
                         width: Eight, order: ByteOrder::Little });
-                Fload32LeZ = 4344 => AddressOffsetLoad => two(TwoFiles { first: Float, second: Integer })
+                Fload32LeZ = 4344 => AddressOffsetLoad => [Float Integer]
                     => Some(Signed)
                     => float(FloatAccess {
                         direction: Read, family: Zero, address_bytes: 4,
                         width: Four, order: ByteOrder::Little });
-                Fload64LeZ = 4345 => AddressOffsetLoad => two(TwoFiles { first: Float, second: Integer })
+                Fload64LeZ = 4345 => AddressOffsetLoad => [Float Integer]
                     => Some(Signed)
                     => float(FloatAccess {
                         direction: Read, family: Zero, address_bytes: 4,
                         width: Eight, order: ByteOrder::Little });
                 Fstore32LeZ = 4346 => AddressOffsetStore
-                    => two(TwoFiles { first: Float, second: Integer })
+                    => [Float Integer]
                     => Some(Signed)
                     => float(FloatAccess {
                         direction: Write, family: Zero, address_bytes: 4,
                         width: Four, order: ByteOrder::Little });
                 Fstore64LeZ = 4347 => AddressOffsetStore
-                    => two(TwoFiles { first: Float, second: Integer })
+                    => [Float Integer]
                     => Some(Signed)
                     => float(FloatAccess {
                         direction: Write, family: Zero, address_bytes: 4,
                         width: Eight, order: ByteOrder::Little });
                 Fload32LeG32 = 4348 => AddressGuardedLoad
-                    => four(FourFiles {
-                        first: Float,
-                        second: Integer,
-                        third: Integer,
-                        fourth: Integer,
-                    })
+                    => [Float Integer Integer Integer]
                     => Some(Unsigned)
                     => float(FloatAccess {
                         direction: Read, family: Guarded, address_bytes: 4,
                         width: Four, order: ByteOrder::Little });
                 Fload64LeG32 = 4349 => AddressGuardedLoad
-                    => four(FourFiles {
-                        first: Float,
-                        second: Integer,
-                        third: Integer,
-                        fourth: Integer,
-                    })
+                    => [Float Integer Integer Integer]
                     => Some(Unsigned)
                     => float(FloatAccess {
                         direction: Read, family: Guarded, address_bytes: 4,
                         width: Eight, order: ByteOrder::Little });
                 Fstore32LeG32 = 4350 => AddressGuardedStore
-                    => four(FourFiles {
-                        first: Float,
-                        second: Integer,
-                        third: Integer,
-                        fourth: Integer,
-                    })
+                    => [Float Integer Integer Integer]
                     => Some(Unsigned)
                     => float(FloatAccess {
                         direction: Write, family: Guarded, address_bytes: 4,
                         width: Four, order: ByteOrder::Little });
                 Fstore64LeG32 = 4351 => AddressGuardedStore
-                    => four(FourFiles {
-                        first: Float,
-                        second: Integer,
-                        third: Integer,
-                        fourth: Integer,
-                    })
+                    => [Float Integer Integer Integer]
                     => Some(Unsigned)
                     => float(FloatAccess {
                         direction: Write, family: Guarded, address_bytes: 4,
                         width: Eight, order: ByteOrder::Little });
                 VLoad128O32 = 4352 => AddressOffsetLoad
-                    => two(TwoFiles { first: Vector, second: Integer })
+                    => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -920,7 +921,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 Vstore128LeO32 = 4353 => AddressOffsetStore
-                    => two(TwoFiles { first: Vector, second: Integer })
+                    => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Write,
@@ -931,7 +932,7 @@ macro_rules! opcode_registry {
                         lane_register_bytes: 1,
                         signed: false,
                     });
-                VLoad128Z = 4354 => AddressOffsetLoad => two(TwoFiles { first: Vector, second: Integer })
+                VLoad128Z = 4354 => AddressOffsetLoad => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -943,7 +944,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 Vstore128LeZ = 4355 => AddressOffsetStore
-                    => two(TwoFiles { first: Vector, second: Integer })
+                    => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Write,
@@ -955,12 +956,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 VLoad128G32 = 4356 => AddressGuardedLoad
-                    => four(FourFiles {
-                        first: Vector,
-                        second: Integer,
-                        third: Integer,
-                        fourth: Integer,
-                    })
+                    => [Vector Integer Integer Integer]
                     => Some(Unsigned)
                     => vector(Packing {
                         direction: Read,
@@ -972,12 +968,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 Vstore128LeG32 = 4357 => AddressGuardedStore
-                    => four(FourFiles {
-                        first: Vector,
-                        second: Integer,
-                        third: Integer,
-                        fourth: Integer,
-                    })
+                    => [Vector Integer Integer Integer]
                     => Some(Unsigned)
                     => vector(Packing {
                         direction: Write,
@@ -988,135 +979,125 @@ macro_rules! opcode_registry {
                         lane_register_bytes: 1,
                         signed: false,
                     });
-                Fmov = 4358 => TwoRegisters => floats(2) => None;
-                Vmov = 4359 => TwoRegisters => vectors(2) => None;
+                Fmov = 4358 => TwoRegisters => [Float Float] => None;
+                Vmov = 4359 => TwoRegisters => [Vector Vector] => None;
                 BitcastIntFromFloat32 = 4360 => TwoRegisters
-                    => two(TwoFiles { first: Integer, second: Float })
+                    => [Integer Float]
                     => None;
                 BitcastIntFromFloat64 = 4361 => TwoRegisters
-                    => two(TwoFiles { first: Integer, second: Float })
+                    => [Integer Float]
                     => None;
                 BitcastFloatFromInt32 = 4362 => TwoRegisters
-                    => two(TwoFiles { first: Float, second: Integer })
+                    => [Float Integer]
                     => None;
                 BitcastFloatFromInt64 = 4363 => TwoRegisters
-                    => two(TwoFiles { first: Float, second: Integer })
+                    => [Float Integer]
                     => None;
-                FConst32 = 4364 => RegisterU32 => floats(1) => Some(Unsigned);
-                FConst64 = 4365 => RegisterF64 => floats(1) => Some(Unsigned);
-                Feq32 = 4366 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
+                FConst32 = 4364 => RegisterU32 => [Float] => Some(Unsigned);
+                FConst64 = 4365 => RegisterF64 => [Float] => Some(Unsigned);
+                Feq32 = 4366 => ThreeRegisters => [Integer Float Float]
                     => None;
-                Fneq32 = 4367 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
+                Fneq32 = 4367 => ThreeRegisters => [Integer Float Float]
                     => None;
-                Flt32 = 4368 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
+                Flt32 = 4368 => ThreeRegisters => [Integer Float Float]
                     => None;
-                Flteq32 = 4369 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
+                Flteq32 = 4369 => ThreeRegisters => [Integer Float Float]
                     => None;
-                Feq64 = 4370 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
+                Feq64 = 4370 => ThreeRegisters => [Integer Float Float]
                     => None;
-                Fneq64 = 4371 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
+                Fneq64 = 4371 => ThreeRegisters => [Integer Float Float]
                     => None;
-                Flt64 = 4372 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
+                Flt64 = 4372 => ThreeRegisters => [Integer Float Float]
                     => None;
-                Flteq64 = 4373 => ThreeRegisters => three(ThreeFiles { first: Integer, second: Float, third: Float })
+                Flteq64 = 4373 => ThreeRegisters => [Integer Float Float]
                     => None;
                 FSelect32 = 4374 => SelectRegisters
-                    => four(FourFiles {
-                        first: Float,
-                        second: Integer,
-                        third: Float,
-                        fourth: Float,
-                    })
+                    => [Float Integer Float Float]
                     => None;
                 FSelect64 = 4375 => SelectRegisters
-                    => four(FourFiles {
-                        first: Float,
-                        second: Integer,
-                        third: Float,
-                        fourth: Float,
-                    })
+                    => [Float Integer Float Float]
                     => None;
-                F32FromF64 = 4376 => TwoRegisters => floats(2) => None;
-                F64FromF32 = 4377 => TwoRegisters => floats(2) => None;
-                F32FromX32S = 4378 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
+                F32FromF64 = 4376 => TwoRegisters => [Float Float] => None;
+                F64FromF32 = 4377 => TwoRegisters => [Float Float] => None;
+                F32FromX32S = 4378 => TwoRegisters => [Float Integer]
                     => None;
-                F32FromX32U = 4379 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
+                F32FromX32U = 4379 => TwoRegisters => [Float Integer]
                     => None;
-                F32FromX64S = 4380 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
+                F32FromX64S = 4380 => TwoRegisters => [Float Integer]
                     => None;
-                F32FromX64U = 4381 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
+                F32FromX64U = 4381 => TwoRegisters => [Float Integer]
                     => None;
-                F64FromX32S = 4382 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
+                F64FromX32S = 4382 => TwoRegisters => [Float Integer]
                     => None;
-                F64FromX32U = 4383 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
+                F64FromX32U = 4383 => TwoRegisters => [Float Integer]
                     => None;
-                F64FromX64S = 4384 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
+                F64FromX64S = 4384 => TwoRegisters => [Float Integer]
                     => None;
-                F64FromX64U = 4385 => TwoRegisters => two(TwoFiles { first: Float, second: Integer })
+                F64FromX64U = 4385 => TwoRegisters => [Float Integer]
                     => None;
-                X32FromF32S = 4386 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X32FromF32S = 4386 => TwoRegisters => [Integer Float]
                     => None;
-                X32FromF32U = 4387 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X32FromF32U = 4387 => TwoRegisters => [Integer Float]
                     => None;
-                X32FromF64S = 4388 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X32FromF64S = 4388 => TwoRegisters => [Integer Float]
                     => None;
-                X32FromF64U = 4389 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X32FromF64U = 4389 => TwoRegisters => [Integer Float]
                     => None;
-                X64FromF32S = 4390 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X64FromF32S = 4390 => TwoRegisters => [Integer Float]
                     => None;
-                X64FromF32U = 4391 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X64FromF32U = 4391 => TwoRegisters => [Integer Float]
                     => None;
-                X64FromF64S = 4392 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X64FromF64S = 4392 => TwoRegisters => [Integer Float]
                     => None;
-                X64FromF64U = 4393 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X64FromF64U = 4393 => TwoRegisters => [Integer Float]
                     => None;
-                X32FromF32SSat = 4394 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X32FromF32SSat = 4394 => TwoRegisters => [Integer Float]
                     => None;
-                X32FromF32USat = 4395 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X32FromF32USat = 4395 => TwoRegisters => [Integer Float]
                     => None;
-                X32FromF64SSat = 4396 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X32FromF64SSat = 4396 => TwoRegisters => [Integer Float]
                     => None;
-                X32FromF64USat = 4397 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X32FromF64USat = 4397 => TwoRegisters => [Integer Float]
                     => None;
-                X64FromF32SSat = 4398 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X64FromF32SSat = 4398 => TwoRegisters => [Integer Float]
                     => None;
-                X64FromF32USat = 4399 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X64FromF32USat = 4399 => TwoRegisters => [Integer Float]
                     => None;
-                X64FromF64SSat = 4400 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X64FromF64SSat = 4400 => TwoRegisters => [Integer Float]
                     => None;
-                X64FromF64USat = 4401 => TwoRegisters => two(TwoFiles { first: Integer, second: Float })
+                X64FromF64USat = 4401 => TwoRegisters => [Integer Float]
                     => None;
-                FCopySign32 = 4402 => PackedRegisters => floats(3) => None;
-                FCopySign64 = 4403 => PackedRegisters => floats(3) => None;
-                Fadd32 = 4404 => PackedRegisters => floats(3) => None;
-                Fsub32 = 4405 => PackedRegisters => floats(3) => None;
-                Fmul32 = 4407 => PackedRegisters => floats(3) => None;
-                Fdiv32 = 4409 => PackedRegisters => floats(3) => None;
-                Fmaximum32 = 4411 => PackedRegisters => floats(3) => None;
-                Fminimum32 = 4412 => PackedRegisters => floats(3) => None;
-                Ftrunc32 = 4413 => TwoRegisters => floats(2) => None;
-                Ffloor32 = 4416 => TwoRegisters => floats(2) => None;
-                Fceil32 = 4419 => TwoRegisters => floats(2) => None;
-                Fnearest32 = 4422 => TwoRegisters => floats(2) => None;
-                Fsqrt32 = 4423 => TwoRegisters => floats(2) => None;
-                Fneg32 = 4426 => TwoRegisters => floats(2) => None;
-                Fabs32 = 4428 => TwoRegisters => floats(2) => None;
-                Fadd64 = 4429 => PackedRegisters => floats(3) => None;
-                Fsub64 = 4430 => PackedRegisters => floats(3) => None;
-                Fmul64 = 4431 => PackedRegisters => floats(3) => None;
-                Fdiv64 = 4432 => PackedRegisters => floats(3) => None;
-                Fmaximum64 = 4434 => PackedRegisters => floats(3) => None;
-                Fminimum64 = 4435 => PackedRegisters => floats(3) => None;
-                Ftrunc64 = 4436 => TwoRegisters => floats(2) => None;
-                Ffloor64 = 4437 => TwoRegisters => floats(2) => None;
-                Fceil64 = 4438 => TwoRegisters => floats(2) => None;
-                Fnearest64 = 4439 => TwoRegisters => floats(2) => None;
-                Fsqrt64 = 4442 => TwoRegisters => floats(2) => None;
-                Fneg64 = 4443 => TwoRegisters => floats(2) => None;
-                Fabs64 = 4444 => TwoRegisters => floats(2) => None;
-                Vconst128 = 4445 => RegisterU128 => vectors(1)
+                FCopySign32 = 4402 => PackedRegisters => [Float Float Float] => None;
+                FCopySign64 = 4403 => PackedRegisters => [Float Float Float] => None;
+                Fadd32 = 4404 => PackedRegisters => [Float Float Float] => None;
+                Fsub32 = 4405 => PackedRegisters => [Float Float Float] => None;
+                Fmul32 = 4407 => PackedRegisters => [Float Float Float] => None;
+                Fdiv32 = 4409 => PackedRegisters => [Float Float Float] => None;
+                Fmaximum32 = 4411 => PackedRegisters => [Float Float Float] => None;
+                Fminimum32 = 4412 => PackedRegisters => [Float Float Float] => None;
+                Ftrunc32 = 4413 => TwoRegisters => [Float Float] => None;
+                Ffloor32 = 4416 => TwoRegisters => [Float Float] => None;
+                Fceil32 = 4419 => TwoRegisters => [Float Float] => None;
+                Fnearest32 = 4422 => TwoRegisters => [Float Float] => None;
+                Fsqrt32 = 4423 => TwoRegisters => [Float Float] => None;
+                Fneg32 = 4426 => TwoRegisters => [Float Float] => None;
+                Fabs32 = 4428 => TwoRegisters => [Float Float] => None;
+                Fadd64 = 4429 => PackedRegisters => [Float Float Float] => None;
+                Fsub64 = 4430 => PackedRegisters => [Float Float Float] => None;
+                Fmul64 = 4431 => PackedRegisters => [Float Float Float] => None;
+                Fdiv64 = 4432 => PackedRegisters => [Float Float Float] => None;
+                Fmaximum64 = 4434 => PackedRegisters => [Float Float Float] => None;
+                Fminimum64 = 4435 => PackedRegisters => [Float Float Float] => None;
+                Ftrunc64 = 4436 => TwoRegisters => [Float Float] => None;
+                Ffloor64 = 4437 => TwoRegisters => [Float Float] => None;
+                Fceil64 = 4438 => TwoRegisters => [Float Float] => None;
+                Fnearest64 = 4439 => TwoRegisters => [Float Float] => None;
+                Fsqrt64 = 4442 => TwoRegisters => [Float Float] => None;
+                Fneg64 = 4443 => TwoRegisters => [Float Float] => None;
+                Fabs64 = 4444 => TwoRegisters => [Float Float] => None;
+                Vconst128 = 4445 => RegisterU128 => [Vector]
                     => Some(Unsigned);
-                VLoad8x8SZ = 4476 => AddressOffsetLoad => two(TwoFiles { first: Vector, second: Integer })
+                VLoad8x8SZ = 4476 => AddressOffsetLoad => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -1127,7 +1108,7 @@ macro_rules! opcode_registry {
                         lane_register_bytes: 2,
                         signed: true,
                     });
-                VLoad8x8UZ = 4477 => AddressOffsetLoad => two(TwoFiles { first: Vector, second: Integer })
+                VLoad8x8UZ = 4477 => AddressOffsetLoad => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -1139,7 +1120,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 VLoad16x4LeSZ = 4478 => AddressOffsetLoad
-                    => two(TwoFiles { first: Vector, second: Integer })
+                    => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -1151,7 +1132,7 @@ macro_rules! opcode_registry {
                         signed: true,
                     });
                 VLoad16x4LeUZ = 4479 => AddressOffsetLoad
-                    => two(TwoFiles { first: Vector, second: Integer })
+                    => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -1163,7 +1144,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 VLoad32x2LeSZ = 4480 => AddressOffsetLoad
-                    => two(TwoFiles { first: Vector, second: Integer })
+                    => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -1175,7 +1156,7 @@ macro_rules! opcode_registry {
                         signed: true,
                     });
                 VLoad32x2LeUZ = 4481 => AddressOffsetLoad
-                    => two(TwoFiles { first: Vector, second: Integer })
+                    => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -1186,62 +1167,62 @@ macro_rules! opcode_registry {
                         lane_register_bytes: 8,
                         signed: false,
                     });
-                XExtractV8x16 = 4544 => TwoRegistersU8 => two(TwoFiles { first: Integer, second: Vector })
+                XExtractV8x16 = 4544 => TwoRegistersU8 => [Integer Vector]
                     => Some(Unsigned),
                     Lane { lanes: 16, bytes: 1, signed: Some(false) };
-                XExtractV16x8 = 4545 => TwoRegistersU8 => two(TwoFiles { first: Integer, second: Vector })
+                XExtractV16x8 = 4545 => TwoRegistersU8 => [Integer Vector]
                     => Some(Unsigned),
                     Lane { lanes: 8, bytes: 2, signed: Some(false) };
-                XExtractV32x4 = 4546 => TwoRegistersU8 => two(TwoFiles { first: Integer, second: Vector })
+                XExtractV32x4 = 4546 => TwoRegistersU8 => [Integer Vector]
                     => Some(Unsigned),
                     Lane { lanes: 4, bytes: 4, signed: None };
-                XExtractV64x2 = 4547 => TwoRegistersU8 => two(TwoFiles { first: Integer, second: Vector })
+                XExtractV64x2 = 4547 => TwoRegistersU8 => [Integer Vector]
                     => Some(Unsigned),
                     Lane { lanes: 2, bytes: 8, signed: None };
-                FExtractV32x4 = 4548 => TwoRegistersU8 => two(TwoFiles { first: Float, second: Vector })
+                FExtractV32x4 = 4548 => TwoRegistersU8 => [Float Vector]
                     => Some(Unsigned),
                     Lane { lanes: 4, bytes: 4, signed: None };
-                FExtractV64x2 = 4549 => TwoRegistersU8 => two(TwoFiles { first: Float, second: Vector })
+                FExtractV64x2 = 4549 => TwoRegistersU8 => [Float Vector]
                     => Some(Unsigned),
                     Lane { lanes: 2, bytes: 8, signed: None };
                 VInsertX8 = 4550 => ThreeRegistersU8
-                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
+                    => [Vector Vector Integer]
                     => Some(Unsigned),
                     Lane { lanes: 16, bytes: 1, signed: None };
                 VInsertX16 = 4551 => ThreeRegistersU8
-                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
+                    => [Vector Vector Integer]
                     => Some(Unsigned),
                     Lane { lanes: 8, bytes: 2, signed: None };
                 VInsertX32 = 4552 => ThreeRegistersU8
-                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
+                    => [Vector Vector Integer]
                     => Some(Unsigned),
                     Lane { lanes: 4, bytes: 4, signed: None };
                 VInsertX64 = 4553 => ThreeRegistersU8
-                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
+                    => [Vector Vector Integer]
                     => Some(Unsigned),
                     Lane { lanes: 2, bytes: 8, signed: None };
                 VInsertF32 = 4554 => ThreeRegistersU8
-                    => three(ThreeFiles { first: Vector, second: Vector, third: Float })
+                    => [Vector Vector Float]
                     => Some(Unsigned),
                     Lane { lanes: 4, bytes: 4, signed: None };
                 VInsertF64 = 4555 => ThreeRegistersU8
-                    => three(ThreeFiles { first: Vector, second: Vector, third: Float })
+                    => [Vector Vector Float]
                     => Some(Unsigned),
                     Lane { lanes: 2, bytes: 8, signed: None };
-                VShuffle = 4607 => ThreeRegistersU128 => vectors(3)
+                VShuffle = 4607 => ThreeRegistersU128 => [Vector Vector Vector]
                     => Some(Unsigned);
-                Xadd128 = 4622 => SixRegisters => integers(6) => None;
-                Xsub128 = 4623 => SixRegisters => integers(6) => None;
-                Xwidemul64S = 4624 => WideMultiply => integers(4) => None;
-                Xwidemul64U = 4625 => WideMultiply => integers(4) => None;
-                AtomicLoadI8 = 4626 => AtomicLoad => integers(2) => Some(Signed)
+                Xadd128 = 4622 => SixRegisters => [Integer Integer Integer Integer Integer Integer] => None;
+                Xsub128 = 4623 => SixRegisters => [Integer Integer Integer Integer Integer Integer] => None;
+                Xwidemul64S = 4624 => WideMultiply => [Integer Integer Integer Integer] => None;
+                Xwidemul64U = 4625 => WideMultiply => [Integer Integer Integer Integer] => None;
+                AtomicLoadI8 = 4626 => AtomicLoad => [Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Load,
                         direction: Read,
                         width: One,
                         order: ByteOrder::Little,
                     });
-                AtomicLoadI16Little = 4627 => AtomicLoad => integers(2)
+                AtomicLoadI16Little = 4627 => AtomicLoad => [Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Load,
@@ -1249,7 +1230,7 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Little,
                     });
-                AtomicLoadI16Big = 4628 => AtomicLoad => integers(2)
+                AtomicLoadI16Big = 4628 => AtomicLoad => [Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Load,
@@ -1257,7 +1238,7 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Big,
                     });
-                AtomicLoadI32Little = 4629 => AtomicLoad => integers(2)
+                AtomicLoadI32Little = 4629 => AtomicLoad => [Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Load,
@@ -1265,7 +1246,7 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Little,
                     });
-                AtomicLoadI32Big = 4630 => AtomicLoad => integers(2)
+                AtomicLoadI32Big = 4630 => AtomicLoad => [Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Load,
@@ -1273,7 +1254,7 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Big,
                     });
-                AtomicLoadI64Little = 4631 => AtomicLoad => integers(2)
+                AtomicLoadI64Little = 4631 => AtomicLoad => [Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Load,
@@ -1281,7 +1262,7 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Little,
                     });
-                AtomicLoadI64Big = 4632 => AtomicLoad => integers(2)
+                AtomicLoadI64Big = 4632 => AtomicLoad => [Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Load,
@@ -1290,14 +1271,7 @@ macro_rules! opcode_registry {
                         order: ByteOrder::Big,
                     });
                 AtomicStoreI8 = 4633 => AtomicStore
-                    => Banks([
-                        None,
-                        Some(Integer),
-                        Some(Integer),
-                        None,
-                        None,
-                        None,
-                    ])
+                    => [_ Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Store,
@@ -1306,14 +1280,7 @@ macro_rules! opcode_registry {
                         order: ByteOrder::Little,
                     });
                 AtomicStoreI16Little = 4634 => AtomicStore
-                    => Banks([
-                        None,
-                        Some(Integer),
-                        Some(Integer),
-                        None,
-                        None,
-                        None,
-                    ])
+                    => [_ Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Store,
@@ -1322,14 +1289,7 @@ macro_rules! opcode_registry {
                         order: ByteOrder::Little,
                     });
                 AtomicStoreI16Big = 4635 => AtomicStore
-                    => Banks([
-                        None,
-                        Some(Integer),
-                        Some(Integer),
-                        None,
-                        None,
-                        None,
-                    ])
+                    => [_ Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Store,
@@ -1338,14 +1298,7 @@ macro_rules! opcode_registry {
                         order: ByteOrder::Big,
                     });
                 AtomicStoreI32Little = 4636 => AtomicStore
-                    => Banks([
-                        None,
-                        Some(Integer),
-                        Some(Integer),
-                        None,
-                        None,
-                        None,
-                    ])
+                    => [_ Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Store,
@@ -1354,14 +1307,7 @@ macro_rules! opcode_registry {
                         order: ByteOrder::Little,
                     });
                 AtomicStoreI32Big = 4637 => AtomicStore
-                    => Banks([
-                        None,
-                        Some(Integer),
-                        Some(Integer),
-                        None,
-                        None,
-                        None,
-                    ])
+                    => [_ Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Store,
@@ -1370,14 +1316,7 @@ macro_rules! opcode_registry {
                         order: ByteOrder::Big,
                     });
                 AtomicStoreI64Little = 4638 => AtomicStore
-                    => Banks([
-                        None,
-                        Some(Integer),
-                        Some(Integer),
-                        None,
-                        None,
-                        None,
-                    ])
+                    => [_ Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Store,
@@ -1386,14 +1325,7 @@ macro_rules! opcode_registry {
                         order: ByteOrder::Little,
                     });
                 AtomicStoreI64Big = 4639 => AtomicStore
-                    => Banks([
-                        None,
-                        Some(Integer),
-                        Some(Integer),
-                        None,
-                        None,
-                        None,
-                    ])
+                    => [_ Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Store,
@@ -1401,7 +1333,7 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Big,
                     });
-                AtomicCompareAndSwapI8 = 4640 => Atomic => integers(3)
+                AtomicCompareAndSwapI8 = 4640 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::CompareAndSwap,
@@ -1409,7 +1341,7 @@ macro_rules! opcode_registry {
                         width: One,
                         order: ByteOrder::Little,
                     });
-                AtomicCompareAndSwapI16Little = 4641 => Atomic => integers(3)
+                AtomicCompareAndSwapI16Little = 4641 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::CompareAndSwap,
@@ -1417,7 +1349,7 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Little,
                     });
-                AtomicCompareAndSwapI16Big = 4642 => Atomic => integers(3)
+                AtomicCompareAndSwapI16Big = 4642 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::CompareAndSwap,
@@ -1425,7 +1357,7 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Big,
                     });
-                AtomicCompareAndSwapI32Little = 4643 => Atomic => integers(3)
+                AtomicCompareAndSwapI32Little = 4643 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::CompareAndSwap,
@@ -1433,7 +1365,7 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Little,
                     });
-                AtomicCompareAndSwapI32Big = 4644 => Atomic => integers(3)
+                AtomicCompareAndSwapI32Big = 4644 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::CompareAndSwap,
@@ -1441,7 +1373,7 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Big,
                     });
-                AtomicCompareAndSwapI64Little = 4645 => Atomic => integers(3)
+                AtomicCompareAndSwapI64Little = 4645 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::CompareAndSwap,
@@ -1449,7 +1381,7 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Little,
                     });
-                AtomicCompareAndSwapI64Big = 4646 => Atomic => integers(3)
+                AtomicCompareAndSwapI64Big = 4646 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::CompareAndSwap,
@@ -1457,14 +1389,14 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Big,
                     });
-                AtomicAddI8 = 4647 => Atomic => integers(3) => Some(Signed)
+                AtomicAddI8 = 4647 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Add,
                         direction: ReadModifyWrite,
                         width: One,
                         order: ByteOrder::Little,
                     });
-                AtomicAddI16Little = 4648 => Atomic => integers(3)
+                AtomicAddI16Little = 4648 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Add,
@@ -1472,14 +1404,14 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Little,
                     });
-                AtomicAddI16Big = 4649 => Atomic => integers(3) => Some(Signed)
+                AtomicAddI16Big = 4649 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Add,
                         direction: ReadModifyWrite,
                         width: Two,
                         order: ByteOrder::Big,
                     });
-                AtomicAddI32Little = 4650 => Atomic => integers(3)
+                AtomicAddI32Little = 4650 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Add,
@@ -1487,14 +1419,14 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Little,
                     });
-                AtomicAddI32Big = 4651 => Atomic => integers(3) => Some(Signed)
+                AtomicAddI32Big = 4651 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Add,
                         direction: ReadModifyWrite,
                         width: Four,
                         order: ByteOrder::Big,
                     });
-                AtomicAddI64Little = 4652 => Atomic => integers(3)
+                AtomicAddI64Little = 4652 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Add,
@@ -1502,21 +1434,21 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Little,
                     });
-                AtomicAddI64Big = 4653 => Atomic => integers(3) => Some(Signed)
+                AtomicAddI64Big = 4653 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Add,
                         direction: ReadModifyWrite,
                         width: Eight,
                         order: ByteOrder::Big,
                     });
-                AtomicSubI8 = 4654 => Atomic => integers(3) => Some(Signed)
+                AtomicSubI8 = 4654 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Sub,
                         direction: ReadModifyWrite,
                         width: One,
                         order: ByteOrder::Little,
                     });
-                AtomicSubI16Little = 4655 => Atomic => integers(3)
+                AtomicSubI16Little = 4655 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Sub,
@@ -1524,14 +1456,14 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Little,
                     });
-                AtomicSubI16Big = 4656 => Atomic => integers(3) => Some(Signed)
+                AtomicSubI16Big = 4656 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Sub,
                         direction: ReadModifyWrite,
                         width: Two,
                         order: ByteOrder::Big,
                     });
-                AtomicSubI32Little = 4657 => Atomic => integers(3)
+                AtomicSubI32Little = 4657 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Sub,
@@ -1539,14 +1471,14 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Little,
                     });
-                AtomicSubI32Big = 4658 => Atomic => integers(3) => Some(Signed)
+                AtomicSubI32Big = 4658 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Sub,
                         direction: ReadModifyWrite,
                         width: Four,
                         order: ByteOrder::Big,
                     });
-                AtomicSubI64Little = 4659 => Atomic => integers(3)
+                AtomicSubI64Little = 4659 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Sub,
@@ -1554,21 +1486,21 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Little,
                     });
-                AtomicSubI64Big = 4660 => Atomic => integers(3) => Some(Signed)
+                AtomicSubI64Big = 4660 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Sub,
                         direction: ReadModifyWrite,
                         width: Eight,
                         order: ByteOrder::Big,
                     });
-                AtomicAndI8 = 4661 => Atomic => integers(3) => Some(Signed)
+                AtomicAndI8 = 4661 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::And,
                         direction: ReadModifyWrite,
                         width: One,
                         order: ByteOrder::Little,
                     });
-                AtomicAndI16Little = 4662 => Atomic => integers(3)
+                AtomicAndI16Little = 4662 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::And,
@@ -1576,14 +1508,14 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Little,
                     });
-                AtomicAndI16Big = 4663 => Atomic => integers(3) => Some(Signed)
+                AtomicAndI16Big = 4663 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::And,
                         direction: ReadModifyWrite,
                         width: Two,
                         order: ByteOrder::Big,
                     });
-                AtomicAndI32Little = 4664 => Atomic => integers(3)
+                AtomicAndI32Little = 4664 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::And,
@@ -1591,14 +1523,14 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Little,
                     });
-                AtomicAndI32Big = 4665 => Atomic => integers(3) => Some(Signed)
+                AtomicAndI32Big = 4665 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::And,
                         direction: ReadModifyWrite,
                         width: Four,
                         order: ByteOrder::Big,
                     });
-                AtomicAndI64Little = 4666 => Atomic => integers(3)
+                AtomicAndI64Little = 4666 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::And,
@@ -1606,21 +1538,21 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Little,
                     });
-                AtomicAndI64Big = 4667 => Atomic => integers(3) => Some(Signed)
+                AtomicAndI64Big = 4667 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::And,
                         direction: ReadModifyWrite,
                         width: Eight,
                         order: ByteOrder::Big,
                     });
-                AtomicNandI8 = 4668 => Atomic => integers(3) => Some(Signed)
+                AtomicNandI8 = 4668 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Nand,
                         direction: ReadModifyWrite,
                         width: One,
                         order: ByteOrder::Little,
                     });
-                AtomicNandI16Little = 4669 => Atomic => integers(3)
+                AtomicNandI16Little = 4669 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Nand,
@@ -1628,14 +1560,14 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Little,
                     });
-                AtomicNandI16Big = 4670 => Atomic => integers(3) => Some(Signed)
+                AtomicNandI16Big = 4670 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Nand,
                         direction: ReadModifyWrite,
                         width: Two,
                         order: ByteOrder::Big,
                     });
-                AtomicNandI32Little = 4671 => Atomic => integers(3)
+                AtomicNandI32Little = 4671 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Nand,
@@ -1643,14 +1575,14 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Little,
                     });
-                AtomicNandI32Big = 4672 => Atomic => integers(3) => Some(Signed)
+                AtomicNandI32Big = 4672 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Nand,
                         direction: ReadModifyWrite,
                         width: Four,
                         order: ByteOrder::Big,
                     });
-                AtomicNandI64Little = 4673 => Atomic => integers(3)
+                AtomicNandI64Little = 4673 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Nand,
@@ -1658,21 +1590,21 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Little,
                     });
-                AtomicNandI64Big = 4674 => Atomic => integers(3) => Some(Signed)
+                AtomicNandI64Big = 4674 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Nand,
                         direction: ReadModifyWrite,
                         width: Eight,
                         order: ByteOrder::Big,
                     });
-                AtomicOrI8 = 4675 => Atomic => integers(3) => Some(Signed)
+                AtomicOrI8 = 4675 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Or,
                         direction: ReadModifyWrite,
                         width: One,
                         order: ByteOrder::Little,
                     });
-                AtomicOrI16Little = 4676 => Atomic => integers(3)
+                AtomicOrI16Little = 4676 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Or,
@@ -1680,14 +1612,14 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Little,
                     });
-                AtomicOrI16Big = 4677 => Atomic => integers(3) => Some(Signed)
+                AtomicOrI16Big = 4677 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Or,
                         direction: ReadModifyWrite,
                         width: Two,
                         order: ByteOrder::Big,
                     });
-                AtomicOrI32Little = 4678 => Atomic => integers(3)
+                AtomicOrI32Little = 4678 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Or,
@@ -1695,14 +1627,14 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Little,
                     });
-                AtomicOrI32Big = 4679 => Atomic => integers(3) => Some(Signed)
+                AtomicOrI32Big = 4679 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Or,
                         direction: ReadModifyWrite,
                         width: Four,
                         order: ByteOrder::Big,
                     });
-                AtomicOrI64Little = 4680 => Atomic => integers(3)
+                AtomicOrI64Little = 4680 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Or,
@@ -1710,21 +1642,21 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Little,
                     });
-                AtomicOrI64Big = 4681 => Atomic => integers(3) => Some(Signed)
+                AtomicOrI64Big = 4681 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Or,
                         direction: ReadModifyWrite,
                         width: Eight,
                         order: ByteOrder::Big,
                     });
-                AtomicXorI8 = 4682 => Atomic => integers(3) => Some(Signed)
+                AtomicXorI8 = 4682 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Xor,
                         direction: ReadModifyWrite,
                         width: One,
                         order: ByteOrder::Little,
                     });
-                AtomicXorI16Little = 4683 => Atomic => integers(3)
+                AtomicXorI16Little = 4683 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Xor,
@@ -1732,14 +1664,14 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Little,
                     });
-                AtomicXorI16Big = 4684 => Atomic => integers(3) => Some(Signed)
+                AtomicXorI16Big = 4684 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Xor,
                         direction: ReadModifyWrite,
                         width: Two,
                         order: ByteOrder::Big,
                     });
-                AtomicXorI32Little = 4685 => Atomic => integers(3)
+                AtomicXorI32Little = 4685 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Xor,
@@ -1747,14 +1679,14 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Little,
                     });
-                AtomicXorI32Big = 4686 => Atomic => integers(3) => Some(Signed)
+                AtomicXorI32Big = 4686 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Xor,
                         direction: ReadModifyWrite,
                         width: Four,
                         order: ByteOrder::Big,
                     });
-                AtomicXorI64Little = 4687 => Atomic => integers(3)
+                AtomicXorI64Little = 4687 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Xor,
@@ -1762,21 +1694,21 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Little,
                     });
-                AtomicXorI64Big = 4688 => Atomic => integers(3) => Some(Signed)
+                AtomicXorI64Big = 4688 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Xor,
                         direction: ReadModifyWrite,
                         width: Eight,
                         order: ByteOrder::Big,
                     });
-                AtomicExchangeI8 = 4689 => Atomic => integers(3) => Some(Signed)
+                AtomicExchangeI8 = 4689 => Atomic => [Integer Integer Integer] => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Exchange,
                         direction: ReadModifyWrite,
                         width: One,
                         order: ByteOrder::Little,
                     });
-                AtomicExchangeI16Little = 4690 => Atomic => integers(3)
+                AtomicExchangeI16Little = 4690 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Exchange,
@@ -1784,7 +1716,7 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Little,
                     });
-                AtomicExchangeI16Big = 4691 => Atomic => integers(3)
+                AtomicExchangeI16Big = 4691 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Exchange,
@@ -1792,7 +1724,7 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Big,
                     });
-                AtomicExchangeI32Little = 4692 => Atomic => integers(3)
+                AtomicExchangeI32Little = 4692 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Exchange,
@@ -1800,7 +1732,7 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Little,
                     });
-                AtomicExchangeI32Big = 4693 => Atomic => integers(3)
+                AtomicExchangeI32Big = 4693 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Exchange,
@@ -1808,7 +1740,7 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Big,
                     });
-                AtomicExchangeI64Little = 4694 => Atomic => integers(3)
+                AtomicExchangeI64Little = 4694 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Exchange,
@@ -1816,7 +1748,7 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Little,
                     });
-                AtomicExchangeI64Big = 4695 => Atomic => integers(3)
+                AtomicExchangeI64Big = 4695 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::Exchange,
@@ -1824,7 +1756,7 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Big,
                     });
-                AtomicSignedMinI8 = 4696 => Atomic => integers(3)
+                AtomicSignedMinI8 = 4696 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::SignedMin,
@@ -1832,7 +1764,7 @@ macro_rules! opcode_registry {
                         width: One,
                         order: ByteOrder::Little,
                     });
-                AtomicSignedMinI16Little = 4697 => Atomic => integers(3)
+                AtomicSignedMinI16Little = 4697 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::SignedMin,
@@ -1840,7 +1772,7 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Little,
                     });
-                AtomicSignedMinI16Big = 4698 => Atomic => integers(3)
+                AtomicSignedMinI16Big = 4698 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::SignedMin,
@@ -1848,7 +1780,7 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Big,
                     });
-                AtomicSignedMinI32Little = 4699 => Atomic => integers(3)
+                AtomicSignedMinI32Little = 4699 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::SignedMin,
@@ -1856,7 +1788,7 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Little,
                     });
-                AtomicSignedMinI32Big = 4700 => Atomic => integers(3)
+                AtomicSignedMinI32Big = 4700 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::SignedMin,
@@ -1864,7 +1796,7 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Big,
                     });
-                AtomicSignedMinI64Little = 4701 => Atomic => integers(3)
+                AtomicSignedMinI64Little = 4701 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::SignedMin,
@@ -1872,7 +1804,7 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Little,
                     });
-                AtomicSignedMinI64Big = 4702 => Atomic => integers(3)
+                AtomicSignedMinI64Big = 4702 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::SignedMin,
@@ -1880,7 +1812,7 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Big,
                     });
-                AtomicSignedMaxI8 = 4703 => Atomic => integers(3)
+                AtomicSignedMaxI8 = 4703 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::SignedMax,
@@ -1888,7 +1820,7 @@ macro_rules! opcode_registry {
                         width: One,
                         order: ByteOrder::Little,
                     });
-                AtomicSignedMaxI16Little = 4704 => Atomic => integers(3)
+                AtomicSignedMaxI16Little = 4704 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::SignedMax,
@@ -1896,7 +1828,7 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Little,
                     });
-                AtomicSignedMaxI16Big = 4705 => Atomic => integers(3)
+                AtomicSignedMaxI16Big = 4705 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::SignedMax,
@@ -1904,7 +1836,7 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Big,
                     });
-                AtomicSignedMaxI32Little = 4706 => Atomic => integers(3)
+                AtomicSignedMaxI32Little = 4706 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::SignedMax,
@@ -1912,7 +1844,7 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Little,
                     });
-                AtomicSignedMaxI32Big = 4707 => Atomic => integers(3)
+                AtomicSignedMaxI32Big = 4707 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::SignedMax,
@@ -1920,7 +1852,7 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Big,
                     });
-                AtomicSignedMaxI64Little = 4708 => Atomic => integers(3)
+                AtomicSignedMaxI64Little = 4708 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::SignedMax,
@@ -1928,7 +1860,7 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Little,
                     });
-                AtomicSignedMaxI64Big = 4709 => Atomic => integers(3)
+                AtomicSignedMaxI64Big = 4709 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::SignedMax,
@@ -1936,7 +1868,7 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Big,
                     });
-                AtomicUnsignedMinI8 = 4710 => Atomic => integers(3)
+                AtomicUnsignedMinI8 = 4710 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::UnsignedMin,
@@ -1944,7 +1876,7 @@ macro_rules! opcode_registry {
                         width: One,
                         order: ByteOrder::Little,
                     });
-                AtomicUnsignedMinI16Little = 4711 => Atomic => integers(3)
+                AtomicUnsignedMinI16Little = 4711 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::UnsignedMin,
@@ -1952,7 +1884,7 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Little,
                     });
-                AtomicUnsignedMinI16Big = 4712 => Atomic => integers(3)
+                AtomicUnsignedMinI16Big = 4712 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::UnsignedMin,
@@ -1960,7 +1892,7 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Big,
                     });
-                AtomicUnsignedMinI32Little = 4713 => Atomic => integers(3)
+                AtomicUnsignedMinI32Little = 4713 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::UnsignedMin,
@@ -1968,7 +1900,7 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Little,
                     });
-                AtomicUnsignedMinI32Big = 4714 => Atomic => integers(3)
+                AtomicUnsignedMinI32Big = 4714 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::UnsignedMin,
@@ -1976,7 +1908,7 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Big,
                     });
-                AtomicUnsignedMinI64Little = 4715 => Atomic => integers(3)
+                AtomicUnsignedMinI64Little = 4715 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::UnsignedMin,
@@ -1984,7 +1916,7 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Little,
                     });
-                AtomicUnsignedMinI64Big = 4716 => Atomic => integers(3)
+                AtomicUnsignedMinI64Big = 4716 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::UnsignedMin,
@@ -1992,7 +1924,7 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Big,
                     });
-                AtomicUnsignedMaxI8 = 4717 => Atomic => integers(3)
+                AtomicUnsignedMaxI8 = 4717 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::UnsignedMax,
@@ -2000,7 +1932,7 @@ macro_rules! opcode_registry {
                         width: One,
                         order: ByteOrder::Little,
                     });
-                AtomicUnsignedMaxI16Little = 4718 => Atomic => integers(3)
+                AtomicUnsignedMaxI16Little = 4718 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::UnsignedMax,
@@ -2008,7 +1940,7 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Little,
                     });
-                AtomicUnsignedMaxI16Big = 4719 => Atomic => integers(3)
+                AtomicUnsignedMaxI16Big = 4719 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::UnsignedMax,
@@ -2016,7 +1948,7 @@ macro_rules! opcode_registry {
                         width: Two,
                         order: ByteOrder::Big,
                     });
-                AtomicUnsignedMaxI32Little = 4720 => Atomic => integers(3)
+                AtomicUnsignedMaxI32Little = 4720 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::UnsignedMax,
@@ -2024,7 +1956,7 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Little,
                     });
-                AtomicUnsignedMaxI32Big = 4721 => Atomic => integers(3)
+                AtomicUnsignedMaxI32Big = 4721 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::UnsignedMax,
@@ -2032,7 +1964,7 @@ macro_rules! opcode_registry {
                         width: Four,
                         order: ByteOrder::Big,
                     });
-                AtomicUnsignedMaxI64Little = 4722 => Atomic => integers(3)
+                AtomicUnsignedMaxI64Little = 4722 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::UnsignedMax,
@@ -2040,7 +1972,7 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Little,
                     });
-                AtomicUnsignedMaxI64Big = 4723 => Atomic => integers(3)
+                AtomicUnsignedMaxI64Big = 4723 => Atomic => [Integer Integer Integer]
                     => Some(Signed)
                     => atomic(AtomicAccess {
                         operation: AtomicOperation::UnsignedMax,
@@ -2048,11 +1980,11 @@ macro_rules! opcode_registry {
                         width: Eight,
                         order: ByteOrder::Big,
                     });
-                AtomicFence = 4724 => None => nothing() => None;
-                VectorSplat8X128 = 4800 => TwoRegisters => two(TwoFiles { first: Vector, second: Integer })
+                AtomicFence = 4724 => None => [] => None;
+                VectorSplat8X128 = 4800 => TwoRegisters => [Vector Integer]
                     => None;
                 VectorLoadX128 = 4801 => AddressOffsetLoad
-                    => two(TwoFiles { first: Vector, second: Integer })
+                    => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -2064,7 +1996,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 VectorStoreX128 = 4802 => AddressOffsetStore
-                    => two(TwoFiles { first: Vector, second: Integer })
+                    => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Write,
@@ -2075,38 +2007,38 @@ macro_rules! opcode_registry {
                         lane_register_bytes: 1,
                         signed: false,
                     });
-                VectorCompareEq8X128 = 4803 => ThreeRegisters => vectors(3)
+                VectorCompareEq8X128 = 4803 => ThreeRegisters => [Vector Vector Vector]
                     => None;
-                VectorAndX128 = 4804 => ThreeRegisters => vectors(3) => None;
-                VectorOrX128 = 4805 => ThreeRegisters => vectors(3) => None;
+                VectorAndX128 = 4804 => ThreeRegisters => [Vector Vector Vector] => None;
+                VectorOrX128 = 4805 => ThreeRegisters => [Vector Vector Vector] => None;
                 VectorBitmask8X128 = 4806 => TwoRegisters
-                    => two(TwoFiles { first: Integer, second: Vector })
+                    => [Integer Vector]
                     => None;
-                VectorSwizzle8X128 = 4807 => ThreeRegisters => vectors(3)
+                VectorSwizzle8X128 = 4807 => ThreeRegisters => [Vector Vector Vector]
                     => None;
                 VectorShiftLeft8X128 = 4808 => ThreeRegisters
-                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
+                    => [Vector Vector Integer]
                     => None;
                 VectorShiftRightUnsigned8X128 = 4809 => ThreeRegisters
-                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
+                    => [Vector Vector Integer]
                     => None;
                 VectorShiftRightSigned8X128 = 4810 => ThreeRegisters
-                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
+                    => [Vector Vector Integer]
                     => None;
-                VectorShuffle8X128 = 4811 => ThreeRegistersU128 => vectors(3)
+                VectorShuffle8X128 = 4811 => ThreeRegistersU128 => [Vector Vector Vector]
                     => Some(Unsigned);
-                VectorCompareSlt8X128 = 4812 => ThreeRegisters => vectors(3)
+                VectorCompareSlt8X128 = 4812 => ThreeRegisters => [Vector Vector Vector]
                     => None;
-                VectorCompareSlteq8X128 = 4813 => ThreeRegisters => vectors(3)
+                VectorCompareSlteq8X128 = 4813 => ThreeRegisters => [Vector Vector Vector]
                     => None;
-                VectorCompareUlt8X128 = 4814 => ThreeRegisters => vectors(3)
+                VectorCompareUlt8X128 = 4814 => ThreeRegisters => [Vector Vector Vector]
                     => None;
-                VectorCompareUlteq8X128 = 4815 => ThreeRegisters => vectors(3)
+                VectorCompareUlteq8X128 = 4815 => ThreeRegisters => [Vector Vector Vector]
                     => None;
-                VectorSplat8X256 = 4816 => TwoRegisters => two(TwoFiles { first: Vector, second: Integer })
+                VectorSplat8X256 = 4816 => TwoRegisters => [Vector Integer]
                     => None;
                 VectorLoadX256 = 4817 => AddressOffsetLoad
-                    => two(TwoFiles { first: Vector, second: Integer })
+                    => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -2118,7 +2050,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 VectorStoreX256 = 4818 => AddressOffsetStore
-                    => two(TwoFiles { first: Vector, second: Integer })
+                    => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Write,
@@ -2129,30 +2061,30 @@ macro_rules! opcode_registry {
                         lane_register_bytes: 1,
                         signed: false,
                     });
-                VectorCompareEq8X256 = 4819 => ThreeRegisters => vectors(3)
+                VectorCompareEq8X256 = 4819 => ThreeRegisters => [Vector Vector Vector]
                     => None;
-                VectorAndX256 = 4820 => ThreeRegisters => vectors(3) => None;
-                VectorOrX256 = 4821 => ThreeRegisters => vectors(3) => None;
+                VectorAndX256 = 4820 => ThreeRegisters => [Vector Vector Vector] => None;
+                VectorOrX256 = 4821 => ThreeRegisters => [Vector Vector Vector] => None;
                 VectorBitmask8X256 = 4822 => TwoRegisters
-                    => two(TwoFiles { first: Integer, second: Vector })
+                    => [Integer Vector]
                     => None;
-                VectorSwizzle8X256 = 4823 => ThreeRegisters => vectors(3)
+                VectorSwizzle8X256 = 4823 => ThreeRegisters => [Vector Vector Vector]
                     => None;
                 VectorShiftLeft8X256 = 4824 => ThreeRegisters
-                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
+                    => [Vector Vector Integer]
                     => None;
                 VectorShiftRightUnsigned8X256 = 4825 => ThreeRegisters
-                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
+                    => [Vector Vector Integer]
                     => None;
                 VectorShiftRightSigned8X256 = 4826 => ThreeRegisters
-                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
+                    => [Vector Vector Integer]
                     => None;
-                VectorShuffle8X256 = 4827 => ThreeRegistersU128 => vectors(3)
+                VectorShuffle8X256 = 4827 => ThreeRegistersU128 => [Vector Vector Vector]
                     => Some(Unsigned);
-                VectorSplat8X512 = 4832 => TwoRegisters => two(TwoFiles { first: Vector, second: Integer })
+                VectorSplat8X512 = 4832 => TwoRegisters => [Vector Integer]
                     => None;
                 VectorLoadX512 = 4833 => AddressOffsetLoad
-                    => two(TwoFiles { first: Vector, second: Integer })
+                    => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Read,
@@ -2164,7 +2096,7 @@ macro_rules! opcode_registry {
                         signed: false,
                     });
                 VectorStoreX512 = 4834 => AddressOffsetStore
-                    => two(TwoFiles { first: Vector, second: Integer })
+                    => [Vector Integer]
                     => Some(Signed)
                     => vector(Packing {
                         direction: Write,
@@ -2175,280 +2107,280 @@ macro_rules! opcode_registry {
                         lane_register_bytes: 1,
                         signed: false,
                     });
-                VectorCompareEq8X512 = 4835 => ThreeRegisters => vectors(3)
+                VectorCompareEq8X512 = 4835 => ThreeRegisters => [Vector Vector Vector]
                     => None;
-                VectorAndX512 = 4836 => ThreeRegisters => vectors(3) => None;
-                VectorOrX512 = 4837 => ThreeRegisters => vectors(3) => None;
+                VectorAndX512 = 4836 => ThreeRegisters => [Vector Vector Vector] => None;
+                VectorOrX512 = 4837 => ThreeRegisters => [Vector Vector Vector] => None;
                 VectorBitmask8X512 = 4838 => TwoRegisters
-                    => two(TwoFiles { first: Integer, second: Vector })
+                    => [Integer Vector]
                     => None;
-                VectorSwizzle8X512 = 4839 => ThreeRegisters => vectors(3)
+                VectorSwizzle8X512 = 4839 => ThreeRegisters => [Vector Vector Vector]
                     => None;
                 VectorShiftLeft8X512 = 4840 => ThreeRegisters
-                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
+                    => [Vector Vector Integer]
                     => None;
                 VectorShiftRightUnsigned8X512 = 4841 => ThreeRegisters
-                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
+                    => [Vector Vector Integer]
                     => None;
                 VectorShiftRightSigned8X512 = 4842 => ThreeRegisters
-                    => three(ThreeFiles { first: Vector, second: Vector, third: Integer })
+                    => [Vector Vector Integer]
                     => None;
-                VectorShuffle8X512 = 4843 => ThreeRegistersU128 => vectors(3)
+                VectorShuffle8X512 = 4843 => ThreeRegistersU128 => [Vector Vector Vector]
                     => Some(Unsigned);
-                XLoad8U32O64 = 4844 => AddressOffsetLoad => integers(2)
+                XLoad8U32O64 = 4844 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 8, width: One,
                         signed: false, order: ByteOrder::Little });
-                XLoad8S32O64 = 4845 => AddressOffsetLoad => integers(2)
+                XLoad8S32O64 = 4845 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 8, width: One,
                         signed: true, order: ByteOrder::Little });
-                XLoad16LeU32O64 = 4846 => AddressOffsetLoad => integers(2)
+                XLoad16LeU32O64 = 4846 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 8, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XLoad16LeS32O64 = 4847 => AddressOffsetLoad => integers(2)
+                XLoad16LeS32O64 = 4847 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 8, width: Two,
                         signed: true, order: ByteOrder::Little });
-                XLoad32LeO64 = 4848 => AddressOffsetLoad => integers(2)
+                XLoad32LeO64 = 4848 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 8, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XLoad64LeO64 = 4849 => AddressOffsetLoad => integers(2)
+                XLoad64LeO64 = 4849 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 8, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                XStore8O64 = 4850 => AddressOffsetStore => integers(2)
+                XStore8O64 = 4850 => AddressOffsetStore => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Offset, address_bytes: 8, width: One,
                         signed: false, order: ByteOrder::Little });
-                XStore16LeO64 = 4851 => AddressOffsetStore => integers(2)
+                XStore16LeO64 = 4851 => AddressOffsetStore => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Offset, address_bytes: 8, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XStore32LeO64 = 4852 => AddressOffsetStore => integers(2)
+                XStore32LeO64 = 4852 => AddressOffsetStore => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Offset, address_bytes: 8, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XStore64LeO64 = 4853 => AddressOffsetStore => integers(2)
+                XStore64LeO64 = 4853 => AddressOffsetStore => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Offset, address_bytes: 8, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                XLoad8U32G64 = 4854 => AddressGuardedLoad => integers(4)
+                XLoad8U32G64 = 4854 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 8, width: One,
                         signed: false, order: ByteOrder::Little });
-                XLoad8S32G64 = 4855 => AddressGuardedLoad => integers(4)
+                XLoad8S32G64 = 4855 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 8, width: One,
                         signed: true, order: ByteOrder::Little });
-                XLoad16LeU32G64 = 4856 => AddressGuardedLoad => integers(4)
+                XLoad16LeU32G64 = 4856 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 8, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XLoad16LeS32G64 = 4857 => AddressGuardedLoad => integers(4)
+                XLoad16LeS32G64 = 4857 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 8, width: Two,
                         signed: true, order: ByteOrder::Little });
-                XLoad32LeG64 = 4858 => AddressGuardedLoad => integers(4)
+                XLoad32LeG64 = 4858 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 8, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XLoad64LeG64 = 4859 => AddressGuardedLoad => integers(4)
+                XLoad64LeG64 = 4859 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 8, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                XStore8G64 = 4860 => AddressGuardedStore => integers(4)
+                XStore8G64 = 4860 => AddressGuardedStore => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Write, family: Guarded, address_bytes: 8, width: One,
                         signed: false, order: ByteOrder::Little });
-                XStore16LeG64 = 4861 => AddressGuardedStore => integers(4)
+                XStore16LeG64 = 4861 => AddressGuardedStore => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Write, family: Guarded, address_bytes: 8, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XStore32LeG64 = 4862 => AddressGuardedStore => integers(4)
+                XStore32LeG64 = 4862 => AddressGuardedStore => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Write, family: Guarded, address_bytes: 8, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XStore64LeG64 = 4863 => AddressGuardedStore => integers(4)
+                XStore64LeG64 = 4863 => AddressGuardedStore => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Write, family: Guarded, address_bytes: 8, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                XLoad32LeS64O32 = 4864 => AddressOffsetLoad => integers(2)
+                XLoad32LeS64O32 = 4864 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 4, width: Four,
                         signed: true, order: ByteOrder::Little });
-                XLoad32LeS64Z = 4865 => AddressOffsetLoad => integers(2)
+                XLoad32LeS64Z = 4865 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Zero, address_bytes: 4, width: Four,
                         signed: true, order: ByteOrder::Little });
-                XLoad32LeS64G32 = 4866 => AddressGuardedLoad => integers(4)
+                XLoad32LeS64G32 = 4866 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 4, width: Four,
                         signed: true, order: ByteOrder::Little });
                 XLoad32LeS64G32Bne = 4867 => AddressGuardedLoad
-                    => integers(4)
+                    => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 4, width: Four,
                         signed: true, order: ByteOrder::Little });
-                XLoad32LeS64O64 = 4868 => AddressOffsetLoad => integers(2)
+                XLoad32LeS64O64 = 4868 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 8, width: Four,
                         signed: true, order: ByteOrder::Little });
-                XLoad32LeS64G64 = 4869 => AddressGuardedLoad => integers(4)
+                XLoad32LeS64G64 = 4869 => AddressGuardedLoad => [Integer Integer Integer Integer]
                     => Some(Unsigned)
                     => integer(IntegerAccess {
                         direction: Read, family: Guarded, address_bytes: 8, width: Four,
                         signed: true, order: ByteOrder::Little });
-                XLoad32BeS64O32 = 4870 => AddressOffsetLoad => integers(2)
+                XLoad32BeS64O32 = 4870 => AddressOffsetLoad => [Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Offset, address_bytes: 4, width: Four,
                         signed: true, order: ByteOrder::Big });
-                VectorXorX128 = 4880 => ThreeRegisters => vectors(3) => None;
-                XLoad8U32X32 = 4896 => AddressIndexedLoad => integers(3)
+                VectorXorX128 = 4880 => ThreeRegisters => [Vector Vector Vector] => None;
+                XLoad8U32X32 = 4896 => AddressIndexedLoad => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Indexed, address_bytes: 4, width: One,
                         signed: false, order: ByteOrder::Little });
-                XLoad8S32X32 = 4897 => AddressIndexedLoad => integers(3)
+                XLoad8S32X32 = 4897 => AddressIndexedLoad => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Indexed, address_bytes: 4, width: One,
                         signed: true, order: ByteOrder::Little });
-                XLoad16LeU32X32 = 4898 => AddressIndexedLoad => integers(3)
+                XLoad16LeU32X32 = 4898 => AddressIndexedLoad => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Indexed, address_bytes: 4, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XLoad16LeS32X32 = 4899 => AddressIndexedLoad => integers(3)
+                XLoad16LeS32X32 = 4899 => AddressIndexedLoad => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Indexed, address_bytes: 4, width: Two,
                         signed: true, order: ByteOrder::Little });
-                XLoad32LeX32 = 4900 => AddressIndexedLoad => integers(3)
+                XLoad32LeX32 = 4900 => AddressIndexedLoad => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Indexed, address_bytes: 4, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XLoad64LeX32 = 4901 => AddressIndexedLoad => integers(3)
+                XLoad64LeX32 = 4901 => AddressIndexedLoad => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Indexed, address_bytes: 4, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                XLoad32LeS64X32 = 4902 => AddressIndexedLoad => integers(3)
+                XLoad32LeS64X32 = 4902 => AddressIndexedLoad => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Indexed, address_bytes: 4, width: Four,
                         signed: true, order: ByteOrder::Little });
-                XStore8X32 = 4903 => AddressIndexedStore => integers(3)
+                XStore8X32 = 4903 => AddressIndexedStore => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Indexed, address_bytes: 4, width: One,
                         signed: false, order: ByteOrder::Little });
-                XStore16LeX32 = 4904 => AddressIndexedStore => integers(3)
+                XStore16LeX32 = 4904 => AddressIndexedStore => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Indexed, address_bytes: 4, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XStore32LeX32 = 4905 => AddressIndexedStore => integers(3)
+                XStore32LeX32 = 4905 => AddressIndexedStore => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Indexed, address_bytes: 4, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XStore64LeX32 = 4906 => AddressIndexedStore => integers(3)
+                XStore64LeX32 = 4906 => AddressIndexedStore => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Indexed, address_bytes: 4, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                XLoad8U32X64 = 4907 => AddressIndexedLoad => integers(3)
+                XLoad8U32X64 = 4907 => AddressIndexedLoad => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Indexed, address_bytes: 8, width: One,
                         signed: false, order: ByteOrder::Little });
-                XLoad8S32X64 = 4908 => AddressIndexedLoad => integers(3)
+                XLoad8S32X64 = 4908 => AddressIndexedLoad => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Indexed, address_bytes: 8, width: One,
                         signed: true, order: ByteOrder::Little });
-                XLoad16LeU32X64 = 4909 => AddressIndexedLoad => integers(3)
+                XLoad16LeU32X64 = 4909 => AddressIndexedLoad => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Indexed, address_bytes: 8, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XLoad16LeS32X64 = 4910 => AddressIndexedLoad => integers(3)
+                XLoad16LeS32X64 = 4910 => AddressIndexedLoad => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Indexed, address_bytes: 8, width: Two,
                         signed: true, order: ByteOrder::Little });
-                XLoad32LeX64 = 4911 => AddressIndexedLoad => integers(3)
+                XLoad32LeX64 = 4911 => AddressIndexedLoad => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Indexed, address_bytes: 8, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XLoad64LeX64 = 4912 => AddressIndexedLoad => integers(3)
+                XLoad64LeX64 = 4912 => AddressIndexedLoad => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Indexed, address_bytes: 8, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                XLoad32LeS64X64 = 4913 => AddressIndexedLoad => integers(3)
+                XLoad32LeS64X64 = 4913 => AddressIndexedLoad => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Read, family: Indexed, address_bytes: 8, width: Four,
                         signed: true, order: ByteOrder::Little });
-                XStore8X64 = 4914 => AddressIndexedStore => integers(3)
+                XStore8X64 = 4914 => AddressIndexedStore => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Indexed, address_bytes: 8, width: One,
                         signed: false, order: ByteOrder::Little });
-                XStore16LeX64 = 4915 => AddressIndexedStore => integers(3)
+                XStore16LeX64 = 4915 => AddressIndexedStore => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Indexed, address_bytes: 8, width: Two,
                         signed: false, order: ByteOrder::Little });
-                XStore32LeX64 = 4916 => AddressIndexedStore => integers(3)
+                XStore32LeX64 = 4916 => AddressIndexedStore => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Indexed, address_bytes: 8, width: Four,
                         signed: false, order: ByteOrder::Little });
-                XStore64LeX64 = 4917 => AddressIndexedStore => integers(3)
+                XStore64LeX64 = 4917 => AddressIndexedStore => [Integer Integer Integer]
                     => Some(Signed)
                     => integer(IntegerAccess {
                         direction: Write, family: Indexed, address_bytes: 8, width: Eight,
                         signed: false, order: ByteOrder::Little });
-                MemoryCopy = 5120 => CountedCopy => integers(3) => None
+                MemoryCopy = 5120 => CountedCopy => [Integer Integer Integer] => None
                     => copies(true);
-                MemoryMove = 5121 => CountedCopy => integers(3) => None
+                MemoryMove = 5121 => CountedCopy => [Integer Integer Integer] => None
                     => copies(false);
-                MemorySet = 5122 => CountedFill => integers(3) => None
+                MemorySet = 5122 => CountedFill => [Integer Integer Integer] => None
                     => fills(One);
-                MemoryCompare = 5123 => CountedCompare => integers(4) => None
+                MemoryCompare = 5123 => CountedCompare => [Integer Integer Integer Integer] => None
                     => compares();
         }
     };

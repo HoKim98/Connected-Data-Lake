@@ -110,12 +110,18 @@ pub const RESIDENT_BANK: usize = 4;
 
 /// The saved-register set of a frame that preserves nothing.
 ///
-/// An empty bit set, which is a value and not an absence: PolyASM's plain
+/// An empty set, which is a value and not an absence: PolyASM's plain
 /// `PushFrame` and `StackAlloc32` open a frame that saves no register, and
 /// that is a thing they say aloud. Naming it
 /// keeps the four frame shapes reading alike instead of one of them carrying
 /// a bare zero whose meaning a reader would have to reconstruct.
-pub const SAVES_NOTHING: u32 = 0;
+///
+/// It stood as a bare `u32` beside [`NO_FRAME_BYTES`], which is also zero and
+/// also a `u32`, so the two constants were interchangeable at every site that
+/// spells a frame. `RegisterSet::EMPTY` is the file's own answer and the two
+/// can no longer stand in for one another.
+pub const SAVES_NOTHING: ::polyasm_format::register::RegisterSet =
+    ::polyasm_format::register::RegisterSet::EMPTY;
 
 /// How many times every pass is run over one body by default.
 ///
@@ -147,30 +153,6 @@ pub const VECTOR_OPERANDS: usize = 3;
 /// It is a ceiling on a fixed array and never a count of anything: how many
 /// registers one call names is read off that call's own operand schema.
 pub const ARGUMENT_WINDOW: usize = 4;
-
-/// How many register slots one step's operand list holds.
-///
-/// The width `polyasm-format` declares its own slot arrays at. That crate
-/// spells it as `consts::SCHEMA_SLOTS` and does not export it, so this cannot
-/// read the constant itself; what it can do is be **held to it**, which the
-/// assertion below does by building one [`::polyasm_format::bank::Banks`] out
-/// of an array this wide. A width that drifted from the format's would stop
-/// this build rather than leave two readings of one step disagreeing about
-/// how many slots it has.
-///
-/// It is named so that [`crate::rows::Issue`] and
-/// [`crate::analysis::steps::Step`] state one width rather than two.
-pub const OPERAND_SLOTS: usize = 6;
-
-/// The width above is the format's own, held at compile time.
-///
-/// A public re-export of `SCHEMA_SLOTS` would make this an equality rather
-/// than a construction, and that is asked of `polyasm-format` rather than
-/// worked around here.
-const _: () = {
-    let held = ::polyasm_format::bank::Banks([None; OPERAND_SLOTS]);
-    assert!(held.named() == 0);
-};
 
 /// The address width this pass's cell model reasons about.
 ///

@@ -236,7 +236,9 @@ fn polyasm_library(dependencies: &Path) -> PathBuf {
         .collect::<Vec<_>>();
     libraries.sort_by_key(|path| {
         ::std::cmp::Reverse(
-            fs::metadata(path).and_then(|metadata| metadata.modified()).ok(),
+            fs::metadata(path)
+                .and_then(|metadata| metadata.modified())
+                .ok(),
         )
     });
     let mut attempts = String::new();

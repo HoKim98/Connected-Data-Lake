@@ -7,10 +7,9 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::consts::PROT_EXEC;
-use crate::consts::{
-    MAP_ANONYMOUS, MAP_FIXED_NOREPLACE, MAP_NORESERVE, MAP_PRIVATE, PROT_NONE,
-    PROT_READ, PROT_WRITE,
+use crate::sys::linux::{
+    MAP_ANONYMOUS, MAP_FIXED_NOREPLACE, MAP_NORESERVE, MAP_PRIVATE, PROT_EXEC,
+    PROT_NONE, PROT_READ, PROT_WRITE,
 };
 
 /// Reserves one unreadable, unwritable virtual extent at exactly `addr`.
@@ -583,7 +582,7 @@ unsafe fn syscall6(
     // SAFETY: callers establish the mapping, cache, or locking syscall
     // contract for every argument.
     unsafe {
-        crate::linux::syscall::call(
+        crate::sys::linux::syscall::call(
             number,
             [arg0, arg1, arg2, arg3, arg4, arg5],
         )

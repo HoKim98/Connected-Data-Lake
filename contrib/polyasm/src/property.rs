@@ -7,7 +7,7 @@ use crate::consts::NANOSECONDS_PER_SECOND;
 
 pub use self::{
     callable::{
-        RuntimeCallable, StaticCallable, TickSample,
+        RuntimeCallable, StaticCallable, TickPair, TickSample,
         bind_static_clock_unchecked, invoke_runtime_faster,
         invoke_static_faster_exact, invoke_static_faster_on,
         invoke_static_faster_proven, runtime_tick_cmp, runtime_tick_eq,
@@ -250,16 +250,18 @@ cfg_select! {
         /// proof remains the low-level token used when evidence must cross the
         /// compiler/runtime crate boundary.
         ///
-        /// ```compile_fail
+        /// The error code is named, so this canary cannot go quiet by
+        /// starting to fail for some unrelated reason.
+        ///
+        /// ```compile_fail,E0277
         /// use polyasm::property::{
         ///     Always, Proof, StaticClock, StaticMemory, arch,
         /// };
-
+        ///
         /// fn require<T: Always<StaticMemory, arch::Polyasm>>() {}
-
+        ///
         /// // Evidence for another property cannot be substituted.
         /// require::<Proof<StaticClock, arch::Polyasm>>();
-
         /// ```
         #[diagnostic::on_unimplemented(
             message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
@@ -614,7 +616,7 @@ where
 /// The architectures are free parameters: comparing a proof on an FPGA against
 /// one on XDP is the whole point, since a placement chooses between them. What
 /// is compared is time and not cycles, which is why this goes through
-/// [`compare_schedules`] rather than reading `cycles` directly.
+/// `compare_schedules` rather than reading `cycles` directly.
 ///
 /// `const impl` so a comparison can settle during const evaluation, which is
 /// what lets a placement be decided at compile time.
@@ -658,7 +660,7 @@ where
     LhsArch: Architecture,
     RhsArch: Architecture,
 {
-    /// The ordering half of [`compare_schedules`], with the delta discarded.
+    /// The ordering half of `compare_schedules`, with the delta discarded.
     ///
     /// Callers needing both take [`Self::clock_delta`] as well rather than
     /// having this return a pair, so the common question (which of two is

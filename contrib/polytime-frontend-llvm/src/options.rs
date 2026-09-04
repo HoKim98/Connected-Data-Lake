@@ -303,7 +303,7 @@ pub struct LlvmFrontendOptions {
     ///
     /// An image whose entry names nothing is emitted without one, which is
     /// what a library of records is.
-    #[arg(long = "llvm-entry", env = "POLYTIME_LLVM_ENTRY", default_value = crate::consts::TARGET_FEATURES)]
+    #[arg(long = "llvm-entry", env = "POLYTIME_LLVM_ENTRY", default_value = crate::consts::TARGET_ENTRY)]
     pub entry: String,
 }
 

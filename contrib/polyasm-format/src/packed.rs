@@ -79,15 +79,6 @@ pub struct Lane {
     pub signed: Option<bool>,
 }
 
-// A `lane(lanes, bytes, signed)` constructor stood here and the registry
-// called it as `lane(4, 4, None)`. Two adjacent `u8` of different meaning,
-// and the only judge over them multiplied the pair and held the product to
-// sixteen — which is the same number for a swap. Four rows spelled
-// `lane(4, 4, ..)`, where a swap is not even a different call.
-//
-// A row writes `Lane { lanes: 4, bytes: 4, signed: None }` now. The field
-// names are the whole of what the call left to memory.
-
 /// Answers the lane one opcode's immediate indexes, or `None` where it
 /// indexes none.
 ///

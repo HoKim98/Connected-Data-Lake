@@ -72,6 +72,12 @@ fn entries(bodies: &Bodies) -> Vec<(u32, Opcode)> {
 /// against a list of the four that carry one, so a fifth spelling is covered
 /// the day it is added and an opcode that stops carrying registers cannot
 /// keep answering that it does.
+///
+/// The count is spelled here out of the **schema's own name** and is read in
+/// the crate out of the **bank column**, which is what makes this a check and
+/// not a restatement. The schemas carried their arity as a `u8` payload and
+/// now carry it in four names, so a row whose name says three and whose banks
+/// name two parts the two readings here.
 #[test]
 fn an_entry_answers_the_argument_count_its_schema_publishes() {
     let mut carried = 0;
@@ -80,7 +86,10 @@ fn an_entry_answers_the_argument_count_its_schema_publishes() {
             continue;
         };
         let wanted = match opcode.operand_layout() {
-            OperandLayout::RegistersTarget(named) => named,
+            OperandLayout::OneRegisterRecord => 1,
+            OperandLayout::TwoRegistersRecord => 2,
+            OperandLayout::ThreeRegistersRecord => 3,
+            OperandLayout::FourRegistersRecord => 4,
             _ => 0,
         };
         assert_eq!(

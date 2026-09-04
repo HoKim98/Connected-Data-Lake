@@ -24,6 +24,8 @@
 //! entries is indistinguishable from it — the reader would be deciding, out
 //! of a number, a question the number cannot answer.
 
+use crate::record::Transfer;
+
 /// What one entry a body writes reaches.
 ///
 /// A body calls two kinds of thing it cannot see the address of while it is
@@ -47,14 +49,20 @@ pub enum Entered {
 ///
 /// Recorded where the entry is emitted, because the instruction's own
 /// displacement field is what the binder has to reach and only the emitter
-/// knows where it put it. The field is named indirectly, through the map
-/// entry of the instruction that holds it, so the binder asks the map how
-/// wide that instruction is and where its field sits rather than carrying a
-/// second copy of the encoding.
+/// knows where it put it. The two bytes are the emitter's own answer and not
+/// a second reading of the encoding: the hole is where the emitter left it,
+/// and the byte the instruction ended at is what a relative displacement is
+/// measured from, which is the one thing about this encoding a reader gets
+/// wrong.
+///
+/// It carries bytes and not a map entry. A map entry names an instruction and
+/// leaves the binder to ask a second statement of the encoding how wide that
+/// instruction is and where inside it the field sits; the emitter knew both
+/// without asking, because it had just written them.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
-    /// The map entry of the instruction that carries the unwritten field.
-    pub entry: u32,
+    /// The hole the entry left, and where it is measured from.
+    pub transfer: Transfer,
 
     /// What that instruction enters.
     pub entered: Entered,

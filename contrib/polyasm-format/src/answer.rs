@@ -1,7 +1,7 @@
 //! How many registers one record's answer occupies.
 //!
 //! `Ret` names no register. [`crate::executable::Opcode::Ret`] carries the
-//! `None` operand schema and [`crate::bank::nothing`], so a machine reading
+//! `None` operand schema and an empty bank list, so a machine reading
 //! the step alone learns that the body ends and nothing else. The `Call1`
 //! through `Call4` rows beside it name their operands, one register each, so
 //! the silence at `Ret` is not the registry's way of saying "no register
@@ -180,10 +180,7 @@ mod tests {
             let matched = integers
                 .into_iter()
                 .any(|held| scalar_bytes(held) == scalar_bytes(scalar));
-            assert!(
-                matched,
-                "{scalar:?} is a width no integer scalar carries"
-            );
+            assert!(matched, "{scalar:?} is a width no integer scalar carries");
         }
     }
 
@@ -225,9 +222,11 @@ mod tests {
     /// count.
     #[test]
     fn a_purpose_with_no_stated_count_is_absent_and_not_zero() {
-        for purpose in
-            [Purpose::StructArgument, Purpose::StructReturn, Purpose::VmContext]
-        {
+        for purpose in [
+            Purpose::StructArgument,
+            Purpose::StructReturn,
+            Purpose::VmContext,
+        ] {
             let param = AbiParam {
                 extension: Extension::None,
                 purpose,
@@ -332,9 +331,10 @@ mod tests {
                 stream,
             }));
         }
-        let section = encode(&image).expect("the image is one this codec writes");
-        let decoded =
-            decode(&section).expect("the bytes this codec wrote are ones it reads");
+        let section =
+            encode(&image).expect("the image is one this codec writes");
+        let decoded = decode(&section)
+            .expect("the bytes this codec wrote are ones it reads");
 
         assert_eq!(
             decoded.functions().len(),

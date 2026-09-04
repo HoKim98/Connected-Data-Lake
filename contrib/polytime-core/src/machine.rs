@@ -32,6 +32,7 @@ use crate::{
 use ::polyasm_format::fault::Refusal;
 use ::polyasm_format::ir::{Program, Site as IrSite};
 use ::polyasm_format::operands::OpCode;
+use ::polyasm_format::register::RegisterSet;
 
 /// What a machine writes where a guard closed a site.
 ///
@@ -116,7 +117,13 @@ pub struct Called {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Promoted {
     /// The guest registers that address the cell.
-    pub bases: u32,
+    ///
+    /// A [`RegisterSet`] and no longer a bare word. It travelled as a `u32`
+    /// with "bit `n` names guest register `n`" written in prose beside it, and
+    /// prose is not a type: the same `u32` holds this set, the preserved bank
+    /// below, a displacement, a byte count and a frame width, and every one of
+    /// those type-checks where a set of registers is wanted.
+    pub bases: RegisterSet,
     /// The displacement every access to the cell carries.
     pub displacement: i64,
     /// How far above the record's own stack pointer the cell begins.
@@ -133,11 +140,16 @@ pub struct Promoted {
     pub frame: u32,
     /// The callee-saved bank the frame the cell sits in preserves.
     ///
-    /// The same bit set [`Emitter::emit_frame_open`] is handed. A walk cannot
-    /// say where those registers land, because where a machine puts them is
-    /// the machine's own layout, so the set travels down and the machine
-    /// answers whether the cell clears it.
-    pub saved: u32,
+    /// The same set [`Emitter::emit_frame_open`] is handed, named as one. A
+    /// walk cannot say where those registers land, because where a machine
+    /// puts them is the machine's own layout, so the set travels down and the
+    /// machine answers whether the cell clears it.
+    ///
+    /// It stood beside [`Promoted::frame`] as a second `u32`, and the two are
+    /// a set of registers and a byte width. A call that filled one from the
+    /// other compiled at every site that builds this record; named, neither
+    /// can be written where the other belongs.
+    pub saved: RegisterSet,
 }
 
 /// Writes one emission method for every row of the PolyASM registry.
@@ -334,14 +346,84 @@ macro_rules! distributing_emitters {
 
 /// The token that keeps the distribution out of a machine's reach.
 mod private {
-    /// Handed to [`super::Emitter::distribute`] and constructible nowhere
-    /// else.
+    use ::polyasm_format::operands::OpCode;
+
+    /// What [`super::Emitter::distribute`] is asked with, constructible
+    /// nowhere else.
     ///
     /// A machine in another crate cannot name this type, so it can neither
     /// call that method nor write an implementation of it the trait would
     /// reach. That is what makes "no machine writes its own distribution" a
     /// fact the compiler holds rather than a rule somebody remembers.
-    pub struct Sealed;
+    ///
+    /// The seal is the argument itself rather than a token beside one. A
+    /// separate token made the distribution a two-slot frame whose second
+    /// slot carried no value, and an unnameable argument closes the method
+    /// exactly as an unnameable token did while leaving one slot that means
+    /// something.
+    pub struct Distributed<'a, 'code> {
+        /// The step being handed to its row's method.
+        pub opcode: &'a OpCode<'code>,
+    }
+}
+
+/// One step, and the room the instructions it becomes are selected into.
+///
+/// Two slots that a positional list could not keep apart by type alone once
+/// either end changed: named fields state which is read and which is written.
+pub struct Selecting<'a, 'code, E> {
+    /// The room the selection is written into.
+    pub into: &'a mut [E],
+    /// The step being selected.
+    pub opcode: &'a OpCode<'code>,
+}
+
+/// One selection, and the bytes it is written out as.
+///
+/// Both halves are slices, so a positional list let a caller hand them over in
+/// the other order and write the selection where the bytes belonged.
+pub struct Finishing<'a, E> {
+    /// The selection to write out.
+    pub emits: &'a [E],
+    /// The bytes it is written into.
+    pub into: &'a mut [u8],
+}
+
+/// One record of one program, and the room its selection is written into.
+pub struct Regioning<'a, P: ?Sized, E> {
+    /// The room the selection is written into.
+    pub into: &'a mut [E],
+    /// The program the record belongs to.
+    pub program: &'a P,
+    /// Which record of it is selected.
+    pub record: u32,
+}
+
+/// One record of one program, asked how much room its selection needs.
+pub struct Bounding<'a, P: ?Sized> {
+    /// The program the record belongs to.
+    pub program: &'a P,
+    /// Which record of it is asked about.
+    pub record: u32,
+}
+
+/// One record directed at one member of a set of unlike machines.
+///
+/// The frame this replaces carried `index: u16` and `record: u32` in one
+/// positional list. Both are open types, so every value of either was a value
+/// of the other's width and a call that swapped them type-checked: a record
+/// was directed at the machine numbered by the record, into the record
+/// numbered by the machine. Named fields are what make that swap a compile
+/// error rather than a wrong image.
+pub struct Directed<'a, P: ?Sized> {
+    /// The bytes the record is written into.
+    pub into: &'a mut [u8],
+    /// Which machine of the set the record is directed at.
+    pub index: u16,
+    /// The program the record belongs to.
+    pub program: &'a P,
+    /// Which record of it is written.
+    pub record: u32,
 }
 
 /// A machine, wearing the format's own distribution.
@@ -459,11 +541,8 @@ pub trait Emitter: Environment {
     /// nobody wrote a selection for and reads, at the site, exactly like a
     /// machine that was asked and declined; required, the machine that has
     /// written none is named where it is declared.
-    fn select(
-        &self,
-        opcode: &OpCode<'_>,
-        into: &mut [Self::Emit],
-    ) -> Result<usize>;
+    fn select(&self, selecting: Selecting<'_, '_, Self::Emit>)
+    -> Result<usize>;
 
     /// Writes the bytes a selection becomes, and answers how many.
     ///
@@ -475,7 +554,7 @@ pub trait Emitter: Environment {
     /// whole selection knows what each emit costs.
     ///
     /// No default stands here, for the reason [`Self::select`] has none.
-    fn finish(&self, emits: &[Self::Emit], into: &mut [u8]) -> Result<usize>;
+    fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize>;
 
     /// Opens one record for emission.
     ///
@@ -798,20 +877,19 @@ pub trait Emitter: Environment {
     /// and what is left is the call to that one row's method.
     #[inline]
     fn emit(&mut self, opcode: &OpCode<'_>) -> Result<()> {
-        self.distribute(opcode, private::Sealed)
+        self.distribute(private::Distributed { opcode })
     }
 
     /// The distribution itself, reachable only from [`Self::emit`].
     ///
-    /// Takes a token no machine outside this crate can name, so a machine may
-    /// neither call this nor write an implementation of it the trait uses.
+    /// Takes an argument no machine outside this crate can name, so a machine
+    /// may neither call this nor write an implementation of it the trait uses.
     #[inline]
     fn distribute(
         &mut self,
-        opcode: &OpCode<'_>,
-        sealed: private::Sealed,
+        distributed: private::Distributed<'_, '_>,
     ) -> Result<()> {
-        let private::Sealed = sealed;
+        let private::Distributed { opcode } = distributed;
         ::polyasm_format::operands::Emitter::emit(
             &mut Distributing { machine: self },
             opcode,
@@ -839,10 +917,13 @@ pub trait Machine<P: Program + ?Sized = ()>: Emitter {
     /// its own.
     fn region(
         &self,
-        program: &P,
-        record: u32,
-        into: &mut [Self::Emit],
+        regioning: Regioning<'_, P, Self::Emit>,
     ) -> Result<usize> {
+        let Regioning {
+            into,
+            program,
+            record,
+        } = regioning;
         let steps = program.length(record);
         let mut written = 0_usize;
         for index in 0..steps {
@@ -861,7 +942,10 @@ pub trait Machine<P: Program + ?Sized = ()>: Emitter {
                      more"
                 )
             })?;
-            written += self.select(&opcode, rest)?;
+            written += self.select(Selecting {
+                into: rest,
+                opcode: &opcode,
+            })?;
         }
         Ok(written)
     }
@@ -872,7 +956,7 @@ pub trait Machine<P: Program + ?Sized = ()>: Emitter {
     /// its own selection needs rather than the caller guessing. It is an upper
     /// bound and not a count: a selection that comes in under it is ordinary,
     /// and one that would go over it is a machine that answered wrongly.
-    fn upper_bound(&self, program: &P, record: u32) -> usize;
+    fn upper_bound(&self, bounding: Bounding<'_, P>) -> usize;
 }
 
 /// An exclusive borrow is the machine it borrows.
@@ -902,16 +986,15 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     #[inline]
     fn select(
         &self,
-        opcode: &OpCode<'_>,
-        into: &mut [Self::Emit],
+        selecting: Selecting<'_, '_, Self::Emit>,
     ) -> Result<usize> {
-        (**self).select(opcode, into)
+        (**self).select(selecting)
     }
 
     /// Forwards to the value borrowed.
     #[inline]
-    fn finish(&self, emits: &[Self::Emit], into: &mut [u8]) -> Result<usize> {
-        (**self).finish(emits, into)
+    fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
+        (**self).finish(finishing)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
@@ -1040,17 +1123,15 @@ impl<P: Program + ?Sized, T: Machine<P> + ?Sized> Machine<P> for &mut T {
     #[inline]
     fn region(
         &self,
-        program: &P,
-        record: u32,
-        into: &mut [Self::Emit],
+        regioning: Regioning<'_, P, Self::Emit>,
     ) -> Result<usize> {
-        (**self).region(program, record, into)
+        (**self).region(regioning)
     }
 
     /// Forwards to the value borrowed.
     #[inline]
-    fn upper_bound(&self, program: &P, record: u32) -> usize {
-        (**self).upper_bound(program, record)
+    fn upper_bound(&self, bounding: Bounding<'_, P>) -> usize {
+        (**self).upper_bound(bounding)
     }
 }
 
@@ -1078,16 +1159,15 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     #[inline]
     fn select(
         &self,
-        opcode: &OpCode<'_>,
-        into: &mut [Self::Emit],
+        selecting: Selecting<'_, '_, Self::Emit>,
     ) -> Result<usize> {
-        (**self).select(opcode, into)
+        (**self).select(selecting)
     }
 
     /// Forwards to the value held.
     #[inline]
-    fn finish(&self, emits: &[Self::Emit], into: &mut [u8]) -> Result<usize> {
-        (**self).finish(emits, into)
+    fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
+        (**self).finish(finishing)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
@@ -1216,17 +1296,15 @@ impl<P: Program + ?Sized, T: Machine<P> + ?Sized> Machine<P> for Box<T> {
     #[inline]
     fn region(
         &self,
-        program: &P,
-        record: u32,
-        into: &mut [Self::Emit],
+        regioning: Regioning<'_, P, Self::Emit>,
     ) -> Result<usize> {
-        (**self).region(program, record, into)
+        (**self).region(regioning)
     }
 
     /// Forwards to the value held.
     #[inline]
-    fn upper_bound(&self, program: &P, record: u32) -> usize {
-        (**self).upper_bound(program, record)
+    fn upper_bound(&self, bounding: Bounding<'_, P>) -> usize {
+        (**self).upper_bound(bounding)
     }
 }
 
@@ -1272,13 +1350,7 @@ pub trait Machines<P: Program + ?Sized> {
     /// selection needs, is lent exactly that, selects the record into it, and
     /// writes the bytes; the emit type never leaves the member, which is what
     /// lets unlike machines stand in one collection at all.
-    fn region(
-        &self,
-        index: u16,
-        program: &P,
-        record: u32,
-        into: &mut [u8],
-    ) -> Result<usize>;
+    fn region(&self, directed: Directed<'_, P>) -> Result<usize>;
 }
 
 /// The set that holds no machine.
@@ -1302,13 +1374,13 @@ impl<P: Program + ?Sized> Machines<P> for () {
     /// A refusal and not a zero: a caller that reached here is told by a
     /// placement to put a record somewhere, and there is nowhere.
     #[inline]
-    fn region(
-        &self,
-        index: u16,
-        _program: &P,
-        _record: u32,
-        _into: &mut [u8],
-    ) -> Result<usize> {
+    fn region(&self, directed: Directed<'_, P>) -> Result<usize> {
+        let Directed {
+            into: _into,
+            index,
+            program: _program,
+            record: _record,
+        } = directed;
         refuse!(
             InvalidInput,
             "a record is directed at machine {index} of a set that holds none"
@@ -1345,9 +1417,13 @@ where
         program,
         record,
     } = written;
-    let bound = machine.upper_bound(program, record);
+    let bound = machine.upper_bound(Bounding { program, record });
     let mut emits = vec![M::Emit::default(); bound];
-    let selected = machine.region(program, record, &mut emits)?;
+    let selected = machine.region(Regioning {
+        into: &mut emits,
+        program,
+        record,
+    })?;
     let selected = emits.get(..selected).ok_or_else(|| {
         refused!(
             InvalidData,
@@ -1355,7 +1431,10 @@ where
              {record} would take"
         )
     })?;
-    machine.finish(selected, into)
+    machine.finish(Finishing {
+        emits: selected,
+        into,
+    })
 }
 
 /// Writes the tuple implementations of [`Machines`].
@@ -1385,13 +1464,8 @@ macro_rules! machines {
 
             /// Directs the record into the member at `index`.
             #[inline]
-            fn region(
-                &self,
-                index: u16,
-                program: &P,
-                record: u32,
-                into: &mut [u8],
-            ) -> Result<usize> {
+            fn region(&self, directed: Directed<'_, P>) -> Result<usize> {
+                let Directed { into, index, program, record } = directed;
                 match index {
                     $($index => written_through(WrittenThrough {
                         into,
@@ -1424,14 +1498,19 @@ mod tests {
     use ::alloc::{boxed::Box, format, string::String, vec::Vec};
 
     use ::polyasm_format::{
+        bank::IntegerFile,
         executable::Opcode,
         operands::{OpCode, carried},
-        register::Register,
+        register::{Banked, Register},
     };
     use ::wasm_direct_core::error::bail;
 
-    use super::{Called, Emitter, Trapped};
-    use crate::{Result, capability::Capabilities, environment::Environment};
+    use super::{Called, Emitter, Finishing, Selecting, Trapped};
+    use crate::{
+        Result,
+        capability::Capabilities,
+        environment::{Calling, Environment},
+    };
 
     /// What one row's method was reached with.
     ///
@@ -1598,12 +1677,7 @@ mod tests {
         }
 
         #[inline]
-        fn call(
-            &mut self,
-            _ordinal: u32,
-            _arguments: &[u64],
-            _answers: &mut [u64],
-        ) -> Result<usize> {
+        fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
             Ok(0)
         }
     }
@@ -1630,12 +1704,7 @@ mod tests {
         }
 
         #[inline]
-        fn call(
-            &mut self,
-            _ordinal: u32,
-            _arguments: &[u64],
-            _answers: &mut [u64],
-        ) -> Result<usize> {
+        fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
             Ok(0)
         }
     }
@@ -1662,12 +1731,7 @@ mod tests {
         }
 
         #[inline]
-        fn call(
-            &mut self,
-            _ordinal: u32,
-            _arguments: &[u64],
-            _answers: &mut [u64],
-        ) -> Result<usize> {
+        fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
             Ok(0)
         }
     }
@@ -1682,8 +1746,7 @@ mod tests {
         #[inline]
         fn select(
             &self,
-            _opcode: &OpCode<'_>,
-            _into: &mut [Self::Emit],
+            _selecting: Selecting<'_, '_, Self::Emit>,
         ) -> Result<usize> {
             Ok(0)
         }
@@ -1691,8 +1754,7 @@ mod tests {
         #[inline]
         fn finish(
             &self,
-            _emits: &[Self::Emit],
-            _into: &mut [u8],
+            _finishing: Finishing<'_, Self::Emit>,
         ) -> Result<usize> {
             Ok(0)
         }
@@ -1733,8 +1795,7 @@ mod tests {
         #[inline]
         fn select(
             &self,
-            _opcode: &OpCode<'_>,
-            _into: &mut [Self::Emit],
+            _selecting: Selecting<'_, '_, Self::Emit>,
         ) -> Result<usize> {
             Ok(0)
         }
@@ -1742,8 +1803,7 @@ mod tests {
         #[inline]
         fn finish(
             &self,
-            _emits: &[Self::Emit],
-            _into: &mut [u8],
+            _finishing: Finishing<'_, Self::Emit>,
         ) -> Result<usize> {
             Ok(0)
         }
@@ -1784,8 +1844,7 @@ mod tests {
         #[inline]
         fn select(
             &self,
-            _opcode: &OpCode<'_>,
-            _into: &mut [Self::Emit],
+            _selecting: Selecting<'_, '_, Self::Emit>,
         ) -> Result<usize> {
             Ok(0)
         }
@@ -1793,8 +1852,7 @@ mod tests {
         #[inline]
         fn finish(
             &self,
-            _emits: &[Self::Emit],
-            _into: &mut [u8],
+            _finishing: Finishing<'_, Self::Emit>,
         ) -> Result<usize> {
             Ok(0)
         }
@@ -1838,25 +1896,55 @@ mod tests {
             [
                 OpCode::Nop(carried::Nop {}),
                 OpCode::XDiv32S(carried::XDiv32S {
-                    into: Register::R0,
-                    lhs: Register::R1,
-                    rhs: Register::R2,
+                    into: Banked {
+                        register: Register::R0,
+                        file: IntegerFile,
+                    },
+                    lhs: Banked {
+                        register: Register::R1,
+                        file: IntegerFile,
+                    },
+                    rhs: Banked {
+                        register: Register::R2,
+                        file: IntegerFile,
+                    },
                 }),
                 OpCode::XLoad32LeO32(carried::XLoad32LeO32 {
-                    base: Register::R7,
+                    base: Banked {
+                        register: Register::R7,
+                        file: IntegerFile,
+                    },
                     displacement: -16,
-                    value: Register::R3,
+                    value: Banked {
+                        register: Register::R3,
+                        file: IntegerFile,
+                    },
                 }),
                 OpCode::XLoad32LeG32(carried::XLoad32LeG32 {
-                    address: Register::R4,
-                    bound: Register::R3,
+                    address: Banked {
+                        register: Register::R4,
+                        file: IntegerFile,
+                    },
+                    bound: Banked {
+                        register: Register::R3,
+                        file: IntegerFile,
+                    },
                     displacement: 5,
-                    memory: Register::R2,
-                    value: Register::R1,
+                    memory: Banked {
+                        register: Register::R2,
+                        file: IntegerFile,
+                    },
+                    value: Banked {
+                        register: Register::R1,
+                        file: IntegerFile,
+                    },
                 }),
                 OpCode::BrTable32(carried::BrTable32 {
                     arms: &LANDINGS,
-                    index: Register::R1,
+                    index: Banked {
+                        register: Register::R1,
+                        file: IntegerFile,
+                    },
                 }),
                 OpCode::Call(carried::Call { record: 9 }),
                 OpCode::Trap(carried::Trap { site: 22 }),
@@ -1941,22 +2029,38 @@ mod tests {
     /// Two operands of one type reach the method under the names they were
     /// written with.
     ///
-    /// `value` and `base` are both `u8` and adjacent. Written positionally
-    /// the other way round, the call compiled and the machine loaded through
-    /// the wrong register; written as fields, the two spellings are two
-    /// values, and this checks that the difference survives the entry, the
-    /// distribution and the method rather than only the struct.
+    /// `value` and `base` are both `Banked<IntegerFile>` and adjacent, and the
+    /// file they carry cannot tell them apart because a load addresses and
+    /// defines the same file. Written positionally the other way round, the
+    /// call compiled and the machine loaded through the wrong register;
+    /// written as fields, the two spellings are two values, and this checks
+    /// that the difference survives the entry, the distribution and the
+    /// method rather than only the struct.
+    ///
+    /// The two expected spellings are formatted from the very operands that
+    /// were written, so what is asserted is that *this* value arrived under
+    /// *that* name. A rendering spelled out here would be a second statement
+    /// of how a register operand prints, and would turn red for a change to
+    /// the spelling rather than for an operand reaching the wrong name.
     #[test]
     fn two_operands_of_one_type_reach_the_method_under_their_own_names() {
+        let addressed = Banked {
+            register: Register::R7,
+            file: IntegerFile,
+        };
+        let defined = Banked {
+            register: Register::R3,
+            file: IntegerFile,
+        };
         let written = OpCode::XLoad32LeO32(carried::XLoad32LeO32 {
-            base: Register::R7,
+            base: addressed,
             displacement: 0,
-            value: Register::R3,
+            value: defined,
         });
         let swapped = OpCode::XLoad32LeO32(carried::XLoad32LeO32 {
-            base: Register::R3,
+            base: defined,
             displacement: 0,
-            value: Register::R7,
+            value: addressed,
         });
         let mut machine = Naming::default();
 
@@ -1966,13 +2070,17 @@ mod tests {
         assert_eq!(machine.reached[0].row, machine.reached[1].row);
         assert_ne!(machine.reached[0].operands, machine.reached[1].operands);
         assert!(
-            machine.reached[0].operands.contains("value: R3"),
-            "value reached the method as something other than R3: {}",
+            machine.reached[0]
+                .operands
+                .contains(&format!("value: {defined:?}")),
+            "value reached the method as something other than {defined:?}: {}",
             machine.reached[0].operands,
         );
         assert!(
-            machine.reached[0].operands.contains("base: R7"),
-            "base reached the method as something other than R7: {}",
+            machine.reached[0]
+                .operands
+                .contains(&format!("base: {addressed:?}")),
+            "base reached the method as something other than {addressed:?}: {}",
             machine.reached[0].operands,
         );
     }

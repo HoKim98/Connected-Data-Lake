@@ -49,15 +49,13 @@ use ::polyasm_format::{
         PACKED_SHIFT_AMOUNT_MASK,
     },
     ir::Program,
-    operands::OpCode,
-    register::Register,
     saved::{FrameSave, carried},
 };
 use ::polytime_core::{
     Result,
     capability::{Capabilities, Instructions},
-    environment::Environment,
-    machine::{Emitter, Machine, Trapped},
+    environment::{Calling, Environment},
+    machine::{Bounding, Emitter, Finishing, Machine, Selecting, Trapped},
 };
 use ::wasm_direct_core::{
     error::{bail, error},
@@ -69,6 +67,69 @@ use crate::{
     rows::emitted_rows,
     select::{self, Selected},
 };
+
+/// One transfer whose distance is left to be written, and the step it
+/// reaches.
+///
+/// The counter it is measured from and the step it names are both `u32`, so a
+/// positional list let a call state the step where the origin belonged and
+/// leave a distance measured from a step that is not the transfer's own.
+#[derive(Copy, Clone, Debug)]
+struct Noting {
+    /// Where in the arena the distance bytes stand.
+    at: usize,
+
+    /// The program counter the distance is measured from.
+    origin: u32,
+
+    /// Which step of the record the transfer reaches.
+    step: u32,
+}
+
+/// One call whose distance is left to the linker, and the record it enters.
+///
+/// Read exactly as [`Noting`] is: the counter and the record are one type.
+#[derive(Copy, Clone, Debug)]
+struct Relocating {
+    /// Where in the arena the distance bytes stand.
+    at: usize,
+
+    /// The program counter the distance is measured from.
+    origin: u32,
+
+    /// Which record of the image the call enters.
+    record: u32,
+}
+
+/// One register field read back out of a packed halfword.
+///
+/// Both halves are `u16`, so a positional pair let a caller shift the field's
+/// position by the halfword and read the register numbered nought.
+#[derive(Copy, Clone, Debug)]
+struct Unpacking {
+    /// The halfword the field is read out of.
+    packed: u16,
+
+    /// How far up the halfword the field begins.
+    shift: u16,
+}
+
+/// One masked field read back out of a packed halfword.
+///
+/// Three `u16` halves, which is the widest a positional list of this shape
+/// gets: the mask, the position and the halfword are mutually exchangeable
+/// and each exchange reads a different number without saying so.
+#[derive(Copy, Clone, Debug)]
+struct UnpackingField {
+    /// The halfword the field is read out of.
+    packed: u16,
+
+    /// How far up the halfword the field begins.
+    shift: u16,
+
+    /// The field's own mask, which is never a register's by default.
+    mask: u16,
+}
 
 /// One instruction this machine wrote, described the way the format asks.
 ///
@@ -518,7 +579,8 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         Ok(())
     }
 
-    fn note(&mut self, at: usize, origin: u32, step: u32) -> Result<()> {
+    fn note(&mut self, noting: Noting) -> Result<()> {
+        let Noting { at, origin, step } = noting;
         let Some(slot) = self.fixups.get_mut(self.fixup_count) else {
             bail!(OutOfMemory, "this machine holds no further transfer")
         };
@@ -531,7 +593,8 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         Ok(())
     }
 
-    fn relocate(&mut self, at: usize, origin: u32, record: u32) -> Result<()> {
+    fn relocate(&mut self, relocating: Relocating) -> Result<()> {
+        let Relocating { at, origin, record } = relocating;
         let Some(within) = self.open else {
             bail!(InvalidInput, "a call arrived with no record open")
         };
@@ -564,9 +627,15 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
             | (u16::from(registers[1]) << PACKED_REGISTER_BITS)
             | (u16::from(registers[2]) << (2 * PACKED_REGISTER_BITS));
         let read = [
-            unpacked_register(packed, 0)?,
-            unpacked_register(packed, PACKED_REGISTER_BITS)?,
-            unpacked_register(packed, PACKED_REGISTER_BITS * 2)?,
+            unpacked_register(Unpacking { packed, shift: 0 })?,
+            unpacked_register(Unpacking {
+                packed,
+                shift: PACKED_REGISTER_BITS,
+            })?,
+            unpacked_register(Unpacking {
+                packed,
+                shift: PACKED_REGISTER_BITS * 2,
+            })?,
         ];
         if read != registers {
             bail!(
@@ -590,14 +659,17 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
             | (u16::from(registers[1]) << PACKED_REGISTER_BITS)
             | (u16::from(by) << (2 * PACKED_REGISTER_BITS));
         let read = [
-            unpacked_register(packed, 0)?,
-            unpacked_register(packed, PACKED_REGISTER_BITS)?,
+            unpacked_register(Unpacking { packed, shift: 0 })?,
+            unpacked_register(Unpacking {
+                packed,
+                shift: PACKED_REGISTER_BITS,
+            })?,
         ];
-        let amount = unpacked_field(
+        let amount = unpacked_field(UnpackingField {
             packed,
-            PACKED_REGISTER_BITS * 2,
-            PACKED_SHIFT_AMOUNT_MASK,
-        )?;
+            shift: PACKED_REGISTER_BITS * 2,
+            mask: PACKED_SHIFT_AMOUNT_MASK,
+        })?;
         if read != registers || amount != by {
             bail!(
                 InvalidInput,
@@ -614,813 +686,6 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         self.stepped()
     }
 
-    /// Writes one row as a run of register bytes and one wide number.
-    fn row_wide(
-        &mut self,
-        opcode: Opcode,
-        head: &[u8],
-        tail: &[u8],
-    ) -> Result<()> {
-        self.write_runs(opcode, &[head, tail], NOTHING_RESERVED)?;
-        self.stepped()
-    }
-
-    /// Writes one row whose three registers share a halfword.
-    fn row_packed(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        second: Register,
-        third: Register,
-    ) -> Result<()> {
-        let packed =
-            self.packed([first.number(), second.number(), third.number()])?;
-        self.write(opcode, &packed.to_le_bytes())?;
-        self.stepped()
-    }
-
-    /// Writes one row whose two registers and shift amount share a halfword.
-    fn row_packed_shift(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        second: Register,
-        by: u8,
-    ) -> Result<()> {
-        let packed =
-            self.packed_shift([first.number(), second.number()], by)?;
-        self.write(opcode, &packed.to_le_bytes())?;
-        self.stepped()
-    }
-
-    /// Writes one row that carries no operand at all.
-    #[inline]
-    fn row_nothing(&mut self, opcode: Opcode) -> Result<()> {
-        self.row(opcode, &[])
-    }
-
-    /// Writes the refusal row, whose site the instruction does not carry.
-    ///
-    /// PolyASM's `Trap` has no operands: which refusal it is and where it
-    /// stood are the image's to record, not the instruction's, and inventing
-    /// operands for them would be spelling an instruction the ISA has not
-    /// got. The site arrives because the registry says the row's one operand
-    /// is the guest program counter, and it is dropped here because there is
-    /// nowhere on the wire to put it.
-    #[inline]
-    fn row_site(&mut self, opcode: Opcode, _site: u32) -> Result<()> {
-        self.row(opcode, &[])
-    }
-
-    /// Writes one row whose only operand is a register.
-    #[inline]
-    fn row_register(&mut self, opcode: Opcode, first: Register) -> Result<()> {
-        self.row(opcode, &[first.number()])
-    }
-
-    /// Writes one row whose operands are two register bytes.
-    #[inline]
-    fn row_two_registers(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        second: Register,
-    ) -> Result<()> {
-        self.row(opcode, &[first.number(), second.number()])
-    }
-
-    /// Writes one row whose operands are three register bytes.
-    #[inline]
-    fn row_three_registers(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        second: Register,
-        third: Register,
-    ) -> Result<()> {
-        self.row(opcode, &[first.number(), second.number(), third.number()])
-    }
-
-    /// Writes one row whose operands are four register bytes.
-    #[inline]
-    fn row_four_registers(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        second: Register,
-        third: Register,
-        fourth: Register,
-    ) -> Result<()> {
-        self.row(opcode, &[
-            first.number(),
-            second.number(),
-            third.number(),
-            fourth.number(),
-        ])
-    }
-
-    /// Writes one row whose operands are six register bytes.
-    #[inline]
-    fn row_six_registers(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        second: Register,
-        third: Register,
-        fourth: Register,
-        fifth: Register,
-        sixth: Register,
-    ) -> Result<()> {
-        self.row(opcode, &[
-            first.number(),
-            second.number(),
-            third.number(),
-            fourth.number(),
-            fifth.number(),
-            sixth.number(),
-        ])
-    }
-
-    /// Writes one row that is a register and a signed immediate.
-    ///
-    /// How many bytes the immediate takes is the width of the type the
-    /// signature names it at, so the four spellings of this schema are one
-    /// writer rather than four that differ by a number. The value came from
-    /// that type, so the bytes past its width are the sign it already carries
-    /// and dropping them loses nothing.
-    fn row_register_signed<T>(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        immediate: T,
-    ) -> Result<()>
-    where
-        T: Copy + Into<i64>,
-    {
-        let widened: i64 = immediate.into();
-        let bytes = widened.to_le_bytes();
-        let Some(carried) = bytes.get(..size_of::<T>()) else {
-            bail!(
-                InvalidData,
-                "{opcode:?} spells an immediate wider than the eight bytes a \
-                 step carries"
-            )
-        };
-        self.row_wide(opcode, &[first.number()], carried)
-    }
-
-    /// Writes one row that is a register and an unsigned word.
-    #[inline]
-    fn row_register_word(
-        &mut self,
-        opcode: Opcode,
-        into: Register,
-        value: u32,
-    ) -> Result<()> {
-        self.row_wide(opcode, &[into.number()], &value.to_le_bytes())
-    }
-
-    /// Writes one row that is a register and a hundred and twenty-eight bits.
-    #[inline]
-    fn row_register_wide(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        value: u128,
-    ) -> Result<()> {
-        self.row_wide(opcode, &[first.number()], &value.to_le_bytes())
-    }
-
-    /// Writes one row that is two registers and one byte.
-    #[inline]
-    fn row_two_registers_byte(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        second: Register,
-        immediate: u8,
-    ) -> Result<()> {
-        self.row(opcode, &[first.number(), second.number(), immediate])
-    }
-
-    /// Writes one row that is two registers and one signed byte.
-    #[inline]
-    fn row_two_registers_signed(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        second: Register,
-        immediate: i8,
-    ) -> Result<()> {
-        self.row(opcode, &[
-            first.number(),
-            second.number(),
-            immediate.cast_unsigned(),
-        ])
-    }
-
-    /// Writes one row that is two registers and one unsigned word.
-    #[inline]
-    fn row_two_registers_word(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        second: Register,
-        immediate: u32,
-    ) -> Result<()> {
-        self.row_wide(
-            opcode,
-            &[first.number(), second.number()],
-            &immediate.to_le_bytes(),
-        )
-    }
-
-    /// Writes one row that is three registers and one byte.
-    #[inline]
-    fn row_three_registers_byte(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        second: Register,
-        third: Register,
-        immediate: u8,
-    ) -> Result<()> {
-        self.row(opcode, &[
-            first.number(),
-            second.number(),
-            third.number(),
-            immediate,
-        ])
-    }
-
-    /// Writes one row that is three registers and a lane order.
-    #[inline]
-    fn row_three_registers_wide(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        second: Register,
-        third: Register,
-        mask: u128,
-    ) -> Result<()> {
-        self.row_wide(
-            opcode,
-            &[first.number(), second.number(), third.number()],
-            &mask.to_le_bytes(),
-        )
-    }
-
-    /// Writes one row whose only operand is an ordinal byte.
-    #[inline]
-    fn row_ordinal(&mut self, opcode: Opcode, ordinal: u8) -> Result<()> {
-        self.row(opcode, &[ordinal])
-    }
-
-    /// Writes one frame-save row as the word its two halves pack into.
-    ///
-    /// The extent and the bank are two numbers and the wire carries one, and
-    /// which half is which is `polyasm-format`'s answer rather than this
-    /// machine's: [`::polyasm_format::saved::carried`] packs them and refuses
-    /// a bank a body may not preserve or an extent the half cannot hold.
-    fn row_frame_saved(
-        &mut self,
-        opcode: Opcode,
-        extent: u32,
-        preserved: u32,
-    ) -> Result<()> {
-        let Some(word) = carried(FrameSave {
-            extent_bytes: extent,
-            preserved_mask: preserved,
-        }) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries an extent of {extent} beside the bank \
-                 {preserved:#x}, and its word holds neither"
-            )
-        };
-        self.row(opcode, &word.to_le_bytes())
-    }
-
-    /// Writes one constant row in whichever spelling this machine's policy
-    /// asks for.
-    ///
-    /// The one place this machine departs from the row it is directed: a
-    /// value of zero or one has an instruction of its own and a value that
-    /// fits in fewer bytes has a narrower spelling, and both are the same
-    /// value written shorter. Which one is written is
-    /// [`crate::options::PolyasmMachineOptions`]'s answer, so a caller
-    /// comparing two emissions can turn the choice off and see the spelling
-    /// it directed.
-    ///
-    /// It only ever narrows. The row directed is what is written where no
-    /// choice applies, so a machine asked for `Xconst8` writes one byte of
-    /// immediate whatever the policy says: widening a directed row would be
-    /// this machine answering a row with a different row of the same family,
-    /// which is the one thing the identity case may not do.
-    fn row_constant<T>(
-        &mut self,
-        opcode: Opcode,
-        register: Register,
-        value: T,
-    ) -> Result<()>
-    where
-        T: Copy + Into<i64>,
-    {
-        let widened: i64 = value.into();
-        if self.options.special_constants {
-            if widened == 0 {
-                return self.row_register(Opcode::Xzero, register);
-            }
-            if widened == 1 {
-                return self.row_register(Opcode::Xone, register);
-            }
-        }
-        if self.options.narrow_constants {
-            if let Ok(narrow) = i8::try_from(widened) {
-                return self.row_register_signed(
-                    Opcode::Xconst8,
-                    register,
-                    narrow,
-                );
-            }
-            if let Ok(narrow) = i16::try_from(widened) {
-                return self.row_register_signed(
-                    Opcode::Xconst16,
-                    register,
-                    narrow,
-                );
-            }
-            if let Ok(narrow) = i32::try_from(widened) {
-                return self.row_register_signed(
-                    Opcode::Xconst32,
-                    register,
-                    narrow,
-                );
-            }
-        }
-        self.row_register_signed(opcode, register, value)
-    }
-
-    /// Writes one stack reservation, or none where it moves nothing.
-    ///
-    /// Every row that declares one unsigned word and reads it as one number
-    /// moves the stack by that many bytes; the two that read the word as two
-    /// halves are named apart and reach [`Self::row_frame_saved`] instead. A
-    /// reservation of zero bytes is a fetch with no effect, and whether one
-    /// is written is
-    /// [`crate::options::PolyasmMachineOptions::elide_empty_reservations`].
-    /// The step is still counted either way: it is a step the backend
-    /// directed, and a landing that names it names the counter the next
-    /// instruction is fetched at.
-    fn row_reservation(&mut self, opcode: Opcode, bytes: u32) -> Result<()> {
-        if bytes != 0 || !self.options.elide_empty_reservations {
-            self.write(opcode, &bytes.to_le_bytes())?;
-        }
-        self.stepped()
-    }
-
-    /// Writes one row whose tail is a distance to a directed step.
-    ///
-    /// The four bytes are left zero and noted, because the step named may not
-    /// be directed yet; [`Emitter::close`] walks the notes once every landing
-    /// in the record is known.
-    fn row_transfer(
-        &mut self,
-        opcode: Opcode,
-        head: &[u8],
-        middle: &[u8],
-        step: u32,
-    ) -> Result<()> {
-        let named = head.len().saturating_add(middle.len());
-        let origin = self.pc;
-        let at =
-            self.write_runs(opcode, &[head, middle], DISPLACEMENT_BYTES)?;
-        self.note(at.saturating_add(named), origin, step)?;
-        self.stepped()
-    }
-
-    /// Writes one row whose tail is a distance a linker owes.
-    ///
-    /// A record cannot place another record, so the four bytes are left zero
-    /// and a [`Called`] records who owes them.
-    fn row_relocated(
-        &mut self,
-        opcode: Opcode,
-        registers: &[u8],
-        record: u32,
-    ) -> Result<()> {
-        let origin = self.pc;
-        let at = self.write_runs(opcode, &[registers], DISPLACEMENT_BYTES)?;
-        self.relocate(at, origin, record)?;
-        self.stepped()
-    }
-
-    /// Writes one transfer whose whole operand is the distance it reaches.
-    #[inline]
-    fn row_target(&mut self, opcode: Opcode, target: u32) -> Result<()> {
-        self.row_transfer(opcode, &[], &[], target)
-    }
-
-    /// Writes one direct call that passes nothing in its operands.
-    #[inline]
-    fn row_called(&mut self, opcode: Opcode, record: u32) -> Result<()> {
-        self.row_relocated(opcode, &[], record)
-    }
-
-    /// Writes one direct call that names one argument register.
-    #[inline]
-    fn row_called_one(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        record: u32,
-    ) -> Result<()> {
-        self.row_relocated(opcode, &[first.number()], record)
-    }
-
-    /// Writes one direct call that names two argument registers.
-    #[inline]
-    fn row_called_two(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        second: Register,
-        record: u32,
-    ) -> Result<()> {
-        self.row_relocated(opcode, &[first.number(), second.number()], record)
-    }
-
-    /// Writes one direct call that names three argument registers.
-    #[inline]
-    fn row_called_three(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        second: Register,
-        third: Register,
-        record: u32,
-    ) -> Result<()> {
-        self.row_relocated(
-            opcode,
-            &[first.number(), second.number(), third.number()],
-            record,
-        )
-    }
-
-    /// Writes one direct call that names four argument registers.
-    #[inline]
-    fn row_called_four(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        second: Register,
-        third: Register,
-        fourth: Register,
-        record: u32,
-    ) -> Result<()> {
-        self.row_relocated(
-            opcode,
-            &[
-                first.number(),
-                second.number(),
-                third.number(),
-                fourth.number(),
-            ],
-            record,
-        )
-    }
-
-    /// Writes one transfer that reads one register.
-    #[inline]
-    fn row_register_target(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        target: u32,
-    ) -> Result<()> {
-        self.row_transfer(opcode, &[first.number()], &[], target)
-    }
-
-    /// Writes one transfer that compares two registers.
-    #[inline]
-    fn row_two_registers_target(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        second: Register,
-        target: u32,
-    ) -> Result<()> {
-        self.row_transfer(
-            opcode,
-            &[first.number(), second.number()],
-            &[],
-            target,
-        )
-    }
-
-    /// Writes one transfer that compares a register against one byte.
-    #[inline]
-    fn row_byte_target(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        immediate: u8,
-        target: u32,
-    ) -> Result<()> {
-        self.row_transfer(opcode, &[first.number(), immediate], &[], target)
-    }
-
-    /// Writes one transfer that compares a register against one word.
-    #[inline]
-    fn row_word_target(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        immediate: u32,
-        target: u32,
-    ) -> Result<()> {
-        self.row_transfer(
-            opcode,
-            &[first.number()],
-            &immediate.to_le_bytes(),
-            target,
-        )
-    }
-
-    /// Writes one arm-indexed transfer as the table PolyASM spells.
-    ///
-    /// The register, the arm count and one distance per arm, each measured
-    /// from its own four bytes rather than from the instruction, which is
-    /// where the decoder reads each of them from.
-    fn row_jump_table(
-        &mut self,
-        opcode: Opcode,
-        first: Register,
-        arms: &[Option<u32>],
-    ) -> Result<()> {
-        let Some(count) = u32::try_from_usize(arms.len()) else {
-            bail!(InvalidInput, "{opcode:?} names more arms than it counts")
-        };
-        if arms.is_empty() {
-            bail!(InvalidInput, "{opcode:?} names no arm at all")
-        }
-        let counted = count.to_le_bytes();
-        let header = size_of::<u8>().saturating_add(counted.len());
-        let Some(header_pc) = u32::try_from_usize(header) else {
-            bail!(InvalidData, "{opcode:?} spells a header no counter holds")
-        };
-        let origin = self.pc;
-        let at = self.write_runs(
-            opcode,
-            &[&[first.number()], &counted],
-            DISPLACEMENT_BYTES.saturating_mul(arms.len()),
-        )?;
-        let arm_origin = origin
-            .saturating_add(u32::from(Self::operand_offset()))
-            .saturating_add(header_pc);
-        for (index, arm) in arms.iter().enumerate() {
-            let Some(step) = arm else {
-                bail!(
-                    InvalidData,
-                    "{opcode:?} names arm {index} with no landing"
-                )
-            };
-            let taken = DISPLACEMENT_BYTES.saturating_mul(index);
-            let Some(reached) = u32::try_from_usize(taken) else {
-                bail!(InvalidData, "{opcode:?} names more arms than it holds")
-            };
-            self.note(
-                at.saturating_add(header).saturating_add(taken),
-                arm_origin.saturating_add(reached),
-                *step,
-            )?;
-        }
-        self.stepped()
-    }
-
-    /// Writes one displaced access in the order its direction names.
-    ///
-    /// A load names the register it defines before the address it reads and a
-    /// store names it last, so which order is written is read off
-    /// [`::polyasm_format::access::access`] rather than from a list this
-    /// crate would have to keep agreeing with the registry.
-    /// Writes one displaced load, whose value register leads the word.
-    fn row_address_offset_load(
-        &mut self,
-        opcode: Opcode,
-        value: Register,
-        base: Register,
-        displacement: i32,
-    ) -> Result<()> {
-        self.write_runs(
-            opcode,
-            &[
-                &[value.number()],
-                &[base.number()],
-                &displacement.to_le_bytes(),
-            ],
-            NOTHING_RESERVED,
-        )?;
-        self.stepped()
-    }
-
-    /// Writes one displaced store, whose value register trails the word.
-    fn row_address_offset_store(
-        &mut self,
-        opcode: Opcode,
-        value: Register,
-        base: Register,
-        displacement: i32,
-    ) -> Result<()> {
-        self.write_runs(
-            opcode,
-            &[
-                &[base.number()],
-                &displacement.to_le_bytes(),
-                &[value.number()],
-            ],
-            NOTHING_RESERVED,
-        )?;
-        self.stepped()
-    }
-
-    /// Writes one indexed load, whose value register leads the address.
-    ///
-    /// The order is the decoder's: three registers, the scale byte, then the
-    /// signed word. A load names the register it defines first, which is the
-    /// one thing that separates this from the store beside it.
-    fn row_address_indexed_load(
-        &mut self,
-        opcode: Opcode,
-        value: Register,
-        base: Register,
-        index: Register,
-        scale: u8,
-        displacement: i32,
-    ) -> Result<()> {
-        self.write_runs(
-            opcode,
-            &[
-                &[value.number()],
-                &[base.number()],
-                &[index.number()],
-                &[scale],
-                &displacement.to_le_bytes(),
-            ],
-            NOTHING_RESERVED,
-        )?;
-        self.stepped()
-    }
-
-    /// Writes one indexed store, whose value register trails the address.
-    fn row_address_indexed_store(
-        &mut self,
-        opcode: Opcode,
-        value: Register,
-        base: Register,
-        index: Register,
-        scale: u8,
-        displacement: i32,
-    ) -> Result<()> {
-        self.write_runs(
-            opcode,
-            &[
-                &[base.number()],
-                &[index.number()],
-                &[scale],
-                &displacement.to_le_bytes(),
-                &[value.number()],
-            ],
-            NOTHING_RESERVED,
-        )?;
-        self.stepped()
-    }
-
-    /// Packs the three registers a guarded access rides inside its word.
-    ///
-    /// The packing is `polyasm-format`'s, so this hands the three to
-    /// [`::polyasm_format::access::GuardedRegisters::into_word`] and answers
-    /// with what comes back.
-    fn guarded_word(
-        opcode: Opcode,
-        memory: Register,
-        bound: Register,
-        address: Register,
-        displacement: u32,
-    ) -> Result<[u8; 4]> {
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is \
-                 given {displacement}"
-            )
-        };
-        let named =
-            GuardedRegisters { address, base: memory, bound };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            )
-        };
-        Ok(word.to_le_bytes())
-    }
-
-    /// Writes one guarded load, whose value register leads the packed word.
-    fn row_address_guarded_load(
-        &mut self,
-        opcode: Opcode,
-        value: Register,
-        memory: Register,
-        bound: Register,
-        address: Register,
-        displacement: u32,
-    ) -> Result<()> {
-        let word =
-            Self::guarded_word(opcode, memory, bound, address, displacement)?;
-        self.write_runs(
-            opcode,
-            &[&[value.number()], &word],
-            NOTHING_RESERVED,
-        )?;
-        self.stepped()
-    }
-
-    /// Writes one guarded store, whose value register trails the packed word.
-    fn row_address_guarded_store(
-        &mut self,
-        opcode: Opcode,
-        value: Register,
-        memory: Register,
-        bound: Register,
-        address: Register,
-        displacement: u32,
-    ) -> Result<()> {
-        let word =
-            Self::guarded_word(opcode, memory, bound, address, displacement)?;
-        self.write_runs(
-            opcode,
-            &[&word, &[value.number()]],
-            NOTHING_RESERVED,
-        )?;
-        self.stepped()
-    }
-
-    /// Writes one indivisible load, which names no source.
-    fn row_atomic_load(
-        &mut self,
-        opcode: Opcode,
-        into: Register,
-        base: Register,
-        displacement: i32,
-    ) -> Result<()> {
-        self.row_wide(
-            opcode,
-            &[into.number(), base.number()],
-            &displacement.to_le_bytes(),
-        )
-    }
-
-    /// Writes one indivisible store, which names no destination.
-    fn row_atomic_store(
-        &mut self,
-        opcode: Opcode,
-        base: Register,
-        displacement: i32,
-        operand: Register,
-    ) -> Result<()> {
-        self.write_runs(
-            opcode,
-            &[
-                &[base.number()],
-                &displacement.to_le_bytes(),
-                &[operand.number()],
-            ],
-            NOTHING_RESERVED,
-        )?;
-        self.stepped()
-    }
-
-    /// Writes one indivisible read-modify-write, which names both.
-    fn row_atomic_modify(
-        &mut self,
-        opcode: Opcode,
-        into: Register,
-        base: Register,
-        displacement: i32,
-        operand: Register,
-    ) -> Result<()> {
-        self.write_runs(
-            opcode,
-            &[
-                &[into.number(), base.number()],
-                &displacement.to_le_bytes(),
-                &[operand.number()],
-            ],
-            NOTHING_RESERVED,
-        )?;
-        self.stepped()
-    }
 }
 
 impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Environment
@@ -1446,7 +711,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Environment
     #[inline]
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            inline_copy_bytes: 0,
+            inline_copy_bytes: None,
             instructions: Capabilities::POLYASM64
                 .instructions
                 .union(Instructions::FOLD_IMMEDIATE),
@@ -1480,12 +745,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Environment
 
     /// Refuses a host call, for the same reason it refuses to run.
     #[inline]
-    fn call(
-        &mut self,
-        _ordinal: u32,
-        _arguments: &[u64],
-        _answers: &mut [u64],
-    ) -> Result<usize> {
+    fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
         bail!(
             Unsupported,
             "this machine emits PolyASM bytecode and serves no host call"
@@ -1532,9 +792,9 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     /// [`Selected`]'s empty value.
     fn select(
         &self,
-        opcode: &OpCode<'_>,
-        into: &mut [Self::Emit],
+        selecting: Selecting<'_, '_, Self::Emit>,
     ) -> Result<usize> {
+        let Selecting { into, opcode } = selecting;
         let mut selected = select::flattened(opcode);
         let spelled = self.chosen(opcode.opcode(), selected.immediate)?;
         selected.operation = u32::from(spelled.tag());
@@ -1560,7 +820,8 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     /// is being encoded. It keeps no map beside the emits, because an
     /// instruction's length is decided by its opcode and its operands alone,
     /// so walking again reproduces the same offsets.
-    fn finish(&self, emits: &[Self::Emit], into: &mut [u8]) -> Result<usize> {
+    fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
+        let Finishing { emits, into } = finishing;
         let mut written = 0_usize;
         for (index, emit) in emits.iter().enumerate() {
             let opcode = emit.opcode()?;
@@ -1763,7 +1024,8 @@ impl<
     /// room that goes unwritten. A machine that expanded one step into
     /// several would answer the widest expansion here instead.
     #[inline]
-    fn upper_bound(&self, program: &P, record: u32) -> usize {
+    fn upper_bound(&self, bounding: Bounding<'_, P>) -> usize {
+        let Bounding { program, record } = bounding;
         program.length(record).to_usize()
     }
 }
@@ -1787,8 +1049,12 @@ fn operand_position(at: usize) -> Result<u32> {
 /// register number means the halfword is packed from registers PolyASM
 /// cannot name.
 #[inline]
-fn unpacked_register(packed: u16, shift: u16) -> Result<u8> {
-    unpacked_field(packed, shift, PACKED_REGISTER_MASK)
+fn unpacked_register(unpacking: Unpacking) -> Result<u8> {
+    unpacked_field(UnpackingField {
+        packed: unpacking.packed,
+        shift: unpacking.shift,
+        mask: PACKED_REGISTER_MASK,
+    })
 }
 
 /// Answers one masked field out of a packed halfword.
@@ -1797,7 +1063,12 @@ fn unpacked_register(packed: u16, shift: u16) -> Result<u8> {
 /// amount's field is six bits where a register's is five, and reading one
 /// with the other's mask reads a different number without saying so.
 #[inline]
-fn unpacked_field(packed: u16, shift: u16, mask: u16) -> Result<u8> {
+fn unpacked_field(unpacking: UnpackingField) -> Result<u8> {
+    let UnpackingField {
+        packed,
+        shift,
+        mask,
+    } = unpacking;
     u8::try_from((packed >> shift) & mask).map_err(|_| {
         error!(
             InvalidInput,

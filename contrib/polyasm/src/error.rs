@@ -23,6 +23,25 @@ pub enum ErrorKind {
     UnsupportedInstruction,
 }
 
+/// Where one instruction-level failure happened, and what it was.
+///
+/// A struct and not three parameters because two of the three are a `u32`:
+/// the function's ordinal and the instruction's sat side by side, they
+/// accepted each other's value, and the error that resulted named a real
+/// function and a real instruction and the wrong pair of them. Named fields
+/// make that swap a different sentence.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Site {
+    /// What kind of failure this is.
+    pub kind: ErrorKind,
+
+    /// The ordinal of the function it happened in.
+    pub function: u32,
+
+    /// The ordinal of the instruction within that function.
+    pub instruction: u32,
+}
+
 /// A location-aware PolyASM bytecode error.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Error {
@@ -46,11 +65,12 @@ impl Error {
 
     /// Creates an instruction-level verification error.
     #[inline]
-    pub const fn instruction(
-        kind: ErrorKind,
-        function: u32,
-        instruction: u32,
-    ) -> Self {
+    pub const fn instruction(site: Site) -> Self {
+        let Site {
+            kind,
+            function,
+            instruction,
+        } = site;
         Self {
             function: Some(function),
             instruction: Some(instruction),

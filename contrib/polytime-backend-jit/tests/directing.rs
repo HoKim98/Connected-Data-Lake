@@ -111,7 +111,19 @@ fn walked(bodies: &Bodies) -> Vec<(u32, Result<Recorder, ()>)> {
 /// carry that row in the shape they are planned as. Reading the shape is the
 /// walk answering what it chose, where a list written here would be a second
 /// statement of the choice.
-fn allowed(bodies: &Bodies, record: u32) -> Vec<Opcode> {
+///
+/// A struct and not two arguments, for the reason every ordered pair in this
+/// tree is one: the shaped program and the record ordinal are told apart by
+/// their types today and by nothing else.
+struct Allowing<'a> {
+    /// The shaped program the record stands in.
+    bodies: &'a Bodies,
+    /// The record whose own rows are being read.
+    record: u32,
+}
+
+fn allowed(allowing: Allowing<'_>) -> Vec<Opcode> {
+    let Allowing { bodies, record } = allowing;
     let mut named: Vec<Opcode> = Vec::new();
     let mut plan: Vec<(u32, Shape)> = Vec::new();
     for body in bodies.bodies().iter().filter(|body| body.record == record) {
@@ -174,7 +186,10 @@ fn every_directed_row_is_the_body_s_own_or_one_the_walk_names() {
         let Ok(recorder) = recorder else {
             continue;
         };
-        let own = allowed(&bodies, *record);
+        let own = allowed(Allowing {
+            bodies: &bodies,
+            record: *record,
+        });
         for directive in recorder.directives() {
             let Directive::Directed { opcode, .. } = directive else {
                 continue;
@@ -188,16 +203,15 @@ fn every_directed_row_is_the_body_s_own_or_one_the_walk_names() {
             }
         }
     }
-    eprintln!("bodies_walked\t{}", walks.len());
-    eprintln!("bodies_directed\t{directed}");
-    eprintln!("rows_directed\t{rows}");
-    eprintln!("rows_distinct\t{}", spellings.len());
     assert!(
         stray.is_empty(),
-        "{} directives name a row the body never spelled and the walk never \
-         chose, so the fan-out is directing something other than the step it \
-         was handed: {stray:?}",
+        "{} of {rows} directives name a row the body never spelled and the \
+         walk never chose, so the fan-out is directing something other than \
+         the step it was handed: bodies_walked {}, bodies_directed \
+         {directed}, rows_directed {rows}, rows_distinct {}, stray {stray:?}",
         stray.len(),
+        walks.len(),
+        spellings.len(),
     );
 }
 

@@ -89,6 +89,66 @@ pub struct Emitted {
     pub relocations: Vec<Relocation>,
 }
 
+/// What a fused frame-saving row carries.
+///
+/// The word is one value and not two: [`::polyasm_format::saved::carried`]
+/// packs the frame's extent and the registers it preserves into a single
+/// operand, and refuses the pairs that do not fit. So the caller has already
+/// asked whether the fused spelling is available by the time it reaches here,
+/// and what it hands over is that answer rather than the two halves.
+pub struct PushFrameSave {
+    /// The packed extent and preserved set, as the format spells it.
+    pub carried: u32,
+}
+
+/// What a fused frame-restoring row carries.
+///
+/// Read exactly as [`PushFrameSave`], which it undoes.
+pub struct PopFrameRestore {
+    /// The packed extent and preserved set, as the format spells it.
+    pub carried: u32,
+}
+
+/// How far a row opens the stack.
+///
+/// This is a length in bytes and not a set of registers, which is the whole
+/// reason it stands apart from [`PushFrameSave`]: one spelling used to carry
+/// both through the same operand, and a call that handed a preserved mask
+/// where an extent was meant encoded without complaint.
+pub struct StackAlloc32 {
+    /// How many bytes the frame grows by.
+    pub bytes: u32,
+}
+
+/// How far a row closes the stack.
+///
+/// Read exactly as [`StackAlloc32`], which it undoes.
+pub struct StackFree32 {
+    /// How many bytes the frame shrinks by.
+    pub bytes: u32,
+}
+
+/// A transfer taken when one register reads as true.
+pub struct BrIf {
+    /// The register whose reading decides whether the transfer is taken.
+    pub condition: u8,
+    /// The label the transfer lands on when it is taken.
+    pub label: usize,
+}
+
+/// A transfer taken when one register reads as false.
+///
+/// The register and the label are named exactly as [`BrIf`] names them, and
+/// the two rows differ only in which reading takes the transfer. They are two
+/// methods rather than one carrying a sense, because a sense passed in is a
+/// choice made at a call the encoder cannot check and the reader cannot see.
+pub struct BrIfNot {
+    /// The register whose reading decides whether the transfer is taken.
+    pub condition: u8,
+    /// The label the transfer lands on when it is taken.
+    pub label: usize,
+}
+
 /// One record's instructions, in emission order.
 pub struct Body {
     labels: Vec<Option<usize>>,
@@ -181,10 +241,34 @@ impl Body {
         Ok(register)
     }
 
-    /// Emits an instruction that names nothing.
+    /// Emits the row that opens a frame.
     #[inline]
-    pub fn nullary(&mut self, opcode: Opcode) -> Result<()> {
-        self.push(opcode, Vec::new(), None)
+    pub fn push_frame(&mut self) -> Result<()> {
+        self.push(Opcode::PushFrame, Vec::new(), None)
+    }
+
+    /// Emits the row that closes a frame.
+    #[inline]
+    pub fn pop_frame(&mut self) -> Result<()> {
+        self.push(Opcode::PopFrame, Vec::new(), None)
+    }
+
+    /// Emits the row that orders memory against every other thread.
+    #[inline]
+    pub fn atomic_fence(&mut self) -> Result<()> {
+        self.push(Opcode::AtomicFence, Vec::new(), None)
+    }
+
+    /// Emits the row that ends the program where it stands.
+    #[inline]
+    pub fn trap(&mut self) -> Result<()> {
+        self.push(Opcode::Trap, Vec::new(), None)
+    }
+
+    /// Emits the row that leaves the record for its caller.
+    #[inline]
+    pub fn ret(&mut self) -> Result<()> {
+        self.push(Opcode::Ret, Vec::new(), None)
     }
 
     /// Emits an instruction naming a destination and a source.
@@ -432,10 +516,36 @@ impl Body {
         self.push(opcode, bits.to_le_bytes().into(), None)
     }
 
-    /// Emits an instruction whose only operand is a 32-bit count.
+    /// Emits the row that opens a frame and saves a register set at once.
     #[inline]
-    pub fn counted(&mut self, opcode: Opcode, count: u32) -> Result<()> {
-        self.push(opcode, count.to_le_bytes().into(), None)
+    pub fn push_frame_save(&mut self, row: PushFrameSave) -> Result<()> {
+        self.push(
+            Opcode::PushFrameSave,
+            row.carried.to_le_bytes().into(),
+            None,
+        )
+    }
+
+    /// Emits the row that restores a register set and closes a frame at once.
+    #[inline]
+    pub fn pop_frame_restore(&mut self, row: PopFrameRestore) -> Result<()> {
+        self.push(
+            Opcode::PopFrameRestore,
+            row.carried.to_le_bytes().into(),
+            None,
+        )
+    }
+
+    /// Emits the row that grows the frame by a length in bytes.
+    #[inline]
+    pub fn stack_alloc32(&mut self, row: StackAlloc32) -> Result<()> {
+        self.push(Opcode::StackAlloc32, row.bytes.to_le_bytes().into(), None)
+    }
+
+    /// Emits the row that shrinks the frame by a length in bytes.
+    #[inline]
+    pub fn stack_free32(&mut self, row: StackFree32) -> Result<()> {
+        self.push(Opcode::StackFree32, row.bytes.to_le_bytes().into(), None)
     }
 
     /// Emits a load naming a destination, a base and a displacement.
@@ -492,29 +602,48 @@ impl Body {
         self.push(opcode, [first, second, third, fourth].into(), None)
     }
 
-    /// Emits an unconditional transfer to a label.
+    /// Emits the transfer that is always taken.
     #[inline]
-    pub fn jump(&mut self, opcode: Opcode, label: usize) -> Result<()> {
+    pub fn jump(&mut self, label: usize) -> Result<()> {
         self.push(
-            opcode,
+            Opcode::Jump,
             0_i32.to_le_bytes().into(),
             Some(Patch { at: 0, label }),
         )
     }
 
-    /// Emits a transfer taken on one register, to a label.
+    /// Emits the transfer taken when one register reads as true.
     #[inline]
-    pub fn branch(
-        &mut self,
-        opcode: Opcode,
-        register: u8,
-        label: usize,
-    ) -> Result<()> {
-        let register = self.register(register)?;
+    pub fn br_if(&mut self, row: BrIf) -> Result<()> {
+        let condition = self.register(row.condition)?;
         let mut operands = Vec::with_capacity(5);
-        operands.push(register);
+        operands.push(condition);
         operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.push(opcode, operands, Some(Patch { at: 1, label }))
+        self.push(
+            Opcode::BrIf,
+            operands,
+            Some(Patch {
+                at: 1,
+                label: row.label,
+            }),
+        )
+    }
+
+    /// Emits the transfer taken when one register reads as false.
+    #[inline]
+    pub fn br_if_not(&mut self, row: BrIfNot) -> Result<()> {
+        let condition = self.register(row.condition)?;
+        let mut operands = Vec::with_capacity(5);
+        operands.push(condition);
+        operands.extend_from_slice(&0_i32.to_le_bytes());
+        self.push(
+            Opcode::BrIfNot,
+            operands,
+            Some(Patch {
+                at: 1,
+                label: row.label,
+            }),
+        )
     }
 
     /// Emits a register loaded with the address of a record.

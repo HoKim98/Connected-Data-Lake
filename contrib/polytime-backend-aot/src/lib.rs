@@ -41,10 +41,12 @@ use ::polyasm_format::{
 pub use ::polytime_backend_jit::JitBackend;
 pub use ::polytime_core::{
     Result,
-    backend::{Backend, Extent, Reach, Reacher},
+    backend::{
+        Backend, Compiling, Directing, Extending, Extent, Reach, Reacher,
+    },
     capability::Capabilities,
     environment::Environment,
-    machine::{Emitter, Machine, Machines},
+    machine::{Directed, Emitter, Machine, Machines},
     placement::{Placed as PlacedOn, Placement},
     plugin::Guard,
 };
@@ -202,28 +204,28 @@ where
         skip(self, program, plugin, capabilities),
         err(Display),
     ))]
-    fn extent<G>(
-        &self,
-        program: &[u8],
-        reach: Reach,
-        plugin: &G,
-        capabilities: &Capabilities,
-    ) -> Result<Extent>
+    fn extent<G>(&self, extending: Extending<'_, [u8], G>) -> Result<Extent>
     where
         G: Guard + ?Sized,
     {
+        let Extending {
+            program,
+            reach,
+            plugin,
+            capabilities,
+        } = extending;
         let mut total = Extent::default();
         if !matches!(reach, Reach::Loaded) {
             return Ok(total);
         }
         let image = decode_image(program)?;
         for record in self.defined(&image)? {
-            let extent = self.jit.extent::<G>(
-                program,
-                Reach::Entered(record),
-                plugin,
+            let extent = self.jit.extent(Extending {
                 capabilities,
-            )?;
+                plugin,
+                program,
+                reach: Reach::Entered(record),
+            })?;
             total.records = total.records.saturating_add(extent.records);
             total.directives =
                 total.directives.saturating_add(extent.directives);
@@ -245,29 +247,29 @@ where
         skip(self, program, plugin, machine),
         err(Display),
     ))]
-    fn reach<G, D>(
-        &self,
-        program: &[u8],
-        reach: Reach,
-        plugin: &G,
-        machine: &mut D,
-    ) -> Result<usize>
+    fn reach<G, D>(&self, directing: Directing<'_, [u8], G, D>) -> Result<usize>
     where
         G: Guard + ?Sized,
         D: Machine + ?Sized,
     {
+        let Directing {
+            program,
+            reach,
+            plugin,
+            machine,
+        } = directing;
         if !matches!(reach, Reach::Loaded) {
             return Ok(0);
         }
         let image = decode_image(program)?;
         let mut opened = 0;
         for record in self.defined(&image)? {
-            opened += self.jit.reach::<G, D>(
-                program,
-                Reach::Entered(record),
-                plugin,
+            opened += self.jit.reach(Directing {
                 machine,
-            )?;
+                plugin,
+                program,
+                reach: Reach::Entered(record),
+            })?;
         }
         #[cfg(feature = "tracing")]
         ::tracing::debug!(opened, "every record of an image is opened");
@@ -314,10 +316,13 @@ where
     ))]
     fn compile(
         &self,
-        program: &P,
-        machines: &Self::Machines,
-        placement: &Self::Placement,
+        compiling: Compiling<'_, P, Self>,
     ) -> Result<Self::Artifact> {
+        let Compiling {
+            program,
+            machines,
+            placement,
+        } = compiling;
         let mut placed =
             vec![PlacedOn::Interpreted; program.records().to_usize()];
         ::polytime_backend_jit::settle(::polytime_backend_jit::Settled {
@@ -349,7 +354,12 @@ where
                 )
             };
             let written =
-                machines.region(index, program, record, &mut scratch)?;
+                machines.region(Directed {
+                    index,
+                    into: &mut scratch,
+                    program,
+                    record,
+                })?;
             let Some(body) = scratch.get(..written) else {
                 bail!(
                     InvalidData,
@@ -383,27 +393,27 @@ where
         skip(self, program, plugin, capabilities),
         err(Display),
     ))]
-    fn extent_ir<G>(
-        &self,
-        program: &P,
-        reach: Reach,
-        plugin: &G,
-        capabilities: &Capabilities,
-    ) -> Result<Extent>
+    fn extent_ir<G>(&self, extending: Extending<'_, P, G>) -> Result<Extent>
     where
         G: Guard + ?Sized,
     {
+        let Extending {
+            program,
+            reach,
+            plugin,
+            capabilities,
+        } = extending;
         let mut total = Extent::default();
         if !matches!(reach, Reach::Loaded) {
             return Ok(total);
         }
         for ordinal in self.ordinals(program)? {
-            let extent = self.jit.extent_ir::<G>(
-                program,
-                Reach::Entered(ordinal),
-                plugin,
+            let extent = self.jit.extent_ir(Extending {
                 capabilities,
-            )?;
+                plugin,
+                program,
+                reach: Reach::Entered(ordinal),
+            })?;
             total.records = total.records.saturating_add(extent.records);
             total.directives =
                 total.directives.saturating_add(extent.directives);
@@ -425,26 +435,29 @@ where
     ))]
     fn reach_ir<G, D>(
         &self,
-        program: &P,
-        reach: Reach,
-        plugin: &G,
-        machine: &mut D,
+        directing: Directing<'_, P, G, D>,
     ) -> Result<usize>
     where
         G: Guard + ?Sized,
         D: Machine + ?Sized,
     {
+        let Directing {
+            program,
+            reach,
+            plugin,
+            machine,
+        } = directing;
         if !matches!(reach, Reach::Loaded) {
             return Ok(0);
         }
         let mut opened = 0;
         for ordinal in self.ordinals(program)? {
-            opened += self.jit.reach_ir::<G, D>(
-                program,
-                Reach::Entered(ordinal),
-                plugin,
+            opened += self.jit.reach_ir(Directing {
                 machine,
-            )?;
+                plugin,
+                program,
+                reach: Reach::Entered(ordinal),
+            })?;
         }
         #[cfg(feature = "tracing")]
         ::tracing::debug!(opened, "every record of an IR is opened");

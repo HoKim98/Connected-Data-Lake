@@ -6,10 +6,10 @@
 //! register. They are two instructions and not one instruction at two sizes,
 //! and only the spelling of the name separates them.
 //!
-//! **The width is the opcode's**, the way the address width in [`crate::access`]
-//! is: not the container's, which would make a program one width throughout,
-//! and not the emitting machine's register file, which would let the machine
-//! that lowers a program decide what its arithmetic means.
+//! **The width is the opcode's**, the way the address width in
+//! [`crate::access`] is: not the container's, which would make a program one
+//! width throughout, and not the emitting machine's register file, which would
+//! let the machine that lowers a program decide what its arithmetic means.
 //!
 //! # Why this is beside the registry and not in each machine
 //!
@@ -591,10 +591,10 @@ pub const fn width(opcode: Opcode) -> Option<Width> {
 /// * `FSelect32`, `FSelect64` and `Vselect` carry none. The number in
 ///   `FSelect32`'s name is the *precision of the three float slots around the
 ///   condition* and says nothing about the integer slot between them, which
-///   [`crate::bank`] declares and this module's own [`width`] refuses to
-///   answer for. A row that narrows nothing narrows the condition either, so
-///   the whole register is read. `BrIf` and `BrIfNot` carry no width for the
-///   same reason and are read the same way.
+///   [`crate::bank`] declares and this module's own [`width`] refuses to answer
+///   for. A row that narrows nothing narrows the condition either, so the whole
+///   register is read. `BrIf` and `BrIfNot` carry no width for the same reason
+///   and are read the same way.
 ///
 /// Coupling `FSelect32`'s condition to single precision would mean an integer
 /// left by `Xshl64` above bit thirty-one decides one way when the values
@@ -652,8 +652,7 @@ pub const fn condition(opcode: Opcode) -> Option<Width> {
 /// this registry has — only in the spelling of the name — and six machines
 /// each parsed that spelling for it:
 ///
-/// * `polytime-machine-verilog` wrote `Zext8 | Sext8 => 8` in a private
-///   `kept`;
+/// * `polytime-machine-verilog` wrote `Zext8 | Sext8 => 8` in a private `kept`;
 /// * `polytime-machine-ebpf` wrote `0xff` against `0xffff` in one arm and
 ///   `Sext8 => 8` in the next;
 /// * `polytime-machine-dpu` wrote `sxtb`/`sxth`/`sxtw` beside `u8::MAX`,
@@ -841,8 +840,8 @@ pub fn precision(opcode: Opcode) -> Option<Width> {
 /// * an insert into a vector lane states it as the lane's own
 ///   [`crate::packed::Lane::bytes`], for two;
 /// * and a row that reads the file at the precision it answers states it as
-///   [`precision`] already, for thirty-one — every floating operation, the
-///   two selects, and the move, which carries a slot's bits whole.
+///   [`precision`] already, for thirty-one — every floating operation, the two
+///   selects, and the move, which carries a slot's bits whole.
 ///
 /// The fourteen rows left are the table, because nothing else in the registry
 /// names their operand at all. Eight are the comparisons and two are the
@@ -939,7 +938,7 @@ fn at_bytes(bytes: u8) -> Option<Width> {
 /// Answers the register width one access span lands in, absent where no
 /// register is that wide.
 ///
-/// [`at_bytes`] over [`crate::access::Span`], which is the closed name the
+/// A closed walk over [`crate::access::Span`], which is the closed name the
 /// access column carries. The overflow the byte-count form has to guard
 /// against cannot arise here: a span names seven values and the widest is
 /// sixty-four bytes.
@@ -1171,7 +1170,11 @@ mod tests {
             );
             assert_eq!(
                 reads.extended(probe),
-                if reads.is_signed() { u64::MAX } else { reads.mask() },
+                if reads.is_signed() {
+                    u64::MAX
+                } else {
+                    reads.mask()
+                },
                 "{opcode:?} leaves the wrong fill above an operand whose \
                  every bit is set"
             );
@@ -1512,10 +1515,7 @@ mod tests {
             panic!("`FSelect64` states no precision")
         };
         assert_eq!(narrow.answered(0xaaaa_bbbb_cccc_dddd), 0xcccc_dddd);
-        assert_eq!(
-            wide.answered(0xaaaa_bbbb_cccc_dddd),
-            0xaaaa_bbbb_cccc_dddd
-        );
+        assert_eq!(wide.answered(0xaaaa_bbbb_cccc_dddd), 0xaaaa_bbbb_cccc_dddd);
         let Some(at) = width(Opcode::XSelect32) else {
             panic!("`XSelect32` states no width")
         };
@@ -1668,10 +1668,8 @@ mod tests {
                 );
             }
         }
-        let uneven: Vec<&(Shape, usize, usize, usize)> = groups
-            .iter()
-            .filter(|group| group.1 != group.2)
-            .collect();
+        let uneven: Vec<&(Shape, usize, usize, usize)> =
+            groups.iter().filter(|group| group.1 != group.2).collect();
         let [group] = uneven.as_slice() else {
             panic!(
                 "the halves are uneven in {} groups and not in the one the \
@@ -1690,17 +1688,23 @@ mod tests {
             "the group whose halves are uneven holds no declared move, so \
              the row left over is an operation spelled at one precision only"
         );
-        let moves: usize =
-            groups.iter().map(|group| group.3).fold(0, usize::saturating_add);
+        let moves: usize = groups
+            .iter()
+            .map(|group| group.3)
+            .fold(0, usize::saturating_add);
         assert_eq!(
             moves, 1,
             "the floating bank carries a number of moves other than one, and \
              the pairing above names the wrong asymmetry"
         );
-        let narrow: usize =
-            groups.iter().map(|group| group.1).fold(0, usize::saturating_add);
-        let wide: usize =
-            groups.iter().map(|group| group.2).fold(0, usize::saturating_add);
+        let narrow: usize = groups
+            .iter()
+            .map(|group| group.1)
+            .fold(0, usize::saturating_add);
+        let wide: usize = groups
+            .iter()
+            .map(|group| group.2)
+            .fold(0, usize::saturating_add);
         assert_eq!((narrow, wide), (27, 28));
     }
 
@@ -1731,9 +1735,11 @@ mod tests {
                 opcode.access().map(|access| access.direction),
                 Some(Direction::Write | Direction::ReadModifyWrite)
             );
-            let reads_float =
-                rest.iter().flatten().any(|bank| matches!(bank, Bank::Float))
-                    || (matches!(answered, Some(Bank::Float)) && reads_out);
+            let reads_float = rest
+                .iter()
+                .flatten()
+                .any(|bank| matches!(bank, Bank::Float))
+                || (matches!(answered, Some(Bank::Float)) && reads_out);
             match (reads_float, operand_precision(opcode)) {
                 (true, None) => silent.push(opcode),
                 (false, Some(_)) => spoken.push(opcode),
@@ -1768,7 +1774,7 @@ mod tests {
     /// "a precision was stated".
     #[test]
     fn the_rows_that_read_one_precision_and_answer_another_are_the_two_that_change_it()
-    {
+     {
         let mut changing: Vec<Opcode> = Vec::new();
         for opcode in every_opcode() {
             let (Some(read), Some(answered)) =
@@ -1812,7 +1818,7 @@ mod tests {
     /// the slot it answers.
     #[test]
     fn the_families_that_read_a_float_are_named_and_so_are_the_ones_that_do_not()
-    {
+     {
         for (opcode, read) in [
             (Opcode::Feq32, Width::Low),
             (Opcode::Flteq64, Width::Whole),

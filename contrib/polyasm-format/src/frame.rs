@@ -152,7 +152,6 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::bank::nothing;
 
     /// Answers every opcode the registry holds, in wire order.
     ///
@@ -218,7 +217,7 @@ mod tests {
         for opcode in named {
             assert_eq!(
                 opcode.banks(),
-                nothing(),
+                crate::bank_slots!([]),
                 "{opcode:?} moves the frame and names a register file",
             );
         }
@@ -258,8 +257,20 @@ mod tests {
     fn a_body_releases_what_it_holds_and_no_more() {
         assert_eq!(released(Move { bytes: 0, held: 0 }), Some(0));
         assert_eq!(released(Move { bytes: 1, held: 0 }), None);
-        assert_eq!(released(Move { bytes: 16, held: 16 }), Some(0));
-        assert_eq!(released(Move { bytes: 17, held: 16 }), None);
+        assert_eq!(
+            released(Move {
+                bytes: 16,
+                held: 16
+            }),
+            Some(0)
+        );
+        assert_eq!(
+            released(Move {
+                bytes: 17,
+                held: 16
+            }),
+            None
+        );
         assert_eq!(released(Move { bytes: 8, held: 16 }), Some(8));
         assert_eq!(
             released(Move {

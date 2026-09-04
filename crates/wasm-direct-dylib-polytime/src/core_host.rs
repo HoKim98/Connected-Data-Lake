@@ -378,10 +378,10 @@ fn validate_inventory() -> CoreResult<()> {
 
 #[inline]
 fn value_matches(param: AbiParam, value: u64) -> bool {
-    if param.purpose() != Purpose::Normal || param.struct_size().is_some() {
+    if param.purpose != Purpose::Normal || param.struct_size.is_some() {
         return false;
     }
-    match (param.ty(), param.extension()) {
+    match (param.ty, param.extension) {
         (ScalarType::I8, Extension::Unsigned) => value <= 1,
         (ScalarType::I32, Extension::None) => value <= u32::MAX.to_u64(),
         (ScalarType::I64, Extension::None) => true,

@@ -642,8 +642,10 @@ mod tests {
             host
         }
 
-        let mut memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
-        let mut adapter = work_host(HostAdapter::adapting(RecordingHost::default()));
+        let mut memory =
+            Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut adapter =
+            work_host(HostAdapter::adapting(RecordingHost::default()));
 
         assert!(Host::supports_portable(&adapter, Id::EpipeSend));
         assert!(PortableHost::supports(&adapter, Id::EpipeSend));
@@ -663,7 +665,8 @@ mod tests {
 
     #[test]
     fn core_calls_preserve_direction_and_zero_copy_memory() {
-        let mut memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut memory =
+            Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
         let mut adapter = HostAdapter::adapting(RecordingHost::default());
 
         assert_eq!(
@@ -678,7 +681,9 @@ mod tests {
             3
         );
         assert_eq!(
-            memory.read(16, 3, Some(Site { function: 2, pc: 3 })).unwrap(),
+            memory
+                .read(16, 3, Some(Site { function: 2, pc: 3 }))
+                .unwrap(),
             &[0x5a; 3]
         );
         assert!(adapter.host().write);
@@ -707,7 +712,8 @@ mod tests {
 
     #[test]
     fn an_id_outside_the_family_refuses_instead_of_its_neighbour() {
-        let mut memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut memory =
+            Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
         let mut adapter = HostAdapter::adapting(RecordingHost::default());
         let site = Some(Site {
             function: 14,
@@ -736,7 +742,8 @@ mod tests {
 
     #[test]
     fn a_request_whose_shape_disagrees_with_its_operation_refuses() {
-        let mut memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut memory =
+            Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
         let mut host = UnsupportedPortableHost;
 
         assert_eq!(
@@ -763,7 +770,8 @@ mod tests {
 
     #[test]
     fn unsupported_bad_ranges_and_host_overflow_fail_closed() {
-        let mut memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut memory =
+            Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
         let mut adapter = HostAdapter::adapting(RecordingHost {
             overflow: true,
             ..RecordingHost::default()
@@ -771,7 +779,12 @@ mod tests {
 
         assert_eq!(
             adapter
-                .call(Id::RuntimeWake, &[0], &mut memory, Some(Site { function: 8, pc: 9 }))
+                .call(
+                    Id::RuntimeWake,
+                    &[0],
+                    &mut memory,
+                    Some(Site { function: 8, pc: 9 })
+                )
                 .unwrap_err()
                 .kind(),
             ErrorKind::UnsupportedSyscall

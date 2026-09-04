@@ -49,7 +49,9 @@ use ::polyasm_format::{
 };
 pub use ::polytime_core::{
     Result,
-    backend::{Backend, Extent, Reach, Reacher},
+    backend::{
+        Backend, Compiling, Directing, Extending, Extent, Reach, Reacher,
+    },
     capability::Capabilities,
     machine::{Emitter, Machine, Machines},
     placement::{Asked, Demands, Placed, Placement},
@@ -309,19 +311,19 @@ impl<M, L> Reacher for JitBackend<M, L> {
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "jit_extent",
         level = tracing::Level::INFO,
-        skip(self, program, plugin, capabilities),
+        skip(self, extending),
         err(Display),
     ))]
-    fn extent<G>(
-        &self,
-        program: &[u8],
-        reach: Reach,
-        plugin: &G,
-        capabilities: &Capabilities,
-    ) -> Result<Extent>
+    fn extent<G>(&self, extending: Extending<'_, [u8], G>) -> Result<Extent>
     where
         G: Guard + ?Sized,
     {
+        let Extending {
+            program,
+            reach,
+            plugin,
+            capabilities,
+        } = extending;
         let mut metrics = Metrics::default();
         let bodies = shape(program, &self.options.shape, &mut metrics)?;
         let mut counting = Counting {
@@ -346,20 +348,23 @@ impl<M, L> Reacher for JitBackend<M, L> {
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "jit_reach",
         level = tracing::Level::INFO,
-        skip(self, program, plugin, machine),
+        skip(self, directing),
         err(Display),
     ))]
     fn reach<G, D>(
         &self,
-        program: &[u8],
-        reach: Reach,
-        plugin: &G,
-        machine: &mut D,
+        directing: Directing<'_, [u8], G, D>,
     ) -> Result<usize>
     where
         G: Guard + ?Sized,
         D: Machine + ?Sized,
     {
+        let Directing {
+            program,
+            reach,
+            plugin,
+            machine,
+        } = directing;
         let mut metrics = Metrics::default();
         let bodies = shape(program, &self.options.shape, &mut metrics)?;
         let opened = self.walk(Walking {
@@ -403,15 +408,18 @@ where
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "jit_compile",
         level = tracing::Level::INFO,
-        skip(self, program, machines, placement),
+        skip(self, compiling),
         err(Display),
     ))]
     fn compile(
         &self,
-        program: &P,
-        machines: &Self::Machines,
-        placement: &Self::Placement,
+        compiling: Compiling<'_, P, Self>,
     ) -> Result<Self::Artifact> {
+        let Compiling {
+            program,
+            machines,
+            placement,
+        } = compiling;
         let mut placed = ::alloc::vec![
             Placed::Interpreted;
             program.records().to_usize()
@@ -426,16 +434,16 @@ where
     }
 
     /// Answers what [`Self::reach_ir`] would ask of a machine.
-    fn extent_ir<G>(
-        &self,
-        program: &P,
-        reach: Reach,
-        plugin: &G,
-        capabilities: &Capabilities,
-    ) -> Result<Extent>
+    fn extent_ir<G>(&self, extending: Extending<'_, P, G>) -> Result<Extent>
     where
         G: Guard + ?Sized,
     {
+        let Extending {
+            program,
+            reach,
+            plugin,
+            capabilities,
+        } = extending;
         let mut metrics = Metrics::default();
         let bodies = shape_ir(program, &self.options.shape, &mut metrics)?;
         let mut counting = Counting {
@@ -465,21 +473,24 @@ where
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "jit_reach_ir",
         level = tracing::Level::INFO,
-        skip(self, program, plugin, machine),
+        skip(self, directing),
         err(Display),
     ))]
     #[inline]
     fn reach_ir<G, D>(
         &self,
-        program: &P,
-        reach: Reach,
-        plugin: &G,
-        machine: &mut D,
+        directing: Directing<'_, P, G, D>,
     ) -> Result<usize>
     where
         G: Guard + ?Sized,
         D: Machine + ?Sized,
     {
+        let Directing {
+            program,
+            reach,
+            plugin,
+            machine,
+        } = directing;
         let mut metrics = Metrics::default();
         let bodies = shape_ir(program, &self.options.shape, &mut metrics)?;
         self.walk(Walking {

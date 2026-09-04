@@ -38,7 +38,7 @@ impl Encoder {
         verify(module)?;
 
         let mut payload = Writer::default();
-        for source in module.sources {
+        for source in &module.sources {
             let path_len = u16::try_from(source.path.len())
                 .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
             let contents_len = u32::try_from(source.contents.len())
@@ -53,9 +53,9 @@ impl Encoder {
                 return Err(Error::module(ErrorKind::InvalidSection));
             }
             payload.bytes(source.path.as_bytes());
-            payload.bytes(source.contents);
+            payload.bytes(&source.contents);
         }
-        for function in module.functions {
+        for function in &module.functions {
             encode_function(&mut payload, function)?;
         }
         let function_count = u32::try_from(module.functions.len())

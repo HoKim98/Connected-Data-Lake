@@ -412,20 +412,23 @@ fn relocations<
 /// The five rows are named because the registry does not separate them from
 /// `Jump`, which carries the same `Target` schema and reaches a step of this
 /// very record rather than another record. That is the one thing a name has
-/// to say here. How many registers stand before the distance is *not* named:
-/// it is `RegistersTarget(n)`'s own `n`, read off the schema, so a call row
-/// that changes how many arguments it passes moves this with it.
+/// to say here. How many registers stand before the distance is read off the
+/// schema and not off the opcode, so a call row that changes how many
+/// arguments it passes moves this with it. The four record schemas are named
+/// one by one because the format names them one by one: the arity was a
+/// payload byte once and is a variant now, so a schema this leaves out fails
+/// to compile rather than falling to an arm that answered for it.
 fn called_registers(opcode: Opcode) -> Option<usize> {
     match opcode {
-        Opcode::Call => Some(0),
-        Opcode::Call1 | Opcode::Call2 | Opcode::Call3 | Opcode::Call4 => {
-            match opcode.operand_layout() {
-                executable::OperandLayout::RegistersTarget(registers) => {
-                    Some(usize::from(registers))
-                }
-                _ => None,
-            }
-        }
+        Opcode::Call | Opcode::Call1 | Opcode::Call2 | Opcode::Call3
+        | Opcode::Call4 => match opcode.operand_layout() {
+            executable::OperandLayout::Record => Some(0),
+            executable::OperandLayout::OneRegisterRecord => Some(1),
+            executable::OperandLayout::TwoRegistersRecord => Some(2),
+            executable::OperandLayout::ThreeRegistersRecord => Some(3),
+            executable::OperandLayout::FourRegistersRecord => Some(4),
+            _ => None,
+        },
         _ => None,
     }
 }

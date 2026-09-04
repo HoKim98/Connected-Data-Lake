@@ -62,13 +62,13 @@ use ::polyasm_format::{Header, syscall::Id, work::Table};
 use ::polyasm_format::work::{Role, Work};
 use ::polytime_core::{
     Result,
-    backend::{Backend, Extent, Reach},
+    backend::{Backend, Directing, Extending, Extent, Reach},
     capability::Capabilities,
     environment::Environment,
     frontend::Frontend,
     machine::Machine,
     placement::Placement,
-    plugin::Plugin,
+    plugin::{Plugin, Transforming},
     portable::{
         container, decode,
         error::{Error, ErrorKind, InFunction, Result as PortableResult},
@@ -290,8 +290,12 @@ where
         reach: Reach,
         capabilities: &Capabilities,
     ) -> Result<Extent> {
-        self.backend
-            .extent_ir::<G>(program, reach, &self.plugin, capabilities)
+        self.backend.extent_ir(Extending {
+            capabilities,
+            plugin: &self.plugin,
+            program,
+            reach,
+        })
     }
 
     /// Makes whatever `reach` names runnable on one machine.
@@ -310,8 +314,12 @@ where
     where
         M: Machine + ?Sized,
     {
-        self.backend
-            .reach_ir::<G, M>(program, reach, &self.plugin, machine)
+        self.backend.reach_ir(Directing {
+            machine,
+            plugin: &self.plugin,
+            program,
+            reach,
+        })
     }
 
     /// Runs one source unit through the whole combination.
@@ -368,7 +376,10 @@ where
         program: &mut F::Output,
         capabilities: &Capabilities,
     ) -> Result<()> {
-        self.plugin.transform(program, capabilities)
+        self.plugin.transform(Transforming {
+            capabilities,
+            ir: program,
+        })
     }
 }
 

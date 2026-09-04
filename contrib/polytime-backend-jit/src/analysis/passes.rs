@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use ::polyasm_format::bank::Bank;
 use ::polyasm_format::executable::{ByteOrder, Opcode, OperandLayout};
-use ::polyasm_format::register::{Banked, Register};
+use ::polyasm_format::register::Register;
 use ::wasm_direct_core::primitive::{Primitive, ShortPrimitive, U64Primitive};
 
 use crate::analysis::{
@@ -73,21 +73,46 @@ pub fn access(opcode: Opcode) -> Option<Access> {
     })
 }
 
+/// One register named together with the file it indexes.
+///
+/// [`::polyasm_format::register::Banked`] states the file as a **type**, which
+/// is what an operand struct needs: a row's `lhs` is a float register or an
+/// integer one and never both, so the row's own declaration carries it and a
+/// float register written into an integer field is a compile error.
+///
+/// This pass asks the other question. It reads the file off the registry
+/// *beside* the register, and which file a given step writes is not known
+/// until that step is in hand, so the answer varies per step and a type
+/// parameter cannot carry it. The two are not the same statement and neither
+/// stands in for the other.
+///
+/// The file is carried and never assumed. A float load and an integer load of
+/// the same eight bytes at the same base and offset agree on every other
+/// field, so a cell keyed by register number alone answers the one out of the
+/// other.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Filed {
+    /// The file the register indexes.
+    bank: Bank,
+
+    /// The slot of that file.
+    register: Register,
+}
+
 /// Answers the register one step's first slot names.
 ///
 /// Slot zero is the value at every access the registry declares: an integer
-/// load answers `integers(2)`, a float one `two(Float, Integer)` and a vector
-/// one `two(Vector, Integer)`. So which file the value belongs to and which
+/// load answers `[Integer Integer]`, a float one `[Float Integer]` and a
+/// vector one `[Vector Integer]`. So which file the value belongs to and which
 /// the address does are the registry's answer and not something read off the
 /// opcode's spelling.
 ///
 /// A slot the registry leaves unnamed answers nothing. An atomic store names
 /// no destination and leaves its first slot empty, and a step like that writes
 /// something this cannot name rather than register zero.
-///
-fn names_first(step: &Step) -> Option<Banked> {
+fn names_first(step: &Step) -> Option<Filed> {
     let bank = (*step.opcode.banks().slots().first()?)?;
-    Some(Banked {
+    Some(Filed {
         bank,
         register: (*step.regs.first()?)?,
     })
@@ -132,7 +157,7 @@ enum Written {
     /// Nothing in the file changed.
     None,
     /// Exactly this register of this file changed.
-    One(Banked),
+    One(Filed),
     /// Something changed that this pass cannot name.
     Unknown,
 }
@@ -194,7 +219,10 @@ fn written(step: &Step) -> Written {
         | OperandLayout::ThreeRegisters => {
             names_first(step).map_or(Written::Unknown, Written::One)
         }
-        OperandLayout::RegistersTarget(_)
+        OperandLayout::OneRegisterRecord
+        | OperandLayout::TwoRegistersRecord
+        | OperandLayout::ThreeRegistersRecord
+        | OperandLayout::FourRegistersRecord
         | OperandLayout::TwoRegistersTarget
         | OperandLayout::RegisterImmediate8Target
         | OperandLayout::RegisterImmediate32Target
@@ -775,7 +803,7 @@ struct Cell {
     /// `Xmov`, which reads the integer file, and the number it is handed is
     /// a float register. Nothing about that is a vector problem; it is what a
     /// cell without a file does to the float bank.
-    held: Banked,
+    held: Filed,
     /// Whether that register is exactly what a load would answer.
     whole: bool,
     /// The store that wrote the cell, when nothing has read it since, and

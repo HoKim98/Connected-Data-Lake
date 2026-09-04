@@ -69,7 +69,7 @@
 /// arena instead, which is where a table has always been written.
 macro_rules! carried {
     ($selected:ident, $value:expr, (register $slot:literal)) => {
-        $selected.registers[$slot] = Some($value);
+        $selected.registers[$slot] = Some($value.register);
     };
     ($selected:ident, $value:expr, (signed)) => {
         $selected.immediate = i64::from($value);
@@ -132,7 +132,7 @@ pub(crate) use flattened;
 macro_rules! flattened_rows {
     (
         $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
-            => $banks:expr => $immediate:expr
+            => [$($banks:tt)*] => $immediate:expr
             $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
     ) => {
         /// Answers the flat selection one instruction's operands become.
@@ -167,6 +167,1206 @@ pub(crate) use flattened_rows;
 /// parameter reaches the body by expansion and a writer that has not gained
 /// one is named by the compiler at the call.
 macro_rules! spelled {
+    ([row_nothing] $name:ident [$($banks:tt)*] [$($attribute:tt)*] []) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let ::polyasm_format::operands::$name { .. } = row;
+            self.write(Opcode::$name, &[])?;
+            self.stepped()
+        }
+    };
+
+    ([row_site] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$site:ident: $site_kind:ty = $site_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "PolyASM's refusal carries no operand, so the guest program \
+             counter the registry names arrives here and is dropped: there \
+             is nowhere on the wire to put it, and inventing a place would \
+             be spelling an instruction the ISA has not got."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let $site = row.$site;
+            let _unwritten: $site_kind = $site;
+            self.write(Opcode::$name, &[])?;
+            self.stepped()
+        }
+    };
+
+    ([row_register] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write(Opcode::$name, &[row.$first.register.number()])?;
+            self.stepped()
+        }
+    };
+
+    ([row_ordinal] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$ordinal:ident: $ordinal_kind:ty = $ordinal_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write(Opcode::$name, &[row.$ordinal])?;
+            self.stepped()
+        }
+    };
+
+    ([row_two_registers] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $second:ident: $second_kind:ty = $second_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write(Opcode::$name, &[
+                row.$first.register.number(),
+                row.$second.register.number(),
+            ])?;
+            self.stepped()
+        }
+    };
+
+    ([row_three_registers] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $second:ident: $second_kind:ty = $second_source:tt,
+         $third:ident: $third_kind:ty = $third_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write(Opcode::$name, &[
+                row.$first.register.number(),
+                row.$second.register.number(),
+                row.$third.register.number(),
+            ])?;
+            self.stepped()
+        }
+    };
+
+    ([row_four_registers] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $second:ident: $second_kind:ty = $second_source:tt,
+         $third:ident: $third_kind:ty = $third_source:tt,
+         $fourth:ident: $fourth_kind:ty = $fourth_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write(Opcode::$name, &[
+                row.$first.register.number(),
+                row.$second.register.number(),
+                row.$third.register.number(),
+                row.$fourth.register.number(),
+            ])?;
+            self.stepped()
+        }
+    };
+
+    ([row_six_registers] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $second:ident: $second_kind:ty = $second_source:tt,
+         $third:ident: $third_kind:ty = $third_source:tt,
+         $fourth:ident: $fourth_kind:ty = $fourth_source:tt,
+         $fifth:ident: $fifth_kind:ty = $fifth_source:tt,
+         $sixth:ident: $sixth_kind:ty = $sixth_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write(Opcode::$name, &[
+                row.$first.register.number(),
+                row.$second.register.number(),
+                row.$third.register.number(),
+                row.$fourth.register.number(),
+                row.$fifth.register.number(),
+                row.$sixth.register.number(),
+            ])?;
+            self.stepped()
+        }
+    };
+
+    ([row_packed] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $second:ident: $second_kind:ty = $second_source:tt,
+         $third:ident: $third_kind:ty = $third_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let packed = self.packed([
+                row.$first.register.number(),
+                row.$second.register.number(),
+                row.$third.register.number(),
+            ])?;
+            self.write(Opcode::$name, &packed.to_le_bytes())?;
+            self.stepped()
+        }
+    };
+
+    ([row_packed_shift] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $second:ident: $second_kind:ty = $second_source:tt,
+         $by:ident: $by_kind:ty = $by_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let packed = self.packed_shift(
+                [row.$first.register.number(), row.$second.register.number()],
+                row.$by,
+            )?;
+            self.write(Opcode::$name, &packed.to_le_bytes())?;
+            self.stepped()
+        }
+    };
+
+    ([row_register_signed] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $immediate:ident: $immediate_kind:ty = $immediate_source:tt
+         $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "How many bytes the immediate takes is the width of the type \
+             the signature names it at, so the value's own sign is already \
+             in the bytes kept and the bytes past that width carry nothing \
+             the narrower spelling loses."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let opcode = Opcode::$name;
+            let widened = i64::from(row.$immediate);
+            let bytes = widened.to_le_bytes();
+            let Some(carried) = bytes.get(..size_of::<$immediate_kind>())
+            else {
+                bail!(
+                    InvalidData,
+                    "{opcode:?} spells an immediate wider than the eight \
+                     bytes a step carries"
+                )
+            };
+            self.write_runs(
+                opcode,
+                &[&[row.$first.register.number()], carried],
+                NOTHING_RESERVED,
+            )?;
+            self.stepped()
+        }
+    };
+
+    ([row_register_word] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $value:ident: $value_kind:ty = $value_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write_runs(
+                Opcode::$name,
+                &[&[row.$first.register.number()], &row.$value.to_le_bytes()],
+                NOTHING_RESERVED,
+            )?;
+            self.stepped()
+        }
+    };
+
+    ([row_register_wide] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $value:ident: $value_kind:ty = $value_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write_runs(
+                Opcode::$name,
+                &[&[row.$first.register.number()], &row.$value.to_le_bytes()],
+                NOTHING_RESERVED,
+            )?;
+            self.stepped()
+        }
+    };
+
+    ([row_two_registers_byte] $name:ident [$($banks:tt)*]
+        [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $second:ident: $second_kind:ty = $second_source:tt,
+         $immediate:ident: $immediate_kind:ty = $immediate_source:tt
+         $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write(Opcode::$name, &[
+                row.$first.register.number(),
+                row.$second.register.number(),
+                row.$immediate,
+            ])?;
+            self.stepped()
+        }
+    };
+
+    ([row_two_registers_signed] $name:ident [$($banks:tt)*]
+        [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $second:ident: $second_kind:ty = $second_source:tt,
+         $immediate:ident: $immediate_kind:ty = $immediate_source:tt
+         $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write(Opcode::$name, &[
+                row.$first.register.number(),
+                row.$second.register.number(),
+                row.$immediate.cast_unsigned(),
+            ])?;
+            self.stepped()
+        }
+    };
+
+    ([row_two_registers_word] $name:ident [$($banks:tt)*]
+        [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $second:ident: $second_kind:ty = $second_source:tt,
+         $immediate:ident: $immediate_kind:ty = $immediate_source:tt
+         $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write_runs(
+                Opcode::$name,
+                &[
+                    &[row.$first.register.number(), row.$second.register.number()],
+                    &row.$immediate.to_le_bytes(),
+                ],
+                NOTHING_RESERVED,
+            )?;
+            self.stepped()
+        }
+    };
+
+    ([row_three_registers_byte] $name:ident [$($banks:tt)*]
+        [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $second:ident: $second_kind:ty = $second_source:tt,
+         $third:ident: $third_kind:ty = $third_source:tt,
+         $immediate:ident: $immediate_kind:ty = $immediate_source:tt
+         $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write(Opcode::$name, &[
+                row.$first.register.number(),
+                row.$second.register.number(),
+                row.$third.register.number(),
+                row.$immediate,
+            ])?;
+            self.stepped()
+        }
+    };
+
+    ([row_three_registers_wide] $name:ident [$($banks:tt)*]
+        [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $second:ident: $second_kind:ty = $second_source:tt,
+         $third:ident: $third_kind:ty = $third_source:tt,
+         $mask:ident: $mask_kind:ty = $mask_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write_runs(
+                Opcode::$name,
+                &[
+                    &[
+                        row.$first.register.number(),
+                        row.$second.register.number(),
+                        row.$third.register.number(),
+                    ],
+                    &row.$mask.to_le_bytes(),
+                ],
+                NOTHING_RESERVED,
+            )?;
+            self.stepped()
+        }
+    };
+
+    ([row_frame_saved] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$extent:ident: $extent_kind:ty = $extent_source:tt,
+         $preserved:ident: $preserved_kind:ty = $preserved_source:tt
+         $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "The extent and the bank are two numbers and the wire carries \
+             one, and which half is which is `polyasm-format`'s answer \
+             rather than this machine's."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let opcode = Opcode::$name;
+            let extent = row.$extent;
+            let preserved = row.$preserved;
+            let Some(word) = carried(FrameSave {
+                extent_bytes: extent,
+                preserved_mask: preserved,
+            }) else {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} carries an extent of {extent} beside the \
+                     bank {preserved:#x}, and its word holds neither"
+                )
+            };
+            self.write(opcode, &word.to_le_bytes())?;
+            self.stepped()
+        }
+    };
+
+    ([row_reservation] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$bytes:ident: $bytes_kind:ty = $bytes_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "A reservation of zero bytes moves the stack by nothing, and \
+             whether one is written at all is \
+             [`crate::options::PolyasmMachineOptions::elide_empty_reservations`]. \
+             The step is counted either way: it is a step the backend \
+             directed, and a landing that names it names the counter the \
+             next instruction is fetched at."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            if row.$bytes != 0 || !self.options.elide_empty_reservations {
+                self.write(Opcode::$name, &row.$bytes.to_le_bytes())?;
+            }
+            self.stepped()
+        }
+    };
+
+    ([row_address_offset_load] $name:ident [$($banks:tt)*]
+        [$($attribute:tt)*]
+        [$value:ident: $value_kind:ty = $value_source:tt,
+         $base:ident: $base_kind:ty = $base_source:tt,
+         $displacement:ident: $displacement_kind:ty
+             = $displacement_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "A load names the register it defines before the address it \
+             reads, which is the one thing that separates this from the \
+             store beside it."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write_runs(
+                Opcode::$name,
+                &[
+                    &[row.$value.register.number()],
+                    &[row.$base.register.number()],
+                    &row.$displacement.to_le_bytes(),
+                ],
+                NOTHING_RESERVED,
+            )?;
+            self.stepped()
+        }
+    };
+
+    ([row_address_offset_store] $name:ident [$($banks:tt)*]
+        [$($attribute:tt)*]
+        [$value:ident: $value_kind:ty = $value_source:tt,
+         $base:ident: $base_kind:ty = $base_source:tt,
+         $displacement:ident: $displacement_kind:ty
+             = $displacement_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "A store names the register it reads last, so its value trails \
+             the word rather than leading it."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write_runs(
+                Opcode::$name,
+                &[
+                    &[row.$base.register.number()],
+                    &row.$displacement.to_le_bytes(),
+                    &[row.$value.register.number()],
+                ],
+                NOTHING_RESERVED,
+            )?;
+            self.stepped()
+        }
+    };
+
+    ([row_address_indexed_load] $name:ident [$($banks:tt)*]
+        [$($attribute:tt)*]
+        [$value:ident: $value_kind:ty = $value_source:tt,
+         $base:ident: $base_kind:ty = $base_source:tt,
+         $index:ident: $index_kind:ty = $index_source:tt,
+         $scale:ident: $scale_kind:ty = $scale_source:tt,
+         $displacement:ident: $displacement_kind:ty
+             = $displacement_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "The order is the decoder's: three registers, the scale byte, \
+             then the signed word."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write_runs(
+                Opcode::$name,
+                &[
+                    &[row.$value.register.number()],
+                    &[row.$base.register.number()],
+                    &[row.$index.register.number()],
+                    &[row.$scale],
+                    &row.$displacement.to_le_bytes(),
+                ],
+                NOTHING_RESERVED,
+            )?;
+            self.stepped()
+        }
+    };
+
+    ([row_address_indexed_store] $name:ident [$($banks:tt)*]
+        [$($attribute:tt)*]
+        [$value:ident: $value_kind:ty = $value_source:tt,
+         $base:ident: $base_kind:ty = $base_source:tt,
+         $index:ident: $index_kind:ty = $index_source:tt,
+         $scale:ident: $scale_kind:ty = $scale_source:tt,
+         $displacement:ident: $displacement_kind:ty
+             = $displacement_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "The value register trails the address it is written through."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write_runs(
+                Opcode::$name,
+                &[
+                    &[row.$base.register.number()],
+                    &[row.$index.register.number()],
+                    &[row.$scale],
+                    &row.$displacement.to_le_bytes(),
+                    &[row.$value.register.number()],
+                ],
+                NOTHING_RESERVED,
+            )?;
+            self.stepped()
+        }
+    };
+
+    ([row_address_guarded_load] $name:ident [$($banks:tt)*]
+        [$($attribute:tt)*]
+        [$value:ident: $value_kind:ty = $value_source:tt,
+         $memory:ident: $memory_kind:ty = $memory_source:tt,
+         $bound:ident: $bound_kind:ty = $bound_source:tt,
+         $address:ident: $address_kind:ty = $address_source:tt,
+         $displacement:ident: $displacement_kind:ty
+             = $displacement_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "The value register leads the packed word the three address \
+             registers ride inside."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let opcode = Opcode::$name;
+            let displacement = row.$displacement;
+            let Ok(immediate) = u16::try_from(displacement) else {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} carries sixteen bits beside its registers \
+                     and is given {displacement}"
+                )
+            };
+            let named = GuardedRegisters {
+                address: row.$address.register,
+                base: row.$memory.register,
+                bound: row.$bound.register,
+            };
+            let Some(word) = named.into_word(immediate) else {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} names a register the guarded word cannot \
+                     hold"
+                )
+            };
+            self.write_runs(
+                opcode,
+                &[&[row.$value.register.number()], &word.to_le_bytes()],
+                NOTHING_RESERVED,
+            )?;
+            self.stepped()
+        }
+    };
+
+    ([row_address_guarded_store] $name:ident [$($banks:tt)*]
+        [$($attribute:tt)*]
+        [$value:ident: $value_kind:ty = $value_source:tt,
+         $memory:ident: $memory_kind:ty = $memory_source:tt,
+         $bound:ident: $bound_kind:ty = $bound_source:tt,
+         $address:ident: $address_kind:ty = $address_source:tt,
+         $displacement:ident: $displacement_kind:ty
+             = $displacement_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "The value register trails the packed word the three address \
+             registers ride inside."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let opcode = Opcode::$name;
+            let displacement = row.$displacement;
+            let Ok(immediate) = u16::try_from(displacement) else {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} carries sixteen bits beside its registers \
+                     and is given {displacement}"
+                )
+            };
+            let named = GuardedRegisters {
+                address: row.$address.register,
+                base: row.$memory.register,
+                bound: row.$bound.register,
+            };
+            let Some(word) = named.into_word(immediate) else {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} names a register the guarded word cannot \
+                     hold"
+                )
+            };
+            self.write_runs(
+                opcode,
+                &[&word.to_le_bytes(), &[row.$value.register.number()]],
+                NOTHING_RESERVED,
+            )?;
+            self.stepped()
+        }
+    };
+
+    ([row_atomic_load] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$into:ident: $into_kind:ty = $into_source:tt,
+         $base:ident: $base_kind:ty = $base_source:tt,
+         $displacement:ident: $displacement_kind:ty
+             = $displacement_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "An indivisible load names no source."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write_runs(
+                Opcode::$name,
+                &[
+                    &[row.$into.register.number(), row.$base.register.number()],
+                    &row.$displacement.to_le_bytes(),
+                ],
+                NOTHING_RESERVED,
+            )?;
+            self.stepped()
+        }
+    };
+
+    ([row_atomic_store] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$base:ident: $base_kind:ty = $base_source:tt,
+         $displacement:ident: $displacement_kind:ty = $displacement_source:tt,
+         $operand:ident: $operand_kind:ty = $operand_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "An indivisible store names no destination."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write_runs(
+                Opcode::$name,
+                &[
+                    &[row.$base.register.number()],
+                    &row.$displacement.to_le_bytes(),
+                    &[row.$operand.register.number()],
+                ],
+                NOTHING_RESERVED,
+            )?;
+            self.stepped()
+        }
+    };
+
+    ([row_atomic_modify] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$into:ident: $into_kind:ty = $into_source:tt,
+         $base:ident: $base_kind:ty = $base_source:tt,
+         $displacement:ident: $displacement_kind:ty = $displacement_source:tt,
+         $operand:ident: $operand_kind:ty = $operand_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "An indivisible read-modify-write names both a destination and \
+             a source."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            self.write_runs(
+                Opcode::$name,
+                &[
+                    &[row.$into.register.number(), row.$base.register.number()],
+                    &row.$displacement.to_le_bytes(),
+                    &[row.$operand.register.number()],
+                ],
+                NOTHING_RESERVED,
+            )?;
+            self.stepped()
+        }
+    };
+
+    ([row_target] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$target:ident: $target_kind:ty = $target_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "The four distance bytes are left zero and noted, because the \
+             step named may not be directed yet; the notes are walked once \
+             every landing in the record is known."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let origin = self.pc;
+            let at =
+                self.write_runs(Opcode::$name, &[], DISPLACEMENT_BYTES)?;
+            self.note(Noting {
+                at,
+                origin,
+                step: row.$target,
+            })?;
+            self.stepped()
+        }
+    };
+
+    ([row_register_target] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $target:ident: $target_kind:ty = $target_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "One register leads the four distance bytes, which are left \
+             zero and noted."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let named = [row.$first.register.number()];
+            let origin = self.pc;
+            let at = self.write_runs(
+                Opcode::$name,
+                &[&named],
+                DISPLACEMENT_BYTES,
+            )?;
+            self.note(Noting {
+                at: at.saturating_add(named.len()),
+                origin,
+                step: row.$target,
+            })?;
+            self.stepped()
+        }
+    };
+
+    ([row_two_registers_target] $name:ident [$($banks:tt)*]
+        [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $second:ident: $second_kind:ty = $second_source:tt,
+         $target:ident: $target_kind:ty = $target_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "Two compared registers lead the four distance bytes, which are \
+             left zero and noted."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let named = [row.$first.register.number(), row.$second.register.number()];
+            let origin = self.pc;
+            let at = self.write_runs(
+                Opcode::$name,
+                &[&named],
+                DISPLACEMENT_BYTES,
+            )?;
+            self.note(Noting {
+                at: at.saturating_add(named.len()),
+                origin,
+                step: row.$target,
+            })?;
+            self.stepped()
+        }
+    };
+
+    ([row_byte_target] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $immediate:ident: $immediate_kind:ty = $immediate_source:tt,
+         $target:ident: $target_kind:ty = $target_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "A register and the one byte it is compared against lead the \
+             four distance bytes, which are left zero and noted."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let named = [row.$first.register.number(), row.$immediate];
+            let origin = self.pc;
+            let at = self.write_runs(
+                Opcode::$name,
+                &[&named],
+                DISPLACEMENT_BYTES,
+            )?;
+            self.note(Noting {
+                at: at.saturating_add(named.len()),
+                origin,
+                step: row.$target,
+            })?;
+            self.stepped()
+        }
+    };
+
+    ([row_word_target] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $immediate:ident: $immediate_kind:ty = $immediate_source:tt,
+         $target:ident: $target_kind:ty = $target_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "A register and the word it is compared against lead the four \
+             distance bytes, which are left zero and noted."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let head = [row.$first.register.number()];
+            let compared = row.$immediate.to_le_bytes();
+            let named = head.len().saturating_add(compared.len());
+            let origin = self.pc;
+            let at = self.write_runs(
+                Opcode::$name,
+                &[&head, &compared],
+                DISPLACEMENT_BYTES,
+            )?;
+            self.note(Noting {
+                at: at.saturating_add(named),
+                origin,
+                step: row.$target,
+            })?;
+            self.stepped()
+        }
+    };
+
+    ([row_called] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$record:ident: $record_kind:ty = $record_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "A record cannot place another record, so the four bytes are \
+             left zero and a call is recorded against whoever owes them."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let origin = self.pc;
+            let at =
+                self.write_runs(Opcode::$name, &[], DISPLACEMENT_BYTES)?;
+            self.relocate(Relocating {
+                at,
+                origin,
+                record: row.$record,
+            })?;
+            self.stepped()
+        }
+    };
+
+    ([row_called_one] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $record:ident: $record_kind:ty = $record_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "One argument register leads the four bytes a linker owes."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let named = [row.$first.register.number()];
+            let origin = self.pc;
+            let at = self.write_runs(
+                Opcode::$name,
+                &[&named],
+                DISPLACEMENT_BYTES,
+            )?;
+            self.relocate(Relocating {
+                at,
+                origin,
+                record: row.$record,
+            })?;
+            self.stepped()
+        }
+    };
+
+    ([row_called_two] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $second:ident: $second_kind:ty = $second_source:tt,
+         $record:ident: $record_kind:ty = $record_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "Two argument registers lead the four bytes a linker owes."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let named = [row.$first.register.number(), row.$second.register.number()];
+            let origin = self.pc;
+            let at = self.write_runs(
+                Opcode::$name,
+                &[&named],
+                DISPLACEMENT_BYTES,
+            )?;
+            self.relocate(Relocating {
+                at,
+                origin,
+                record: row.$record,
+            })?;
+            self.stepped()
+        }
+    };
+
+    ([row_called_three] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $second:ident: $second_kind:ty = $second_source:tt,
+         $third:ident: $third_kind:ty = $third_source:tt,
+         $record:ident: $record_kind:ty = $record_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "Three argument registers lead the four bytes a linker owes."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let named = [
+                row.$first.register.number(),
+                row.$second.register.number(),
+                row.$third.register.number(),
+            ];
+            let origin = self.pc;
+            let at = self.write_runs(
+                Opcode::$name,
+                &[&named],
+                DISPLACEMENT_BYTES,
+            )?;
+            self.relocate(Relocating {
+                at,
+                origin,
+                record: row.$record,
+            })?;
+            self.stepped()
+        }
+    };
+
+    ([row_called_four] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $second:ident: $second_kind:ty = $second_source:tt,
+         $third:ident: $third_kind:ty = $third_source:tt,
+         $fourth:ident: $fourth_kind:ty = $fourth_source:tt,
+         $record:ident: $record_kind:ty = $record_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "Four argument registers lead the four bytes a linker owes."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let named = [
+                row.$first.register.number(),
+                row.$second.register.number(),
+                row.$third.register.number(),
+                row.$fourth.register.number(),
+            ];
+            let origin = self.pc;
+            let at = self.write_runs(
+                Opcode::$name,
+                &[&named],
+                DISPLACEMENT_BYTES,
+            )?;
+            self.relocate(Relocating {
+                at,
+                origin,
+                record: row.$record,
+            })?;
+            self.stepped()
+        }
+    };
+
+    ([row_jump_table] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$index:ident: $index_kind:ty = $index_source:tt,
+         $arms:ident: $arms_kind:ty = $arms_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "The register, the arm count and one distance per arm, each \
+             measured from its own four bytes rather than from the \
+             instruction, which is where the decoder reads each of them \
+             from."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let opcode = Opcode::$name;
+            let arms = row.$arms;
+            let Some(count) = u32::try_from_usize(arms.len()) else {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} names more arms than it counts"
+                )
+            };
+            if arms.is_empty() {
+                bail!(InvalidInput, "{opcode:?} names no arm at all")
+            }
+            let counted = count.to_le_bytes();
+            let header = size_of::<u8>().saturating_add(counted.len());
+            let Some(header_pc) = u32::try_from_usize(header) else {
+                bail!(
+                    InvalidData,
+                    "{opcode:?} spells a header no counter holds"
+                )
+            };
+            let origin = self.pc;
+            let at = self.write_runs(
+                opcode,
+                &[&[row.$index.register.number()], &counted],
+                DISPLACEMENT_BYTES.saturating_mul(arms.len()),
+            )?;
+            let arm_origin = origin
+                .saturating_add(u32::from(Self::operand_offset()))
+                .saturating_add(header_pc);
+            for (index, arm) in arms.iter().enumerate() {
+                let Some(step) = arm else {
+                    bail!(
+                        InvalidData,
+                        "{opcode:?} names arm {index} with no landing"
+                    )
+                };
+                let taken = DISPLACEMENT_BYTES.saturating_mul(index);
+                let Some(reached) = u32::try_from_usize(taken) else {
+                    bail!(
+                        InvalidData,
+                        "{opcode:?} names more arms than it holds"
+                    )
+                };
+                self.note(Noting {
+                    at: at.saturating_add(header).saturating_add(taken),
+                    origin: arm_origin.saturating_add(reached),
+                    step: *step,
+                })?;
+            }
+            self.stepped()
+        }
+    };
+
+    ([row_constant] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
+        [$first:ident: $first_kind:ty = $first_source:tt,
+         $value:ident: $value_kind:ty = $value_source:tt $(,)?]) => {
+        #[doc = concat!(
+            "Writes the registry row spelled `", stringify!($name), "`.\n\n",
+            "The one place this machine departs from the row it is \
+             directed: a value of zero or one has an instruction of its own \
+             and a value that fits in fewer bytes has a narrower spelling, \
+             and both are the same value written shorter. Which one is \
+             written is [`crate::options::PolyasmMachineOptions`]'s answer, \
+             so a caller comparing two emissions can turn the choice off \
+             and see the spelling it directed.\n\n",
+            "It only ever narrows. Widening a directed row would be this \
+             machine answering a row with a different row of the same \
+             family, which is the one thing the identity case may not do."
+        )]
+        $($attribute)*
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            row: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> Result<()> {
+            let opcode = Opcode::$name;
+            let register = row.$first.register.number();
+            let widened = i64::from(row.$value);
+            if self.options.special_constants {
+                if widened == 0 {
+                    self.write(Opcode::Xzero, &[register])?;
+                    return self.stepped();
+                }
+                if widened == 1 {
+                    self.write(Opcode::Xone, &[register])?;
+                    return self.stepped();
+                }
+            }
+            if self.options.narrow_constants {
+                if let Ok(narrow) = i8::try_from(widened) {
+                    self.write_runs(
+                        Opcode::Xconst8,
+                        &[&[register], &narrow.to_le_bytes()],
+                        NOTHING_RESERVED,
+                    )?;
+                    return self.stepped();
+                }
+                if let Ok(narrow) = i16::try_from(widened) {
+                    self.write_runs(
+                        Opcode::Xconst16,
+                        &[&[register], &narrow.to_le_bytes()],
+                        NOTHING_RESERVED,
+                    )?;
+                    return self.stepped();
+                }
+                if let Ok(narrow) = i32::try_from(widened) {
+                    self.write_runs(
+                        Opcode::Xconst32,
+                        &[&[register], &narrow.to_le_bytes()],
+                        NOTHING_RESERVED,
+                    )?;
+                    return self.stepped();
+                }
+            }
+            let bytes = widened.to_le_bytes();
+            let Some(carried) = bytes.get(..size_of::<$value_kind>()) else {
+                bail!(
+                    InvalidData,
+                    "{opcode:?} spells an immediate wider than the eight \
+                     bytes a step carries"
+                )
+            };
+            self.write_runs(
+                opcode,
+                &[&[register], carried],
+                NOTHING_RESERVED,
+            )?;
+            self.stepped()
+        }
+    };
+
     ([$writer:ident] $name:ident [$($banks:tt)*] [$($attribute:tt)*] []) => {
         #[doc = concat!(
             "Writes the registry row spelled `", stringify!($name), "`."
@@ -205,7 +1405,7 @@ pub(crate) use spelled;
 macro_rules! emitted {
     (
         $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
-            => $banks:expr => $immediate:expr
+            => [$($banks:tt)*] => $immediate:expr
             $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
     ) => {
         $($crate::rows::emitted!(
@@ -296,24 +1496,24 @@ macro_rules! emitted {
     (@row $name:ident Target $($rest:tt)*) => {
         $crate::rows::emitted!(@spell row_target $name Target);
     };
-    (@row $name:ident RegistersTarget(1) $($rest:tt)*) => {
+    (@row $name:ident OneRegisterRecord $($rest:tt)*) => {
         $crate::rows::emitted!(
-            @spell row_called_one $name RegistersTarget(1)
+            @spell row_called_one $name OneRegisterRecord
         );
     };
-    (@row $name:ident RegistersTarget(2) $($rest:tt)*) => {
+    (@row $name:ident TwoRegistersRecord $($rest:tt)*) => {
         $crate::rows::emitted!(
-            @spell row_called_two $name RegistersTarget(2)
+            @spell row_called_two $name TwoRegistersRecord
         );
     };
-    (@row $name:ident RegistersTarget(3) $($rest:tt)*) => {
+    (@row $name:ident ThreeRegistersRecord $($rest:tt)*) => {
         $crate::rows::emitted!(
-            @spell row_called_three $name RegistersTarget(3)
+            @spell row_called_three $name ThreeRegistersRecord
         );
     };
-    (@row $name:ident RegistersTarget(4) $($rest:tt)*) => {
+    (@row $name:ident FourRegistersRecord $($rest:tt)*) => {
         $crate::rows::emitted!(
-            @spell row_called_four $name RegistersTarget(4)
+            @spell row_called_four $name FourRegistersRecord
         );
     };
     (@row $name:ident Register $($rest:tt)*) => {

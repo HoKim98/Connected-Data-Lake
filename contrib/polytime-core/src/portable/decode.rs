@@ -178,7 +178,10 @@ impl Program {
                 | OperandLayout::Site
                 | OperandLayout::Target
                 | OperandLayout::Record
-                | OperandLayout::RegistersTarget(_)
+                | OperandLayout::OneRegisterRecord
+                | OperandLayout::TwoRegistersRecord
+                | OperandLayout::ThreeRegistersRecord
+                | OperandLayout::FourRegistersRecord
                 | OperandLayout::Register
                 | OperandLayout::RegisterIndirect
                 | OperandLayout::RegisterTarget
@@ -593,17 +596,26 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
         OperandLayout::Record => {
             instruction.immediate = i64::from(cursor.target(pc)?);
         }
-        OperandLayout::RegistersTarget(registers) => {
-            let named = instruction
-                .regs
-                .get_mut(..usize::from(registers))
-                .ok_or_else(|| invalid(Site {
-                function: cursor.function,
-                pc,
-            }))?;
-            for register in named {
-                *register = Some(cursor.reg()?);
-            }
+        OperandLayout::OneRegisterRecord => {
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.immediate = i64::from(cursor.target(pc)?);
+        }
+        OperandLayout::TwoRegistersRecord => {
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.regs[1] = Some(cursor.reg()?);
+            instruction.immediate = i64::from(cursor.target(pc)?);
+        }
+        OperandLayout::ThreeRegistersRecord => {
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.regs[1] = Some(cursor.reg()?);
+            instruction.regs[2] = Some(cursor.reg()?);
+            instruction.immediate = i64::from(cursor.target(pc)?);
+        }
+        OperandLayout::FourRegistersRecord => {
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.regs[1] = Some(cursor.reg()?);
+            instruction.regs[2] = Some(cursor.reg()?);
+            instruction.regs[3] = Some(cursor.reg()?);
             instruction.immediate = i64::from(cursor.target(pc)?);
         }
         OperandLayout::Register => {
@@ -910,7 +922,10 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
             let target = u32::try_from(instruction.immediate).ok();
             let resolved = match instruction.opcode.operand_layout() {
                 OperandLayout::Record
-                | OperandLayout::RegistersTarget(_) => match target {
+                | OperandLayout::OneRegisterRecord
+                | OperandLayout::TwoRegistersRecord
+                | OperandLayout::ThreeRegistersRecord
+                | OperandLayout::FourRegistersRecord => match target {
                     Some(target) if entries.binary_search(&target).is_ok() => {
                         index_of(target)
                     }
@@ -1723,7 +1738,10 @@ mod tests {
             | OperandLayout::Site
             | OperandLayout::Target
             | OperandLayout::Record
-            | OperandLayout::RegistersTarget(_)
+            | OperandLayout::OneRegisterRecord
+            | OperandLayout::TwoRegistersRecord
+            | OperandLayout::ThreeRegistersRecord
+            | OperandLayout::FourRegistersRecord
             | OperandLayout::Register
             | OperandLayout::RegisterIndirect
             | OperandLayout::RegisterTarget
@@ -2002,7 +2020,10 @@ mod tests {
                 | OperandLayout::Site
                 | OperandLayout::Target
                 | OperandLayout::Record
-                | OperandLayout::RegistersTarget(_)
+                | OperandLayout::OneRegisterRecord
+                | OperandLayout::TwoRegistersRecord
+                | OperandLayout::ThreeRegistersRecord
+                | OperandLayout::FourRegistersRecord
                 | OperandLayout::Register
                 | OperandLayout::RegisterIndirect
                 | OperandLayout::RegisterTarget

@@ -14,7 +14,9 @@ use ::polyasm_format::{
     access::access, bank::Bank, executable::Opcode, saved,
 };
 use ::polytime_core::{Result, portable::abi::STACK_POINTER};
-use ::polytime_machine_polyasm::Body;
+use ::polytime_machine_polyasm::{
+    Body, BrIf, PopFrameRestore, PushFrameSave, StackAlloc32, StackFree32,
+};
 use ::wasm_direct_core::{
     error::bail,
     primitive::{Primitive, ShortPrimitive},
@@ -652,6 +654,192 @@ struct Compared<'ctx> {
 
     /// The register width both sides occupy.
     width: Vector,
+}
+
+/// The two blocks one edge of the control flow stands between.
+///
+/// Both halves are blocks of the same body, so a positional pair let a caller
+/// name the block an edge leaves where the block it enters belonged and carry
+/// the phi moves of the wrong side. Named fields make that exchange a
+/// compile error rather than a body that links and answers a value no path
+/// ever wrote.
+#[derive(Copy, Clone, Debug)]
+struct Crossed<'ctx> {
+    /// The block the edge leaves.
+    from: BasicBlock<'ctx>,
+
+    /// The block the edge enters.
+    to: BasicBlock<'ctx>,
+}
+
+/// The place one taken edge is given to carry its phi moves in.
+///
+/// The pair this replaces was `(usize, bool)`, where the reader of a call site
+/// had nothing but the position to say which half was the label. The label of
+/// a block and the answer to "has this still to be bound" are two different
+/// facts about one place, and only one of them is a number.
+#[derive(Copy, Clone, Debug)]
+struct Landing {
+    /// The label the edge reaches.
+    label: usize,
+
+    /// Whether the label is one this edge has still to bind itself.
+    ///
+    /// False where the label is the entered block's own, which the block's
+    /// own selection binds; true where the edge opened a place of its own
+    /// because the block it enters carries phis.
+    binding: bool,
+}
+
+/// One taken edge, and the place it was given.
+#[derive(Copy, Clone, Debug)]
+struct Settling<'ctx> {
+    /// The two blocks the edge stands between.
+    crossed: Crossed<'ctx>,
+
+    /// The place the edge carries its phi moves in.
+    landing: Landing,
+}
+
+/// Two blocks of one layout, asked which of them the other is entered
+/// through.
+///
+/// Both are indices into the same layout, so the question reads the same
+/// either way round and answers the opposite thing.
+#[derive(Copy, Clone, Debug)]
+struct Dominating {
+    /// The block every path is asked to pass through.
+    above: usize,
+
+    /// The block those paths are asked to reach.
+    below: usize,
+}
+
+/// Two blocks of one layout, asked for the nearest block both are entered
+/// through.
+struct Meeting<'a> {
+    /// Each block's immediate dominator, by the layout's own numbering.
+    idom: &'a [Option<usize>],
+
+    /// One of the two blocks.
+    left: usize,
+
+    /// The other.
+    right: usize,
+}
+
+/// One frame slot, asked for by what it holds and what it is rounded to.
+///
+/// Both are byte counts of the same type, and a call that exchanged them
+/// reserved an alignment's worth of bytes rounded up to a value's width —
+/// which is a frame that lays out, links, and overlaps two values.
+#[derive(Copy, Clone, Debug)]
+struct Reserving {
+    /// How many bits the value the slot holds occupies.
+    width: u32,
+
+    /// The byte alignment the slot's offset is rounded up to.
+    align: u32,
+}
+
+/// One register written into the frame slot a value is given.
+///
+/// The offset and the width are both byte counts of one type, and a call that
+/// exchanged them stored a value at the offset its own width names — which is
+/// a frame that lays out and holds a value nobody can read back.
+#[derive(Copy, Clone, Debug)]
+struct Spilling {
+    /// Where in the frame the slot stands.
+    offset: u32,
+
+    /// How many bits the value occupies.
+    width: u32,
+
+    /// Which register file the value is read out of.
+    bank: Bank,
+
+    /// The register holding it.
+    register: u8,
+}
+
+/// One value copied from one register to another, in the file its class
+/// names.
+///
+/// The two registers are one type and the class travelled as an unnamed pair,
+/// so a call site said neither which register was written nor which half of
+/// the pair was the width.
+#[derive(Copy, Clone, Debug)]
+struct Moving {
+    /// How many bits the value occupies.
+    width: u32,
+
+    /// Which register file holds it.
+    bank: Bank,
+
+    /// The register the value is written to.
+    destination: u8,
+
+    /// The register the value is read from.
+    source: u8,
+}
+
+/// The two types one bitcast stands between.
+#[derive(Copy, Clone, Debug)]
+struct Crossing<'ctx> {
+    /// The type the value is read as.
+    from: Option<BasicTypeEnum<'ctx>>,
+
+    /// The type it is written as.
+    into: Option<BasicTypeEnum<'ctx>>,
+}
+
+/// One address in hand, and the signed distance added to it.
+#[derive(Copy, Clone, Debug)]
+struct Displacing {
+    /// The register the sum is written to.
+    destination: u8,
+
+    /// The register the address is read from.
+    base: u8,
+
+    /// The distance added to it.
+    constant: i64,
+}
+
+/// One narrow float made into the integer its ordering is read from.
+#[derive(Copy, Clone, Debug)]
+struct Keying {
+    /// The register the float's bits stand in.
+    held: u8,
+
+    /// The register the key is written to.
+    into: u8,
+}
+
+/// One low word and the sign standing above it, spread over a whole value.
+#[derive(Copy, Clone, Debug)]
+struct Spreading {
+    /// The value's lowest half.
+    low: i64,
+
+    /// The half every register above the lowest carries.
+    sign: i64,
+
+    /// How many halves the value occupies.
+    halves: usize,
+}
+
+/// How one call's arguments divide between the window and the caller's frame.
+///
+/// Both halves are counts, and the pair this replaces said which was which by
+/// position alone at three call sites that each named them differently.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Divided {
+    /// How many arguments the window carries.
+    pub(crate) carried: usize,
+
+    /// How many stand in the block the last window register addresses.
+    pub(crate) spilled: usize,
 }
 
 /// What the plan's seating budget was spent on before a body was selected.
@@ -1298,7 +1486,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     }
                     settled = match settled {
                         None => Some(*above),
-                        Some(held) => Self::meeting(&idom, held, *above),
+                        Some(held) => Self::meeting(Meeting {
+                            idom: &idom,
+                            left: held,
+                            right: *above,
+                        }),
                     };
                 }
                 if settled.is_some()
@@ -1322,11 +1514,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// The two walks climb whichever side stands later in the layout, which
     /// is the reverse post-order the layout is, so the two meet at the block
     /// that dominates both and at no block below it.
-    fn meeting(
-        idom: &[Option<usize>],
-        left: usize,
-        right: usize,
-    ) -> Option<usize> {
+    fn meeting(meeting: Meeting<'_>) -> Option<usize> {
+        let Meeting { idom, left, right } = meeting;
         let mut below = left;
         let mut above = right;
         for _ in 0..idom.len().saturating_mul(2).saturating_add(2) {
@@ -1351,7 +1540,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     }
 
     /// Answers whether every path to one block passes through another.
-    fn dominates(&self, above: usize, below: usize) -> bool {
+    fn dominates(&self, dominating: Dominating) -> bool {
+        let Dominating { above, below } = dominating;
         let mut walk = below;
         for _ in 0..self.idom.len().saturating_add(1) {
             if walk == above {
@@ -1553,7 +1743,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let count = self.flattened(instruction);
                 let window =
                     usize::from(self.environment.options.first_allocatable());
-                let (_, spilled) = split(count, window);
+                let Divided { spilled, .. } = split(count, window);
                 let Ok(bytes) = u32::try_from(spilled) else {
                     continue;
                 };
@@ -1734,7 +1924,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         match self.read_in.get(&key) {
             None => true,
             Some(held) => held.iter().all(|(block, order)| {
-                *order < self.staged || self.dominates(standing, *block)
+                *order < self.staged
+                    || self.dominates(Dominating {
+                        above: standing,
+                        below: *block,
+                    })
             }),
         }
     }
@@ -2000,7 +2194,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             if candidate.spread != 1 {
                 continue;
             }
-            let offset = self.reserve_slot(candidate.width, align);
+            let offset = self.reserve_slot(Reserving {
+                width: candidate.width,
+                align,
+            });
             self.spilled.insert(
                 candidate.key,
                 (offset, candidate.width, candidate.bank),
@@ -2010,7 +2207,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         if let Some(width) = self.widest_lane_register()
             && let Some(bits) = width.bits()
         {
-            let offset = self.reserve_slot(bits, align);
+            let offset = self.reserve_slot(Reserving { width: bits, align });
             self.lane_window = Some((offset, width));
         }
         self.arena = self.shape.frame_bytes;
@@ -2139,15 +2336,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     crate::consts::SPREAD_SLOT_BITS,
                     Bank::Integer,
                 ));
-                let offset = self.reserve_slot(width, align);
+                let offset = self.reserve_slot(Reserving { width, align });
                 self.classes.insert(key, (width, bank));
                 self.spilled.insert(key, (offset, width, bank));
                 continue;
             }
             let mut placed = Vec::new();
             for (_, float) in &spread {
-                let offset =
-                    self.reserve_slot(crate::consts::SPREAD_SLOT_BITS, align);
+                let offset = self.reserve_slot(Reserving {
+                    width: crate::consts::SPREAD_SLOT_BITS,
+                    align,
+                });
                 placed.push((
                     offset,
                     crate::consts::SPREAD_SLOT_BITS,
@@ -2254,7 +2453,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// that.
     fn frame_planned(&mut self, candidate: &Candidate, align: u32) {
         if candidate.spread == 1 {
-            let offset = self.reserve_slot(candidate.width, align);
+            let offset = self.reserve_slot(Reserving {
+                width: candidate.width,
+                align,
+            });
             self.spilled.insert(
                 candidate.key,
                 (offset, candidate.width, candidate.bank),
@@ -2270,8 +2472,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 .copied()
                 .map(|(width, float)| (width, banked(float)))
                 .unwrap_or((crate::consts::SPREAD_SLOT_BITS, Bank::Integer));
-            let offset =
-                self.reserve_slot(crate::consts::SPREAD_SLOT_BITS, align);
+            let offset = self.reserve_slot(Reserving {
+                width: crate::consts::SPREAD_SLOT_BITS,
+                align,
+            });
             placed.push((offset, width, bank));
         }
         self.strewn.insert(candidate.key, placed);
@@ -2282,7 +2486,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// The slot is rounded to the frame's alignment rather than to the
     /// value's, so that the next slot's offset is known without reading what
     /// the previous one held.
-    fn reserve_slot(&mut self, width: u32, align: u32) -> u32 {
+    fn reserve_slot(&mut self, reserving: Reserving) -> u32 {
+        let Reserving { width, align } = reserving;
         let bytes = (width / 8).max(1).next_multiple_of(align);
         let offset = self.shape.frame_bytes;
         self.shape.frame_bytes = self.shape.frame_bytes.saturating_add(bytes);
@@ -2955,10 +3160,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 preserved_mask: preserved,
             })
         {
-            self.body.counted(Opcode::PushFrameSave, word)?;
+            self.body.push_frame_save(PushFrameSave { carried: word })?;
         } else {
             if self.shape.calls || self.shape.frame_bytes != 0 {
-                self.body.nullary(Opcode::PushFrame)?;
+                self.body.push_frame()?;
             }
             if let Some(preserved) = preserving
                 && let Some(word) = saved::carried(saved::FrameSave {
@@ -2966,11 +3171,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     preserved_mask: preserved,
                 })
             {
-                self.body.counted(Opcode::PushFrameSave, word)?;
+                self.body.push_frame_save(PushFrameSave { carried: word })?;
             }
             if self.shape.frame_bytes != 0 {
-                self.body
-                    .counted(Opcode::StackAlloc32, self.shape.frame_bytes)?;
+                self.body.stack_alloc32(StackAlloc32 {
+                    bytes: self.shape.frame_bytes,
+                })?;
             }
         }
         let mut fields = Vec::new();
@@ -2985,7 +3191,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         let total: usize = fields.iter().map(|(_, held)| held.len()).sum();
         let window = usize::from(self.window);
-        let (carried, spilled) = split(total, window);
+        let Divided { carried, spilled } = split(total, window);
         let block = if spilled == 0 {
             None
         } else {
@@ -3051,7 +3257,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 for ((offset, width, bank), register) in
                     placed.into_iter().zip(held)
                 {
-                    self.spill(offset, width, bank, register)?;
+                    self.spill(Spilling {
+                        offset,
+                        width,
+                        bank,
+                        register,
+                    })?;
                 }
                 for register in taken {
                     self.registers.release(register);
@@ -3134,14 +3345,24 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             for ((offset, width, bank), register) in
                 placed.into_iter().zip(registers)
             {
-                self.spill(offset, width, bank, register)?;
+                self.spill(Spilling {
+                    offset,
+                    width,
+                    bank,
+                    register,
+                })?;
                 self.registers.release(register);
             }
         }
         let Some((register, offset, width, bank)) = self.pending.take() else {
             return Ok(());
         };
-        self.spill(offset, width, bank, register)?;
+        self.spill(Spilling {
+            offset,
+            width,
+            bank,
+            register,
+        })?;
         self.registers.release(register);
         Ok(())
     }
@@ -3152,13 +3373,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// [`Lowering::value`] sees the same bytes it is written with: a
     /// narrower store beside a wider load is how a spilled byte becomes a
     /// neighbour's.
-    fn spill(
-        &mut self,
-        offset: u32,
-        width: u32,
-        bank: Bank,
-        register: u8,
-    ) -> Result<()> {
+    fn spill(&mut self, spilling: Spilling) -> Result<()> {
+        let Spilling {
+            offset,
+            width,
+            bank,
+            register,
+        } = spilling;
         let opcode = match bank {
             Bank::Float => float_store_opcode(crate::consts::SPREAD_SLOT_BITS)?,
             Bank::Vector => match Vector::holding(width) {
@@ -3400,8 +3621,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             InstructionOpcode::AtomicCmpXchg => {
                 self.atomic_swap(instruction, order)
             }
-            InstructionOpcode::Fence => self.body.nullary(Opcode::AtomicFence),
-            InstructionOpcode::Unreachable => self.body.nullary(Opcode::Trap),
+            InstructionOpcode::Fence => self.body.atomic_fence(),
+            InstructionOpcode::Unreachable => self.body.trap(),
             other => {
                 bail!(Unsupported, "LLVM {other:?} has no PolyASM spelling")
             }
@@ -4755,7 +4976,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         };
         let destination = self.define(instruction, order)?;
         match held {
-            None => self.displace(destination, base, constant)?,
+            None => self.displace(Displacing {
+                destination,
+                base,
+                constant,
+            })?,
             Some((register, value, stride)) => {
                 let scaled = self.take()?;
                 self.grounded(&[base], &[scaled])?;
@@ -4784,7 +5009,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body
                     .packed(Opcode::Xadd64, destination, base, scaled)?;
                 self.registers.release(scaled);
-                self.displace(destination, destination, constant)?;
+                self.displace(Displacing {
+                    destination,
+                    base: destination,
+                    constant,
+                })?;
             }
         }
         self.unhold(owed);
@@ -4864,12 +5093,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// [`Self::define`] before any of these steps were written, so the
     /// register the constant is built in is the base's own unless the base is
     /// named as owed first.
-    fn displace(
-        &mut self,
-        destination: u8,
-        base: u8,
-        constant: i64,
-    ) -> Result<()> {
+    fn displace(&mut self, displacing: Displacing) -> Result<()> {
+        let Displacing {
+            destination,
+            base,
+            constant,
+        } = displacing;
         if constant == 0 {
             if destination == base {
                 return Ok(());
@@ -5331,7 +5560,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// The two zeroes are not settled by this: they carry different bits and
     /// the format says they are one number, so the caller hands this a value
     /// whose negative zero is the positive one.
-    fn narrow_key(&mut self, held: u8, into: u8) -> Result<()> {
+    fn narrow_key(&mut self, keying: Keying) -> Result<()> {
+        let Keying { held, into } = keying;
         self.body.packed_shift(
             Opcode::Xshr32UU6,
             into,
@@ -5463,8 +5693,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.body.packed(Opcode::XBand32, bits_right, bits_right, apart)?;
 
         self.body.packed(Opcode::Xeq32, scratch, bits_left, bits_right)?;
-        self.narrow_key(bits_left, held)?;
-        self.narrow_key(bits_right, other)?;
+        self.narrow_key(Keying {
+            held: bits_left,
+            into: held,
+        })?;
+        self.narrow_key(Keying {
+            held: bits_right,
+            into: other,
+        })?;
         self.registers.release(bits_right);
         self.registers.release(bits_left);
         match ordering {
@@ -8821,7 +9057,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         match stem {
             "ctpop" => {
                 self.body.packed(equal, probe, held, zero)?;
-                self.body.branch(Opcode::BrIf, probe, done)?;
+                self.body.br_if(BrIf {
+                    condition: probe,
+                    label: done,
+                })?;
                 self.body.binary_byte(
                     if wide {
                         Opcode::Xsub64U8
@@ -8846,7 +9085,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
             "ctlz" => {
                 self.body.packed(equal, probe, count, limit)?;
-                self.body.branch(Opcode::BrIf, probe, done)?;
+                self.body.br_if(BrIf {
+                    condition: probe,
+                    label: done,
+                })?;
                 self.body.binary_byte(
                     if wide {
                         Opcode::Xsub64U8
@@ -8859,7 +9101,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 )?;
                 self.body.packed(shift_down, probe, held, probe)?;
                 self.body.packed(unequal, probe, probe, zero)?;
-                self.body.branch(Opcode::BrIf, probe, done)?;
+                self.body.br_if(BrIf {
+                    condition: probe,
+                    label: done,
+                })?;
                 self.body.packed_shift(
                     if wide {
                         Opcode::Xshl64U6
@@ -8883,7 +9128,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
             "cttz" => {
                 self.body.packed(equal, probe, count, limit)?;
-                self.body.branch(Opcode::BrIf, probe, done)?;
+                self.body.br_if(BrIf {
+                    condition: probe,
+                    label: done,
+                })?;
                 self.body.binary_signed_byte(
                     if wide {
                         Opcode::Xband64S8
@@ -8895,7 +9143,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     1,
                 )?;
                 self.body.packed(unequal, probe, probe, zero)?;
-                self.body.branch(Opcode::BrIf, probe, done)?;
+                self.body.br_if(BrIf {
+                    condition: probe,
+                    label: done,
+                })?;
                 self.body.packed_shift(
                     if wide {
                         Opcode::Xshr64UU6
@@ -8919,7 +9170,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
             _ => {
                 self.body.packed(equal, probe, count, limit)?;
-                self.body.branch(Opcode::BrIf, probe, done)?;
+                self.body.br_if(BrIf {
+                    condition: probe,
+                    label: done,
+                })?;
                 self.body.packed_shift(
                     if wide {
                         Opcode::Xshl64U6
@@ -8963,7 +9217,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 )?;
             }
         }
-        self.body.jump(Opcode::Jump, again)?;
+        self.body.jump(again)?;
         self.body.bind(done)?;
         let answer = if stem == "bitreverse" { zero } else { count };
         if answer == count {
@@ -9607,7 +9861,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 bail!(Unsupported, "a vector register states no width");
             };
             let destination = self.define(instruction, order)?;
-            self.moved((bits, Bank::Vector), destination, source)?;
+            self.moved(Moving {
+                width: bits,
+                bank: Bank::Vector,
+                destination,
+                source,
+            })?;
             self.discard(temporary);
             self.expire(instruction, order);
             return Ok(());
@@ -9656,10 +9915,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             (InstructionOpcode::SExt, 8) => Opcode::Sext8,
             (InstructionOpcode::SExt, 16) => Opcode::Sext16,
             (InstructionOpcode::SExt, 32) => Opcode::Sext32,
-            (InstructionOpcode::BitCast, _) => self.crossing(
-                from.and_then(|ty| ty.try_into().ok()),
-                instruction.get_type().try_into().ok(),
-            )?,
+            (InstructionOpcode::BitCast, _) => self.crossing(Crossing {
+                from: from.and_then(|ty| ty.try_into().ok()),
+                into: instruction.get_type().try_into().ok(),
+            })?,
             (
                 InstructionOpcode::Trunc
                 | InstructionOpcode::PtrToInt
@@ -9808,7 +10067,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
         }
         let window = usize::from(self.window);
-        let (carried, spilled) = split(placed.len(), window);
+        let Divided { carried, spilled } = split(placed.len(), window);
         if spilled != 0 {
             let block = self.take()?;
             self.body.binary_immediate(
@@ -10750,7 +11009,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let stem = head.split('.').next().unwrap_or(head);
         match stem {
             "trap" | "debugtrap" => {
-                self.body.nullary(Opcode::Trap)?;
+                self.body.trap()?;
                 self.expire(instruction, order);
                 Ok(true)
             }
@@ -11325,7 +11584,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             else {
                 bail!(Unsupported, "a branch names no block");
             };
-            return self.transfer(block, target);
+            return self.transfer(Crossed {
+                from: block,
+                to: target,
+            });
         }
         let mut temporary = Vec::new();
         let condition = self.operand(instruction, 0, &mut temporary)?;
@@ -11341,12 +11603,24 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         else {
             bail!(Unsupported, "a branch names no untaken block");
         };
-        let place = self.arrive(taken)?;
-        self.body.branch(Opcode::BrIf, condition, place.0)?;
+        let landing = self.arrive(taken)?;
+        self.body.br_if(BrIf {
+            condition,
+            label: landing.label,
+        })?;
         self.discard(temporary);
         self.expire(instruction, order);
-        self.transfer(block, other)?;
-        self.settle(block, taken, place)
+        self.transfer(Crossed {
+            from: block,
+            to: other,
+        })?;
+        self.settle(Settling {
+            crossed: Crossed {
+                from: block,
+                to: taken,
+            },
+            landing,
+        })
     }
 
     /// Selects one switch as a chain of equality tests.
@@ -11393,18 +11667,30 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let held = self.value(value, &mut scratch)?;
             let answer = self.take()?;
             self.body.packed(compare, answer, condition, held)?;
-            let place = self.arrive(target)?;
-            self.body.branch(Opcode::BrIf, answer, place.0)?;
+            let landing = self.arrive(target)?;
+            self.body.br_if(BrIf {
+                condition: answer,
+                label: landing.label,
+            })?;
             self.registers.release(answer);
             self.discard(scratch);
-            arms.push((target, place));
+            arms.push(Settling {
+                crossed: Crossed {
+                    from: block,
+                    to: target,
+                },
+                landing,
+            });
             index += 2;
         }
         self.discard(temporary);
         self.expire(instruction, order);
-        self.transfer(block, default)?;
-        for (target, place) in arms {
-            self.settle(block, target, place)?;
+        self.transfer(Crossed {
+            from: block,
+            to: default,
+        })?;
+        for settling in arms {
+            self.settle(settling)?;
         }
         Ok(())
     }
@@ -11471,11 +11757,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 preserved_mask: preserved,
             })
         {
-            self.body.counted(Opcode::PopFrameRestore, word)?;
+            self.body.pop_frame_restore(PopFrameRestore { carried: word })?;
         } else {
             if self.shape.frame_bytes != 0 {
-                self.body
-                    .counted(Opcode::StackFree32, self.shape.frame_bytes)?;
+                self.body.stack_free32(StackFree32 {
+                    bytes: self.shape.frame_bytes,
+                })?;
             }
             if let Some(preserved) = preserving
                 && let Some(word) = saved::carried(saved::FrameSave {
@@ -11483,49 +11770,48 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     preserved_mask: preserved,
                 })
             {
-                self.body.counted(Opcode::PopFrameRestore, word)?;
+                self.body
+                    .pop_frame_restore(PopFrameRestore { carried: word })?;
             }
             if self.shape.calls || self.shape.frame_bytes != 0 {
-                self.body.nullary(Opcode::PopFrame)?;
+                self.body.pop_frame()?;
             }
         }
-        self.body.nullary(Opcode::Ret)
+        self.body.ret()
     }
 
     /// Reaches one successor, carrying whatever its phis are owed.
     #[inline]
-    fn transfer(
-        &mut self,
-        from: BasicBlock<'ctx>,
-        to: BasicBlock<'ctx>,
-    ) -> Result<()> {
-        self.edge(from, to)?;
-        let label = self.block_label(to)?;
-        self.body.jump(Opcode::Jump, label)
+    fn transfer(&mut self, crossed: Crossed<'ctx>) -> Result<()> {
+        self.edge(crossed)?;
+        let label = self.block_label(crossed.to)?;
+        self.body.jump(label)
     }
 
     /// Opens a place for one taken edge to carry its phi moves in.
     #[inline]
-    fn arrive(&mut self, to: BasicBlock<'ctx>) -> Result<(usize, bool)> {
+    fn arrive(&mut self, to: BasicBlock<'ctx>) -> Result<Landing> {
         if phis(to) == 0 {
-            return Ok((self.block_label(to)?, false));
+            return Ok(Landing {
+                label: self.block_label(to)?,
+                binding: false,
+            });
         }
-        Ok((self.body.label(), true))
+        Ok(Landing {
+            label: self.body.label(),
+            binding: true,
+        })
     }
 
     /// Fills in a place one taken edge is given.
     #[inline]
-    fn settle(
-        &mut self,
-        from: BasicBlock<'ctx>,
-        to: BasicBlock<'ctx>,
-        place: (usize, bool),
-    ) -> Result<()> {
-        if !place.1 {
+    fn settle(&mut self, settling: Settling<'ctx>) -> Result<()> {
+        let Settling { crossed, landing } = settling;
+        if !landing.binding {
             return Ok(());
         }
-        self.body.bind(place.0)?;
-        self.transfer(from, to)
+        self.body.bind(landing.label)?;
+        self.transfer(crossed)
     }
 
     /// Emits the moves one edge owes the phis of the block it enters.
@@ -11542,11 +11828,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// a time, so a block with twenty framed phis costs one register rather
     /// than twenty. That distinction is what lets a body whose phis alone
     /// outnumber the register file still be selected.
-    fn edge(
-        &mut self,
-        from: BasicBlock<'ctx>,
-        to: BasicBlock<'ctx>,
-    ) -> Result<()> {
+    fn edge(&mut self, crossed: Crossed<'ctx>) -> Result<()> {
+        let Crossed { from, to } = crossed;
         let mut landing = HashSet::new();
         for instruction in to.get_instructions() {
             if instruction.get_opcode() == InstructionOpcode::Phi {
@@ -11629,8 +11912,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                     .any(|(_, source, _)| source == destination)
                             });
                         if settled {
-                            for (destination, source, class) in owed {
-                                self.moved(class, destination, source)?;
+                            for (destination, source, (width, bank)) in owed {
+                                self.moved(Moving {
+                                    width,
+                                    bank,
+                                    destination,
+                                    source,
+                                })?;
                             }
                             self.discard(scratch);
                             continue;
@@ -11657,7 +11945,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         for ((offset, width, bank), register) in
                             ::core::mem::take(&mut stores)
                         {
-                            self.spill(offset, width, bank, register)?;
+                            self.spill(Spilling {
+                                offset,
+                                width,
+                                bank,
+                                register,
+                            })?;
                         }
                         self.discard(scratch);
                     }
@@ -11665,7 +11958,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }
             }
             for ((offset, width, bank), register) in stores {
-                self.spill(offset, width, bank, register)?;
+                self.spill(Spilling {
+                    offset,
+                    width,
+                    bank,
+                    register,
+                })?;
             }
             self.discard(deferred);
         }
@@ -11692,19 +11990,35 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             });
             match ready {
                 Some(index) => {
-                    let (destination, source, class) = moves.remove(index);
-                    self.moved(class, destination, source)?;
+                    let (destination, source, (width, bank)) =
+                        moves.remove(index);
+                    self.moved(Moving {
+                        width,
+                        bank,
+                        destination,
+                        source,
+                    })?;
                 }
                 None => {
-                    let (destination, source, class) = moves.remove(0);
+                    let (destination, source, (width, bank)) = moves.remove(0);
                     let scratch = self.take()?;
-                    self.moved(class, scratch, destination)?;
+                    self.moved(Moving {
+                        width,
+                        bank,
+                        destination: scratch,
+                        source: destination,
+                    })?;
                     for pending in &mut moves {
                         if pending.1 == destination {
                             pending.1 = scratch;
                         }
                     }
-                    self.moved(class, destination, source)?;
+                    self.moved(Moving {
+                        width,
+                        bank,
+                        destination,
+                        source,
+                    })?;
                     self.registers.release(scratch);
                 }
             }
@@ -11761,11 +12075,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// the registry names no step that moves a whole vector register into a
     /// scalar one, and answering a move would answer the scalar register
     /// numbered the same.
-    fn crossing(
-        &self,
-        from: Option<BasicTypeEnum<'ctx>>,
-        into: Option<BasicTypeEnum<'ctx>>,
-    ) -> Result<Opcode> {
+    fn crossing(&self, crossing: Crossing<'ctx>) -> Result<Opcode> {
+        let Crossing { from, into } = crossing;
         let source = from.and_then(|ty| self.classed(ty));
         let answer = into.and_then(|ty| self.classed(ty));
         let (Some((_, source)), Some((width, answer))) = (source, answer)
@@ -11821,13 +12132,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// this can take once a judgement says the machines that would perform it
     /// answer it alike, and it is worth nothing until one does: a move and a
     /// disjunction of a register with itself are one step either way.
-    fn moved(
-        &mut self,
-        class: (u32, Bank),
-        destination: u8,
-        source: u8,
-    ) -> Result<()> {
-        let (width, bank) = class;
+    fn moved(&mut self, moving: Moving) -> Result<()> {
+        let Moving {
+            width,
+            bank,
+            destination,
+            source,
+        } = moving;
         match bank {
             Bank::Integer => {
                 self.body.binary(Opcode::Xmov, destination, source)
@@ -14421,12 +14732,18 @@ pub(crate) fn narrowed_to_single(value: f64) -> f32 {
 /// This is the whole convention, and both the call site and the body being
 /// entered read it from here, so neither can hold a different opinion of
 /// where the sixteenth argument lives.
-pub(crate) fn split(count: usize, window: usize) -> (usize, usize) {
+pub(crate) fn split(count: usize, window: usize) -> Divided {
     if count <= window || window == 0 {
-        return (count, 0);
+        return Divided {
+            carried: count,
+            spilled: 0,
+        };
     }
     let carried = window - 1;
-    (carried, count - carried)
+    Divided {
+        carried,
+        spilled: count - carried,
+    }
 }
 
 /// Answers the floating load one width is carried by.
@@ -14557,10 +14874,18 @@ fn constant_halves(
     use ::llvm_sys::core::{LLVMConstInt, LLVMConstIntGetZExtValue};
 
     if integer.is_null() {
-        return Some(above(0, 0, halves));
+        return Some(above(Spreading {
+            low: 0,
+            sign: 0,
+            halves,
+        }));
     }
     if integer.is_undef() || integer.is_poison() {
-        return Some(above(0, 0, halves));
+        return Some(above(Spreading {
+            low: 0,
+            sign: 0,
+            halves,
+        }));
     }
     if !integer.is_constant_int() {
         return None;
@@ -14573,13 +14898,17 @@ fn constant_halves(
     let low = unsafe { LLVMConstIntGetZExtValue(held) };
     // SAFETY: the type and value are this module's own.
     if unsafe { LLVMConstInt(ty, low, 0) } == held {
-        return Some(above(low.cast_signed(), 0, halves));
+        return Some(above(Spreading {
+            low: low.cast_signed(),
+            sign: 0,
+            halves,
+        }));
     }
     // SAFETY: the type and value are this module's own.
     if unsafe { LLVMConstInt(ty, low, 1) } == held {
         let low = low.cast_signed();
         let sign = if low < 0 { -1 } else { 0 };
-        return Some(above(low, sign, halves));
+        return Some(above(Spreading { low, sign, halves }));
     }
     printed_halves(integer, halves)
 }
@@ -14588,7 +14917,8 @@ fn constant_halves(
 ///
 /// A spread of no halves at all answers an empty list rather than refusing,
 /// because nothing asks for one: every caller states a count a type gave it.
-fn above(low: i64, sign: i64, halves: usize) -> Vec<i64> {
+fn above(spreading: Spreading) -> Vec<i64> {
+    let Spreading { low, sign, halves } = spreading;
     let mut held = vec![sign; halves];
     if let Some(first) = held.first_mut() {
         *first = low;

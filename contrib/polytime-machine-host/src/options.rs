@@ -328,8 +328,9 @@ pub struct NativeMachineOptions {
     /// The default is off, and a measurement that stood is what holds it
     /// there. Fewer bytes is not less time on this host: the same guest's
     /// over-promotion is 33% smaller and slower, because what it costs is
-    /// instruction delivery and not work. `benchmarks/progressing/agent-count-ab.sh`
-    /// is the A/B, and its fifth run is the one that passed every gate.
+    /// instruction delivery and not work.
+    /// `benchmarks/progressing/agent-count-ab.sh` is the A/B, and its
+    /// fifth run is the one that passed every gate.
     ///
     /// On `regex-stage-2`, at loads of 2.2 to 3.3 through all five rounds:
     /// **294.39 µs and 292.71 µs off, against 293.18 µs and 293.07 µs on**.

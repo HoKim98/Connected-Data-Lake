@@ -45,7 +45,10 @@ use ::polytime_backend_jit::{
     },
     walk::{Directing, Shape, direct},
 };
-use ::polytime_core::{Result, plugin::Refused};
+use ::polytime_core::{
+    Result,
+    plugin::{Refused, Touched},
+};
 
 mod common;
 
@@ -78,11 +81,11 @@ impl Guard for Declining {
         Role::Bounds
     }
 
-    fn admits_access(&self, _offset: i64, _width: access::Span) -> bool {
+    fn admits_access(&self, _touched: Touched) -> bool {
         self.reads
     }
 
-    fn admits_write(&self, _offset: i64, _width: access::Span) -> bool {
+    fn admits_write(&self, _touched: Touched) -> bool {
         self.writes
     }
 
@@ -121,7 +124,18 @@ fn directed(bodies: &Bodies) -> usize {
 /// The same walk the backend runs, and the guard is the only thing that
 /// differs between calls. A count that moves between two calls of this moved
 /// because a permission was declined and for no other reason.
-fn declined(bodies: &Bodies, guard: &Declining) -> Vec<Refused> {
+///
+/// A struct and not two arguments, so the two canaries this is called with
+/// cannot be handed the program and the guard the other way round.
+struct Declined<'a> {
+    /// The shaped program the walk runs over.
+    bodies: &'a Bodies,
+    /// The canary that decides what is admitted.
+    guard: &'a Declining,
+}
+
+fn declined(declining: Declined<'_>) -> Vec<Refused> {
+    let Declined { bodies, guard } = declining;
     let mut scratch: Vec<(u32, Shape)> = Vec::new();
     for body in bodies.bodies() {
         let mut recorder = Recorder {
@@ -145,11 +159,16 @@ fn declined(bodies: &Bodies, guard: &Declining) -> Vec<Refused> {
 /// backend actually asks a guard about.
 ///
 /// Both halves are read off `polyasm-format`'s own memory column, so a row
-/// that joins the registry is counted the day it joins. The gap between them
-/// is the whole finding: `polytime_backend_jit::analysis::passes::access` and
-/// its vector twin are **filtered** readings of that column, and every row the
-/// filter drops reaches the walk's tail with no memory permission asked at
-/// all.
+/// that joins the registry is counted the day it joins.
+///
+/// The gap between them used to be the whole finding:
+/// `polytime_backend_jit::analysis::passes::access` and its vector twin are
+/// **filtered** readings of that column and the walk asked its permissions
+/// through them, so every row the filter dropped reached the walk's tail with
+/// no memory permission asked at all. The walk now asks off the registry's
+/// column itself and uses the filters only to decide a shape, so the two
+/// halves part on exactly one thing: whether the row names a
+/// [`::polyasm_format::access::Span`] to be bounded by.
 #[derive(Copy, Clone, Debug, Default)]
 struct Touching {
     /// Live steps the registry gives a fixed-width access.
@@ -158,11 +177,13 @@ struct Touching {
     registry_runs: usize,
     /// Of [`Self::registry_access`], those that read and write the same cell.
     read_modify_write: usize,
-    /// Live steps this backend asks the integer access permissions about.
-    asked_integer: usize,
-    /// Live steps this backend asks the vector access permissions about.
-    asked_vector: usize,
-    /// Live steps that touch memory and are asked no permission at all.
+    /// Live steps this backend asks a range permission about.
+    asked_a_range_permission: usize,
+    /// Live steps this backend's cell model places as an integer access.
+    placed_as_an_integer_access: usize,
+    /// Live steps this backend's cell model places as a vector access.
+    placed_as_a_vector_access: usize,
+    /// Live steps that touch memory and are asked no range permission at all.
     asked_nothing: usize,
     /// Of [`Self::read_modify_write`], those asked no permission at all.
     read_modify_write_unasked: usize,
@@ -179,13 +200,13 @@ fn touching(bodies: &Bodies) -> Touching {
         if registry.is_none() && run.is_none() {
             continue;
         }
-        let asked = passes::access(step.opcode).is_some();
-        let vectored = passes::vector_access(step.opcode).is_some();
-        let modified = registry
-            .is_some_and(|shape| matches!(shape.direction, Direction::ReadModifyWrite));
+        let modified = registry.is_some_and(|shape| {
+            matches!(shape.direction, Direction::ReadModifyWrite)
+        });
 
         if registry.is_some() {
             answer.registry_access += 1;
+            answer.asked_a_range_permission += 1;
         }
         if run.is_some() {
             answer.registry_runs += 1;
@@ -193,13 +214,13 @@ fn touching(bodies: &Bodies) -> Touching {
         if modified {
             answer.read_modify_write += 1;
         }
-        if asked {
-            answer.asked_integer += 1;
+        if passes::access(step.opcode).is_some() {
+            answer.placed_as_an_integer_access += 1;
         }
-        if vectored {
-            answer.asked_vector += 1;
+        if passes::vector_access(step.opcode).is_some() {
+            answer.placed_as_a_vector_access += 1;
         }
-        if !asked && !vectored {
+        if registry.is_none() {
             answer.asked_nothing += 1;
             if modified {
                 answer.read_modify_write_unasked += 1;
@@ -243,13 +264,13 @@ fn refusals(bodies: &Bodies) -> Vec<(u32, String)> {
 fn the_registry_s_inverse_relation_rotates_loops() {
     let (_, metrics) = opened();
 
-    println!("loops_rotated\t{}", metrics.loops_rotated);
-    println!("records\t{}", metrics.records);
-
     assert!(
         metrics.loops_rotated > 0,
         "no loop rotates, so the branch family's inverse relation reaches \
-         this backend and changes nothing it does"
+         this backend and changes nothing it does: loops_rotated {}, records \
+         {}",
+        metrics.loops_rotated,
+        metrics.records
     );
 }
 
@@ -269,17 +290,14 @@ fn every_refusal_names_its_reason() {
     reasons.sort();
     reasons.dedup();
 
-    println!("bodies\t{}", bodies.bodies().len());
-    println!("bodies_refused\t{}", refused.len());
-    println!("distinct_reasons\t{}", reasons.len());
-    for reason in &reasons {
-        println!("reason\t{reason}");
-    }
-
     assert!(
         refused.len() < bodies.bodies().len(),
         "every body refuses, so nothing here is measuring a backend that \
-         directs anything"
+         directs anything: bodies {}, bodies_refused {}, distinct_reasons \
+         {}, reasons {reasons:?}",
+        bodies.bodies().len(),
+        refused.len(),
+        reasons.len()
     );
 }
 
@@ -306,18 +324,11 @@ fn the_guest_s_rows_are_these_schemas() {
     }
     counted.sort();
 
-    println!(
-        "live_steps\t{}",
-        counted.iter().map(|(_, n)| n).sum::<usize>()
-    );
-    for (schema, count) in &counted {
-        println!("schema\t{schema}\t{count}");
-    }
-
     assert!(
         !counted.is_empty(),
         "the guest carries no live step, so nothing here is measuring a \
-         program"
+         program: live_steps {}, schemas {counted:?}",
+        counted.iter().map(|(_, n)| n).sum::<usize>()
     );
 }
 
@@ -354,19 +365,16 @@ fn the_opened_branch_spellings_are_counted_where_they_land() {
         }
     }
 
-    println!("invertible_against_registers\t{against_registers}");
-    println!("invertible_against_immediates\t{against_immediates}");
-    println!("loops_rotated\t{}", metrics.loops_rotated);
-    println!(
-        "loops_rotated_against_an_immediate\t{}",
-        metrics.loops_rotated_against_an_immediate
-    );
-
     assert!(
         against_immediates > 0,
         "the guest spells no branch against an immediate, so the thirty-two \
          rows the registry's relation added over the old table reach nothing \
-         here and the relation is worth measuring on another guest"
+         here and the relation is worth measuring on another guest: \
+         invertible_against_registers {against_registers}, \
+         invertible_against_immediates {against_immediates}, loops_rotated \
+         {}, loops_rotated_against_an_immediate {}",
+        metrics.loops_rotated,
+        metrics.loops_rotated_against_an_immediate
     );
 }
 
@@ -392,16 +400,15 @@ fn rotating_loops_refuses_no_body_that_would_otherwise_direct() {
     let with_rotation = directed(&rotated);
     let without_rotation = directed(&plain);
 
-    println!("loops_rotated\t{}", metrics.loops_rotated);
-    println!("bodies_directed_with_rotation\t{with_rotation}");
-    println!("bodies_directed_without_rotation\t{without_rotation}");
-
     assert!(
         with_rotation >= without_rotation,
         "rotating loops loses {} bodies this backend directs without it, so \
          the pass is buying one branch a turn with records no machine is \
-         given at all",
-        without_rotation - with_rotation
+         given at all: loops_rotated {}, bodies_directed_with_rotation \
+         {with_rotation}, bodies_directed_without_rotation \
+         {without_rotation}",
+        without_rotation - with_rotation,
+        metrics.loops_rotated
     );
 }
 
@@ -471,22 +478,26 @@ fn the_rows_spelled_like_moves_that_are_not_moves_are_named_by_the_format() {
         .filter(|opcode| moves(*opcode))
         .collect();
 
-    println!("live_steps\t{live}");
-    println!("rows_the_format_calls_moves\t{}", spelled.len());
-    println!("guest_steps_the_format_calls_moves\t{named_a_move}");
-    println!("guest_steps_carrying_a_move_of_another_file\t{moved_another_file}");
-    println!("guest_steps_reading_machine_state\t{machine_state}");
-
     assert!(
         !moves(Opcode::XmovFp) && !moves(Opcode::XmovLr),
         "the format calls a read of the frame pointer or the link register a \
-         move, so this backend has nothing to hold its own reading against",
+         move, so this backend has nothing to hold its own reading against: \
+         live_steps {live}, rows_the_format_calls_moves {}, \
+         guest_steps_the_format_calls_moves {named_a_move}, \
+         guest_steps_carrying_a_move_of_another_file {moved_another_file}, \
+         guest_steps_reading_machine_state {machine_state}",
+        spelled.len(),
     );
     assert!(
         named_a_move > 0,
         "the guest spells no row the format calls a move out of {live} live \
          steps, so the set this backend disagreed about is empty here and \
-         neither count below says anything",
+         neither count beside it says anything: \
+         rows_the_format_calls_moves {}, \
+         guest_steps_the_format_calls_moves {named_a_move}, \
+         guest_steps_carrying_a_move_of_another_file {moved_another_file}, \
+         guest_steps_reading_machine_state {machine_state}",
+        spelled.len(),
     );
 }
 
@@ -514,86 +525,120 @@ fn a_guard_that_declines_is_what_makes_the_permissions_answerable() {
     };
     let refusing = Declining::default();
 
-    let admitted = declined(&bodies, &admitting);
-    let refused = declined(&bodies, &refusing);
+    let admitted = declined(Declined {
+        bodies: &bodies,
+        guard: &admitting,
+    });
+    let refused = declined(Declined {
+        bodies: &bodies,
+        guard: &refusing,
+    });
 
     let counted = |held: &[Refused], reason: Refusal| {
         held.iter().filter(|given| given.refusal == reason).count()
     };
 
-    println!("refusals_under_a_guard_that_admits\t{}", admitted.len());
-    println!("refusals_under_a_guard_that_declines\t{}", refused.len());
-    println!(
-        "declined_for_a_read\t{}",
-        counted(&refused, Refusal::Access)
-    );
-    println!(
-        "declined_for_a_write\t{}",
-        counted(&refused, Refusal::Write)
-    );
-
     assert!(
         admitted.is_empty(),
         "a guard that admits every access is handed {} refusals, so this walk \
-         refuses accesses nobody declined",
+         refuses accesses nobody declined: \
+         refusals_under_a_guard_that_admits {}, \
+         refusals_under_a_guard_that_declines {}, declined_for_a_read {}, \
+         declined_for_a_write {}",
         admitted.len(),
+        admitted.len(),
+        refused.len(),
+        counted(&refused, Refusal::Access),
+        counted(&refused, Refusal::Write),
     );
     assert!(
         !refused.is_empty(),
         "a guard that declines every access is handed no refusal at all, so \
          every permission site in this walk is unreachable and the guard \
-         interface buys this backend nothing",
+         interface buys this backend nothing: \
+         refusals_under_a_guard_that_admits {}, \
+         refusals_under_a_guard_that_declines {}, declined_for_a_read {}, \
+         declined_for_a_write {}",
+        admitted.len(),
+        refused.len(),
+        counted(&refused, Refusal::Access),
+        counted(&refused, Refusal::Write),
     );
 }
 
-/// The three shapes the registry's memory column has, and which are asked.
+/// Every row the registry gives a span is asked a range permission, and the
+/// counted runs are exactly the rows that are not.
 ///
-/// A read-modify-write touches its cell both ways, and this walk now asks both
-/// permissions for one — that is the first two of the three, the fixed access
-/// and the vector access, and the guard above is what makes them answerable
-/// rather than assumed.
+/// A read-modify-write touches its cell both ways and the walk asks both
+/// permissions for one, which the guard above is what makes answerable rather
+/// than assumed.
 ///
-/// **The third is a hole and it is named here rather than papered over.**
+/// The hole this test named used to be two holes. The first was this crate's:
 /// `polytime_backend_jit::analysis::passes::access` is a *filtered* reading of
-/// the registry's memory column: it drops every atomic, every row whose
-/// address is formed some way the walk cannot place, and every big-endian row.
-/// Its vector twin drops the same set. A row either filter drops falls through
-/// to the walk's tail as a plain shape, and no memory permission is asked for
-/// it at all — so a guard that bounds where a body may write does not bound
-/// those rows. Beside them stand the counted runs, which the registry answers
-/// under its other shape and which name no [`::polyasm_format::access::Span`]
-/// for `admits_write` to be handed.
+/// the registry's memory column — it drops every atomic, every row whose
+/// address is formed some way the pass cannot place, and every big-endian row
+/// — and the walk asked its permissions **through** that filter, so a row the
+/// filter dropped fell through to the tail with nothing bounding it. Seven
+/// live steps of this guest were in that set. The walk now asks off the
+/// registry's column and the filters decide only a shape, so
+/// `registry_access` and `asked_a_range_permission` are asserted equal here
+/// rather than reported apart.
 ///
-/// `asked_nothing` is that hole as a number. It is printed rather than
-/// asserted to zero, because closing it is not this crate's to close: the
-/// counted runs need a `Guard` method `polytime-core` does not declare, and
-/// the filtered-out accesses need the walk to ask before it decides it can
-/// place them. Both are reported up with this count beside them.
+/// The second is not this crate's and stays open: a **counted run** names no
+/// [`::polyasm_format::access::Span`], because its length arrives in a
+/// register, so there is nothing to hand `admits_write`. That needs a `Guard`
+/// method `polytime-core` does not declare. `asked_nothing` is that hole as a
+/// number, and it is asserted equal to `registry_runs` — the claim is not that
+/// it is zero but that the counted runs are the *only* rows it holds.
+///
+/// The denominator is carried with both, because a count of zero and a count
+/// of zero out of zero are different statements.
 #[test]
 fn every_row_that_touches_memory_is_counted_against_what_is_asked() {
     let (bodies, _) = opened();
     let held = touching(&bodies);
 
-    println!("registry_access_steps\t{}", held.registry_access);
-    println!("registry_counted_run_steps\t{}", held.registry_runs);
-    println!("read_modify_write_steps\t{}", held.read_modify_write);
-    println!("asked_integer_permissions\t{}", held.asked_integer);
-    println!("asked_vector_permissions\t{}", held.asked_vector);
-    println!("asked_no_permission_at_all\t{}", held.asked_nothing);
-    println!(
-        "read_modify_write_asked_nothing\t{}",
-        held.read_modify_write_unasked
-    );
-
     assert!(
         held.registry_access + held.registry_runs > 0,
         "no live step of this guest touches memory, so every count here is \
-         zero out of zero and the filter is not shown to be alive",
+         zero out of zero and the filter is not shown to be alive: \
+         registry_access_steps {}, registry_counted_run_steps {}",
+        held.registry_access,
+        held.registry_runs,
     );
     assert_eq!(
-        held.registry_access + held.registry_runs,
-        held.asked_integer + held.asked_vector + held.asked_nothing,
-        "a step is counted as asked and as unasked at once, so this tally is \
-         not reading one set of steps",
+        held.registry_access, held.asked_a_range_permission,
+        "a row the registry gives a fixed-width access reaches the walk with \
+         no range permission asked, so a guard that bounds where a body may \
+         write does not bound it: registry_access_steps {}, \
+         registry_counted_run_steps {}, read_modify_write_steps {}, \
+         asked_a_range_permission {}, placed_as_an_integer_access {}, \
+         placed_as_a_vector_access {}, asked_no_permission_at_all {}, \
+         read_modify_write_asked_nothing {}",
+        held.registry_access,
+        held.registry_runs,
+        held.read_modify_write,
+        held.asked_a_range_permission,
+        held.placed_as_an_integer_access,
+        held.placed_as_a_vector_access,
+        held.asked_nothing,
+        held.read_modify_write_unasked,
+    );
+    assert_eq!(
+        held.asked_nothing, held.registry_runs,
+        "a row asked no range permission at all is something other than a \
+         counted run, so the one hole left open here is not the one it is \
+         named as: registry_access_steps {}, registry_counted_run_steps {}, \
+         read_modify_write_steps {}, asked_a_range_permission {}, \
+         placed_as_an_integer_access {}, placed_as_a_vector_access {}, \
+         asked_no_permission_at_all {}, read_modify_write_asked_nothing {}",
+        held.registry_access,
+        held.registry_runs,
+        held.read_modify_write,
+        held.asked_a_range_permission,
+        held.placed_as_an_integer_access,
+        held.placed_as_a_vector_access,
+        held.asked_nothing,
+        held.read_modify_write_unasked,
     );
 }

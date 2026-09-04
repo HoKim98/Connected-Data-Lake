@@ -19,7 +19,7 @@ use ::polyasm_format::syscall::Id;
 use ::polytime_core::{
     Result,
     capability::Capabilities,
-    environment::Environment,
+    environment::{Calling, Environment, Ranged},
     geometry::{stack_base, stack_bytes},
     portable::{
         abi::{
@@ -164,12 +164,12 @@ where
     /// The ordinal is narrowed to the one byte a `.poly` spells an operation
     /// in, and an ordinal that is not one of them is refused here rather than
     /// reaching a provider that would have to refuse it again.
-    fn call(
-        &mut self,
-        ordinal: u32,
-        arguments: &[u64],
-        answers: &mut [u64],
-    ) -> Result<usize> {
+    fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
+        let Calling {
+            ordinal,
+            arguments,
+            answers,
+        } = calling;
         let Some(id) = u8::try_from(ordinal).ok().and_then(Id::from_byte)
         else {
             bail!(InvalidInput, "no host operation is spelled {ordinal}")
@@ -232,7 +232,8 @@ where
     /// No site is passed, because a refusal is answered as absence and the
     /// step that asked names its own place when it reports one.
     #[inline]
-    fn read_at(&mut self, at: u64, len: usize) -> Option<&[u8]> {
+    fn read_at(&mut self, ranged: Ranged) -> Option<&[u8]> {
+        let Ranged { at, len } = ranged;
         self.memory.read(at, len, None).ok()
     }
 
@@ -248,7 +249,8 @@ where
     /// refuses with, so this is not that answer restated: it is the memory's
     /// own, before anything downstream had to infer it.
     #[inline]
-    fn write_at(&mut self, at: u64, len: usize) -> Option<&mut [u8]> {
+    fn write_at(&mut self, ranged: Ranged) -> Option<&mut [u8]> {
+        let Ranged { at, len } = ranged;
         match self.memory.write(at, len, None) {
             Ok(cells) => Some(cells),
             Err(_refused) => {
@@ -307,10 +309,14 @@ mod tests {
 
     #[test]
     fn an_entered_call_lands_each_argument_in_the_bank_its_type_names() {
-        let mut memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut memory =
+            Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
         let mut host = UnsupportedPortableHost;
-        let mut stepped =
-            Stepped::opened_over(&mut memory, &mut host, Capabilities::default());
+        let mut stepped = Stepped::opened_over(
+            &mut memory,
+            &mut host,
+            Capabilities::default(),
+        );
         let declared = function(
             &[
                 AbiParam::normal(ScalarType::I64),
@@ -320,8 +326,9 @@ mod tests {
             &[AbiParam::normal(ScalarType::F64)],
         );
 
-        let result =
-            stepped.initialize(&declared, &[5, 9, 0x1_0000_0007]).unwrap();
+        let result = stepped
+            .initialize(&declared, &[5, 9, 0x1_0000_0007])
+            .unwrap();
 
         assert_eq!(stepped.registers[0], 5);
         assert_eq!(stepped.registers[1], 7);
@@ -334,10 +341,14 @@ mod tests {
 
     #[test]
     fn an_argument_count_the_body_never_declared_is_refused() {
-        let mut memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut memory =
+            Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
         let mut host = UnsupportedPortableHost;
-        let mut stepped =
-            Stepped::opened_over(&mut memory, &mut host, Capabilities::default());
+        let mut stepped = Stepped::opened_over(
+            &mut memory,
+            &mut host,
+            Capabilities::default(),
+        );
         let declared = function(&[AbiParam::normal(ScalarType::I64)], &[]);
 
         assert_eq!(
@@ -348,10 +359,14 @@ mod tests {
 
     #[test]
     fn a_body_returning_nothing_answers_nothing_and_not_register_zero() {
-        let mut memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut memory =
+            Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
         let mut host = UnsupportedPortableHost;
-        let mut stepped =
-            Stepped::opened_over(&mut memory, &mut host, Capabilities::default());
+        let mut stepped = Stepped::opened_over(
+            &mut memory,
+            &mut host,
+            Capabilities::default(),
+        );
         let declared = function(&[], &[]);
 
         let result = stepped.initialize(&declared, &[]).unwrap();
@@ -362,10 +377,14 @@ mod tests {
 
     #[test]
     fn the_floating_file_this_machine_carries_is_answered_and_not_absent() {
-        let mut memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut memory =
+            Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
         let mut host = UnsupportedPortableHost;
-        let mut stepped =
-            Stepped::opened_over(&mut memory, &mut host, Capabilities::default());
+        let mut stepped = Stepped::opened_over(
+            &mut memory,
+            &mut host,
+            Capabilities::default(),
+        );
 
         let file = stepped.floats().unwrap();
 

@@ -10,7 +10,7 @@
 //! `polytime-backend-jit`'s walk holds `Xpcadd` a constant and `Vconst128`
 //! none; `polytime-machine-wasm`'s selection holds `Vconst128` a constant and
 //! `Xpcadd` none; and every machine's `emit_const` directive asks nothing at
-//! all, reading [`crate::bank::Bank::of`] for the destination file and
+//! all, reading [`crate::bank::banks`] for the destination file and
 //! writing a constant for any row that has a destination. A big-endian load
 //! handed to `emit_const` comes out a constant on all three machines, and the
 //! walk over the selection road stays blind to it, because the selection road
@@ -223,8 +223,7 @@ mod tests {
     /// placing no constant would be a row some machine writes an `i64.const`
     /// for, and the emptiness of that direction is asserted below rather than
     /// left to this list being short.
-    const APART: [Opcode; 3] =
-        [Opcode::Xzero, Opcode::Xone, Opcode::Xpcadd];
+    const APART: [Opcode; 3] = [Opcode::Xzero, Opcode::Xone, Opcode::Xpcadd];
 
     /// The two readings of the constant family name one set, apart from the
     /// rows written down.

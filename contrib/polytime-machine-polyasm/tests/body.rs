@@ -18,14 +18,15 @@ use ::polyasm_format::{
         AbiParam, CallingConvention, DefinedFunction, Function, Image, Linkage,
         Opcode, ScalarType, SyscallFunction,
     },
+    register::Register,
     syscall::Id,
 };
 use ::polytime_core::portable::{
     decode::{Instruction, Program, decode},
-    link::{LinkedImage, link},
+    link::{Linkable, LinkedImage, link},
 };
 use ::polytime_machine_polyasm::{
-    Body, Emitted, OPERAND_OFFSET, RECORD_ALIGNMENT, image,
+    BrIf, BrIfNot, Body, Emitted, OPERAND_OFFSET, RECORD_ALIGNMENT, image,
 };
 
 /// Opens a body at the pitch every producer in this tree writes at.
@@ -39,7 +40,7 @@ fn body() -> Body {
 /// this road and the one a directed machine takes: a frontend knows what its
 /// records are called and does not need one synthesised.
 fn file(records: Vec<(&str, Emitted)>) -> Vec<u8> {
-    let mut built = Image::new(Some(0));
+    let mut built = Image::empty(Some(0));
     for (name, emitted) in records {
         built.push_function(Function::defined(DefinedFunction {
             alignment: RECORD_ALIGNMENT,
@@ -67,8 +68,12 @@ fn loaded(bytes: &[u8]) -> (LinkedImage, Program) {
     let header = view.header();
     let sections =
         decode_sections(view.payload()).expect("the payload has sections");
-    let linked =
-        link(&sections, header, NAMES_NO_HEAP).expect("the image links");
+    let linked = link(Linkable {
+        sections: &sections,
+        header,
+        heap_end: NAMES_NO_HEAP,
+    })
+    .expect("the image links");
     let program = decode(&linked.functions).expect("the image decodes");
     (linked, program)
 }
@@ -93,11 +98,14 @@ fn a_forward_label_is_bound_once_every_instruction_is_placed() {
     let mut body = body();
     let past = body.label();
     body.constant64(0, 1).expect("a constant is written");
-    body.branch(Opcode::BrIfNot, 0, past)
-        .expect("a branch is written");
+    body.br_if_not(BrIfNot {
+        condition: 0,
+        label: past,
+    })
+    .expect("a branch is written");
     body.constant64(1, 2).expect("a constant is written");
     body.bind(past).expect("a label is bound");
-    body.nullary(Opcode::Ret).expect("a return is written");
+    body.ret().expect("a return is written");
     let emitted = body.finish().expect("the body closed");
 
     let bytes = file(vec![("entry", emitted)]);
@@ -120,9 +128,12 @@ fn a_backward_transfer_is_measured_from_the_instruction_it_leaves() {
     body.bind(again).expect("a label is bound");
     body.binary_byte(Opcode::Xsub64U8, 0, 0, 1)
         .expect("a decrement is written");
-    body.branch(Opcode::BrIf, 0, again)
-        .expect("a branch is written");
-    body.nullary(Opcode::Ret).expect("a return is written");
+    body.br_if(BrIf {
+        condition: 0,
+        label: again,
+    })
+    .expect("a branch is written");
+    body.ret().expect("a return is written");
     let emitted = body.finish().expect("the body closed");
 
     let bytes = file(vec![("entry", emitted)]);
@@ -140,12 +151,12 @@ fn a_backward_transfer_is_measured_from_the_instruction_it_leaves() {
 fn a_call_names_a_record_through_a_relocation_rather_than_a_distance() {
     let mut caller = body();
     caller.call_record(1, "callee").expect("a call is written");
-    caller.nullary(Opcode::Ret).expect("a return is written");
+    caller.ret().expect("a return is written");
     let caller = caller.finish().expect("the body closed");
 
     let mut callee = body();
     callee.constant64(0, 42).expect("a constant is written");
-    callee.nullary(Opcode::Ret).expect("a return is written");
+    callee.ret().expect("a return is written");
     let callee = callee.finish().expect("the body closed");
 
     assert_eq!(caller.relocations.len(), 1);
@@ -167,11 +178,11 @@ fn a_host_call_carries_the_relocation_the_loader_reads_it_through() {
     entry
         .call_host(ordinal, "wasm-direct::runtime::current::id")
         .expect("a host call is written");
-    entry.nullary(Opcode::Ret).expect("a return is written");
+    entry.ret().expect("a return is written");
     let entry = entry.finish().expect("the body closed");
 
     assert_eq!(entry.relocations.len(), 1);
-    let mut built = Image::new(Some(0));
+    let mut built = Image::empty(Some(0));
     built.push_function(Function::defined(DefinedFunction {
         alignment: RECORD_ALIGNMENT,
         call_conv: CallingConvention::Fast,
@@ -216,11 +227,25 @@ fn a_host_call_carries_the_relocation_the_loader_reads_it_through() {
 /// This is the check that has caught two operand-layout bugs. It refuses at
 /// the push, ahead of the encoder, so that the refusal names the opcode
 /// while the selection that chose it is still on the stack.
+///
+/// # Why only one half of this is still a test
+///
+/// The other half asked the opposite question — a row that names three
+/// registers, reached through the spelling that writes no operand at all —
+/// and it can no longer be written. The no-operand spellings are one method
+/// per row now, so there is no method that would take `Xadd64` and emit it
+/// with an empty operand list; naming one is a compile error and not a
+/// refusal a test can catch. What stands below is the half that still has a
+/// spelling: `binary` still takes the row as an argument, so it can still be
+/// handed one that carries no registers, and it still refuses.
+///
+/// That is the whole difference the one-method-per-row shape makes here. A
+/// wrong operand count used to be a value this test read back; for the rows
+/// that have been converted it is now a program that does not build.
 #[test]
 fn an_operand_shape_the_instruction_set_cannot_frame_is_refused_at_the_push() {
     let mut body = body();
     assert!(body.binary(Opcode::Ret, 0, 1).is_err());
-    assert!(body.nullary(Opcode::Xadd64).is_err());
 }
 
 /// A lane index rides in the field its schema names, and no register does.
@@ -245,7 +270,7 @@ fn a_lane_index_lands_in_the_field_its_schema_names() {
         .expect("an insertion is written");
     body.binary_byte(Opcode::XExtractV32x4, 6, 7, 2)
         .expect("an extraction is written");
-    body.nullary(Opcode::Ret).expect("a return is written");
+    body.ret().expect("a return is written");
     let emitted = body.finish().expect("the body closed");
 
     let bytes = file(vec![("entry", emitted)]);
@@ -255,7 +280,7 @@ fn a_lane_index_lands_in_the_field_its_schema_names() {
     assert_eq!(placed[0].opcode, Opcode::VInsertX32);
     assert_eq!(
         placed[0].regs[..3],
-        [3, 4, 5],
+        [Register::named(3), Register::named(4), Register::named(5)],
         "an insertion named registers this body did not write",
     );
     assert_eq!(
@@ -271,7 +296,7 @@ fn a_lane_index_lands_in_the_field_its_schema_names() {
     assert_eq!(placed[1].opcode, Opcode::XExtractV32x4);
     assert_eq!(
         placed[1].regs[..2],
-        [6, 7],
+        [Register::named(6), Register::named(7)],
         "an extraction named registers this body did not write",
     );
     assert_eq!(
@@ -299,7 +324,7 @@ fn a_packed_operand_carries_a_register_from_the_upper_half_of_the_file() {
     let mut body = body();
     body.packed(Opcode::Xadd64, 17, 24, 31)
         .expect("a packed step is written");
-    body.nullary(Opcode::Ret).expect("a return is written");
+    body.ret().expect("a return is written");
     let emitted = body.finish().expect("the body closed");
 
     let bytes = file(vec![("entry", emitted)]);
@@ -309,7 +334,7 @@ fn a_packed_operand_carries_a_register_from_the_upper_half_of_the_file() {
     assert_eq!(placed[0].opcode, Opcode::Xadd64);
     assert_eq!(
         placed[0].regs[..3],
-        [17, 24, 31],
+        [Register::named(17), Register::named(24), Register::named(31)],
         "a packed operand lost the fifth bit of a register's name, so every \
          register at or above sixteen reads as the one fifteen below it",
     );
@@ -327,7 +352,7 @@ fn a_register_outside_the_file_is_refused() {
 fn a_branch_naming_a_label_nothing_bound_is_refused_when_the_body_closes() {
     let mut body = body();
     let never = body.label();
-    body.jump(Opcode::Jump, never).expect("a jump is written");
+    body.jump(never).expect("a jump is written");
     assert!(body.finish().is_err());
 }
 
@@ -367,10 +392,10 @@ fn a_data_objects_address_is_placed_in_a_field_the_registry_reads_as_signed() {
     reader
         .address_of(0, 0, "object", 0)
         .expect("an address is written");
-    reader.nullary(Opcode::Ret).expect("a return is written");
+    reader.ret().expect("a return is written");
     let emitted = reader.finish().expect("the body closed");
 
-    let mut built = Image::new(Some(0));
+    let mut built = Image::empty(Some(0));
     built.push_function(Function::defined(DefinedFunction {
         alignment: RECORD_ALIGNMENT,
         call_conv: CallingConvention::Fast,

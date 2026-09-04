@@ -496,11 +496,12 @@ const fn field(placed: PlacedField) -> Option<Register> {
 }
 
 /// Widens one register number if the guarded word's field can hold it.
+///
+/// A register number is carried at `u8` and the word is read at `u32`, so the
+/// widening itself cannot fail and the only refusal here is the real one: a
+/// number the five-bit field has no room for.
 const fn numbered(register: Register) -> Option<u32> {
-    let number = match u32::try_from(register.number()) {
-        Ok(number) => number,
-        Err(_) => return None,
-    };
+    let number = u32::from(register.number());
     if number > GUARDED_REGISTER_MASK {
         return None;
     }
@@ -615,7 +616,6 @@ impl Span {
     pub const fn is_whole_register(self) -> bool {
         self.bytes() >= WHOLE_REGISTER_BYTES
     }
-
 
     /// Answers how many lanes of `lane` this span holds.
     ///
@@ -1045,7 +1045,9 @@ mod tests {
             let counted = |wanted: bool| {
                 widening
                     .iter()
-                    .filter(|(held, signed)| *held == group && *signed == wanted)
+                    .filter(|(held, signed)| {
+                        *held == group && *signed == wanted
+                    })
                     .count()
             };
             let (family, address_bytes, order, width) = group;
@@ -1179,7 +1181,10 @@ mod tests {
             }
         }
 
-        assert!(!writes.is_empty(), "no row writes memory, so this says nothing");
+        assert!(
+            !writes.is_empty(),
+            "no row writes memory, so this says nothing"
+        );
         for (group, opcode) in &writes {
             assert!(
                 opcode.banks().slots()[0].is_some(),
@@ -1775,9 +1780,9 @@ mod tests {
     fn exactly_the_rows_that_fill_state_the_width_they_read_it_at() {
         let filling: Vec<Opcode> = (0..=u16::MAX)
             .filter_map(Opcode::from_tag)
-            .filter(|opcode| run(*opcode).is_some_and(|shape| {
-                shape.fill.is_some()
-            }))
+            .filter(|opcode| {
+                run(*opcode).is_some_and(|shape| shape.fill.is_some())
+            })
             .collect();
 
         assert_eq!(filling, [Opcode::MemorySet]);
@@ -1787,9 +1792,11 @@ mod tests {
             "a fill read wider than one byte carries the upper bits of \
              whatever register the value arrived in into guest memory",
         );
-        for opcode in
-            [Opcode::MemoryCopy, Opcode::MemoryMove, Opcode::MemoryCompare]
-        {
+        for opcode in [
+            Opcode::MemoryCopy,
+            Opcode::MemoryMove,
+            Opcode::MemoryCompare,
+        ] {
             assert_eq!(
                 run(opcode).and_then(|shape| shape.fill),
                 None,

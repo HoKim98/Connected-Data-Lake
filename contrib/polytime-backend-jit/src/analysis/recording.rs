@@ -318,7 +318,7 @@ impl<const REGISTERS: usize> RecordingMachine<REGISTERS> {
     #[inline]
     fn directed(&mut self, named: &Reaching) -> Result<()> {
         let &Reaching { opcode, reached } = named;
-        if self.capabilities.vector_bytes() == 0
+        if self.capabilities.vector_bytes().is_none()
             && opcode
                 .banks()
                 .slots()
@@ -369,9 +369,7 @@ impl<const REGISTERS: usize> Environment for RecordingMachine<REGISTERS> {
 
     fn call(
         &mut self,
-        _ordinal: u32,
-        _arguments: &[u64],
-        _answers: &mut [u64],
+        _calling: ::polytime_core::environment::Calling<'_>,
     ) -> Result<usize> {
         Ok(0)
     }
@@ -409,15 +407,17 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
     #[inline]
     fn select(
         &self,
-        _opcode: &::polyasm_format::operands::OpCode<'_>,
-        _into: &mut [Self::Emit],
+        _selecting: ::polytime_core::machine::Selecting<'_, '_, Self::Emit>,
     ) -> Result<usize> {
         bail!(Unsupported, "a recorder selects no instruction")
     }
 
     /// Refuses, for the reason [`Emitter::select`] does here.
     #[inline]
-    fn finish(&self, _emits: &[Self::Emit], _into: &mut [u8]) -> Result<usize> {
+    fn finish(
+        &self,
+        _finishing: ::polytime_core::machine::Finishing<'_, Self::Emit>,
+    ) -> Result<usize> {
         bail!(Unsupported, "a recorder writes no byte")
     }
 
@@ -491,7 +491,10 @@ impl<P: Program + ?Sized, const REGISTERS: usize> Machine<P>
     /// right until [`Emitter::select`] answers instructions rather than
     /// refusing.
     #[inline]
-    fn upper_bound(&self, _program: &P, _record: u32) -> usize {
+    fn upper_bound(
+        &self,
+        _bounding: ::polytime_core::machine::Bounding<'_, P>,
+    ) -> usize {
         0
     }
 }

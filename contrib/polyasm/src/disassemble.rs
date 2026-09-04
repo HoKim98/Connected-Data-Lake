@@ -3,9 +3,7 @@ extern crate alloc;
 use alloc::string::String;
 use core::fmt::Write;
 
-use crate::{
-    ByteOrder, Module, Opcode, Register, SectionKind, ValueType,
-};
+use crate::{ByteOrder, Module, Opcode, Register, SectionKind, ValueType};
 
 /// How a byte order is spelled in a disassembly, including its absence.
 ///
@@ -93,7 +91,7 @@ pub fn disassemble(module: &Module) -> String {
         module.sources.len(),
     ));
 
-    for section in module.sections {
+    for section in &module.sections {
         if section.standardized_kind() != SectionKind::PolytimeExecutable {
             continue;
         }
@@ -280,10 +278,7 @@ pub fn disassemble(module: &Module) -> String {
                 Opcode::Call | Opcode::Syscall => {
                     register(&mut output, instruction.dst);
                     register(&mut output, instruction.src0);
-                    output.part(format_args!(
-                        " id={}",
-                        instruction.immediate,
-                    ));
+                    output.part(format_args!(" id={}", instruction.immediate,));
                 }
                 Opcode::Return => register(&mut output, instruction.src0),
             }
@@ -371,7 +366,7 @@ const fn type_name(ty: ValueType) -> &'static str {
 mod tests {
     extern crate alloc;
 
-    use alloc::vec;
+    use alloc::{string::String, vec, vec::Vec};
 
     use super::*;
     use crate::{Definition, Function, Instruction};
@@ -381,7 +376,13 @@ mod tests {
     /// either wrong is worse than none.
     #[test]
     fn disassembly_names_registers_and_entry() {
-        let mut module = Module::new(1);
+        let mut module = Module {
+            entry: Some(0),
+            functions: Vec::new(),
+            memory_bytes: 1,
+            sections: Vec::new(),
+            sources: Vec::new(),
+        };
         let index = module
             .push_function(Function::defined(Definition {
                 code: vec![
@@ -404,11 +405,7 @@ mod tests {
                 ],
                 name: String::from("add"),
                 params: vec![ValueType::I64, ValueType::I64],
-                registers: vec![
-                    ValueType::I64,
-                    ValueType::I64,
-                    ValueType::I64,
-                ],
+                registers: vec![ValueType::I64, ValueType::I64, ValueType::I64],
                 result: Some(ValueType::I64),
             }))
             .expect("a fresh module has room for one function");
@@ -424,13 +421,19 @@ mod tests {
     /// which no amount of well-formed output would otherwise demonstrate.
     #[test]
     fn disassembly_correlates_program_counters_with_source_locations() {
-        let mut module = Module::new(1);
+        let mut module = Module {
+            entry: Some(0),
+            functions: Vec::new(),
+            memory_bytes: 1,
+            sections: Vec::new(),
+            sources: Vec::new(),
+        };
         let source = module
-            .push_source(crate::Source::new(
-                crate::SourceLanguage::Rust,
-                "main.rs",
-                b"fn answer() -> i64 { 42 }".as_slice(),
-            ))
+            .push_source(crate::Source {
+                contents: b"fn answer() -> i64 { 42 }".to_vec(),
+                language: crate::SourceLanguage::Rust,
+                path: String::from("main.rs"),
+            })
             .expect("a fresh module has room for one source");
         let mut function = Function::defined(Definition {
             code: vec![

@@ -37,9 +37,8 @@ use ::polyasm_format::executable::Opcode;
 use ::polytime_core::{Result, machine::Emitter};
 use ::wasm_direct_core::error::bail;
 
-use ::polyasm_format::register::Register;
-
-use crate::consts::OPERAND_SLOTS;
+use ::polyasm_format::bank::{File, SCHEMA_SLOTS};
+use ::polyasm_format::register::{Banked, Register};
 
 /// Everything one directed row reads its operands out of.
 ///
@@ -62,7 +61,7 @@ pub struct Issue {
     /// The registers the row's operand signature names, in schema order.
     ///
     /// A slot the signature leaves unnamed is `None`, and never register zero.
-    pub registers: [Option<Register>; OPERAND_SLOTS],
+    pub registers: [Option<Register>; SCHEMA_SLOTS],
     /// The signed immediate the row's operand signature names.
     pub immediate: i64,
     /// The unsigned immediate the row's operand signature names.
@@ -163,7 +162,8 @@ pub struct Slotted<'a> {
     pub slot: usize,
 }
 
-/// Answers the register one slot of one row names.
+/// Answers the register one slot of one row names, in the file that row
+/// declares for the slot.
 ///
 /// A row whose signature names a register in that slot is only ever issued by
 /// a walk that resolved one, so an absence here is the walk having spelled a
@@ -171,7 +171,19 @@ pub struct Slotted<'a> {
 /// register zero. That substitution is the whole reason the slots are
 /// `Option<Register>` and not a `u8` array: an unnamed slot decoded as zero,
 /// and zero is `R0`'s own number.
-pub fn register(named: &Slotted<'_>) -> Result<Register> {
+///
+/// The file is the **row's** answer and never this reader's. A walk carries
+/// its registers as bare slot numbers, because which file a slot indexes is
+/// not something a walk chooses; the registry's bank column already said it,
+/// and `operand_signature` spells that column into each field's type. So
+/// `Which` is inferred from the field being filled and [`File::FILE`] is the
+/// one value that type has — a register read into `Fadd32`'s `lhs` can only
+/// come back a `Banked<FloatFile>`, and handing it to an integer field is a
+/// compile error at the field rather than a bank confusion at run time.
+pub fn register<Which>(named: &Slotted<'_>) -> Result<Banked<Which>>
+where
+    Which: File,
+{
     let &Slotted { issue, slot } = named;
     let Some(Some(register)) = issue.registers.get(slot).copied() else {
         bail!(
@@ -181,7 +193,10 @@ pub fn register(named: &Slotted<'_>) -> Result<Register> {
             slot
         )
     };
-    Ok(register)
+    Ok(Banked {
+        register,
+        file: Which::FILE,
+    })
 }
 
 /// Answers the wide constant one row carries, or refuses where there is none.
@@ -431,7 +446,7 @@ pub(crate) use issued_row;
 macro_rules! directed {
     (
         $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
-            => $banks:expr => $immediate:expr
+            => $banks:tt => $immediate:expr
             $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
     ) => {
         /// Directs one row into `machine`.

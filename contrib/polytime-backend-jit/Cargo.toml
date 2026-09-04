@@ -34,7 +34,22 @@ std = [
 # reading. So the dependency is optional and every site behind
 # `cfg(feature = "tracing")`, which makes an ungated call a build error rather
 # than a cost that shows up as a slower number.
-tracing = ["dep:tracing"]
+#
+# The three crates below are named because a refusal is written where it is
+# made, not where it is returned. `Error::InvalidData` and every other kind
+# carry a category and nothing else; the words and the site come from
+# `#[track_caller]` at the constructor, and the constructor writes them
+# through `tracing` only when `wasm-direct-core/tracing` is on. Turning this
+# feature on without turning that one on left every `bail!` in this crate
+# saying its category and never its coordinate, so a guest that was refused
+# named no file and no line. `polytime-core` already carries its own feature
+# down the same way, and this makes the chain unbroken from here.
+tracing = [
+    "dep:tracing",
+    "polyasm-format/tracing",
+    "polytime-core/tracing",
+    "wasm-direct-core/tracing",
+]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }

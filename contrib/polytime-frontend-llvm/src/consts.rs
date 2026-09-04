@@ -535,6 +535,16 @@ pub(crate) const STUB_UNLOWERABLE: bool = true;
 /// only to hand-written input.
 pub(crate) const TARGET_CPU: &str = "generic";
 
+/// The body an emitted image is entered through when nothing names one.
+///
+/// Empty, because a library of records is entered through none of them and
+/// that is the ordinary case for a module this frontend is handed. It is
+/// declared here rather than borrowed from another flag's default: the entry
+/// flag read [`TARGET_FEATURES`], which is empty for a reason of its own and
+/// would have carried a feature string into the entry name the day anybody
+/// gave the target one.
+pub(crate) const TARGET_ENTRY: &str = "";
+
 /// The target features a module is optimized for when it names none itself.
 pub(crate) const TARGET_FEATURES: &str = "";
 

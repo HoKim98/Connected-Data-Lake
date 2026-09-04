@@ -82,7 +82,10 @@ pub use ::polytime_core::{
 };
 
 pub use self::{
-    body::{Body, Emitted},
+    body::{
+        BrIf, BrIfNot, Body, Emitted, PopFrameRestore, PushFrameSave,
+        StackAlloc32, StackFree32,
+    },
     consts::{
         ENTRY_RECORD, MEMORY_BYTES, OPERAND_OFFSET, RECORD_ALIGNMENT,
         RECORD_NAME_BYTES, SCRATCH,

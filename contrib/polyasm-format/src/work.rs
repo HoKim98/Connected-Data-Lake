@@ -104,7 +104,6 @@ impl Work {
             Role::Dealloc => self.dealloc,
         }
     }
-
 }
 
 /// Module allocator authority and its sorted work lifecycle table.
@@ -129,7 +128,6 @@ impl Table {
             .ok()
             .and_then(|index| self.works.get(index))
     }
-
 }
 
 /// The two halves of one compiler-visible symbol.
@@ -228,7 +226,11 @@ pub fn decode(section: &Section) -> Result<Table> {
     let heap_alloc = cursor.u32()?;
     let heap_dealloc = cursor.u32()?;
     let work_count = cursor.count(WORK_HEADER_SIZE)?;
-    let mut table = Table { heap_alloc, heap_dealloc, works: Vec::new() };
+    let mut table = Table {
+        heap_alloc,
+        heap_dealloc,
+        works: Vec::new(),
+    };
     table
         .works
         .try_reserve_exact(work_count)

@@ -50,7 +50,8 @@ fn protect_one(layout: MemoryLayout, range: &Range<usize>) -> bool {
     let ptr = ::core::ptr::without_provenance_mut::<u8>(address);
     // SAFETY: the layout heads a live reservation and the window lies inside
     // the extent it captured.
-    unsafe { crate::virtual_memory::protect_read_at(ptr, bytes) }.is_ok()
+    unsafe { crate::sys::linux::virtual_memory::protect_read_at(ptr, bytes) }
+        .is_ok()
 }
 
 /// Returns whether the host refuses every write this guest's image forbids.
@@ -190,7 +191,8 @@ impl StackStore {
         // reservation, and this window of it is the one the private stack's
         // own guest address names. `mprotect` refuses rather than corrupts if
         // it does not.
-        unsafe { crate::virtual_memory::commit_at(ptr, bytes) }.ok()?;
+        unsafe { crate::sys::linux::virtual_memory::commit_at(ptr, bytes) }
+            .ok()?;
         let ptr = ::core::ptr::NonNull::new(ptr)?;
         // SAFETY: the window is just admitted for reading and writing and
         // nothing else refers to it.
@@ -233,8 +235,9 @@ impl Drop for StackStore {
             return;
         };
         // SAFETY: this value owns the window and no borrow of it survives.
-        let _released =
-            unsafe { crate::virtual_memory::release_at(ptr.as_ptr(), *len) };
+        let _released = unsafe {
+            crate::sys::linux::virtual_memory::release_at(ptr.as_ptr(), *len)
+        };
     }
 }
 
@@ -586,14 +589,7 @@ where
         read_only: &[Range<usize>],
         stack: PrivateStack,
     ) -> Result<Self> {
-        Self::build(
-            linear,
-            pages,
-            initialized,
-            read_only,
-            Residue::Kept,
-            stack,
-        )
+        Self::build(linear, pages, initialized, read_only, Residue::Kept, stack)
     }
 
     /// Captures one fixed allocation as this instance's guest memory.
@@ -644,7 +640,10 @@ where
             // SAFETY: the layout heads a live reservation and the window is
             // the extent it captured.
             let _committed = unsafe {
-                crate::virtual_memory::commit_at(base, layout.bytes())
+                crate::sys::linux::virtual_memory::commit_at(
+                    base,
+                    layout.bytes(),
+                )
             };
             #[cfg(feature = "tracing")]
             if _committed.is_err() {
@@ -1284,20 +1283,28 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            memory.load_big(8, 4, Some(Site { function: 1, pc: 4 })).unwrap(),
+            memory
+                .load_big(8, 4, Some(Site { function: 1, pc: 4 }))
+                .unwrap(),
             0x0102_0304
         );
         assert_eq!(
-            memory.load_little(12, 4, Some(Site { function: 1, pc: 5 })).unwrap(),
+            memory
+                .load_little(12, 4, Some(Site { function: 1, pc: 5 }))
+                .unwrap(),
             0x0102_0304
         );
         assert_eq!(
-            memory.read(8, 8, Some(Site { function: 1, pc: 6 })).unwrap(),
+            memory
+                .read(8, 8, Some(Site { function: 1, pc: 6 }))
+                .unwrap(),
             &[1, 2, 3, 4, 4, 3, 2, 1]
         );
         assert_eq!(memory.linear_base_ptr(), base);
         assert_eq!(memory.stack_pointer(), stack_top());
-        memory.check_identity(Some(Site { function: 1, pc: 7 })).unwrap();
+        memory
+            .check_identity(Some(Site { function: 1, pc: 7 }))
+            .unwrap();
     }
 
     #[test]
@@ -1313,8 +1320,16 @@ mod tests {
         assert_eq!(base + u64::from_usize(bytes), top);
 
         let memory = Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
-        assert!(memory.read(base, 1, Some(Site { function: 1, pc: 8 })).is_ok());
-        assert!(memory.read(top - 1, 1, Some(Site { function: 1, pc: 9 })).is_ok());
+        assert!(
+            memory
+                .read(base, 1, Some(Site { function: 1, pc: 8 }))
+                .is_ok()
+        );
+        assert!(
+            memory
+                .read(top - 1, 1, Some(Site { function: 1, pc: 9 }))
+                .is_ok()
+        );
         for address in [
             u64::from_usize(PAGE_SIZE),
             base - 1,
@@ -1323,7 +1338,14 @@ mod tests {
         ] {
             assert_eq!(
                 memory
-                    .read(address, 1, Some(Site { function: 1, pc: 10 }))
+                    .read(
+                        address,
+                        1,
+                        Some(Site {
+                            function: 1,
+                            pc: 10
+                        })
+                    )
                     .unwrap_err()
                     .kind(),
                 ErrorKind::MemoryOutOfBounds,
@@ -1346,18 +1368,32 @@ mod tests {
         .unwrap();
 
         memory
-            .atomic_store_little(8, 4, 0x0102_0304, Some(Site { function: 1, pc: 2 }))
+            .atomic_store_little(
+                8,
+                4,
+                0x0102_0304,
+                Some(Site { function: 1, pc: 2 }),
+            )
             .unwrap();
         memory
-            .atomic_store_big(16, 8, 0x0102_0304, Some(Site { function: 1, pc: 3 }))
+            .atomic_store_big(
+                16,
+                8,
+                0x0102_0304,
+                Some(Site { function: 1, pc: 3 }),
+            )
             .unwrap();
 
         assert_eq!(
-            memory.read(8, 4, Some(Site { function: 1, pc: 4 })).unwrap(),
+            memory
+                .read(8, 4, Some(Site { function: 1, pc: 4 }))
+                .unwrap(),
             &[4, 3, 2, 1]
         );
         assert_eq!(
-            memory.read(16, 8, Some(Site { function: 1, pc: 5 })).unwrap(),
+            memory
+                .read(16, 8, Some(Site { function: 1, pc: 5 }))
+                .unwrap(),
             &[0, 0, 0, 0, 1, 2, 3, 4]
         );
         assert_eq!(
@@ -1373,7 +1409,9 @@ mod tests {
             0x0102_0304
         );
         assert_eq!(
-            memory.load_little(8, 4, Some(Site { function: 1, pc: 8 })).unwrap(),
+            memory
+                .load_little(8, 4, Some(Site { function: 1, pc: 8 }))
+                .unwrap(),
             0x0102_0304
         );
         assert_eq!(
@@ -1384,14 +1422,29 @@ mod tests {
         );
         assert_eq!(
             memory
-                .atomic_store_little(4, 4, 1, Some(Site { function: 1, pc: 10 }))
+                .atomic_store_little(
+                    4,
+                    4,
+                    1,
+                    Some(Site {
+                        function: 1,
+                        pc: 10
+                    })
+                )
                 .unwrap_err()
                 .kind(),
             ErrorKind::MemoryReadOnly
         );
         assert_eq!(
             memory
-                .atomic_load_big(10, 4, Some(Site { function: 1, pc: 11 }))
+                .atomic_load_big(
+                    10,
+                    4,
+                    Some(Site {
+                        function: 1,
+                        pc: 11
+                    })
+                )
                 .unwrap_err()
                 .kind(),
             ErrorKind::MemoryOutOfBounds
@@ -1402,7 +1455,10 @@ mod tests {
                     u64::from_usize(PAGE_SIZE),
                     4,
                     0,
-                    Some(Site { function: 1, pc: 12 }),
+                    Some(Site {
+                        function: 1,
+                        pc: 12
+                    }),
                 )
                 .unwrap_err()
                 .kind(),
@@ -1410,7 +1466,14 @@ mod tests {
         );
         assert_eq!(
             memory
-                .atomic_load_little(0, 3, Some(Site { function: 1, pc: 13 }))
+                .atomic_load_little(
+                    0,
+                    3,
+                    Some(Site {
+                        function: 1,
+                        pc: 13
+                    })
+                )
                 .unwrap_err()
                 .kind(),
             ErrorKind::InvalidArgument
@@ -1429,7 +1492,8 @@ mod tests {
     fn atomic_alignment_follows_the_guest_address_not_the_host_base() {
         let stack = stack_base().expect("this host lends no stack");
         for residue in 1..ATOMIC_ALIGNMENT {
-            let Err(error) = Memory::clearing(Skewed::at_residue(residue), 1, &[], &[])
+            let Err(error) =
+                Memory::clearing(Skewed::at_residue(residue), 1, &[], &[])
             else {
                 panic!("residue {residue} is accepted");
             };
@@ -1446,7 +1510,11 @@ mod tests {
             for address in 1..width {
                 assert_eq!(
                     memory
-                        .atomic_load_big(address, len, Some(Site { function: 1, pc: 2 }))
+                        .atomic_load_big(
+                            address,
+                            len,
+                            Some(Site { function: 1, pc: 2 })
+                        )
                         .unwrap_err()
                         .kind(),
                     ErrorKind::MemoryOutOfBounds
@@ -1480,11 +1548,20 @@ mod tests {
             }
 
             memory
-                .atomic_store_little(0, len, 3, Some(Site { function: 1, pc: 5 }))
+                .atomic_store_little(
+                    0,
+                    len,
+                    3,
+                    Some(Site { function: 1, pc: 5 }),
+                )
                 .unwrap();
             assert_eq!(
                 memory
-                    .atomic_load_little(0, len, Some(Site { function: 1, pc: 6 }))
+                    .atomic_load_little(
+                        0,
+                        len,
+                        Some(Site { function: 1, pc: 6 })
+                    )
                     .unwrap(),
                 3
             );
@@ -1503,23 +1580,46 @@ mod tests {
             );
             assert_eq!(
                 memory
-                    .atomic_load_big(width, len, Some(Site { function: 1, pc: 8 }))
+                    .atomic_load_big(
+                        width,
+                        len,
+                        Some(Site { function: 1, pc: 8 })
+                    )
                     .unwrap(),
                 5
             );
             assert_eq!(
                 memory
-                    .atomic_load_little(stack + 1, len, Some(Site { function: 1, pc: 9 }))
+                    .atomic_load_little(
+                        stack + 1,
+                        len,
+                        Some(Site { function: 1, pc: 9 })
+                    )
                     .unwrap_err()
                     .kind(),
                 ErrorKind::MemoryOutOfBounds
             );
             memory
-                .atomic_store_big(stack + width, len, 9, Some(Site { function: 1, pc: 10 }))
+                .atomic_store_big(
+                    stack + width,
+                    len,
+                    9,
+                    Some(Site {
+                        function: 1,
+                        pc: 10,
+                    }),
+                )
                 .unwrap();
             assert_eq!(
                 memory
-                    .atomic_load_big(stack + width, len, Some(Site { function: 1, pc: 11 }))
+                    .atomic_load_big(
+                        stack + width,
+                        len,
+                        Some(Site {
+                            function: 1,
+                            pc: 11
+                        })
+                    )
                     .unwrap(),
                 9
             );
@@ -1554,7 +1654,11 @@ mod tests {
         );
         assert_eq!(
             memory
-                .read(u64::from_usize(PAGE_SIZE), 1, Some(Site { function: 4, pc: 6 }))
+                .read(
+                    u64::from_usize(PAGE_SIZE),
+                    1,
+                    Some(Site { function: 4, pc: 6 })
+                )
                 .unwrap_err()
                 .kind(),
             ErrorKind::MemoryOutOfBounds
@@ -1595,7 +1699,9 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            memory.read(8, 4, Some(Site { function: 5, pc: 1 })).unwrap(),
+            memory
+                .read(8, 4, Some(Site { function: 5, pc: 1 }))
+                .unwrap(),
             &[0, 0, 0, 0]
         );
         memory.linear.active = 1;
@@ -1607,7 +1713,10 @@ mod tests {
             ErrorKind::MemoryUnavailable
         );
         assert_eq!(
-            memory.read(8, 4, Some(Site { function: 5, pc: 3 })).unwrap_err().kind(),
+            memory
+                .read(8, 4, Some(Site { function: 5, pc: 3 }))
+                .unwrap_err()
+                .kind(),
             ErrorKind::MemoryUnavailable
         );
     }

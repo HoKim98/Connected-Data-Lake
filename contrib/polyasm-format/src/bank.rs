@@ -28,9 +28,36 @@
 //! is the only place that knows the whole set, so it is the only place that can
 //! be made to answer for all of it.
 //!
+//! # How a row spells it
+//!
+//! One bracketed file per slot, in slot order, and `_` for a slot the row
+//! names no register in: `[Float Float Float]`, `[Vector Integer]`,
+//! `[_ Integer Integer]` for the atomic store that names no destination, `[]`
+//! for a row that names none at all. Not an expression — **tokens**, because
+//! the two readings below both need them and one of the two cannot read an
+//! expression at all.
+//!
+//! A count spelling stood here — `integers(3)`, `floats(2)` — beside four
+//! constructors for the rows whose slots differ, and a literal array for the
+//! one shape none of them could say. Six ways to write one column, and the
+//! column was still only ever read as a value.
+//!
+//! # The two readings
+//!
+//! [`crate::bank_slots`] reads the tokens as the [`Banks`] a machine asks for
+//! at run time. [`crate::bank_file`] reads the same tokens as the [`File`]
+//! **type** one slot's operand carries, which is what [`crate::signature`]
+//! writes a row's operand struct from — so `Fadd32`'s `lhs` is a floating-point
+//! register in the type system and an integer one written there does not
+//! compile.
+//!
+//! Two readings, one statement. A row's banks cannot say one thing to the
+//! machine and another to the compiler, because there is only the one row to
+//! change.
+//!
 //! [`Access`]: crate::access::Access
 
-use crate::executable::Opcode;
+use crate::{access::Span, executable::Opcode};
 
 /// How many register slots one decoded instruction carries.
 ///
@@ -38,9 +65,9 @@ use crate::executable::Opcode;
 /// names, and a consumer holding an array of slots has to be able to spell
 /// its length. Nothing outside this crate could, so
 /// `polytime-machine-polyasm` recovered the number by asking an empty
-/// [`Banks`] how many slots it has — a second statement of one length, right
-/// only while the two agree, and a consumer that got it wrong would size an
-/// array the decoder writes past.
+/// [`Banks`] how many slots it has — a second statement of one length,
+/// right only while the two agree, and a consumer that got it wrong would
+/// size an array the decoder writes past.
 pub use crate::consts::SCHEMA_SLOTS;
 
 /// One of the register files a PolyASM operand slot can name.
@@ -65,25 +92,56 @@ pub enum Bank {
     Vector,
 }
 
+impl Bank {
+    /// How wide one register of this file is.
+    ///
+    /// A machine laying out a guest register file has to know how far apart
+    /// two registers of a bank sit, and the format stated it for two of the
+    /// three: [`crate::executable::STACK_SLOT_BYTES`] says a scalar register is
+    /// eight bytes, and nothing said what a vector register is. So every
+    /// machine wrote sixteen beside its own layout, as a bare number of its
+    /// own, and the width the registry's packed rows actually use and the
+    /// width a spill slot is sized at were two statements free to drift.
+    ///
+    /// This is the one. It answers a [`Span`] and not a byte count, because a
+    /// register width and an access width are the same closed set of seven and
+    /// a machine holding one already knows what to do with it — a `u8` here
+    /// would be a number a reader has to bound before it can trust it, which
+    /// is the shape [`Span`] exists to remove.
+    ///
+    /// The vector answer is [`Span::Sixteen`], which is the width every packed
+    /// row of the registry lands in: `lane.bytes * lane.lanes` is sixteen for
+    /// all twelve rows that index a lane, and the test beside this holds it
+    /// there, so a wider vector bank cannot arrive here without the rows that
+    /// would fill it.
+    #[inline]
+    #[must_use]
+    pub const fn register_span(self) -> Span {
+        match self {
+            Self::Float | Self::Integer => Span::Eight,
+            Self::Vector => Span::Sixteen,
+        }
+    }
+}
+
 /// Which register file each of one instruction's register slots names.
 ///
-/// Indexed exactly as [`Step::registers`] is, so a reader zips the two and
-/// never has to know how the operands are laid out on the wire. A slot that
-/// names no register at all answers `None`, an instruction that names two
-/// registers leaves the last four unnamed, an atomic store names no destination
-/// and leaves its *first* slot unnamed, and a `PackedU6` shift carries its
-/// amount in the third slot as a number, so that slot names no register.
-/// `None` is the whole of that statement, so nothing has to compare a slot
-/// against a count or a sentinel to learn it holds nothing.
+/// Indexed exactly as a decoded instruction holds its register slots, so a
+/// reader zips the two and never has to know how the operands are laid out on
+/// the wire. A slot that names no register at all answers `None`, an
+/// instruction that names two registers leaves the last four unnamed, an
+/// atomic store names no destination and leaves its *first* slot unnamed, and
+/// a `PackedU6` shift carries its amount in the third slot as a number, so
+/// that slot names no register. `None` is the whole of that statement, so
+/// nothing has to compare a slot against a count or a sentinel to learn it
+/// holds nothing.
 ///
-/// [`Step::registers`]: crate::ir::Step::registers
+/// The array is the only spelling. A row writes it through
+/// [`crate::bank_slots`], which reads one bracketed file per slot and `_` for
+/// a slot that names none, so a row whose named slots are not the leading ones
+/// says so directly rather than through a constructor picked to match its
+/// shape.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-/// The general form is the literal, and what the terse spellings below are
-/// written in. A row reaches for it where the slots it names are not the
-/// leading ones: an atomic store names an address and a source and no
-/// destination, so its first slot is empty while the two after it are not,
-/// and none of [`floats`], [`integers`], [`vectors`], [`two`], [`three`] or
-/// [`four`] can say that.
 pub struct Banks(pub [Option<Bank>; SCHEMA_SLOTS]);
 
 impl Banks {
@@ -132,172 +190,231 @@ pub const fn banks(opcode: Opcode) -> Banks {
     opcode.banks()
 }
 
-/// Declares that the first `count` slots all name the floating-point file.
-#[inline]
-pub const fn floats(count: usize) -> Banks {
-    uniform(Repeated {
-        file: Bank::Float,
-        count,
-    })
-}
-
-/// The four files a [`four`] row names, one slot each.
+/// One register file, named as a type rather than as a value.
 ///
-/// A struct and not four parameters because every one of them is a [`Bank`]:
-/// a row that swapped its second and third file would read as well as the one
-/// that meant it, and nothing between here and the wire would say a word. Named
-/// slots make that swap a different sentence.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct FourFiles {
-    /// The file the first operand slot names.
-    pub first: Bank,
-
-    /// The file the second operand slot names.
-    pub second: Bank,
-
-    /// The file the third operand slot names.
-    pub third: Bank,
-
-    /// The file the fourth operand slot names.
-    pub fourth: Bank,
-}
-
-/// Declares four slots that do not all name the same file.
+/// [`Bank`] answers "which file does this slot name" to a reader holding a
+/// value; this answers the same question to the **compiler**, so that a
+/// register operand of one file cannot be written where another is wanted.
+/// Every implementor is a unit struct with no state, so a register carrying
+/// its file costs exactly what a register costs.
 ///
-/// `FSelect32` is why this exists: a destination and two values in the
-/// floating-point file with an integer condition between them.
-#[inline]
-pub const fn four(files: FourFiles) -> Banks {
-    let FourFiles {
-        first,
-        second,
-        third,
-        fourth,
-    } = files;
-    Banks([
-        Some(first),
-        Some(second),
-        Some(third),
-        Some(fourth),
-        None,
-        None,
-    ])
+/// Sealed, because the specification names three files and a fourth
+/// implementor written outside this crate would be a file the registry
+/// cannot spell — [`crate::bank_file`] answers only these three names.
+pub trait File: private::Sealed + Copy + core::fmt::Debug {
+    /// Which file this type names, for a reader that wants the value.
+    ///
+    /// The one way back from the type to [`Bank`], so nothing has to keep a
+    /// second table pairing the two.
+    const BANK: Bank;
+
+    /// The one value this file has.
+    ///
+    /// A file type is a unit struct, so it has exactly one value and naming
+    /// the type names it. This is what lets a **derived** writer — a decoder
+    /// assembling a row out of the registry's own tokens — fill the field
+    /// without spelling a file it would otherwise be stating a second time.
+    /// A hand-written site spells the unit struct instead, which is the whole
+    /// point of the field being there.
+    const FILE: Self;
 }
 
-/// Declares that the first `count` slots all name the integer file.
-#[inline]
-pub const fn integers(count: usize) -> Banks {
-    uniform(Repeated {
-        file: Bank::Integer,
-        count,
-    })
+/// Keeps the file set closed at three.
+mod private {
+    /// Implemented for the three files this module names and nothing else.
+    pub trait Sealed {}
 }
 
-/// Declares that no slot names a register.
+/// The floating-point file, as a type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FloatFile;
+
+impl private::Sealed for FloatFile {}
+
+impl File for FloatFile {
+    const BANK: Bank = Bank::Float;
+    const FILE: Self = Self;
+}
+
+/// The integer file, as a type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IntegerFile;
+
+impl private::Sealed for IntegerFile {}
+
+impl File for IntegerFile {
+    const BANK: Bank = Bank::Integer;
+    const FILE: Self = Self;
+}
+
+/// The vector file, as a type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct VectorFile;
+
+impl private::Sealed for VectorFile {}
+
+impl File for VectorFile {
+    const BANK: Bank = Bank::Vector;
+    const FILE: Self = Self;
+}
+
+/// Names the [`File`] one slot of a row's bank declaration spells.
 ///
-/// What a transfer, a trap, a frame directive and a fence answer. It is a
-/// spelling of its own rather than `integers(0)` so that a row saying "this
-/// instruction has no register operand" reads as that statement and not as a
-/// count that happens to be zero.
-#[inline]
-pub const fn nothing() -> Banks {
-    Banks([None; SCHEMA_SLOTS])
-}
-
-/// The three files a [`three`] row names, one slot each.
+/// The registry spells a row's banks as one bracketed file per slot —
+/// `[Float Integer Integer]` — and [`crate::signature`] carries those tokens
+/// to the place a row's operand struct is written. This is what turns the
+/// slot's token into the type that slot's register operand carries, so
+/// `Fadd32`'s `lhs` is a floating-point register and an integer one written
+/// there is a compile error at that field.
 ///
-/// Named for the same reason [`FourFiles`] is: three values of one type in a
-/// row is three chances to write them in an order nothing checks.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct ThreeFiles {
-    /// The file the first operand slot names.
-    pub first: Bank,
-
-    /// The file the second operand slot names.
-    pub second: Bank,
-
-    /// The file the third operand slot names.
-    pub third: Bank,
-}
-
-/// Declares three slots that do not all name the same file.
+/// # Why by index and not by munching
 ///
-/// The floating-point comparisons are spelled with it (two float sources and an
-/// integer destination) as is every vector shift whose amount rides the integer
-/// file.
-#[inline]
-pub const fn three(files: ThreeFiles) -> Banks {
-    let ThreeFiles {
-        first,
-        second,
-        third,
-    } = files;
-    Banks([Some(first), Some(second), Some(third), None, None, None])
-}
-
-/// The two files a [`two`] row names, one slot each.
+/// `macro_rules` cannot subtract one from a literal, so the index cannot be
+/// counted down while the list is peeled. One rule per slot is the whole of
+/// the alternative, and it is bounded by [`SCHEMA_SLOTS`] the same way the
+/// slots themselves are: a row that named a seventh would match no rule.
 ///
-/// `two(Float, Integer)` and `two(Integer, Float)` are both spelled by this
-/// registry, one for a load and one for a store, and the pair is the whole
-/// argument for naming the slots: the two calls differ only in an order the
-/// compiler had no opinion about.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct TwoFiles {
-    /// The file the first operand slot names.
-    pub first: Bank,
-
-    /// The file the second operand slot names.
-    pub second: Bank,
+/// A slot the registry leaves unnamed is spelled `_`, and no rule answers a
+/// file for it. That is deliberate — a signature reading a register out of a
+/// slot the row names nothing in is reading an array cell no decoder wrote,
+/// and it stops the build at the row rather than being caught by a walk.
+#[macro_export]
+macro_rules! bank_file {
+    ([$named:tt $($rest:tt)*] 0) => { $crate::bank_file!(@name $named) };
+    ([$_0:tt $named:tt $($rest:tt)*] 1) => {
+        $crate::bank_file!(@name $named)
+    };
+    ([$_0:tt $_1:tt $named:tt $($rest:tt)*] 2) => {
+        $crate::bank_file!(@name $named)
+    };
+    ([$_0:tt $_1:tt $_2:tt $named:tt $($rest:tt)*] 3) => {
+        $crate::bank_file!(@name $named)
+    };
+    ([$_0:tt $_1:tt $_2:tt $_3:tt $named:tt $($rest:tt)*] 4) => {
+        $crate::bank_file!(@name $named)
+    };
+    ([$_0:tt $_1:tt $_2:tt $_3:tt $_4:tt $named:tt $($rest:tt)*] 5) => {
+        $crate::bank_file!(@name $named)
+    };
+    (@name Float) => { $crate::bank::FloatFile };
+    (@name Integer) => { $crate::bank::IntegerFile };
+    (@name Vector) => { $crate::bank::VectorFile };
 }
 
-/// Declares two slots that do not name the same file.
+/// Reads a row's bank declaration as the [`Banks`] the row states.
 ///
-/// Every conversion and every bitcast between two files is spelled with it,
-/// as is a floating-point or vector access, whose value is in its own file
-/// and whose address is in the integer one.
-#[inline]
-pub const fn two(files: TwoFiles) -> Banks {
-    let TwoFiles { first, second } = files;
-    Banks([Some(first), Some(second), None, None, None, None])
-}
-
-/// Declares that the first `count` slots all name the vector file.
-#[inline]
-pub const fn vectors(count: usize) -> Banks {
-    uniform(Repeated {
-        file: Bank::Vector,
-        count,
-    })
-}
-
-/// One file repeated across a run of leading slots.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-struct Repeated {
-    /// The file every filled slot names.
-    file: Bank,
-
-    /// How many leading slots name it.
-    count: usize,
-}
-
-/// Declares that the first `count` slots all name one file.
+/// The other half of [`crate::bank_file`]: that one answers a type for one
+/// slot, this one answers the whole row's value for [`Opcode::banks`]. Both
+/// read the same tokens, so the value a machine asks for at run time and the
+/// type its operand carries at compile time cannot part.
 ///
-/// A count above [`SCHEMA_SLOTS`] fills the width and no more, because
-/// there is no seventh slot to fill. Nothing here refuses it: what holds a
-/// row's count honest is the test that compares it against the opcode's own
-/// operand schema, which is an independent statement of the same number.
-const fn uniform(repeated: Repeated) -> Banks {
-    let Repeated { file: bank, count } = repeated;
-    let mut slots: [Option<Bank>; SCHEMA_SLOTS] = [None; SCHEMA_SLOTS];
-    let mut at = 0;
-    while at < count && at < SCHEMA_SLOTS {
-        if let Some(slot) = slots.get_mut(at) {
-            *slot = Some(bank);
-        }
-        at += 1;
-    }
-    Banks(slots)
+/// # Why one rule per arity
+///
+/// The array a [`Banks`] holds is [`SCHEMA_SLOTS`] wide and a row names as
+/// many slots as it names, so the rest are padded with the absence
+/// [`Banks`]'s own array spells. The padding is written out because a row
+/// naming more slots than the width has to stop the build, and matching one
+/// rule per arity is what makes it stop: there is no seventh rule.
+///
+/// The width is not written down twice. Each rule spells an array literal
+/// that has to be a `[Option<Bank>; SCHEMA_SLOTS]`, so a width changed at
+/// [`SCHEMA_SLOTS`]'s own declaration and not here fails at these expressions
+/// and names them.
+#[macro_export]
+macro_rules! bank_slots {
+    ([]) => {
+        $crate::bank::Banks([
+            ::core::option::Option::None,
+            ::core::option::Option::None,
+            ::core::option::Option::None,
+            ::core::option::Option::None,
+            ::core::option::Option::None,
+            ::core::option::Option::None,
+        ])
+    };
+    ([$a:tt]) => {
+        $crate::bank::Banks([
+            $crate::bank_slots!(@slot $a),
+            ::core::option::Option::None,
+            ::core::option::Option::None,
+            ::core::option::Option::None,
+            ::core::option::Option::None,
+            ::core::option::Option::None,
+        ])
+    };
+    ([$a:tt $b:tt]) => {
+        $crate::bank::Banks([
+            $crate::bank_slots!(@slot $a),
+            $crate::bank_slots!(@slot $b),
+            ::core::option::Option::None,
+            ::core::option::Option::None,
+            ::core::option::Option::None,
+            ::core::option::Option::None,
+        ])
+    };
+    ([$a:tt $b:tt $c:tt]) => {
+        $crate::bank::Banks([
+            $crate::bank_slots!(@slot $a),
+            $crate::bank_slots!(@slot $b),
+            $crate::bank_slots!(@slot $c),
+            ::core::option::Option::None,
+            ::core::option::Option::None,
+            ::core::option::Option::None,
+        ])
+    };
+    ([$a:tt $b:tt $c:tt $d:tt]) => {
+        $crate::bank::Banks([
+            $crate::bank_slots!(@slot $a),
+            $crate::bank_slots!(@slot $b),
+            $crate::bank_slots!(@slot $c),
+            $crate::bank_slots!(@slot $d),
+            ::core::option::Option::None,
+            ::core::option::Option::None,
+        ])
+    };
+    ([$a:tt $b:tt $c:tt $d:tt $e:tt]) => {
+        $crate::bank::Banks([
+            $crate::bank_slots!(@slot $a),
+            $crate::bank_slots!(@slot $b),
+            $crate::bank_slots!(@slot $c),
+            $crate::bank_slots!(@slot $d),
+            $crate::bank_slots!(@slot $e),
+            ::core::option::Option::None,
+        ])
+    };
+    ([$a:tt $b:tt $c:tt $d:tt $e:tt $f:tt]) => {
+        $crate::bank::Banks([
+            $crate::bank_slots!(@slot $a),
+            $crate::bank_slots!(@slot $b),
+            $crate::bank_slots!(@slot $c),
+            $crate::bank_slots!(@slot $d),
+            $crate::bank_slots!(@slot $e),
+            $crate::bank_slots!(@slot $f),
+        ])
+    };
+    (@slot _) => { ::core::option::Option::None };
+    (@slot Float) => {
+        ::core::option::Option::Some($crate::bank::Bank::Float)
+    };
+    (@slot Integer) => {
+        ::core::option::Option::Some($crate::bank::Bank::Integer)
+    };
+    (@slot Vector) => {
+        ::core::option::Option::Some($crate::bank::Bank::Vector)
+    };
 }
+
+/// The width the padding above writes out is the width a row is allowed.
+///
+/// [`bank_slots`] has one rule per arity up to six, and six is what
+/// [`SCHEMA_SLOTS`] says. A width raised in [`crate::consts`] would leave the
+/// last slots of every row unreachable by any rule, and a width lowered would
+/// stop the arrays above from being [`Banks`] at all — this says the first of
+/// those out loud rather than leaving it to a row nobody adds.
+const _: () = assert!(
+    SCHEMA_SLOTS == 6,
+    "the bank declaration has one rule per slot and the width moved",
+);
 
 #[cfg(test)]
 mod tests {
@@ -309,7 +426,52 @@ mod tests {
     use crate::{
         access::{AddressFamily, GUARDED_REGISTERS, Value, access},
         executable::{AtomicOperation, OperandLayout},
+        packed::packed,
     };
+
+    /// The vector bank's register width is the width the packed rows fill.
+    ///
+    /// [`Bank::register_span`] declares sixteen and the registry states the
+    /// same number a second way: every row that indexes a lane says how wide
+    /// one lane is and how many of them the register holds, and the product is
+    /// the register. If a wider vector family ever lands, its rows say so here
+    /// first and this test is what refuses the stale declaration — which is
+    /// the whole reason a machine reads the width from the format rather than
+    /// writing sixteen beside its own file layout.
+    #[test]
+    fn every_packed_row_fills_the_span_the_vector_bank_declares() {
+        let declared = Bank::Vector.register_span().bytes();
+        let rows: Vec<(Opcode, u8)> = (0..=u16::MAX)
+            .filter_map(Opcode::from_tag)
+            .filter_map(|opcode| {
+                packed(opcode)
+                    .map(|lane| (opcode, lane.bytes.wrapping_mul(lane.lanes)))
+            })
+            .collect();
+
+        assert_eq!(rows.len(), 12);
+        for (opcode, filled) in rows {
+            assert_eq!(filled, declared, "{opcode:?} fills {filled} bytes");
+        }
+    }
+
+    /// A scalar register of either scalar bank is the stack slot the
+    /// specification fixes.
+    ///
+    /// The integer and floating files are eight bytes because a PolyASM
+    /// register is sixty-four bits, and
+    /// [`crate::executable::STACK_SLOT_BYTES`] is where that is stated.
+    /// Holding the two together is what stops [`Bank::register_span`] from
+    /// becoming a third, private width.
+    #[test]
+    fn both_scalar_banks_are_one_stack_slot_wide() {
+        for bank in [Bank::Float, Bank::Integer] {
+            assert_eq!(
+                usize::from(bank.register_span().bytes()),
+                crate::executable::STACK_SLOT_BYTES,
+            );
+        }
+    }
 
     /// How many register slots one operand schema carries.
     ///
@@ -343,7 +505,6 @@ mod tests {
             | OperandLayout::U32
             | OperandLayout::TwoU16
             | OperandLayout::SyscallId => 0,
-            OperandLayout::RegistersTarget(registers) => usize::from(registers),
             OperandLayout::JumpTable
             | OperandLayout::Register
             | OperandLayout::RegisterIndirect
@@ -359,8 +520,10 @@ mod tests {
             | OperandLayout::RegisterU32
             | OperandLayout::RegisterU128
             | OperandLayout::AddressGuardedLoad
-            | OperandLayout::AddressGuardedStore => 1,
+            | OperandLayout::AddressGuardedStore
+            | OperandLayout::OneRegisterRecord => 1,
             OperandLayout::TwoRegisters
+            | OperandLayout::TwoRegistersRecord
             | OperandLayout::TwoRegistersTarget
             | OperandLayout::TwoRegistersU8
             | OperandLayout::TwoRegistersI8
@@ -375,9 +538,11 @@ mod tests {
             | OperandLayout::ThreeRegistersU8
             | OperandLayout::ThreeRegistersU128
             | OperandLayout::AddressIndexedLoad
-            | OperandLayout::AddressIndexedStore => 3,
+            | OperandLayout::AddressIndexedStore
+            | OperandLayout::ThreeRegistersRecord => 3,
             OperandLayout::AtomicLoad => 2,
-            OperandLayout::AccumulateRegisters
+            OperandLayout::FourRegistersRecord
+            | OperandLayout::AccumulateRegisters
             | OperandLayout::SelectRegisters
             | OperandLayout::WideMultiply
             | OperandLayout::CountedCompare => 4,
@@ -467,10 +632,7 @@ mod tests {
             );
             assert_eq!(
                 opcode.banks(),
-                two(TwoFiles {
-                    first: bank,
-                    second: bank
-                }),
+                Banks([Some(bank), Some(bank), None, None, None, None]),
                 "{opcode:?}"
             );
             assert_eq!(opcode.immediate(), None, "{opcode:?}");
@@ -599,7 +761,7 @@ mod tests {
         }
 
         assert_eq!(walked, 98, "the atomic schemas are not the run they were");
-        assert_eq!(Opcode::AtomicFence.banks(), nothing());
+        assert_eq!(Opcode::AtomicFence.banks(), crate::bank_slots!([]));
         assert_eq!(AtomicOperation::from_opcode(Opcode::AtomicFence), None);
     }
 
@@ -642,170 +804,63 @@ mod tests {
     /// stops crossing files, or starts, is a change here and not a silent one.
     #[test]
     fn the_cross_bank_rows_are_these_and_there_are_this_many() {
-        use Bank::{Float, Integer, Vector};
-
         for (opcode, expected) in [
-            (
-                Opcode::Feq32,
-                three(ThreeFiles {
-                    first: Integer,
-                    second: Float,
-                    third: Float,
-                }),
-            ),
-            (
-                Opcode::Flteq64,
-                three(ThreeFiles {
-                    first: Integer,
-                    second: Float,
-                    third: Float,
-                }),
-            ),
+            (Opcode::Feq32, crate::bank_slots!([Integer Float Float])),
+            (Opcode::Flteq64, crate::bank_slots!([Integer Float Float])),
             (
                 Opcode::FSelect32,
-                four(FourFiles {
-                    first: Float,
-                    second: Integer,
-                    third: Float,
-                    fourth: Float,
-                }),
+                crate::bank_slots!([Float Integer Float Float]),
             ),
             (
                 Opcode::FSelect64,
-                four(FourFiles {
-                    first: Float,
-                    second: Integer,
-                    third: Float,
-                    fourth: Float,
-                }),
+                crate::bank_slots!([Float Integer Float Float]),
             ),
             (
                 Opcode::BitcastIntFromFloat32,
-                two(TwoFiles {
-                    first: Integer,
-                    second: Float,
-                }),
+                crate::bank_slots!([Integer Float]),
             ),
             (
                 Opcode::BitcastFloatFromInt64,
-                two(TwoFiles {
-                    first: Float,
-                    second: Integer,
-                }),
+                crate::bank_slots!([Float Integer]),
             ),
-            (
-                Opcode::F64FromX32S,
-                two(TwoFiles {
-                    first: Float,
-                    second: Integer,
-                }),
-            ),
-            (
-                Opcode::X64FromF32USat,
-                two(TwoFiles {
-                    first: Integer,
-                    second: Float,
-                }),
-            ),
-            (
-                Opcode::Fload32LeO32,
-                two(TwoFiles {
-                    first: Float,
-                    second: Integer,
-                }),
-            ),
-            (
-                Opcode::Fstore64LeZ,
-                two(TwoFiles {
-                    first: Float,
-                    second: Integer,
-                }),
-            ),
-            (
-                Opcode::XExtractV16x8,
-                two(TwoFiles {
-                    first: Integer,
-                    second: Vector,
-                }),
-            ),
-            (
-                Opcode::FExtractV32x4,
-                two(TwoFiles {
-                    first: Float,
-                    second: Vector,
-                }),
-            ),
+            (Opcode::F64FromX32S, crate::bank_slots!([Float Integer])),
+            (Opcode::X64FromF32USat, crate::bank_slots!([Integer Float])),
+            (Opcode::Fload32LeO32, crate::bank_slots!([Float Integer])),
+            (Opcode::Fstore64LeZ, crate::bank_slots!([Float Integer])),
+            (Opcode::XExtractV16x8, crate::bank_slots!([Integer Vector])),
+            (Opcode::FExtractV32x4, crate::bank_slots!([Float Vector])),
             (
                 Opcode::VInsertX32,
-                three(ThreeFiles {
-                    first: Vector,
-                    second: Vector,
-                    third: Integer,
-                }),
+                crate::bank_slots!([Vector Vector Integer]),
             ),
             (
                 Opcode::VInsertF64,
-                three(ThreeFiles {
-                    first: Vector,
-                    second: Vector,
-                    third: Float,
-                }),
+                crate::bank_slots!([Vector Vector Float]),
             ),
             (
                 Opcode::VectorSplat8X256,
-                two(TwoFiles {
-                    first: Vector,
-                    second: Integer,
-                }),
+                crate::bank_slots!([Vector Integer]),
             ),
             (
                 Opcode::VectorBitmask8X512,
-                two(TwoFiles {
-                    first: Integer,
-                    second: Vector,
-                }),
+                crate::bank_slots!([Integer Vector]),
             ),
             (
                 Opcode::VectorShiftLeft8X128,
-                three(ThreeFiles {
-                    first: Vector,
-                    second: Vector,
-                    third: Integer,
-                }),
+                crate::bank_slots!([Vector Vector Integer]),
             ),
-            (
-                Opcode::VectorLoadX512,
-                two(TwoFiles {
-                    first: Vector,
-                    second: Integer,
-                }),
-            ),
+            (Opcode::VectorLoadX512, crate::bank_slots!([Vector Integer])),
             (
                 Opcode::Fload64LeG32,
-                four(FourFiles {
-                    first: Float,
-                    second: Integer,
-                    third: Integer,
-                    fourth: Integer,
-                }),
+                crate::bank_slots!([Float Integer Integer Integer]),
             ),
             (
                 Opcode::Fstore32LeG32,
-                four(FourFiles {
-                    first: Float,
-                    second: Integer,
-                    third: Integer,
-                    fourth: Integer,
-                }),
+                crate::bank_slots!([Float Integer Integer Integer]),
             ),
             (
                 Opcode::VLoad128G32,
-                four(FourFiles {
-                    first: Vector,
-                    second: Integer,
-                    third: Integer,
-                    fourth: Integer,
-                }),
+                crate::bank_slots!([Vector Integer Integer Integer]),
             ),
         ] {
             assert_eq!(opcode.banks(), expected, "{opcode:?}");
@@ -888,7 +943,7 @@ mod tests {
     fn only_the_registerless_instructions_answer_nothing() {
         let silent = every_opcode()
             .into_iter()
-            .filter(|opcode| opcode.banks() == nothing())
+            .filter(|opcode| opcode.banks() == crate::bank_slots!([]))
             .collect::<Vec<_>>();
 
         assert_eq!(

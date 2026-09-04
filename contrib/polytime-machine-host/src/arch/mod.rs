@@ -23,7 +23,10 @@
 //! landing it reaches, where a body is placed — those come from
 //! `polyasm-format` and mean the same thing whatever writes the bytes. A
 //! body that asks the registry a question belongs above this module, and a
-//! body that writes a byte belongs inside it.
+//! body that writes a byte belongs inside it. [`crate::record`] is where the
+//! first sort went: the step a jump lands on, the registers a record was
+//! entered with, and the shape that entry was written in are the same three
+//! answers on every processor.
 //!
 //! That line is also what makes the ban on hardcoded alignments, widths,
 //! byte orders and register numbers checkable: inside here such a number is

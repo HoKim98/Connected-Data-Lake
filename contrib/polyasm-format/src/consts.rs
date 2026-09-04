@@ -16,7 +16,7 @@ use crate::{
     syscall::Param,
 };
 
-/// Stable report bits allowed in serialized [`AlwaysScope`] metadata.
+/// Stable report bits allowed in serialized `AlwaysScope` metadata.
 ///
 /// This mask validates the format only; it does not make reported bits trusted
 /// proof evidence for execution or target admission.
@@ -46,7 +46,7 @@ pub const ATOMIC_ADDRESS_BYTES: u8 = 4;
 ///
 /// One eight-bit form, which has no byte order, and little- and big-endian
 /// forms at sixteen, thirty-two and sixty-four bits: seven. Multiplied by
-/// [`ATOMIC_OPERATIONS`] this gives the size of the opcode run the atomics
+/// `ATOMIC_OPERATIONS` this gives the size of the opcode run the atomics
 /// occupy, and the assertions at the end of this file check that the fence
 /// closes that run exactly where the two counts say it does and that the run
 /// is ordered the way [`FIRST_ATOMIC_OPCODE`] describes.
@@ -227,7 +227,8 @@ pub fn boundary(name: &str) -> Option<Boundary> {
 ///
 /// The run this opens is **operation-major and spelling-minor**: all seven
 /// spellings of `Load`, then all seven of `Store`, and so on through the
-/// fourteen operations, with [`crate::executable::AtomicFence`] closing it.
+/// fourteen operations, with [`crate::executable::Opcode::AtomicFence`]
+/// closing it.
 ///
 /// Within one operation the spellings run in
 /// [`crate::executable::AtomicSpelling`]'s own order, which is **ascending
@@ -308,11 +309,10 @@ pub const GUARDED_BOUND_SHIFT: u32 = 21;
 /// displacement in `G32`, a bound displacement and an access displacement in
 /// `G32Bne`), so this recovers them as one number and leaves the reading to the
 /// opcode. Derived from `u16::MAX` rather than written out, so the mask and the
-/// width the half is carried at cannot disagree.
-pub const GUARDED_IMMEDIATE_MASK: u32 = match u32::try_from(u16::MAX) {
-    Ok(mask) => mask,
-    Err(_) => 0,
-};
+/// width the half is carried at cannot disagree. The widening is infallible, so
+/// there is no arm here that would have to answer a placeholder for a case that
+/// cannot arise.
+pub const GUARDED_IMMEDIATE_MASK: u32 = u32::from(u16::MAX);
 
 /// How many registers one guarded address word packs beside its value.
 ///
@@ -330,14 +330,10 @@ pub const GUARDED_REGISTERS: usize = 3;
 /// [`PACKED_REGISTER_MASK`] in the width a guarded word is read at, derived
 /// from it so the two stay one number: the guarded families and the
 /// packed-register layout name registers out of the same file and mask the
-/// same five bits. A width too narrow to hold the mask answers zero, which
-/// names register zero and is refused wherever a register is checked, so a
-/// mask too wide to read one field alone stays out of reach.
-pub const GUARDED_REGISTER_MASK: u32 = match u32::try_from(PACKED_REGISTER_MASK)
-{
-    Ok(mask) => mask,
-    Err(_) => 0,
-};
+/// same five bits. The mask is carried at `u16` and read at `u32`, so the
+/// widening is infallible and this states one number with no arm answering a
+/// placeholder for a width that cannot be too narrow.
+pub const GUARDED_REGISTER_MASK: u32 = u32::from(PACKED_REGISTER_MASK);
 
 /// The encoded bytes of one optimization hint.
 ///
@@ -366,7 +362,7 @@ pub const INSTRUCTION_CLASS_COUNT: usize = 8;
 /// function is found by shifting rather than multiplying and no instruction
 /// straddles a cache line it need not. `polyasm`'s own `consts.rs` holds its
 /// in-memory `Instruction` to this size with a compile-time assertion, so the
-/// decoded form and the wire form cannot drift apart. The [`Instruction`] of
+/// decoded form and the wire form cannot drift apart. The `Instruction` of
 /// this crate is a different shape and is held to no such size: it borrows
 /// its operands, so what it occupies is a pointer and a length and never the
 /// bytes it names.
@@ -552,7 +548,7 @@ pub const PACKED_REGISTERS: usize = 3;
 ///
 /// `OperandLayout::PackedRegisters` spells three register numbers in one
 /// `u16`, so each gets five bits and one bit of the word is left over. Five
-/// is what [`REGISTER_COUNT`] needs: thirty-two registers is exactly the
+/// is what [`REGISTER_SET_WIDTH`] needs: thirty-two registers is exactly the
 /// range five bits can name, so the packing is tight rather than chosen.
 /// Every reader of that layout shifts by this and masks with
 /// [`PACKED_REGISTER_MASK`].
@@ -1156,7 +1152,7 @@ const _: () = {
     }
 
     let overflow = Opcode::VectorXorX128.tag();
-    assert!(overflow % span == 0);
+    assert!(overflow.is_multiple_of(span));
     assert!(overflow >= wide + span);
     let mut tag = overflow;
     while tag < overflow + span {

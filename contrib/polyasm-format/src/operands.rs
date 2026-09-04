@@ -145,7 +145,7 @@ crate::opcode_registry!(every_row);
 /// it needs, each under its own field name.
 macro_rules! carried_rows {
     ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
-        => $banks:expr => $immediate:expr
+        => $banks:tt => $immediate:expr
         $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
         /// One instruction of the registry, carrying its own operands.
         ///
@@ -255,7 +255,7 @@ mod private {
 /// Builds the one surface every machine implements.
 macro_rules! emitter_trait {
     ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
-        => $banks:expr => $immediate:expr
+        => $banks:tt => $immediate:expr
         $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
         /// What a machine writes, one method per registry row.
         ///
@@ -411,7 +411,11 @@ crate::opcode_registry!(emitter_trait);
 #[cfg(test)]
 mod tests {
     use super::Emitter;
-    use crate::{executable::Opcode, register::Register};
+    use crate::{
+        bank::{Bank, FloatFile, IntegerFile, VectorFile},
+        executable::Opcode,
+        register::{Banked, Register},
+    };
 
     /// A row's struct names the operands its signature names.
     ///
@@ -425,30 +429,148 @@ mod tests {
     #[test]
     fn a_rows_struct_names_the_operands_its_signature_names() {
         let addressed = super::XLoad32LeO32 {
-            value: Register::R3,
-            base: Register::R7,
+            value: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R7,
+                file: IntegerFile,
+            },
             displacement: -16,
         };
-        assert_eq!(addressed.value, Register::R3);
-        assert_eq!(addressed.base, Register::R7);
+        assert_eq!(addressed.value.register, Register::R3);
+        assert_eq!(addressed.base.register, Register::R7);
         assert_eq!(addressed.displacement, -16);
 
         let guarded = super::XLoad32LeG32 {
-            value: Register::R1,
-            memory: Register::R2,
-            bound: Register::R3,
-            address: Register::R4,
+            value: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            memory: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            bound: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+            address: Banked {
+                register: Register::R4,
+                file: IntegerFile,
+            },
             displacement: 5,
         };
-        assert_eq!(guarded.memory, Register::R2);
-        assert_eq!(guarded.bound, Register::R3);
+        assert_eq!(guarded.memory.register, Register::R2);
+        assert_eq!(guarded.bound.register, Register::R3);
 
         let landings = [Some(4_u32), Some(9), None];
         let table = super::BrTable32 {
-            index: Register::R1,
+            index: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
             arms: &landings,
         };
         assert_eq!(table.arms, &landings);
+    }
+
+    /// A row's register operand carries the file its row declares.
+    ///
+    /// **The claim the whole bank column is written for.** `Fadd32` and
+    /// `Xadd32` are one operand schema and two register files, so a struct
+    /// written from the schema alone would give both the same field type and
+    /// an integer register would go into a floating-point add without a word.
+    /// Here the type is written from the row's own bank tokens, so the two
+    /// rows have two field types and each answers its own file.
+    ///
+    /// The negative side is not a walk and cannot be: the mismatch is a
+    /// **compile** error, so a program that holds one is not a program this
+    /// test could run. It is judged by the compiler at every construction in
+    /// this file instead — every `file:` below names a file, and naming the
+    /// wrong one stops the build at that field, by name. `VInsertF64` is the
+    /// one held here that names two different files across three slots, so a
+    /// derivation that gave a row one file for all its slots fails on it.
+    ///
+    /// What each operand carries is held against [`Opcode::banks`] and not
+    /// against three file names written out here. The row's value column and
+    /// the row's type column are the same tokens, so a slot that stopped
+    /// agreeing with its own declaration is what this catches; a list beside
+    /// it would only catch a slot that stopped agreeing with the list.
+    #[test]
+    fn a_register_operand_carries_the_file_its_row_declares() {
+        let float = super::Fadd32 {
+            into: Banked {
+                register: Register::R1,
+                file: FloatFile,
+            },
+            lhs: Banked {
+                register: Register::R2,
+                file: FloatFile,
+            },
+            rhs: Banked {
+                register: Register::R3,
+                file: FloatFile,
+            },
+        };
+        let integer = super::Xadd32 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            lhs: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            rhs: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+        };
+        let across = super::VInsertF64 {
+            into: Banked {
+                register: Register::R1,
+                file: VectorFile,
+            },
+            from: Banked {
+                register: Register::R2,
+                file: VectorFile,
+            },
+            lane_source: Banked {
+                register: Register::R3,
+                file: FloatFile,
+            },
+            lane: 1,
+        };
+
+        assert_eq!(
+            (float.lhs.bank(), integer.lhs.bank()),
+            (Bank::Float, Bank::Integer),
+            "one schema no longer parts its two files",
+        );
+
+        assert_eq!(
+            (
+                Opcode::Fadd32.banks().slots()[1],
+                Opcode::Xadd32.banks().slots()[1],
+            ),
+            (Some(float.lhs.bank()), Some(integer.lhs.bank())),
+            "an operand's file is not the file its own row declares",
+        );
+        assert_eq!(
+            (
+                Opcode::VInsertF64.banks().slots()[0],
+                Opcode::VInsertF64.banks().slots()[1],
+                Opcode::VInsertF64.banks().slots()[2],
+            ),
+            (
+                Some(across.into.bank()),
+                Some(across.from.bank()),
+                Some(across.lane_source.bank()),
+            ),
+            "a row that names three files does not name them one at a time",
+        );
     }
 
     /// A register operand and an immediate beside it are not one type.
@@ -463,17 +585,26 @@ mod tests {
     #[test]
     fn a_register_operand_is_not_the_immediate_beside_it() {
         let indexed = super::XLoad8U32X32 {
-            value: Register::R1,
-            base: Register::R2,
-            index: Register::R3,
+            value: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            index: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
             scale: 4,
             displacement: -8,
         };
 
-        let register: Register = indexed.index;
+        let register: Banked<IntegerFile> = indexed.index;
         let count: u8 = indexed.scale;
         assert_eq!(
-            (register, count),
+            (register.register, count),
             (Register::R3, 4),
             "an indexed access no longer parts its register from its stride",
         );
@@ -488,13 +619,25 @@ mod tests {
     #[test]
     fn two_operands_of_one_type_are_told_apart_by_their_names() {
         let written = super::XLoad32LeO32 {
-            value: Register::R3,
-            base: Register::R7,
+            value: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R7,
+                file: IntegerFile,
+            },
             displacement: 0,
         };
         let swapped = super::XLoad32LeO32 {
-            value: Register::R7,
-            base: Register::R3,
+            value: Banked {
+                register: Register::R7,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
             displacement: 0,
         };
 
@@ -515,15 +658,19 @@ mod tests {
     macro_rules! row_body {
         ([$($carried:tt)*] $name:ident [$($banks:tt)*] [#[inline]]
             [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {
+            #[allow(
+                unused_variables,
+                reason = "this machine counts the row's operands and reads \
+                          none of their values"
+            )]
             #[inline]
             fn $name(
                 &mut self,
                 operands: &super::carried::$name<'_>,
             ) -> Self::Answer {
-                let _ = &operands;
                 (
                     crate::executable::Opcode::$name,
-                    0_usize $(+ { let _ = stringify!($parameter); 1 })*,
+                    0_usize $(+ { stringify!($parameter); 1 })*,
                 )
             }
         };
@@ -564,25 +711,46 @@ mod tests {
         );
         assert_eq!(
             machine.emit(&super::OpCode::XLoad32LeO32(super::XLoad32LeO32 {
-                value: Register::R1,
-                base: Register::R2,
+                value: Banked {
+                    register: Register::R1,
+                    file: IntegerFile,
+                },
+                base: Banked {
+                    register: Register::R2,
+                    file: IntegerFile,
+                },
                 displacement: 3,
             })),
             (Opcode::XLoad32LeO32, 3)
         );
         assert_eq!(
             machine.emit(&super::OpCode::XLoad32LeG32(super::XLoad32LeG32 {
-                value: Register::R1,
-                memory: Register::R2,
-                bound: Register::R3,
-                address: Register::R4,
+                value: Banked {
+                    register: Register::R1,
+                    file: IntegerFile,
+                },
+                memory: Banked {
+                    register: Register::R2,
+                    file: IntegerFile,
+                },
+                bound: Banked {
+                    register: Register::R3,
+                    file: IntegerFile,
+                },
+                address: Banked {
+                    register: Register::R4,
+                    file: IntegerFile,
+                },
                 displacement: 5,
             })),
             (Opcode::XLoad32LeG32, 5)
         );
         assert_eq!(
             machine.emit(&super::OpCode::BrTable32(super::BrTable32 {
-                index: Register::R1,
+                index: Banked {
+                    register: Register::R1,
+                    file: IntegerFile,
+                },
                 arms: &landings,
             })),
             (Opcode::BrTable32, 2)
@@ -600,9 +768,18 @@ mod tests {
         assert_eq!(super::OpCode::Nop(super::Nop {}).opcode(), Opcode::Nop);
         assert_eq!(
             super::OpCode::XDiv32S(super::XDiv32S {
-                into: Register::R0,
-                lhs: Register::R1,
-                rhs: Register::R2,
+                into: Banked {
+                    register: Register::R0,
+                    file: IntegerFile,
+                },
+                lhs: Banked {
+                    register: Register::R1,
+                    file: IntegerFile,
+                },
+                rhs: Banked {
+                    register: Register::R2,
+                    file: IntegerFile,
+                },
             })
             .opcode(),
             Opcode::XDiv32S

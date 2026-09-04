@@ -29,6 +29,32 @@
 
 use ::polyasm_format::executable::{Opcode, OperandLayout};
 
+/// Which field of a step the constant its row names is read out of.
+///
+/// A row's constant lives in one of two places on a decoded step, and which
+/// one is the operand schema's answer. It stood as a `match` with a `_` arm
+/// in [`crate::walk::immediate_of`], and that arm said "the immediate field"
+/// for every schema nobody had thought about — including a schema added
+/// afterwards that puts its constant in the auxiliary word, which would have
+/// been read as whatever the immediate field happened to hold. Named here, a
+/// schema that joins the registry has to be placed in the one exhaustive
+/// match this module is.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Constant {
+    /// The step's own signed immediate field.
+    Immediate,
+
+    /// The auxiliary word, read as the registry's immediate column says.
+    ///
+    /// The column answers signed or unsigned, and a row that answers neither
+    /// is read unsigned, because a word with no sign column is a width and
+    /// not a value that can be negative.
+    Auxiliary,
+
+    /// The auxiliary word, read as the six packed bits a shift amount is.
+    Packed,
+}
+
 /// What one operand schema is, as far as this backend's questions of it go.
 ///
 /// A record of answers and not a flag anything branches on: every field is
@@ -105,6 +131,25 @@ pub struct Schema {
     /// record's address, and reading its operand as a landing would give it a
     /// transfer to the first step of its own record.
     pub names_a_landing: bool,
+    /// The row's trailing operand names a **record** the step enters.
+    ///
+    /// The five direct-call schemas and nothing else. It is a narrower
+    /// question than [`Self::names_a_landing`], which nine schemas answer:
+    /// that one asks whether a number may be left unstated, this one asks
+    /// whether the step is an entry, and a reader wanting the second is not
+    /// served by the first.
+    ///
+    /// It is here rather than as a `matches!` at the site that asks, because
+    /// the site that asks reads the **argument count** off the bank column
+    /// and a schema it failed to name would answer no arguments — a silent
+    /// zero, which is the loss the module note above describes and not a
+    /// refusal anybody would see.
+    pub enters_a_record: bool,
+    /// Which field of a step this row's constant is read out of.
+    ///
+    /// Not a `bool`, because the question has three answers and a pair of
+    /// flags would let a row claim two of them at once.
+    pub constant: Constant,
 }
 
 /// Nothing this backend asks about is true of this schema.
@@ -121,6 +166,8 @@ const NOTHING: Schema = Schema {
     wide_multiply: false,
     compares_immediate: false,
     names_a_landing: false,
+    enters_a_record: false,
+    constant: Constant::Immediate,
 };
 
 /// Answers what one row's operand schema is.
@@ -146,11 +193,20 @@ pub const fn schema(opcode: Opcode) -> Schema {
             combines: true,
             ..NOTHING
         },
-        OperandLayout::TwoRegistersU8
-        | OperandLayout::TwoRegistersI8
-        | OperandLayout::TwoRegistersU32
-        | OperandLayout::PackedU6 => Schema {
+        OperandLayout::TwoRegistersU8 | OperandLayout::TwoRegistersI8 => {
+            Schema {
+                combines_constant: true,
+                ..NOTHING
+            }
+        }
+        OperandLayout::TwoRegistersU32 => Schema {
             combines_constant: true,
+            constant: Constant::Auxiliary,
+            ..NOTHING
+        },
+        OperandLayout::PackedU6 => Schema {
+            combines_constant: true,
+            constant: Constant::Packed,
             ..NOTHING
         },
         OperandLayout::ThreeRegistersU128 => Schema {
@@ -173,11 +229,18 @@ pub const fn schema(opcode: Opcode) -> Schema {
             ..NOTHING
         },
         OperandLayout::Target
-        | OperandLayout::Record
         | OperandLayout::RegisterTarget
-        | OperandLayout::TwoRegistersTarget
-        | OperandLayout::RegistersTarget(_) => Schema {
+        | OperandLayout::TwoRegistersTarget => Schema {
             names_a_landing: true,
+            ..NOTHING
+        },
+        OperandLayout::Record
+        | OperandLayout::OneRegisterRecord
+        | OperandLayout::TwoRegistersRecord
+        | OperandLayout::ThreeRegistersRecord
+        | OperandLayout::FourRegistersRecord => Schema {
+            names_a_landing: true,
+            enters_a_record: true,
             ..NOTHING
         },
         OperandLayout::SelectRegisters => Schema {

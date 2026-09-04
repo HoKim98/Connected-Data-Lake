@@ -18,6 +18,12 @@
 //! shared with another row. A body that reads a row rather than a chip stays
 //! outside [`arch`].
 //!
+//! [`record`] is where those stand. A landing is a step of a record, the
+//! registers a body was entered with are a choice about a body, and the hole
+//! a forward jump leaves is filled the same way whatever writes the bytes:
+//! none of the three is a fact about silicon, so an architecture added
+//! beside [`arch::x86_64`] inherits them rather than restating them.
+//!
 //! The guest's own running state lives here too: [`value`] carries the widths
 //! its registers take, and [`linux`] and [`virtual_memory`] name the two the
 //! host itself provides. They sit
@@ -55,17 +61,13 @@ pub mod global;
 pub mod arch;
 pub mod file;
 pub mod fixed;
-::polyasm_format::polyasm_supported_host! { all()
-    pub mod linux;
-}
 pub mod native;
 pub mod options;
 pub mod portable;
+pub mod record;
+pub mod sys;
 pub mod syscall;
 pub mod value;
-::polyasm_format::polyasm_supported_host! { all()
-    pub mod virtual_memory;
-}
 
 pub use ::polytime_core::{
     Result,
@@ -73,13 +75,22 @@ pub use ::polytime_core::{
     machine::{Emitter, Machine},
 };
 
+/// The emitter of the architecture this process runs on.
+///
+/// One line, and every line of what it is stands under [`arch`]. A second
+/// architecture adds a module beside [`arch::x86_64`] and this alias follows
+/// the `cfg` that names the target, so nothing above ever writes a chip's
+/// name.
+pub type NativeEmitter<'lent> = self::arch::x86_64::emitter::Emission<'lent>;
+
 pub use self::{
-    arch::x86_64::{Assembler, Entry, Kind, Register, Transfer, Vector},
+    arch::x86_64::{Assembler, Register, Vector},
     file::Region,
     options::{HostMachineOptions, NativeMachineOptions},
     portable::{
         hostcall::{PortableHost, UnsupportedPortableHost},
         memory::PortableGuestMemory,
     },
+    record::{Entry, Kind, Standing, Transfer, Waiting},
     syscall::{Host, SyscallBuffer, SyscallRequest},
 };

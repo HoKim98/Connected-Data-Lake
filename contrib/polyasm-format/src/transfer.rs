@@ -28,8 +28,8 @@
 //! direct call from an indirect one.
 
 use crate::{
-    consts::TRANSFER_BYTES,
     executable::{Opcode, OperandLayout},
+    wire::{self, WireOperand},
 };
 
 /// Answers how many of one row's trailing operand bytes are its landing.
@@ -42,6 +42,13 @@ use crate::{
 /// by the one added last, and a writer short by one schema writes a landing
 /// into the field beside it.
 ///
+/// The list stood here for a while and it was a fourth. It named eleven
+/// schemas and ended in a catch-all, so a schema added to the registry
+/// answered "no trailing landing" by the fact that nobody came back here —
+/// which is the same silence, one level up. [`crate::wire`] states every
+/// schema's fields in wire order, and a trailing landing is simply the last
+/// of them, so this reads that map rather than restating it.
+///
 /// `None` is the answer for a row whose schema spends no trailing bytes on a
 /// landing, and that is not the same claim as "reaches nowhere".
 /// [`Opcode::BrTable32`] carries a landing for every arm of its table, and
@@ -49,18 +56,34 @@ use crate::{
 /// [`branches`]; a caller asking where a *single* displacement sits is
 /// asking this, and a caller asking whether the counter moves is asking
 /// those.
+///
+/// Three sources wear that tail — a landing among this body's steps, a record
+/// in the image's table, and an address a linker resolved. They are three
+/// numbers and [`crate::signature`] keeps them apart; the question here is
+/// where the four bytes sit, which is one answer for all three.
 #[inline]
+#[must_use]
 pub const fn trailing_landing_bytes(opcode: Opcode) -> Option<usize> {
-    match opcode.operand_layout() {
-        OperandLayout::Target
-        | OperandLayout::Record
-        | OperandLayout::RegistersTarget(_)
-        | OperandLayout::RegisterTarget
-        | OperandLayout::RegisterDisplacement
-        | OperandLayout::TwoRegistersTarget
-        | OperandLayout::RegisterImmediate8Target
-        | OperandLayout::RegisterImmediate32Target => Some(TRANSFER_BYTES),
-        _ => None,
+    let map = wire::fields(opcode.operand_layout());
+    let Some(last) = map.len().checked_sub(1) else {
+        return None;
+    };
+    let field = map[last];
+    match field.operand {
+        WireOperand::Target | WireOperand::Record | WireOperand::Address => {
+            Some(field.extent.width().bytes())
+        }
+        WireOperand::Register(_)
+        | WireOperand::Signed
+        | WireOperand::Unsigned
+        | WireOperand::Wide
+        | WireOperand::SyscallId
+        | WireOperand::ArmCount
+        | WireOperand::Arm
+        | WireOperand::PackedRegisterWord
+        | WireOperand::PackedShiftWord
+        | WireOperand::GuardedAddressWord
+        | WireOperand::FrameSaveWord => None,
     }
 }
 
@@ -230,6 +253,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
+    use crate::consts::TRANSFER_BYTES;
 
     /// Answers every opcode the registry holds, in wire order.
     ///
@@ -282,7 +306,10 @@ mod tests {
     #[test]
     fn the_branch_family_is_the_fifty_four_rows_the_schemas_reach() {
         assert_eq!(
-            registry().into_iter().filter(|opcode| branches(*opcode)).count(),
+            registry()
+                .into_iter()
+                .filter(|opcode| branches(*opcode))
+                .count(),
             54,
             "the branch family is not the size the registry's schemas reach",
         );
@@ -367,7 +394,8 @@ mod tests {
 
     /// A branch and a call are different rows, and neither is the other.
     ///
-    /// `Call1` through `Call4` carry `RegistersTarget`, which holds a landing
+    /// `Call1` through `Call4` carry a register-and-record schema, which
+    /// holds a landing
     /// exactly as a branch schema does, so a schema reading that took every
     /// row carrying a target for a branch would have taken the entries with
     /// it and every pass reading [`branches`] would then treat a call as a
@@ -376,9 +404,7 @@ mod tests {
     fn no_row_is_both_a_branch_and_a_call() {
         let both: Vec<Opcode> = registry()
             .into_iter()
-            .filter(|opcode| {
-                branches(*opcode) && calls(*opcode)
-            })
+            .filter(|opcode| branches(*opcode) && calls(*opcode))
             .collect();
         assert!(
             both.is_empty(),

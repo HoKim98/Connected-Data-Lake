@@ -183,30 +183,31 @@ fn the_guest_addresses_through_registers_rather_than_displacements() {
     let bodies = opened();
     let counted = self::counted(&bodies);
 
-    println!("guest_accesses\t{}", counted.accesses);
-    println!(
-        "accesses_at_zero_displacement\t{}",
-        counted.at_zero_displacement
-    );
-    println!(
-        "accesses_through_a_seated_constant\t{}",
-        counted.through_a_seated_constant
-    );
-    println!("self_widening_moves\t{}", counted.self_widening_moves);
-    println!(
-        "accesses_whose_base_the_step_before_wrote\t{}",
-        counted.base_written_by_the_step_before
-    );
-
     assert!(
         counted.accesses > 0,
         "the guest reaches memory nowhere, so nothing here is measuring the \
-         thing it was written to measure"
+         thing it was written to measure: guest_accesses {}, \
+         accesses_at_zero_displacement {}, \
+         accesses_through_a_seated_constant {}, self_widening_moves {}, \
+         accesses_whose_base_the_step_before_wrote {}",
+        counted.accesses,
+        counted.at_zero_displacement,
+        counted.through_a_seated_constant,
+        counted.self_widening_moves,
+        counted.base_written_by_the_step_before
     );
     assert!(
         counted.at_zero_displacement > 0,
         "every access already spells a displacement, so the field this was \
-         written about is carrying its offsets and the repair is done"
+         written about is carrying its offsets and the repair is done: \
+         guest_accesses {}, accesses_at_zero_displacement {}, \
+         accesses_through_a_seated_constant {}, self_widening_moves {}, \
+         accesses_whose_base_the_step_before_wrote {}",
+        counted.accesses,
+        counted.at_zero_displacement,
+        counted.through_a_seated_constant,
+        counted.self_widening_moves,
+        counted.base_written_by_the_step_before
     );
 }
 

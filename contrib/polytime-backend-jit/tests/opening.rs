@@ -23,8 +23,21 @@ use ::polytime_backend_jit::analysis::{
 
 mod common;
 
+/// One opening of the guest through the door that takes container bytes.
+///
+/// A struct and not two arguments, so the bytes and the options this file
+/// opens the same guest three ways with cannot swap places on the day one of
+/// them stops being what it is today.
+struct Opening<'a> {
+    /// The container this opening reads.
+    bytes: &'a [u8],
+    /// What the shaping is asked to do to it.
+    options: &'a ShapeOptions,
+}
+
 /// Opens the guest through the door that takes container bytes.
-fn opened(bytes: &[u8], options: &ShapeOptions) -> Bodies {
+fn opened(opening: Opening<'_>) -> Bodies {
+    let Opening { bytes, options } = opening;
     let mut metrics = Metrics::default();
     match shape(bytes, options, &mut metrics) {
         Ok(bodies) => bodies,
@@ -95,7 +108,10 @@ fn spelled(bodies: &Bodies) -> Vec<(u32, Vec<(u16, [Option<Register>; 6])>)> {
 fn the_two_doors_answer_the_same_form() {
     let bytes = common::guest();
     let inert = ShapeOptions::inert();
-    let through_bytes = opened(&bytes, &inert);
+    let through_bytes = opened(Opening {
+        bytes: &bytes,
+        options: &inert,
+    });
 
     let mut metrics = Metrics::default();
     let through_ir = match shape_ir(&through_bytes, &inert, &mut metrics) {
@@ -140,7 +156,10 @@ fn the_two_doors_answer_the_same_form() {
 fn the_passes_decide_the_same_thing_through_either_door() {
     let bytes = common::guest();
     let ran = ShapeOptions::default();
-    let through_bytes = opened(&bytes, &ran);
+    let through_bytes = opened(Opening {
+        bytes: &bytes,
+        options: &ran,
+    });
 
     let mut metrics = Metrics::default();
     let through_ir = match shape_ir(&through_bytes, &ran, &mut metrics) {
@@ -175,7 +194,10 @@ fn the_passes_decide_the_same_thing_through_either_door() {
 fn every_row_survives_the_second_door_operand_for_operand() {
     let bytes = common::guest();
     let ran = ShapeOptions::default();
-    let through_bytes = opened(&bytes, &ran);
+    let through_bytes = opened(Opening {
+        bytes: &bytes,
+        options: &ran,
+    });
 
     let mut metrics = Metrics::default();
     let through_ir = match shape_ir(&through_bytes, &ran, &mut metrics) {

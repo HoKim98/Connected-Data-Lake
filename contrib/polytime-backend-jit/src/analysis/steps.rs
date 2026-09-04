@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 
 use ::polyasm_format::bank::Bank;
 use ::polyasm_format::executable::{Opcode, STACK_POINTER};
+use ::polyasm_format::bank::SCHEMA_SLOTS;
 use ::polyasm_format::register::Register;
 use ::polytime_core::Result;
 use ::polytime_core::portable::{container, decode, link};
@@ -19,8 +20,6 @@ use ::wasm_direct_core::{
     error::bail,
     primitive::{Primitive, ShortPrimitive},
 };
-
-use crate::consts::OPERAND_SLOTS;
 
 /// Answers whether one opcode carries a wide immediate.
 ///
@@ -30,7 +29,7 @@ use crate::consts::OPERAND_SLOTS;
 /// three byte shuffles carry theirs beside three registers, and the vector
 /// constant carries the same width beside one.
 #[inline]
-fn carries_mask(opcode: Opcode) -> bool {
+pub(crate) fn carries_mask(opcode: Opcode) -> bool {
     crate::schema::schema(opcode).wide_constant
 }
 
@@ -56,7 +55,7 @@ pub struct Rewritten {
     /// zero, which is the format's own reading: `Register` names the
     /// thirty-two the specification declares, and a slot carrying no register
     /// carries no number either.
-    pub regs: [Option<Register>; OPERAND_SLOTS],
+    pub regs: [Option<Register>; SCHEMA_SLOTS],
     /// The signed immediate that row names, where it names one.
     ///
     /// A row whose schema names none leaves the field the decoder would have
@@ -78,7 +77,7 @@ pub struct Step {
     /// where an unnamed slot decoded as zero, which is register zero's own
     /// number, so every reader that counted registers counted a slot that
     /// names none as naming `R0`.
-    pub regs: [Option<Register>; OPERAND_SLOTS],
+    pub regs: [Option<Register>; SCHEMA_SLOTS],
     /// The signed immediate the operand schema named.
     pub immediate: i64,
     /// The unsigned immediate the operand schema named.
@@ -210,20 +209,29 @@ impl Step {
     /// PolyASM spells an entry that moves registers as its own opcode, and the
     /// count rides in the operand schema. A pass that reaches past an entry,
     /// or drops one, drops that move with it, so the count is what says
-    /// whether reaching past is a saving or a lost argument. It is read off
-    /// the registry rather than matched against a list of `Call1` through
-    /// `Call4` here, so a fifth spelling is carried without a word.
+    /// whether reaching past is a saving or a lost argument.
     ///
-    /// Zero for everything that is not an entry naming registers, which is
-    /// what makes it safe to ask of any step: no registers named is no move
-    /// to lose.
-    pub const fn call_arguments(&self) -> u8 {
-        match self.opcode.operand_layout() {
-            ::polyasm_format::executable::OperandLayout::RegistersTarget(
-                named,
-            ) => named,
-            _ => 0,
+    /// The **number** is still read off the registry and is not written here.
+    /// The schemas used to be one `RegistersTarget(u8)` carrying their own
+    /// arity and are now five names, so the arity is no longer a payload to
+    /// read; how many registers each of them names is
+    /// [`::polyasm_format::bank::banks`]'s answer, exactly as it was.
+    ///
+    /// **Which** schemas those are is [`crate::schema::Schema`]'s answer and
+    /// not a `matches!` here. A `matches!` over a schema falls to `false` for
+    /// a schema it failed to name, and falling to `false` here is an entry
+    /// answering that it carries no argument at all — a pass reaching past it
+    /// would drop the moves and nothing would refuse. That module is one
+    /// exhaustive match, so a schema that splits breaks the build there
+    /// instead of going quiet here.
+    ///
+    /// Zero for everything that is not an entry, which is what makes it safe
+    /// to ask of any step: no registers named is no move to lose.
+    pub const fn call_arguments(&self) -> usize {
+        if !crate::schema::schema(self.opcode).enters_a_record {
+            return 0;
         }
+        ::polyasm_format::bank::banks(self.opcode).named()
     }
 
     /// Answers whether this step's transfer reads a relative target.
@@ -586,20 +594,26 @@ impl Bodies {
             .unwrap_or_default()
     }
 
-    /// Answers the wide immediate one step carries.
+    /// Answers the wide immediate one step carries, and nothing where the
+    /// step carries none.
     ///
-    /// Zero for a step whose opcode names none, and that is not a default
-    /// standing in for an absent value: the registry says which three rows
-    /// carry one, so a step that is asked and answers zero has been asked the
-    /// wrong question. A shuffle whose index fell outside the arena answers
-    /// zero for the reason [`Bodies::table`] answers no arms: the span is this
-    /// crate's own.
+    /// Zero is a wide immediate a shuffle can name, so zero cannot also be
+    /// the word for a row that names no wide immediate at all. Both absences
+    /// answer `None` and they are one statement to a reader: a step whose
+    /// opcode the registry says carries none, and a step whose recorded index
+    /// fell outside the arena, are each a step with no wide immediate to
+    /// give. The second is refused rather than reached past for the reason
+    /// [`Bodies::table`] answers no arms — the span is this crate's own.
+    ///
+    /// A caller that needs one asks and is answered, and a caller handed
+    /// `None` for a row whose schema names a wide constant refuses there
+    /// rather than emitting an invented number.
     #[inline]
-    pub fn mask_of(&self, step: &Step) -> u128 {
+    pub fn mask_of(&self, step: &Step) -> Option<u128> {
         if !carries_mask(step.opcode) {
-            return 0;
+            return None;
         }
-        self.masks.get(step.mask.to_usize()).copied().unwrap_or(0)
+        self.masks.get(step.mask.to_usize()).copied()
     }
 
     /// Answers one body's name.

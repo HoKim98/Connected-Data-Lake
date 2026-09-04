@@ -44,6 +44,7 @@ use ::polyasm_format::{
         STACK_SLOT_BYTES,
     },
     frame::Frame as FrameMove,
+    register::{Register, RegisterSet},
     saved,
     transfer::branches,
     width::{Width, condition as condition_width, precision, width},
@@ -54,8 +55,8 @@ use ::polytime_backend_jit::analysis::{
 };
 use ::polytime_core::{
     Result,
-    environment::Environment,
-    plugin::{Guard, Refusal},
+    environment::{Calling, Environment, Ranged},
+    plugin::{Guard, Refusal, Refused},
     portable::site::Site,
 };
 use ::wasm_direct_core::{
@@ -134,13 +135,13 @@ where
             bail!(InvalidData, "a run entered a body that is not here")
         };
         if !plugin.admits_steps(answer.steps) {
-            plugin.refuse(
-                Site {
+            plugin.refuse(Refused {
+                refusal: Refusal::Steps,
+                site: Site {
                     function: body.record,
                     pc: index,
                 },
-                Refusal::Steps,
-            )?;
+            })?;
             bail!(
                 Interrupted,
                 "a run took {} steps without returning",
@@ -174,13 +175,13 @@ where
                 });
                 let reached = u32::from_usize_or_max(frames.len());
                 if !plugin.admits_depth(reached) {
-                    plugin.refuse(
-                        Site {
+                    plugin.refuse(Refused {
+                        refusal: Refusal::Depth,
+                        site: Site {
                             function: body.record,
                             pc: index,
                         },
-                        Refusal::Depth,
-                    )?;
+                    })?;
                     bail!(
                         Interrupted,
                         "a run called deeper than {reached} frames"
@@ -392,7 +393,10 @@ where
     E: Environment + ?Sized,
 {
     let named = match step.opcode.operand_layout() {
-        OperandLayout::RegistersTarget(named) => named,
+        OperandLayout::OneRegisterRecord => 1_u8,
+        OperandLayout::TwoRegistersRecord => 2_u8,
+        OperandLayout::ThreeRegistersRecord => 3_u8,
+        OperandLayout::FourRegistersRecord => 4_u8,
         OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
@@ -449,10 +453,17 @@ where
         *slot = read(environment, *source)?;
     }
     for (destination, value) in held.iter().enumerate().take(sources.len()) {
-        let Some(register) = u8::try_from_usize(destination) else {
+        let Some(number) = u8::try_from_usize(destination) else {
             bail!(InvalidData, "a call names more arguments than a register")
         };
-        write(environment, register, *value)?;
+        let Some(register) = Register::named(number) else {
+            bail!(
+                InvalidData,
+                "a call places an argument in a register this format does \
+                 not spell"
+            )
+        };
+        write(environment, Some(register), *value)?;
     }
     Ok(())
 }
@@ -521,7 +532,10 @@ const fn atomic(layout: OperandLayout) -> bool {
         | OperandLayout::Site
         | OperandLayout::Target
         | OperandLayout::Record
-        | OperandLayout::RegistersTarget(_)
+        | OperandLayout::OneRegisterRecord
+        | OperandLayout::TwoRegistersRecord
+        | OperandLayout::ThreeRegistersRecord
+        | OperandLayout::FourRegistersRecord
         | OperandLayout::Register
         | OperandLayout::RegisterIndirect
         | OperandLayout::RegisterTarget
@@ -593,7 +607,10 @@ where
         | OperandLayout::Site
         | OperandLayout::Target
         | OperandLayout::Record
-        | OperandLayout::RegistersTarget(_)
+        | OperandLayout::OneRegisterRecord
+        | OperandLayout::TwoRegistersRecord
+        | OperandLayout::ThreeRegistersRecord
+        | OperandLayout::FourRegistersRecord
         | OperandLayout::Register
         | OperandLayout::RegisterIndirect
         | OperandLayout::RegisterTarget
@@ -826,7 +843,10 @@ fn immediate(step: &Step) -> i64 {
         | OperandLayout::Site
         | OperandLayout::Target
         | OperandLayout::Record
-        | OperandLayout::RegistersTarget(_)
+        | OperandLayout::OneRegisterRecord
+        | OperandLayout::TwoRegistersRecord
+        | OperandLayout::ThreeRegistersRecord
+        | OperandLayout::FourRegistersRecord
         | OperandLayout::Register
         | OperandLayout::RegisterIndirect
         | OperandLayout::RegisterTarget
@@ -928,7 +948,7 @@ where
         OperandLayout::TwoRegistersU8
         | OperandLayout::TwoRegistersU32
         | OperandLayout::TwoRegistersI8 => unsigned(immediate(step)),
-        OperandLayout::PackedU6 => u64::from(step.regs[2]),
+        OperandLayout::PackedU6 => u64::from(step.aux),
         OperandLayout::PackedRegisters
         | OperandLayout::ThreeRegisters
         | OperandLayout::ThreeRegistersU8
@@ -949,7 +969,10 @@ where
         | OperandLayout::Site
         | OperandLayout::Target
         | OperandLayout::Record
-        | OperandLayout::RegistersTarget(_)
+        | OperandLayout::OneRegisterRecord
+        | OperandLayout::TwoRegistersRecord
+        | OperandLayout::ThreeRegistersRecord
+        | OperandLayout::FourRegistersRecord
         | OperandLayout::Register
         | OperandLayout::RegisterIndirect
         | OperandLayout::RegisterTarget
@@ -2455,7 +2478,11 @@ where
             "a host call names more arguments than it holds"
         )
     };
-    let written = environment.call(ordinal, carried, &mut answers)?;
+    let written = environment.call(Calling {
+        answers: &mut answers,
+        arguments: carried,
+        ordinal,
+    })?;
     for (slot, value) in environment
         .registers()
         .iter_mut()
@@ -2530,10 +2557,10 @@ where
 /// so writing them after the drop would put them inside it.
 fn reserved_frame<E>(
     environment: &mut E,
-    pointer: u8,
+    pointer: Option<Register>,
     stack: u64,
     extent: u64,
-    preserving: u32,
+    preserving: RegisterSet,
 ) -> Result<()>
 where
     E: Environment + ?Sized,
@@ -2550,10 +2577,10 @@ where
 /// neither carries a flag saying which way it is going.
 fn released_frame<E>(
     environment: &mut E,
-    pointer: u8,
+    pointer: Option<Register>,
     stack: u64,
     extent: u64,
-    preserving: u32,
+    preserving: RegisterSet,
 ) -> Result<()>
 where
     E: Environment + ?Sized,
@@ -2585,8 +2612,8 @@ where
 fn walked_bank<E>(
     environment: &mut E,
     base: u64,
-    preserving: u32,
-    each: fn(&mut E, u8, u64, Span) -> Result<()>,
+    preserving: RegisterSet,
+    each: fn(&mut E, Option<Register>, u64, Span) -> Result<()>,
 ) -> Result<()>
 where
     E: Environment + ?Sized,
@@ -2608,7 +2635,7 @@ where
     }
     let mut ordinal = 0_u32;
     for bit in 0..u32::BITS {
-        if preserving & (1_u32 << bit) == 0 {
+        if preserving.word() & (1_u32 << bit) == 0 {
             continue;
         }
         let Some(register) = saved::named(bit) else {
@@ -2628,7 +2655,7 @@ where
         };
         each(
             environment,
-            name,
+            Register::named(name),
             base.wrapping_add(unsigned(displacement)),
             span,
         )?;
@@ -2640,7 +2667,7 @@ where
 /// Writes one callee-saved register into the frame slot that holds it.
 fn saved_register<E>(
     environment: &mut E,
-    register: u8,
+    register: Option<Register>,
     at: u64,
     span: Span,
 ) -> Result<()>
@@ -2654,7 +2681,7 @@ where
 /// Reads one callee-saved register back out of the frame slot that held it.
 fn restored_register<E>(
     environment: &mut E,
-    register: u8,
+    register: Option<Register>,
     at: u64,
     span: Span,
 ) -> Result<()>
@@ -2665,14 +2692,21 @@ where
     write(environment, register, value)
 }
 
-fn stack_pointer() -> Result<u8> {
-    match u8::try_from(STACK_POINTER) {
-        Err(_) => bail!(
+fn stack_pointer() -> Result<Option<Register>> {
+    let Ok(number) = u8::try_from(STACK_POINTER) else {
+        bail!(
             InvalidInput,
             "the stack pointer is outside the register file a step can name"
-        ),
-        Ok(register) => Ok(register),
-    }
+        )
+    };
+    let Some(named) = Register::named(number) else {
+        bail!(
+            InvalidInput,
+            "the stack pointer names no register of the file this format \
+             spells"
+        )
+    };
+    Ok(Some(named))
 }
 
 /// Reads one guest register.
@@ -2680,15 +2714,25 @@ fn stack_pointer() -> Result<u8> {
 /// Answers a `Result` because the file is a slice: [`held`] refuses a step
 /// naming a register past its end before anything reads one, and this is what
 /// says so at the point of the read rather than trusting that it ran.
-fn read<E>(environment: &mut E, register: u8) -> Result<u64>
+fn read<E>(environment: &mut E, register: Option<Register>) -> Result<u64>
 where
     E: Environment + ?Sized,
 {
-    let Some(value) = environment.registers().get(usize::from(register)) else {
+    let Some(named) = register else {
         bail!(
             InvalidInput,
-            "a step reads register {register}, which is past the end of the \
-             file this environment carries"
+            "a step reads a register slot its own row leaves unnamed, and an \
+             unnamed slot is not register zero"
+        )
+    };
+    let Some(value) =
+        environment.registers().get(usize::from(named.number()))
+    else {
+        bail!(
+            InvalidInput,
+            "a step reads register {}, which is past the end of the file this \
+             environment carries",
+            named.number()
         )
     };
     Ok(*value)
@@ -2730,11 +2774,19 @@ where
                     step.opcode
                 )
             };
-            let Some(value) = file.get(usize::from(register)) else {
+            let Some(named) = register else {
                 bail!(
                     InvalidInput,
-                    "a step reads floating register {register}, which is \
-                     past the end of the file this environment carries"
+                    "a step reads a floating slot its own row leaves \
+                     unnamed, and an unnamed slot is not register zero"
+                )
+            };
+            let Some(value) = file.get(usize::from(named.number())) else {
+                bail!(
+                    InvalidInput,
+                    "a step reads floating register {}, which is past the \
+                     end of the file this environment carries",
+                    named.number()
                 )
             };
             Ok(*value)
@@ -2776,11 +2828,19 @@ where
                     step.opcode
                 )
             };
-            let Some(cell) = file.get_mut(usize::from(register)) else {
+            let Some(named) = register else {
                 bail!(
                     InvalidInput,
-                    "a step writes floating register {register}, which is \
-                     past the end of the file this environment carries"
+                    "a step writes a floating slot its own row leaves \
+                     unnamed, and an unnamed slot is not register zero"
+                )
+            };
+            let Some(cell) = file.get_mut(usize::from(named.number())) else {
+                bail!(
+                    InvalidInput,
+                    "a step writes floating register {}, which is past the \
+                     end of the file this environment carries",
+                    named.number()
                 )
             };
             *cell = value;
@@ -2806,16 +2866,29 @@ fn named(opcode: Opcode, slot: usize) -> Option<Bank> {
 /// Answers a `Result` for the same reason [`read`] does: a slice has no
 /// compile-time width, so the one register that is out of range is refused
 /// rather than trapping the process.
-fn write<E>(environment: &mut E, register: u8, value: u64) -> Result<()>
+fn write<E>(
+    environment: &mut E,
+    register: Option<Register>,
+    value: u64,
+) -> Result<()>
 where
     E: Environment + ?Sized,
 {
-    let Some(slot) = environment.registers().get_mut(usize::from(register))
+    let Some(named) = register else {
+        bail!(
+            InvalidInput,
+            "a step writes a register slot its own row leaves unnamed, and an \
+             unnamed slot is not register zero"
+        )
+    };
+    let Some(slot) =
+        environment.registers().get_mut(usize::from(named.number()))
     else {
         bail!(
             InvalidInput,
-            "a step writes register {register}, which is past the end of the \
-             file this environment carries"
+            "a step writes register {}, which is past the end of the file \
+             this environment carries",
+            named.number()
         )
     };
     *slot = value;
@@ -2827,8 +2900,10 @@ fn load<E>(environment: &mut E, at: u64, span: Span) -> Result<u64>
 where
     E: Environment + ?Sized,
 {
-    let Some(cells) = environment.read_at(at, usize::from(span.bytes()))
-    else {
+    let Some(cells) = environment.read_at(Ranged {
+        at,
+        len: usize::from(span.bytes()),
+    }) else {
         bail!(
             InvalidInput,
             "a load reaches {at}, which is outside the memory this \
@@ -2872,13 +2947,13 @@ where
     E: Environment + ?Sized,
 {
     let len = usize::from(span.bytes());
-    if let Some(cells) = environment.write_at(at, len) {
+    if let Some(cells) = environment.write_at(Ranged { at, len }) {
         for (cell, byte) in cells.iter_mut().zip(value.to_le_bytes()) {
             *cell = byte;
         }
         return Ok(());
     }
-    if environment.read_at(at, len).is_some() {
+    if environment.read_at(Ranged { at, len }).is_some() {
         bail!(
             PermissionDenied,
             "a store of {len} bytes reaches {at}, which this environment \

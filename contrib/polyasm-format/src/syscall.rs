@@ -86,10 +86,7 @@ crate::stable_enum! {
     ::num_enum::IntoPrimitive,
     ::num_enum::TryFromPrimitive,
 )]
-#[cfg_attr(
-    feature = "serde",
-    derive(::serde::Serialize, ::serde::Deserialize)
-)]
+#[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
 #[repr(u8)]
 pub enum PointerWidth {
     /// Thirty-two-bit addresses, as `polyasm32-unknown-unknown` and

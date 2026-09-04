@@ -87,8 +87,7 @@ fn no_step_adds_a_new() {
     let spelled = named.len();
 
     assert_eq!(
-        spelled,
-        0,
+        spelled, 0,
         "this crate spells {spelled} `fn new`, and the gate is zero. \
          `::new` is forbidden: make the fields public and let the caller \
          write the literal, and name a checked construction `try_*` for what \

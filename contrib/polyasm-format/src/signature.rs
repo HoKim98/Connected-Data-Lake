@@ -18,11 +18,11 @@
 //! check the order against.
 //!
 //! So the table is here, in the crate that owns the registry, and a consumer
-//! names [`operand_signature`] or [`operand_signatures`] and is handed the
-//! row's parameter list. One statement answers a declaration and a call alike:
-//! the declaration is written from the names and the types, and the call is
-//! written from the names and the **sources**, which are the same list read
-//! the other way round.
+//! names [`crate::operand_signature`] or [`crate::operand_signatures`] and is
+//! handed the row's parameter list. One statement answers a declaration and a
+//! call alike: the declaration is written from the names and the types, and the
+//! call is written from the names and the **sources**, which are the same list
+//! read the other way round.
 //!
 //! # What a consumer is handed
 //!
@@ -164,7 +164,7 @@
 /// comes back is one invocation of `$shape`, in the shape this module's
 /// documentation states.
 ///
-/// [`operand_signatures`] is this over a whole registry, and is what a
+/// [`crate::operand_signatures`] is this over a whole registry, and is what a
 /// consumer writing one method per row wants. This one is for a consumer that
 /// walks the rows itself because it is building something a row at a time,
 /// such as one match arm per row.
@@ -203,8 +203,8 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: $crate::register::Register = (register 0),
-            base: $crate::register::Register = (register 1),
+            into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            base: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             displacement: i32 = (signed)
         ] }
     };
@@ -213,19 +213,19 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            base: $crate::register::Register = (register 1),
+            base: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             displacement: i32 = (signed),
-            operand: $crate::register::Register = (register 2)
+            operand: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident Atomic $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: $crate::register::Register = (register 0),
-            base: $crate::register::Register = (register 1),
+            into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            base: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             displacement: i32 = (signed),
-            operand: $crate::register::Register = (register 2)
+            operand: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2)
         ] }
     };
 
@@ -234,17 +234,17 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: $crate::register::Register = (register 0), value: u32 = (unsigned)] }
+            [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), value: u32 = (unsigned)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident AddressGuardedLoad
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            value: $crate::register::Register = (register 0),
-            memory: $crate::register::Register = (register 1),
-            bound: $crate::register::Register = (register 2),
-            address: $crate::register::Register = (register 3),
+            value: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            memory: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            bound: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
+            address: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3),
             displacement: u32 = (unsigned)
         ] }
     };
@@ -253,10 +253,10 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            value: $crate::register::Register = (register 0),
-            memory: $crate::register::Register = (register 1),
-            bound: $crate::register::Register = (register 2),
-            address: $crate::register::Register = (register 3),
+            value: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            memory: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            bound: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
+            address: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3),
             displacement: u32 = (unsigned)
         ] }
     };
@@ -265,8 +265,8 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            value: $crate::register::Register = (register 0),
-            base: $crate::register::Register = (register 1),
+            value: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            base: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             displacement: i32 = (signed)
         ] }
     };
@@ -275,8 +275,8 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            value: $crate::register::Register = (register 0),
-            base: $crate::register::Register = (register 1),
+            value: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            base: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             displacement: i32 = (signed)
         ] }
     };
@@ -286,9 +286,9 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            value: $crate::register::Register = (register 0),
-            base: $crate::register::Register = (register 1),
-            index: $crate::register::Register = (register 2),
+            value: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            base: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            index: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
             scale: u8 = (unsigned),
             displacement: i32 = (signed)
         ] }
@@ -298,9 +298,9 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            value: $crate::register::Register = (register 0),
-            base: $crate::register::Register = (register 1),
-            index: $crate::register::Register = (register 2),
+            value: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            base: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            index: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
             scale: u8 = (unsigned),
             displacement: i32 = (signed)
         ] }
@@ -318,42 +318,42 @@ macro_rules! operand_signature {
             [target: u32 = (target)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
-        $name:ident RegistersTarget(1)
+        $name:ident OneRegisterRecord
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [argument0: $crate::register::Register = (register 0), record: u32 = (record)] }
+            [argument0: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), record: u32 = (record)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
-        $name:ident RegistersTarget(2)
+        $name:ident TwoRegistersRecord
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            argument0: $crate::register::Register = (register 0),
-            argument1: $crate::register::Register = (register 1),
+            argument0: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            argument1: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             record: u32 = (record)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
-        $name:ident RegistersTarget(3)
+        $name:ident ThreeRegistersRecord
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            argument0: $crate::register::Register = (register 0),
-            argument1: $crate::register::Register = (register 1),
-            argument2: $crate::register::Register = (register 2),
+            argument0: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            argument1: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            argument2: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
             record: u32 = (record)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
-        $name:ident RegistersTarget(4)
+        $name:ident FourRegistersRecord
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            argument0: $crate::register::Register = (register 0),
-            argument1: $crate::register::Register = (register 1),
-            argument2: $crate::register::Register = (register 2),
-            argument3: $crate::register::Register = (register 3),
+            argument0: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            argument1: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            argument2: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
+            argument3: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3),
             record: u32 = (record)
         ] }
     };
@@ -361,35 +361,35 @@ macro_rules! operand_signature {
         $name:ident Register $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: $crate::register::Register = (register 0)] }
+            [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterIndirect $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [target: $crate::register::Register = (register 0)] }
+            [target: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterTarget
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [condition: $crate::register::Register = (register 0), target: u32 = (target)] }
+            [condition: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), target: u32 = (target)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterDisplacement
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: $crate::register::Register = (register 0), address: u32 = (address)] }
+            [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), address: u32 = (address)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident TwoRegistersTarget
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            lhs: $crate::register::Register = (register 0),
-            rhs: $crate::register::Register = (register 1),
+            lhs: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            rhs: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             target: u32 = (target)
         ] }
     };
@@ -398,7 +398,7 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            lhs: $crate::register::Register = (register 0),
+            lhs: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
             rhs: u8 = (unsigned),
             target: u32 = (target)
         ] }
@@ -408,7 +408,7 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            lhs: $crate::register::Register = (register 0),
+            lhs: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
             rhs: u32 = (unsigned),
             target: u32 = (target)
         ] }
@@ -417,61 +417,61 @@ macro_rules! operand_signature {
         $name:ident JumpTable $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [index: $crate::register::Register = (register 0), arms: &[Option<u32>] = (arms)] }
+            [index: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), arms: &[Option<u32>] = (arms)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident TwoRegisters
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: $crate::register::Register = (register 0), from: $crate::register::Register = (register 1)] }
+            [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), from: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterI8 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: $crate::register::Register = (register 0), immediate: i8 = (signed)] }
+            [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), immediate: i8 = (signed)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterI16 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: $crate::register::Register = (register 0), immediate: i16 = (signed)] }
+            [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), immediate: i16 = (signed)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterI32 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: $crate::register::Register = (register 0), immediate: i32 = (signed)] }
+            [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), immediate: i32 = (signed)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterI64 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: $crate::register::Register = (register 0), immediate: i64 = (signed)] }
+            [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), immediate: i64 = (signed)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterF64 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: $crate::register::Register = (register 0), immediate: i64 = (signed)] }
+            [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), immediate: i64 = (signed)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident PackedRegisters
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: $crate::register::Register = (register 0),
-            lhs: $crate::register::Register = (register 1),
-            rhs: $crate::register::Register = (register 2)
+            into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            lhs: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            rhs: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident PackedU6 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: $crate::register::Register = (register 0),
-            from: $crate::register::Register = (register 1),
+            into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            from: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             by: u8 = (unsigned)
         ] }
     };
@@ -480,8 +480,8 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: $crate::register::Register = (register 0),
-            from: $crate::register::Register = (register 1),
+            into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            from: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             immediate:u8 = (signed)
         ] }
     };
@@ -490,8 +490,8 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: $crate::register::Register = (register 0),
-            from: $crate::register::Register = (register 1),
+            into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            from: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             immediate:i8 = (signed)
         ] }
     };
@@ -500,8 +500,8 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: $crate::register::Register = (register 0),
-            from: $crate::register::Register = (register 1),
+            into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            from: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             immediate:u32 = (unsigned)
         ] }
     };
@@ -510,9 +510,9 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: $crate::register::Register = (register 0),
-            lhs: $crate::register::Register = (register 1),
-            rhs: $crate::register::Register = (register 2)
+            into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            lhs: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            rhs: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -520,9 +520,9 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: $crate::register::Register = (register 0),
-            from: $crate::register::Register = (register 1),
-            lane_source: $crate::register::Register = (register 2),
+            into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            from: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            lane_source: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
             lane: u8 = (unsigned)
         ] }
     };
@@ -531,9 +531,9 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: $crate::register::Register = (register 0),
-            lhs: $crate::register::Register = (register 1),
-            rhs: $crate::register::Register = (register 2),
+            into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            lhs: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            rhs: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
             mask: u128 = (wide)
         ] }
     };
@@ -542,10 +542,10 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: $crate::register::Register = (register 0),
-            lhs: $crate::register::Register = (register 1),
-            rhs: $crate::register::Register = (register 2),
-            addend: $crate::register::Register = (register 3)
+            into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            lhs: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            rhs: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
+            addend: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -553,10 +553,10 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: $crate::register::Register = (register 0),
-            condition: $crate::register::Register = (register 1),
-            if_true: $crate::register::Register = (register 2),
-            if_false: $crate::register::Register = (register 3)
+            into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            condition: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            if_true: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
+            if_false: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -564,10 +564,10 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into_low: $crate::register::Register = (register 0),
-            into_high: $crate::register::Register = (register 1),
-            lhs: $crate::register::Register = (register 2),
-            rhs: $crate::register::Register = (register 3)
+            into_low: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            into_high: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            lhs: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
+            rhs: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -575,9 +575,9 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            destination: $crate::register::Register = (register 0),
-            source: $crate::register::Register = (register 1),
-            count: $crate::register::Register = (register 2)
+            destination: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            source: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            count: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -585,9 +585,9 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            destination: $crate::register::Register = (register 0),
-            fill: $crate::register::Register = (register 1),
-            count: $crate::register::Register = (register 2)
+            destination: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            fill: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            count: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -595,10 +595,10 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            answer: $crate::register::Register = (register 0),
-            lhs: $crate::register::Register = (register 1),
-            rhs: $crate::register::Register = (register 2),
-            count: $crate::register::Register = (register 3)
+            answer: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            lhs: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            rhs: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
+            count: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -606,12 +606,12 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into_low: $crate::register::Register = (register 0),
-            into_high: $crate::register::Register = (register 1),
-            lhs_low: $crate::register::Register = (register 2),
-            lhs_high: $crate::register::Register = (register 3),
-            rhs_low: $crate::register::Register = (register 4),
-            rhs_high: $crate::register::Register = (register 5)
+            into_low: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            into_high: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            lhs_low: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
+            lhs_high: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3),
+            rhs_low: $crate::register::Banked<$crate::bank_file!($($banks)* 4)> = (register 4),
+            rhs_high: $crate::register::Banked<$crate::bank_file!($($banks)* 5)> = (register 5)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -619,7 +619,7 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: $crate::register::Register = (register 0), value: u128 = (wide)] }
+            [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), value: u128 = (wide)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident U32 $($rest:tt)*) => {
@@ -638,8 +638,8 @@ macro_rules! operand_signature {
 /// Hands every registry row's operand signature to a macro of the caller's
 /// naming.
 ///
-/// [`operand_signature`] once per row, with the reduction of a row to the
-/// three columns that decide its operands stated here rather than in each
+/// [`crate::operand_signature`] once per row, with the reduction of a row to
+/// the three columns that decide its operands stated here rather than in each
 /// consumer. The rows arrive from [`crate::opcode_registry`], which names the
 /// macro it hands them to and hands it nothing else, so a consumer writes one
 /// line to carry its own shape in:
@@ -660,7 +660,7 @@ macro_rules! operand_signature {
 /// to write `!` after it, which no fragment but `tt` may be followed by.
 ///
 /// Item position, because the whole registry expands at once; a consumer
-/// wanting one row inside an expression names [`operand_signature`] from
+/// wanting one row inside an expression names [`crate::operand_signature`] from
 /// inside its own walk.
 ///
 /// # The shape is caught as one token tree
@@ -678,15 +678,15 @@ macro_rules! operand_signature {
 /// difference.
 ///
 /// This macro had exactly one caller in the tree and this crate's own tests
-/// reached it through [`operand_signature`] instead, so nothing here expanded
-/// the transcriber and nothing here could fail. A definition with no live
-/// caller has not been judged. The const block below is the caller.
+/// reached it through [`crate::operand_signature`] instead, so nothing here
+/// expanded the transcriber and nothing here could fail. A definition with no
+/// live caller has not been judged. The const block below is the caller.
 #[macro_export]
 macro_rules! operand_signatures {
     (
         $shape:tt
         $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
-            => $banks:expr => $immediate:expr
+            => $banks:tt => $immediate:expr
             $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
     ) => {
         $($crate::operand_signature! {
@@ -703,13 +703,75 @@ mod tests {
     use alloc::vec::Vec;
 
     use crate::{
-        bank::{
-            Bank::{Float, Integer, Vector},
-            Banks, FourFiles, ThreeFiles, TwoFiles, floats, four, integers,
-            nothing, three, two, vectors,
-        },
+        bank::{Bank, Banks},
         executable::Opcode,
+        register::Register,
     };
+
+    /// Reads the file one parameter's declared type names, where it names one.
+    ///
+    /// Two rules and no third. The first matches a parameter whose source is a
+    /// register slot and asks the **type** which file it carries; the second
+    /// is every other source and answers nothing, which is what makes the
+    /// count below a count of register operands and not of operands.
+    ///
+    /// The file comes out of the type by making one operand of it and asking:
+    /// there is no way to name a type's file except through a value of it, and
+    /// no table here pairing the two. A parameter typed as a bare register
+    /// would match the first rule and fail to compile at the call, which is
+    /// the point.
+    macro_rules! parameter_file {
+        ($registers:ident, $others:ident, $opcode:expr, $kind:ty,
+            (register $slot:literal)) => {
+            $registers.push(Named {
+                opcode: $opcode,
+                slot: $slot,
+                file: <$kind>::holding(Register::R0).bank(),
+            });
+        };
+        ($registers:ident, $others:ident, $opcode:expr, $kind:ty,
+            $source:tt) => {
+            $others += 1;
+        };
+    }
+
+    /// One register operand, with the slot it came from and the file its type
+    /// names.
+    struct Named {
+        opcode: Opcode,
+        slot: usize,
+        file: Bank,
+    }
+
+    /// One row's register operands, read off their own declared types.
+    macro_rules! row_files {
+        ([$registers:ident $others:ident] $name:ident [$($banks:tt)*]
+            [$($attributes:tt)*]
+            [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {
+            $(parameter_file!(
+                $registers, $others, Opcode::$name, $kind, $source
+            );)*
+        };
+    }
+
+    /// Walks the registry through [`row_files`], one row at a time.
+    macro_rules! gather_files {
+        ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
+            => $banks:tt => $immediate:expr
+            $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
+            fn named_registers() -> (Vec<Named>, usize) {
+                let mut registers = Vec::new();
+                let mut others = 0_usize;
+                $($crate::operand_signature! {
+                    [row_files] [registers others] [$banks] $name $layout
+                    $(($named))? $([$family $($declared)*])?
+                })+
+                (registers, others)
+            }
+        };
+    }
+
+    crate::opcode_registry!(gather_files);
 
     /// One row, as this module hands it over.
     ///
@@ -723,7 +785,7 @@ mod tests {
             [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {
             $rows.push(Handed {
                 opcode: Opcode::$name,
-                banks: $($banks)*,
+                banks: $crate::bank_slots!($($banks)*),
                 parameters: &[$(stringify!($parameter)),*],
                 sources: &[$(stringify!($source)),*],
             });
@@ -738,10 +800,11 @@ mod tests {
         sources: &'static [&'static str],
     }
 
-    /// Walks the registry through [`operand_signature`], one row at a time.
+    /// Walks the registry through [`crate::operand_signature`], one row at a
+    /// time.
     macro_rules! gather {
         ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
-            => $banks:expr => $immediate:expr
+            => $banks:tt => $immediate:expr
             $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
             fn handed() -> Vec<Handed> {
                 let mut rows = Vec::new();
@@ -759,10 +822,11 @@ mod tests {
     /// One row, taken through the whole-registry entry.
     ///
     /// An item and not a statement, because that is the position
-    /// [`operand_signatures`] expands in. The body binds each of the three
-    /// things the call shape carries to the type it claims to be, so the row
-    /// fails to compile if the banks are not a [`Banks`], if the name is not
-    /// an [`Opcode`], or if a parameter's declared type is not a type.
+    /// [`crate::operand_signatures`] expands in. The body binds each of the
+    /// three things the call shape carries to the type it claims to be, so
+    /// the row fails to compile if the banks are not a [`Banks`], if the
+    /// name is not an [`Opcode`], or if a parameter's declared type is not
+    /// a type.
     ///
     /// A `const` block because it needs no name: five hundred and twenty-nine
     /// of them stand side by side and none of them is referred to.
@@ -770,15 +834,14 @@ mod tests {
         ([$($carried:tt)*] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
             [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {
             const _: () = {
-                let banks: Banks = $($banks)*;
-                let opcode: Opcode = Opcode::$name;
-                let _ = (banks, opcode);
-                $(let _: Option<$kind> = None;)*
+                let _banks: Banks = $crate::bank_slots!($($banks)*);
+                let _opcode: Opcode = Opcode::$name;
+                $(let _parameter: Option<$kind> = None;)*
             };
         };
     }
 
-    /// Hands the whole registry to [`operand_signatures`].
+    /// Hands the whole registry to [`crate::operand_signatures`].
     ///
     /// The live caller this crate did not have. `polytime-core` was the only
     /// one in the tree, so the transcriber was reached by nothing that could
@@ -809,11 +872,16 @@ mod tests {
         ([$($carried:tt)*] $name:ident [$($banks:tt)*] [#[inline]]
             [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {
             const _: () = {
+                #[allow(
+                    unused_variables,
+                    reason = "the method counts its own parameters and reads \
+                              none of their values"
+                )]
                 #[inline]
                 fn emitted($($parameter: $kind),*) -> usize {
-                    0_usize $(+ { let _ = &$parameter; 1 })*
+                    0_usize $(+ { stringify!($parameter); 1 })*
                 }
-                let _ = emitted;
+                let _emitted: fn($($kind),*) -> usize = emitted;
             };
         };
     }
@@ -890,6 +958,33 @@ mod tests {
     /// of a name. A call's arguments *are* ordered — the ordinal is the
     /// meaning, and the ABI assigns by it — so the name says what the operand
     /// is and which one it is, which is the whole of what there is to say.
+    ///
+    /// # The net is held against itself before it is used
+    ///
+    /// A judge built on a written-out list goes wrong in a way the judge
+    /// cannot see: the list stops naming anything real and the walk stays
+    /// green because it finds nothing, which is what "clean" looks like from
+    /// the inside. A sibling crate's list of four names had three that were
+    /// not in its source at all, and it had been answering zero.
+    ///
+    /// `first` is the name fifty-five operands carried until they were
+    /// renamed, so it is the one this list must certainly hold: if it stops
+    /// holding it, the list has been emptied and everything after is passing
+    /// for the wrong reason.
+    ///
+    /// # Why the walk is then run a second time with a wrong net
+    ///
+    /// The bounded net answering nothing is worth exactly as much as the
+    /// proof that it *would* have answered — a net over an empty walk, or
+    /// over a list that names nothing, is silent in the same way as a net
+    /// over clean data.
+    ///
+    /// So the same walk runs again without the boundary, asking whether a
+    /// name merely *contains* a banned one. That net is wrong, and its
+    /// wrongness is the point: it fires on `base`, `lane`, `count`, `address`
+    /// and every other honest name holding an `a` or a `b`. A non-zero answer
+    /// there says the data reaches the net and the net fires; the zero above
+    /// is therefore the boundary's doing and not the walk's.
     #[test]
     fn no_operand_is_named_for_its_position_alone() {
         let banned = [
@@ -897,17 +992,6 @@ mod tests {
             "sixth", "one", "two", "three", "lhs0", "rhs0",
         ];
 
-        // The net, held against itself before it is used. A judge built on a
-        // written-out list goes wrong in a way the judge cannot see: the
-        // list stops naming anything real and the walk stays green because
-        // it finds nothing, which is what "clean" looks like from the
-        // inside. A sibling crate's list of four names had three that were
-        // not in its source at all, and it had been answering zero.
-        //
-        // `first` is the name fifty-five operands carried until they were
-        // renamed, so it is the one this list must certainly hold: if it
-        // stops holding it, the list has been emptied and everything below
-        // is passing for the wrong reason.
         assert!(
             banned.contains(&"first"),
             "the net no longer holds the name this walk was written to catch",
@@ -937,18 +1021,6 @@ mod tests {
              walk no longer covers what it claims to"
         );
 
-        // The bounded net answered nothing above. That is worth exactly as
-        // much as the proof that it *would* have answered — a net over an
-        // empty walk, or over a list that names nothing, is silent in the
-        // same way as a net over clean data.
-        //
-        // So the same walk is run again without the boundary, asking whether
-        // a name merely *contains* a banned one. That net is wrong, and its
-        // wrongness is the point: it fires on `base`, `lane`, `count`,
-        // `address` and every other honest name holding an `a` or a `b`. A
-        // non-zero answer here says the data reaches the net and the net
-        // fires; the zero above is therefore the boundary's doing and not
-        // the walk's.
         let loose = handed()
             .into_iter()
             .flat_map(|row| row.parameters)
@@ -1013,6 +1085,72 @@ mod tests {
         assert_eq!(
             checked, 1345,
             "the registry hands over a different count of register slots"
+        );
+    }
+
+    /// Every register operand's **type** names the file its row declares.
+    ///
+    /// The claim the bank column is written for, held at the only place it
+    /// can go wrong: a row's operand struct is written from its schema, which
+    /// is shared across files — `Fadd32` and `Xadd32` are both
+    /// `PackedRegisters` — so the file has to reach the field from the row's
+    /// own tokens, and a derivation that lost them would give five hundred
+    /// and fifty rows one file and nothing would say so.
+    ///
+    /// Both sides are independent. The file on the left comes out of the
+    /// **type** the signature declares, by making one operand of it and
+    /// asking it; the file on the right comes out of [`Opcode::banks`], which
+    /// is the same tokens read as a value. A slot where the two part is a row
+    /// whose field would accept a register of a file the row does not name.
+    ///
+    /// The denominator is the whole of it:
+    /// [`no_row_is_handed_a_register_slot_its_banks_leave_empty`]
+    /// counts the register operands the registry hands over by reading the
+    /// **sources**, and this counts them by reading the **types**. The two
+    /// walks are written from the same rows and read different halves of
+    /// them, so the counts agreeing is what says every register operand was
+    /// reached and none was skipped.
+    ///
+    /// The operands that are not registers are counted too, and asserted
+    /// non-zero. A rule that answered a file for everything would put them in
+    /// the numerator; a rule that answered for nothing would leave the
+    /// numerator empty and the walk would pass by finding nothing.
+    #[test]
+    fn every_register_operands_type_names_the_file_its_row_declares() {
+        let (registers, others) = named_registers();
+        let mut checked = 0;
+
+        for named in &registers {
+            let declared = named.opcode.banks();
+            checked += 1;
+
+            assert_eq!(
+                declared.slots().get(named.slot).copied(),
+                Some(Some(named.file)),
+                "{:?} carries slot {} as {:?} and its row declares another \
+                 file there",
+                named.opcode,
+                named.slot,
+                named.file,
+            );
+        }
+
+        assert_eq!(
+            (checked, registers.len()),
+            (1345, 1345),
+            "the types name a different count of register operands than the \
+             sources hand over",
+        );
+        assert_eq!(
+            others,
+            1758 - 1345,
+            "the operands that are not registers are a different count, so \
+             the rule telling the two apart has moved",
+        );
+        assert!(
+            others > 0,
+            "no operand was told apart as something other than a register, \
+             so the count above is one rule answering everything",
         );
     }
 }

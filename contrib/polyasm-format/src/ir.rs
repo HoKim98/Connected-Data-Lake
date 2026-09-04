@@ -15,29 +15,28 @@
 //! # What each stage needs, and the method that serves it
 //!
 //! * A **plugin** walks records and steps and rewrites them, and may not
-//!   allocate. [`Program::step`] answers a `Copy` value and
-//!   [`Program::replace_step`] takes one back, so a rewrite is a read, an edit
-//!   of a value on the stack, and a write. Nothing is handed out by reference
-//!   and nothing is collected into a buffer.
+//!   allocate. [`Program::at`] answers one step and [`Program::replace`] takes
+//!   one back, so a rewrite is a read, an edit of a value on the stack, and a
+//!   write. Nothing is handed out by reference and nothing is collected into a
+//!   buffer.
 //! * A **backend** walks the whole program to lower it. [`Program::records`],
-//!   [`Program::record`] and [`Program::steps`] are the walk, and
+//!   [`Program::record`] and [`Program::length`] are the walk, and
 //!   [`Program::entry`] is where a run begins.
-//! * A **machine** answers the assembly for one instruction. [`Program::step`]
-//!   alone is enough: a [`Step`] carries its opcode, its registers, both
-//!   immediates and its transfer target, so nothing has to be reconstructed
-//!   around it to spell it.
+//! * A **machine** answers the assembly for one instruction. [`Program::at`]
+//!   alone is enough: the [`OpCode`] it answers carries its own operands, so
+//!   nothing has to be reconstructed around it to spell it.
 //! * A **frontend** builds one cheaply from its own representation. Every
 //!   method is an indexed accessor over whatever the implementor holds; none of
 //!   them dictates a layout, an ordering in memory, or an owner.
 //!
-//! # Why a value and not a `&mut Step`
+//! # Why a value and not a `&mut OpCode`
 //!
-//! Handing out `&mut Step` would be the shorter spelling and it is the wrong
+//! Handing out `&mut OpCode` would be the shorter spelling and it is the wrong
 //! one. A reference to the specification's own struct can only be answered by
 //! an implementor that stores exactly that struct, which would make the trait a
 //! claim about memory layout and would forbid the one thing it exists to allow,
 //! a frontend keeping its own representation. Read-out and write-back over a
-//! `Copy` value costs the same (a [`Step`] is a handful of machine words, no
+//! value costs the same (an [`OpCode`] is a handful of machine words, no
 //! heap, no drop) and can be served by an implementor that stores its
 //! instructions packed, columnar, or still encoded.
 //!
@@ -58,8 +57,8 @@
 //! a failure.
 
 use crate::{
-    operands::OpCode,
     error::{Error, ErrorKind},
+    operands::OpCode,
     result::Result,
 };
 
@@ -173,8 +172,8 @@ pub struct Site {
 
 /// What one record is, apart from the steps in it.
 ///
-/// Answered by value for the same reason a [`Step`] is: it says what a record
-/// is without saying how the implementor stores one.
+/// Answered by value for the same reason an [`OpCode`] is: it says what a
+/// record is without saying how the implementor stores one.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     /// The record number the image gave this body.
@@ -275,13 +274,13 @@ pub trait Program {
     /// Answers the record one call step enters, by ordinal.
     ///
     /// A call is the one transfer whose destination is not in the record that
-    /// makes it, and [`Step::target`] cannot carry it: a target is an index
-    /// **within** the record, which is what lets [`Program::commit`] repair
-    /// every target it holds when steps move. Narrowing a program-wide
-    /// destination into that field would either name a step of some other body
-    /// (which `commit` then repairs as though it names a step of this
-    /// record), or be dropped. It is dropped, so the callee has to be asked
-    /// for separately.
+    /// makes it, and a step's own target field cannot carry it: a target is an
+    /// index **within** the record, which is what lets [`Program::commit`]
+    /// repair every target it holds when steps move. Narrowing a
+    /// program-wide destination into that field would either name a step of
+    /// some other body (which `commit` then repairs as though it names a
+    /// step of this record), or be dropped. It is dropped, so the callee
+    /// has to be asked for separately.
     ///
     /// Not the immediate either. Several opcodes give that field
     /// different meanings, and a repair that rewrote one of them would
@@ -289,8 +288,8 @@ pub trait Program {
     /// accessor cannot be reached by any of that.
     ///
     /// `None` where the step is not a call. An implementor that carries calls
-    /// answers every one of them, and answers the same ordinal
-    /// [`Step::callee`] carries: the step field serves a machine handed one
+    /// answers every one of them, and answers the same ordinal the step's own
+    /// callee field carries: the step field serves a machine handed one
     /// step, and this serves a consumer walking a program, and the two are
     /// one number read two ways.
     fn callee(&self, site: Site) -> Option<u32>;
@@ -332,8 +331,9 @@ pub trait Program {
     /// The other half of a rewrite, and the only method that changes the
     /// program. It replaces rather than inserts or removes: a step count that
     /// could change under a walk would make every index a plugin holds
-    /// (and every [`Step::target`] in the record) wrong at once. A plugin that
-    /// means to delete a step writes [`Opcode::Nop`] over it, which is the
+    /// (and every transfer target in the record) wrong at once. A plugin that
+    /// means to delete a step writes [`crate::executable::Opcode::Nop`] over
+    /// it, which is the
     /// spelling the registry keeps for a step that does nothing.
     ///
     /// Answers an error where the index names no step, or where the
@@ -351,7 +351,7 @@ pub trait Program {
     /// A plugin that only replaces cannot express what accounting is for:
     /// charging a body costs instructions the body did not have. Insertion is
     /// staged, so that a walk in progress stays valid, every
-    /// index the plugin holds, and every [`Step::target`] in the program, still
+    /// index the plugin holds, and every transfer target in the program, still
     /// names what it named when the walk began.
     ///
     /// Nothing moves until [`Program::commit`]. An implementor that cannot grow
@@ -364,14 +364,14 @@ pub trait Program {
 
     /// Applies every staged insertion and repairs the program around them.
     ///
-    /// Record lengths, step indices and every [`Step::target`] are the
+    /// Record lengths, step indices and every transfer target are the
     /// implementor's to fix, because only the implementor knows how it spells
     /// a target. This is why insertion is a method here rather than surgery a
     /// plugin performs: a plugin that rewrote targets itself would have to
     /// know an encoding the trait exists to hide.
     ///
     /// After this answers, every index a caller held is stale and
-    /// [`Program::steps`] must be asked again. Answering `Ok` with nothing
+    /// [`Program::length`] must be asked again. Answering `Ok` with nothing
     /// staged is the whole of what a program with no insertions does, and
     /// costs nothing.
     fn commit(&mut self) -> Result<()>;
@@ -445,20 +445,12 @@ impl Program for () {
     }
 
     #[inline]
-    fn replace(
-        &mut self,
-        _site: Site,
-        _opcode: &OpCode<'_>,
-    ) -> Result<()> {
+    fn replace(&mut self, _site: Site, _opcode: &OpCode<'_>) -> Result<()> {
         Err(Error::module(ErrorKind::InvalidSection))
     }
 
     #[inline]
-    fn stage(
-        &mut self,
-        _site: Site,
-        _opcode: &OpCode<'_>,
-    ) -> Result<()> {
+    fn stage(&mut self, _site: Site, _opcode: &OpCode<'_>) -> Result<()> {
         Err(Error::module(ErrorKind::InvalidSection))
     }
 

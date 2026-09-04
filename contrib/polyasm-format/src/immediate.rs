@@ -88,7 +88,7 @@ pub const fn immediate(opcode: Opcode) -> Option<Immediate> {
 ///
 /// # Where this and the registry disagree
 ///
-/// [`the_registry_holds_no_unsigned_four_byte_integer_constant`] states it and
+/// `the_registry_holds_no_unsigned_four_byte_integer_constant` states it and
 /// holds it: `RelocationKind::Absolute32` is unsigned, every four-byte
 /// integer constant in the registry reads its field as signed, and a producer
 /// landing that relocation on one of them has placed an address the machine
@@ -151,7 +151,10 @@ mod tests {
             | OperandLayout::RegisterIndirect
             | OperandLayout::RegisterTarget
             | OperandLayout::RegisterDisplacement
-            | OperandLayout::RegistersTarget(_)
+            | OperandLayout::OneRegisterRecord
+            | OperandLayout::TwoRegistersRecord
+            | OperandLayout::ThreeRegistersRecord
+            | OperandLayout::FourRegistersRecord
             | OperandLayout::TwoRegisters
             | OperandLayout::TwoRegistersTarget
             | OperandLayout::ThreeRegisters

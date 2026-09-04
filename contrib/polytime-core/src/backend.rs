@@ -20,6 +20,17 @@
 //! not a set of unlike machines at all. Naming the tuple as
 //! [`Backend::Machines`] is what makes which machines a compilation holds a
 //! fact about its type.
+//!
+//! # What a walk is asked with
+//!
+//! Every method that walks a program takes exactly one argument, and it is a
+//! record: [`Extending`] where an extent is answered and [`Directing`] where a
+//! machine is directed. The four facts stood side by side as parameters at
+//! fourteen frames of this file, and two of them are borrows a reader tells
+//! apart by counting: nothing but the position said which borrow was the
+//! program and which was the plugin. Named, a call site spells `program:` and
+//! `plugin:` or does not compile, and a fact added to a walk reaches every
+//! implementation without one signature being re-typed.
 
 use crate::{
     Result,
@@ -63,6 +74,66 @@ pub struct Extent {
     pub widest: u32,
 }
 
+/// One program, asked what walking it would cost.
+///
+/// One argument and not four. The program and the plugin are both borrows, so
+/// a call that handed them in the other order type-checked the moment either
+/// type was reachable from the other, and the two that stand between them are
+/// a closed name and a third borrow read by position. Named fields cannot be
+/// handed over in the wrong order at all.
+///
+/// # Why the spelling of the program is a parameter
+///
+/// `S` is what the program is spelled as, and it is the whole reason this is
+/// one record and not two. [`Reacher::extent`] is handed encoded bytes and
+/// [`Backend::extent_ir`] is handed the IR a frontend produced. Those are the
+/// same four facts about the same walk, differing in one type, so naming the
+/// spelling here leaves **one** shape where two stood, and a fact added to a
+/// walk is added once rather than twice in step.
+pub struct Extending<'a, S: ?Sized, G: Guard + ?Sized> {
+    /// The program being walked, spelled as `S`.
+    pub program: &'a S,
+
+    /// How much of that program is reached.
+    pub reach: Reach,
+
+    /// The stage that decides what is admitted.
+    ///
+    /// Named over the IR a frontend produced rather than over any concrete
+    /// representation, and held by a type parameter so the boundary costs no
+    /// vtable. The plugin stage rewrites before a walk begins: what reaches
+    /// here is the transformed program.
+    pub plugin: &'a G,
+
+    /// What the machine that would receive the directives says of itself.
+    ///
+    /// A guard adds directives and a capability removes them, so an exact
+    /// answer needs both sides and not the plugin's alone.
+    pub capabilities: &'a Capabilities,
+}
+
+/// One program, directed onto one machine.
+///
+/// The same four facts [`Extending`] carries with the machine standing where
+/// the capabilities do, because a walk that directs has the machine itself and
+/// does not have to be told what it says of itself. One argument for the same
+/// reason, and the spelling of the program is a parameter for the same reason:
+/// [`Reacher::reach`] is handed bytes and [`Backend::reach_ir`] is handed the
+/// IR, and they are one shape.
+pub struct Directing<'a, S: ?Sized, G: Guard + ?Sized, M: Machine + ?Sized> {
+    /// The program being walked, spelled as `S`.
+    pub program: &'a S,
+
+    /// How much of that program is made runnable.
+    pub reach: Reach,
+
+    /// The stage that decides what is admitted, consulted at every site.
+    pub plugin: &'a G,
+
+    /// The machine the directives are issued to.
+    pub machine: &'a mut M,
+}
+
 /// How a body is reached, which is everything a backend answers without a
 /// program.
 ///
@@ -96,31 +167,15 @@ pub trait Reacher {
     /// Answers exactly what [`Self::reach`] would ask of a machine.
     ///
     /// A guard adds directives and a capability removes them, so the plugin
-    /// and the machine's answers are both needed for this to be exact.
-    ///
-    /// The plugin is named over the IR a frontend produced rather than over
-    /// any concrete representation, and it is taken by a type parameter so
-    /// the boundary costs no vtable. The plugin stage rewrites before this
-    /// is called: what reaches here is the transformed program.
-    fn extent<G>(
-        &self,
-        program: &[u8],
-        reach: Reach,
-        plugin: &G,
-        capabilities: &Capabilities,
-    ) -> Result<Extent>
+    /// and the machine's answers are both needed for this to be exact, and
+    /// [`Extending`] carries both.
+    fn extent<G>(&self, extending: Extending<'_, [u8], G>) -> Result<Extent>
     where
         G: Guard + ?Sized;
 
-    /// Makes whatever `reach` names runnable, and answers how many records
-    /// are opened.
-    fn reach<G, M>(
-        &self,
-        program: &[u8],
-        reach: Reach,
-        plugin: &G,
-        machine: &mut M,
-    ) -> Result<usize>
+    /// Makes whatever [`Directing::reach`] names runnable, and answers how
+    /// many records are opened.
+    fn reach<G, M>(&self, directing: Directing<'_, [u8], G, M>) -> Result<usize>
     where
         G: Guard + ?Sized,
         M: Machine + ?Sized;
@@ -163,27 +218,26 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
     /// total.
     fn compile(
         &self,
-        program: &P,
-        machines: &Self::Machines,
-        placement: &Self::Placement,
+        compiling: Compiling<'_, P, Self>,
     ) -> Result<Self::Artifact>;
 
     /// Answers exactly what [`Self::reach_ir`] would ask of a machine.
     ///
     /// The same question as [`Self::extent`] asked of a program that is an
     /// [`Program`] rather than bytes, which is what a frontend that never
-    /// encoded one hands over.
+    /// encoded one hands over, and it is the same [`Extending`] at a different
+    /// spelling.
     #[inline]
-    fn extent_ir<G>(
-        &self,
-        program: &P,
-        reach: Reach,
-        plugin: &G,
-        capabilities: &Capabilities,
-    ) -> Result<Extent>
+    fn extent_ir<G>(&self, extending: Extending<'_, P, G>) -> Result<Extent>
     where
         G: Guard + ?Sized,
     {
+        let Extending {
+            program,
+            reach,
+            plugin,
+            capabilities,
+        } = extending;
         let encoded = program.encoded().ok_or_else(|| {
             refused!(
                 Unsupported,
@@ -191,10 +245,16 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
                  that has no bytes"
             )
         })?;
-        self.extent::<G>(encoded, reach, plugin, capabilities)
+        self.extent(Extending {
+            program: encoded,
+            reach,
+            plugin,
+            capabilities,
+        })
     }
 
-    /// Makes whatever `reach` names runnable, from the IR rather than bytes.
+    /// Makes whatever [`Directing::reach`] names runnable, from the IR rather
+    /// than bytes.
     ///
     /// This is the method that makes the pipeline what it claims to be. A
     /// frontend answers `impl Program`; a backend walks that and nothing
@@ -206,17 +266,17 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
     /// that is built from an AST and never encoded is refused here rather
     /// than being silently mis-walked.
     #[inline]
-    fn reach_ir<G, M>(
-        &self,
-        program: &P,
-        reach: Reach,
-        plugin: &G,
-        machine: &mut M,
-    ) -> Result<usize>
+    fn reach_ir<G, M>(&self, directing: Directing<'_, P, G, M>) -> Result<usize>
     where
         G: Guard + ?Sized,
         M: Machine + ?Sized,
     {
+        let Directing {
+            program,
+            reach,
+            plugin,
+            machine,
+        } = directing;
         let encoded = program.encoded().ok_or_else(|| {
             refused!(
                 Unsupported,
@@ -224,8 +284,30 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
                  that has no bytes"
             )
         })?;
-        self.reach::<G, M>(encoded, reach, plugin, machine)
+        self.reach(Directing {
+            program: encoded,
+            reach,
+            plugin,
+            machine,
+        })
     }
+}
+
+/// One whole program, over one set of machines, under one policy.
+///
+/// Three borrows standing side by side, of which the machines and the policy
+/// are both read off [`Backend`]'s own associated types, so a call that handed
+/// them the other way round was refused only because those two types happen
+/// today to differ. Named, the order is the type's.
+pub struct Compiling<'a, P: Program + ?Sized, B: Backend<P> + ?Sized> {
+    /// The program being compiled, whole.
+    pub program: &'a P,
+
+    /// The machines this compilation may direct into.
+    pub machines: &'a B::Machines,
+
+    /// The policy asked once per record for where that record goes.
+    pub placement: &'a B::Placement,
 }
 
 /// The backend that reaches nothing.
@@ -253,13 +335,7 @@ impl Reacher for () {
     /// this backend will never write, and the reservation is the expensive
     /// part.
     #[inline]
-    fn extent<G>(
-        &self,
-        _program: &[u8],
-        _reach: Reach,
-        _plugin: &G,
-        _capabilities: &Capabilities,
-    ) -> Result<Extent>
+    fn extent<G>(&self, _extending: Extending<'_, [u8], G>) -> Result<Extent>
     where
         G: Guard + ?Sized,
     {
@@ -270,10 +346,7 @@ impl Reacher for () {
     #[inline]
     fn reach<G, M>(
         &self,
-        _program: &[u8],
-        _reach: Reach,
-        _plugin: &G,
-        _machine: &mut M,
+        _directing: Directing<'_, [u8], G, M>,
     ) -> Result<usize>
     where
         G: Guard + ?Sized,
@@ -300,9 +373,7 @@ impl<P: Program + ?Sized> Backend<P> for () {
     #[inline]
     fn compile(
         &self,
-        _program: &P,
-        _machines: &Self::Machines,
-        _placement: &Self::Placement,
+        _compiling: Compiling<'_, P, Self>,
     ) -> Result<Self::Artifact> {
         Ok(())
     }
@@ -337,35 +408,23 @@ where
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
     #[inline]
-    fn extent<G>(
-        &self,
-        program: &[u8],
-        reach: Reach,
-        plugin: &G,
-        capabilities: &Capabilities,
-    ) -> Result<Extent>
+    fn extent<G>(&self, extending: Extending<'_, [u8], G>) -> Result<Extent>
     where
         G: Guard + ?Sized,
     {
-        (**self).extent::<G>(program, reach, plugin, capabilities)
+        (**self).extent(extending)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
     #[inline]
-    fn reach<G, M>(
-        &self,
-        program: &[u8],
-        reach: Reach,
-        plugin: &G,
-        machine: &mut M,
-    ) -> Result<usize>
+    fn reach<G, M>(&self, directing: Directing<'_, [u8], G, M>) -> Result<usize>
     where
         G: Guard + ?Sized,
         M: Machine + ?Sized,
     {
-        (**self).reach::<G, M>(program, reach, plugin, machine)
+        (**self).reach(directing)
     }
 }
 
@@ -386,11 +445,18 @@ where
     #[inline]
     fn compile(
         &self,
-        program: &P,
-        machines: &Self::Machines,
-        placement: &Self::Placement,
+        compiling: Compiling<'_, P, Self>,
     ) -> Result<Self::Artifact> {
-        (**self).compile(program, machines, placement)
+        let Compiling {
+            program,
+            machines,
+            placement,
+        } = compiling;
+        (**self).compile(Compiling {
+            program,
+            machines,
+            placement,
+        })
     }
 
     /// Forwarded rather than inherited. The trait supplies a default for this
@@ -398,17 +464,11 @@ where
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn extent_ir<G>(
-        &self,
-        program: &P,
-        reach: Reach,
-        plugin: &G,
-        capabilities: &Capabilities,
-    ) -> Result<Extent>
+    fn extent_ir<G>(&self, extending: Extending<'_, P, G>) -> Result<Extent>
     where
         G: Guard + ?Sized,
     {
-        (**self).extent_ir::<G>(program, reach, plugin, capabilities)
+        (**self).extent_ir(extending)
     }
 
     /// Forwarded rather than inherited. The trait supplies a default for this
@@ -416,18 +476,12 @@ where
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn reach_ir<G, M>(
-        &self,
-        program: &P,
-        reach: Reach,
-        plugin: &G,
-        machine: &mut M,
-    ) -> Result<usize>
+    fn reach_ir<G, M>(&self, directing: Directing<'_, P, G, M>) -> Result<usize>
     where
         G: Guard + ?Sized,
         M: Machine + ?Sized,
     {
-        (**self).reach_ir::<G, M>(program, reach, plugin, machine)
+        (**self).reach_ir(directing)
     }
 }
 
@@ -454,35 +508,23 @@ where
     /// implementation always defines one and there is no default this could
     /// accidentally inherit.
     #[inline]
-    fn extent<G>(
-        &self,
-        program: &[u8],
-        reach: Reach,
-        plugin: &G,
-        capabilities: &Capabilities,
-    ) -> Result<Extent>
+    fn extent<G>(&self, extending: Extending<'_, [u8], G>) -> Result<Extent>
     where
         G: Guard + ?Sized,
     {
-        (**self).extent::<G>(program, reach, plugin, capabilities)
+        (**self).extent(extending)
     }
 
     /// Forwards to the value held. The trait requires this method, so the held
     /// implementation always defines one and there is no default this could
     /// accidentally inherit.
     #[inline]
-    fn reach<G, M>(
-        &self,
-        program: &[u8],
-        reach: Reach,
-        plugin: &G,
-        machine: &mut M,
-    ) -> Result<usize>
+    fn reach<G, M>(&self, directing: Directing<'_, [u8], G, M>) -> Result<usize>
     where
         G: Guard + ?Sized,
         M: Machine + ?Sized,
     {
-        (**self).reach::<G, M>(program, reach, plugin, machine)
+        (**self).reach(directing)
     }
 }
 
@@ -503,11 +545,18 @@ where
     #[inline]
     fn compile(
         &self,
-        program: &P,
-        machines: &Self::Machines,
-        placement: &Self::Placement,
+        compiling: Compiling<'_, P, Self>,
     ) -> Result<Self::Artifact> {
-        (**self).compile(program, machines, placement)
+        let Compiling {
+            program,
+            machines,
+            placement,
+        } = compiling;
+        (**self).compile(Compiling {
+            program,
+            machines,
+            placement,
+        })
     }
 
     /// Forwarded rather than inherited. The trait supplies a default for this
@@ -515,17 +564,11 @@ where
     /// default while the value it wraps answers its own override, the box and
     /// the held would disagree.
     #[inline]
-    fn extent_ir<G>(
-        &self,
-        program: &P,
-        reach: Reach,
-        plugin: &G,
-        capabilities: &Capabilities,
-    ) -> Result<Extent>
+    fn extent_ir<G>(&self, extending: Extending<'_, P, G>) -> Result<Extent>
     where
         G: Guard + ?Sized,
     {
-        (**self).extent_ir::<G>(program, reach, plugin, capabilities)
+        (**self).extent_ir(extending)
     }
 
     /// Forwarded rather than inherited. The trait supplies a default for this
@@ -533,17 +576,11 @@ where
     /// default while the value it wraps answers its own override, the box and
     /// the held would disagree.
     #[inline]
-    fn reach_ir<G, M>(
-        &self,
-        program: &P,
-        reach: Reach,
-        plugin: &G,
-        machine: &mut M,
-    ) -> Result<usize>
+    fn reach_ir<G, M>(&self, directing: Directing<'_, P, G, M>) -> Result<usize>
     where
         G: Guard + ?Sized,
         M: Machine + ?Sized,
     {
-        (**self).reach_ir::<G, M>(program, reach, plugin, machine)
+        (**self).reach_ir(directing)
     }
 }
