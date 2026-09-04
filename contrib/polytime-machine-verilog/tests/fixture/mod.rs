@@ -352,16 +352,16 @@ pub fn program() -> Program {
     let recipes = recipes();
     let mut image = Image::new(Some(0));
     for (name, built, _, _) in &recipes {
-        image.push_function(Function::defined(
-            *name,
-            Linkage::Export,
-            CallingConvention::Fast,
-            Vec::new(),
-            vec![AbiParam::normal(ScalarType::I32)],
-            1,
-            framed(built),
-            Vec::new(),
-        ))
+        image.push_function(Function::defined(DefinedFunction {
+            alignment: 1,
+            call_conv: CallingConvention::Fast,
+            linkage: Linkage::Export,
+            name: (*name).to_string(),
+            params: Vec::new(),
+            returns: vec![AbiParam::normal(ScalarType::I32)],
+            relocations: Vec::new(),
+            stream: framed(built),
+        }))
     }
     let section = encode(&image).expect("the image encodes");
     let bytes = encode_sections(&[section]).expect("the container encodes");

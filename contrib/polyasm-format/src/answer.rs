@@ -141,9 +141,11 @@ mod tests {
     use alloc::{vec, vec::Vec};
 
     use super::{answered, declared, register_bytes, scalar_bytes};
+    use alloc::string::String;
+
     use crate::executable::{
-        AbiParam, CallingConvention, Extension, Function, Image,
-        InstructionRecord, InstructionStream, Linkage, Opcode, Purpose,
+        AbiParam, CallingConvention, DefinedFunction, Extension, Function,
+        Image, InstructionRecord, InstructionStream, Linkage, Opcode, Purpose,
         ScalarType, decode, encode,
     };
 
@@ -319,16 +321,16 @@ mod tests {
                 operands: Vec::new(),
             }])
             .expect("one instruction is a stream");
-            image.push_function(Function::defined(
-                *name,
-                Linkage::Export,
-                CallingConvention::Fast,
-                Vec::new(),
-                returns.clone(),
-                1,
+            image.push_function(Function::defined(DefinedFunction {
+                alignment: 1,
+                call_conv: CallingConvention::Fast,
+                linkage: Linkage::Export,
+                name: String::from(*name),
+                params: Vec::new(),
+                relocations: Vec::new(),
+                returns: returns.clone(),
                 stream,
-                Vec::new(),
-            ));
+            }));
         }
         let section = encode(&image).expect("the image is one this codec writes");
         let decoded =

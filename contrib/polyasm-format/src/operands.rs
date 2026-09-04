@@ -114,7 +114,12 @@ macro_rules! row_operands {
         ///
         /// A row that carries none has no fields, which is what makes it
         /// spellable at every call and keeps one shape across the registry.
-        #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+        ///
+        /// There is no default. A row's operands are what a decoder read or
+        /// what a producer chose, and a defaulted one would fill every
+        /// register slot with a name nobody wrote — the fill this crate spent
+        /// a whole module removing from the slots themselves.
+        #[derive(Copy, Clone, Debug, PartialEq, Eq)]
         pub struct $name {
             $(
                 /// One operand, named as [`crate::signature`] hands it over.
@@ -406,7 +411,7 @@ crate::opcode_registry!(emitter_trait);
 #[cfg(test)]
 mod tests {
     use super::Emitter;
-    use crate::executable::Opcode;
+    use crate::{executable::Opcode, register::Register};
 
     /// A row's struct names the operands its signature names.
     ///
@@ -420,50 +425,76 @@ mod tests {
     #[test]
     fn a_rows_struct_names_the_operands_its_signature_names() {
         let addressed = super::XLoad32LeO32 {
-            value: 3,
-            base: 7,
+            value: Register::R3,
+            base: Register::R7,
             displacement: -16,
         };
-        assert_eq!(addressed.value, 3);
-        assert_eq!(addressed.base, 7);
+        assert_eq!(addressed.value, Register::R3);
+        assert_eq!(addressed.base, Register::R7);
         assert_eq!(addressed.displacement, -16);
 
         let guarded = super::XLoad32LeG32 {
-            value: 1,
-            memory: 2,
-            bound: 3,
-            address: 4,
+            value: Register::R1,
+            memory: Register::R2,
+            bound: Register::R3,
+            address: Register::R4,
             displacement: 5,
         };
-        assert_eq!(guarded.memory, 2);
-        assert_eq!(guarded.bound, 3);
+        assert_eq!(guarded.memory, Register::R2);
+        assert_eq!(guarded.bound, Register::R3);
 
         let landings = [Some(4_u32), Some(9), None];
         let table = super::BrTable32 {
-            index: 1,
+            index: Register::R1,
             arms: &landings,
         };
         assert_eq!(table.arms, &landings);
+    }
 
-        assert_eq!(super::Nop {}, super::Nop::default());
+    /// A register operand and an immediate beside it are not one type.
+    ///
+    /// `AddressIndexedLoad` is the shape this is written for: `index` names a
+    /// register and `scale` is a count, they sit next to each other, and both
+    /// were `u8`. Written the other way round the row said "index by the
+    /// scale, at register three's stride" and nothing objected. Now the two
+    /// spellings are two types, so only one of them is a program at all —
+    /// this holds the fields to those types so that widening either back to a
+    /// number turns it red.
+    #[test]
+    fn a_register_operand_is_not_the_immediate_beside_it() {
+        let indexed = super::XLoad8U32X32 {
+            value: Register::R1,
+            base: Register::R2,
+            index: Register::R3,
+            scale: 4,
+            displacement: -8,
+        };
+
+        let register: Register = indexed.index;
+        let count: u8 = indexed.scale;
+        assert_eq!(
+            (register, count),
+            (Register::R3, 4),
+            "an indexed access no longer parts its register from its stride",
+        );
     }
 
     /// Swapping two operands of one type is a different value.
     ///
     /// The whole claim, held rather than stated. `value` and `base` are both
-    /// `u8` and adjacent, so a positional call written the other way round
-    /// compiles and runs; written as fields, the two spellings are two
+    /// registers and adjacent, so a positional call written the other way
+    /// round compiles and runs; written as fields, the two spellings are two
     /// values and this says so.
     #[test]
     fn two_operands_of_one_type_are_told_apart_by_their_names() {
         let written = super::XLoad32LeO32 {
-            value: 3,
-            base: 7,
+            value: Register::R3,
+            base: Register::R7,
             displacement: 0,
         };
         let swapped = super::XLoad32LeO32 {
-            value: 7,
-            base: 3,
+            value: Register::R7,
+            base: Register::R3,
             displacement: 0,
         };
 
@@ -533,25 +564,25 @@ mod tests {
         );
         assert_eq!(
             machine.emit(&super::OpCode::XLoad32LeO32(super::XLoad32LeO32 {
-                value: 1,
-                base: 2,
+                value: Register::R1,
+                base: Register::R2,
                 displacement: 3,
             })),
             (Opcode::XLoad32LeO32, 3)
         );
         assert_eq!(
             machine.emit(&super::OpCode::XLoad32LeG32(super::XLoad32LeG32 {
-                value: 1,
-                memory: 2,
-                bound: 3,
-                address: 4,
+                value: Register::R1,
+                memory: Register::R2,
+                bound: Register::R3,
+                address: Register::R4,
                 displacement: 5,
             })),
             (Opcode::XLoad32LeG32, 5)
         );
         assert_eq!(
             machine.emit(&super::OpCode::BrTable32(super::BrTable32 {
-                index: 1,
+                index: Register::R1,
                 arms: &landings,
             })),
             (Opcode::BrTable32, 2)
@@ -569,9 +600,9 @@ mod tests {
         assert_eq!(super::OpCode::Nop(super::Nop {}).opcode(), Opcode::Nop);
         assert_eq!(
             super::OpCode::XDiv32S(super::XDiv32S {
-                into: 0,
-                lhs: 0,
-                rhs: 0,
+                into: Register::R0,
+                lhs: Register::R1,
+                rhs: Register::R2,
             })
             .opcode(),
             Opcode::XDiv32S

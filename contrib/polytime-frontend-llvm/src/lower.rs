@@ -2950,8 +2950,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     fn prologue(&mut self) -> Result<()> {
         let preserving = self.registers.preserving();
         if let Some(preserved) = preserving
-            && let Some(word) =
-                saved::carried(self.shape.frame_bytes, preserved)
+            && let Some(word) = saved::carried(saved::FrameSave {
+                extent_bytes: self.shape.frame_bytes,
+                preserved_mask: preserved,
+            })
         {
             self.body.counted(Opcode::PushFrameSave, word)?;
         } else {
@@ -2959,7 +2961,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.body.nullary(Opcode::PushFrame)?;
             }
             if let Some(preserved) = preserving
-                && let Some(word) = saved::carried(0, preserved)
+                && let Some(word) = saved::carried(saved::FrameSave {
+                    extent_bytes: 0,
+                    preserved_mask: preserved,
+                })
             {
                 self.body.counted(Opcode::PushFrameSave, word)?;
             }
@@ -11461,8 +11466,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.expire(instruction, order);
         let preserving = self.registers.preserving();
         if let Some(preserved) = preserving
-            && let Some(word) =
-                saved::carried(self.shape.frame_bytes, preserved)
+            && let Some(word) = saved::carried(saved::FrameSave {
+                extent_bytes: self.shape.frame_bytes,
+                preserved_mask: preserved,
+            })
         {
             self.body.counted(Opcode::PopFrameRestore, word)?;
         } else {
@@ -11471,7 +11478,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     .counted(Opcode::StackFree32, self.shape.frame_bytes)?;
             }
             if let Some(preserved) = preserving
-                && let Some(word) = saved::carried(0, preserved)
+                && let Some(word) = saved::carried(saved::FrameSave {
+                    extent_bytes: 0,
+                    preserved_mask: preserved,
+                })
             {
                 self.body.counted(Opcode::PopFrameRestore, word)?;
             }

@@ -41,6 +41,31 @@ pub enum Ordering {
     Relaxed,
 }
 
+/// Where an atomic step of this machine gets its ordering from.
+///
+/// This stood as `needs_fences() -> bool`, which is a caller asking the
+/// schema back: [`Ordering`] already names what a machine observes, and a
+/// `bool` re-derives one of its consequences at every call site that wants
+/// it. The `false` side of that question skips a fence rather than declining
+/// a treatment, so an ordering added to the schema answered `false` and left
+/// every atomic of the new machine unfenced. Named, an ordering added stops
+/// the compilation at the one place the consequence is decided.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(::serde::Serialize, ::serde::Deserialize),
+    serde(rename_all = "kebab-case")
+)]
+pub enum Fencing {
+    /// The step carries its own ordering, so nothing is spelled beside it.
+    /// A machine nothing runs beside and a machine everyone observes one
+    /// order on are both this, for different reasons that cost the same.
+    Carried,
+    /// The step orders nothing on its own, so what it needs is spelled as a
+    /// fence beside it.
+    Spelled,
+}
+
 /// Which byte a machine puts first.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(
@@ -1035,19 +1060,20 @@ impl Capabilities {
         }
     }
 
-    /// Whether an atomic step needs its own fence.
+    /// Where an atomic step of this machine gets its ordering from.
     ///
     /// Every ordering is named. A `matches!` stood here and read the schema
     /// silently in the direction that bites: an ordering added answered
-    /// `false` and was left unfenced, because the false side of this question
-    /// skips a guard rather than declining a treatment. Named one by one, an
-    /// ordering added stops the compilation here instead.
+    /// `false` and was left unfenced, because the false side of the question
+    /// this used to ask skips a guard rather than declining a treatment.
+    /// Named one by one, an ordering added stops the compilation here
+    /// instead.
     #[inline]
-    pub const fn needs_fences(&self) -> bool {
+    pub const fn fencing(&self) -> Fencing {
         match self.ordering {
-            Ordering::Single => false,
-            Ordering::Sequential => false,
-            Ordering::Relaxed => true,
+            Ordering::Single => Fencing::Carried,
+            Ordering::Sequential => Fencing::Carried,
+            Ordering::Relaxed => Fencing::Spelled,
         }
     }
 

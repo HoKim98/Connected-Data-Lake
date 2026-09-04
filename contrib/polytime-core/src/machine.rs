@@ -27,10 +27,10 @@ use ::alloc::{boxed::Box, vec};
 
 use crate::{
     Result, capability::Capabilities, environment::Environment,
-    placement::Placed,
+    placement::Placed, portable::site::Site,
 };
 use ::polyasm_format::fault::Refusal;
-use ::polyasm_format::ir::{Program, Site};
+use ::polyasm_format::ir::{Program, Site as IrSite};
 use ::polyasm_format::operands::OpCode;
 
 /// What a machine writes where a guard closed a site.
@@ -48,13 +48,21 @@ use ::polyasm_format::operands::OpCode;
 /// what a **row** refuses on, and a guard closing a site is refusing where no
 /// row is. A machine that holds a row's fault instead crosses by
 /// [`::polyasm_format::fault::Fault::refusal`], so no machine picks a number.
+///
+/// The place is a [`Site`] and not a bare counter. A `u32` here is an open
+/// type: every number of that width is one of its values, so the body the
+/// counter belongs to travelled beside it or not at all, and a machine that
+/// wanted to name both had a number and a guess. [`Site`] carries the body and
+/// the instruction together and is what [`crate::plugin::Guard::refuse`]
+/// already speaks, so the value a guard decided on is the value the machine
+/// is handed, unchanged and never rebuilt from halves.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Trapped {
     /// Why the guest is stopped, as the guest is shown it.
     pub refusal: Refusal,
 
-    /// The counter the closed site sits at.
-    pub site: u32,
+    /// The place in the guest program the closed site sits at.
+    pub site: Site,
 }
 
 /// One cell of a record's own frame that a host register may stand for.
@@ -813,7 +821,7 @@ pub trait Machine<P: Program + ?Sized = ()>: Emitter {
         let mut written = 0_usize;
         for index in 0..steps {
             let opcode =
-                program.at(Site { record, index }).ok_or_else(|| {
+                program.at(IrSite { record, index }).ok_or_else(|| {
                     refused!(
                         InvalidData,
                         "record {record} names {steps} steps and has no \
@@ -1297,16 +1305,28 @@ impl<P: Program + ?Sized> Machines<P> for () {
 /// [`Machine::upper_bound`], is lent exactly that many emits, selects into
 /// them and writes the bytes. Every member of every tuple below goes through
 /// here, so a set cannot lend one member differently from another.
-fn written_through<P, M>(
-    machine: &M,
-    program: &P,
+struct WrittenThrough<'a, P: ?Sized, M: ?Sized> {
+    /// The bytes the record is written into.
+    into: &'a mut [u8],
+    /// The machine that selects and writes.
+    machine: &'a M,
+    /// The program the record belongs to.
+    program: &'a P,
+    /// Which record of it is written.
     record: u32,
-    into: &mut [u8],
-) -> Result<usize>
+}
+
+fn written_through<P, M>(written: WrittenThrough<'_, P, M>) -> Result<usize>
 where
     P: Program + ?Sized,
     M: Machine<P> + ?Sized,
 {
+    let WrittenThrough {
+        into,
+        machine,
+        program,
+        record,
+    } = written;
     let bound = machine.upper_bound(program, record);
     let mut emits = vec![M::Emit::default(); bound];
     let selected = machine.region(program, record, &mut emits)?;
@@ -1355,12 +1375,12 @@ macro_rules! machines {
                 into: &mut [u8],
             ) -> Result<usize> {
                 match index {
-                    $($index => written_through(
-                        &self.$index,
+                    $($index => written_through(WrittenThrough {
+                        into,
+                        machine: &self.$index,
                         program,
                         record,
-                        into,
-                    ),)+
+                    }),)+
                     _ => refuse!(
                         InvalidInput,
                         "a record is directed at machine {index} of a set \
@@ -1415,7 +1435,21 @@ mod tests {
     /// The whole of what the entry claims, written once so a machine that
     /// holds it and a machine that breaks it are read by the same sentence.
     /// A judge that only counted calls would pass every machine below.
-    fn answered(reached: &[Reached], rows: &[Opcode]) -> bool {
+    /// One walk's record of what ran, beside the rows that were walked.
+    ///
+    /// The two stood as neighbouring slices whose element types differ only
+    /// because [`Reached`] carries the operands with the row. A judge handed
+    /// them the other way round compares a row against itself and passes a
+    /// machine that answered none of them.
+    struct Answered<'a> {
+        /// What each method call recorded, in the order the calls came.
+        reached: &'a [Reached],
+        /// The rows the walk handed over, in the order it handed them.
+        rows: &'a [Opcode],
+    }
+
+    fn answered(answered: Answered<'_>) -> bool {
+        let Answered { reached, rows } = answered;
         reached.len() == rows.len()
             && reached.iter().zip(rows).all(|(one, row)| one.row == *row)
     }
@@ -1843,7 +1877,10 @@ mod tests {
             machine.emit(instruction).unwrap();
         }
 
-        assert!(answered(&machine.reached, &rows));
+        assert!(answered(Answered {
+            reached: &machine.reached,
+            rows: &rows,
+        }));
     }
 
     /// A body that gives up its row is not read as having answered it.
@@ -1862,7 +1899,10 @@ mod tests {
         }
 
         assert_eq!(machine.reached.len(), rows.len());
-        assert!(!answered(&machine.reached, &rows));
+        assert!(!answered(Answered {
+            reached: &machine.reached,
+            rows: &rows,
+        }));
     }
 
     /// A body that refuses is not read as having answered.
@@ -1881,7 +1921,10 @@ mod tests {
         }
 
         assert!(machine.reached.is_empty());
-        assert!(!answered(&machine.reached, &rows));
+        assert!(!answered(Answered {
+            reached: &machine.reached,
+            rows: &rows,
+        }));
     }
 
     /// Two operands of one type reach the method under the names they were
@@ -1930,12 +1973,18 @@ mod tests {
         for instruction in &instructions {
             Emitter::emit(&mut borrowed, instruction).unwrap();
         }
-        assert!(answered(&machine.reached, &rows));
+        assert!(answered(Answered {
+            reached: &machine.reached,
+            rows: &rows,
+        }));
 
         let mut boxed = Box::new(Naming::default());
         for instruction in &instructions {
             Emitter::emit(&mut boxed, instruction).unwrap();
         }
-        assert!(answered(&boxed.reached, &rows));
+        assert!(answered(Answered {
+            reached: &boxed.reached,
+            rows: &rows,
+        }));
     }
 }

@@ -762,43 +762,40 @@ fn the_five_answers_account_for_every_fixture() {
     let mut absent = 0_usize;
     let mut refused = 0_usize;
     let mut failed = 0_usize;
-    println!();
+    let mut unagreed: Vec<String> = Vec::new();
     for fixture in &corpus {
         match answer(fixture) {
             Answer::Ran(held) => {
                 ran += 1;
                 if held == fixture.expected {
                     agreed += 1;
-                    println!("agreed\t{}\t{held:#x}", fixture.name);
                 } else {
-                    println!(
+                    unagreed.push(format!(
                         "differed\t{}\t{held:#x}\t{:#x}",
                         fixture.name, fixture.expected
-                    );
+                    ));
                 }
             }
             Answer::Absent(missing) => {
                 absent += 1;
-                println!("absent\t{}\t{missing}", fixture.name);
+                unagreed.push(format!("absent\t{}\t{missing}", fixture.name));
             }
             Answer::Refused(sentence) => {
                 refused += 1;
-                println!("refused\t{}\t{sentence}", fixture.name);
+                unagreed
+                    .push(format!("refused\t{}\t{sentence}", fixture.name));
             }
             Answer::Failed(sentence) => {
                 failed += 1;
-                println!("failed\t{}\t{sentence}", fixture.name);
+                unagreed.push(format!("failed\t{}\t{sentence}", fixture.name));
             }
         }
     }
-    println!(
-        "census\tran={ran}\tagreed={agreed}\tabsent={absent}\
-         \trefused={refused}\tfailed={failed}"
-    );
     assert_eq!(
         ran + absent + refused + failed,
         FIXTURES,
-        "ran {ran}, absent {absent}, refused {refused}, failed {failed}"
+        "ran {ran}, agreed {agreed}, absent {absent}, refused {refused}, \
+         failed {failed}, and the ones that did not agree are {unagreed:#?}"
     );
     assert!(
         ran > 0,

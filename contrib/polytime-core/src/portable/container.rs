@@ -72,14 +72,14 @@ fn invalid() -> Error {
 
 #[cfg(test)]
 mod tests {
-    use alloc::{vec, vec::Vec};
+    use alloc::{string::ToString, vec, vec::Vec};
 
     use polyasm::{
         ALWAYS_CAPABILITY_MASK, Function, Instruction, Module,
         polyasm_format::{
             Header, encode_container,
             executable::{
-                self, AbiParam, CallingConvention,
+                self, AbiParam, CallingConvention, DefinedFunction,
                 Function as ExecutableFunction, Image, InstructionRecord,
                 InstructionStream, Linkage, Opcode, ScalarType,
             },
@@ -88,13 +88,33 @@ mod tests {
 
     use super::*;
 
-    fn explicit_function(
-        name: &str,
-        params: Vec<::polyasm::ValueType>,
-        result: Option<::polyasm::ValueType>,
-        registers: Vec<::polyasm::ValueType>,
+    /// One source-domain body, as the fixture spells it.
+    ///
+    /// `params` and `registers` are both a `Vec<ValueType>` and stood two
+    /// places apart in one argument list, so exchanging them built a body
+    /// taking its own register file and holding its own arguments, and the
+    /// module encoded.
+    struct Explicit<'a> {
+        /// The steps the body is.
         code: Vec<Instruction>,
-    ) -> Function {
+        /// What the body is called.
+        name: &'a str,
+        /// What the body takes.
+        params: Vec<::polyasm::ValueType>,
+        /// The register file the body holds.
+        registers: Vec<::polyasm::ValueType>,
+        /// What the body answers, and nothing where it answers nothing.
+        result: Option<::polyasm::ValueType>,
+    }
+
+    fn explicit_function(explicit: Explicit<'_>) -> Function {
+        let Explicit {
+            code,
+            name,
+            params,
+            registers,
+            result,
+        } = explicit;
         let mut function = Function::new(name, params, result, registers, code);
         assert!(function.push_always_partition(ALWAYS_CAPABILITY_MASK));
         function
@@ -102,14 +122,15 @@ mod tests {
 
     fn executable_section() -> Section {
         let mut image = Image::new(Some(0));
-        image.push_function(ExecutableFunction::defined(
-            "entry",
-            Linkage::Export,
-            CallingConvention::Fast,
-            Vec::new(),
-            vec![AbiParam::normal(ScalarType::I32)],
-            1,
-            InstructionStream::new(&[
+        image.push_function(ExecutableFunction::defined(DefinedFunction {
+            alignment: 1,
+            call_conv: CallingConvention::Fast,
+            linkage: Linkage::Export,
+            name: "entry".to_string(),
+            params: Vec::new(),
+            returns: vec![AbiParam::normal(ScalarType::I32)],
+            relocations: Vec::new(),
+            stream: InstructionStream::new(&[
                 InstructionRecord {
                     advance: 2,
                     opcode: Opcode::Xone,
@@ -124,24 +145,23 @@ mod tests {
                 },
             ])
             .unwrap(),
-            Vec::new(),
-        ));
+        }));
         executable::encode(&image).unwrap()
     }
 
     #[test]
     fn separates_source_domain_records_from_their_section_table() {
         let mut module = Module::new(1);
-        module.push_function(explicit_function(
-            "entry",
-            Vec::new(),
-            Some(::polyasm::ValueType::I32),
-            vec![::polyasm::ValueType::I32],
-            vec![
+        module.push_function(explicit_function(Explicit {
+            code: vec![
                 Instruction::constant(::polyasm::ValueType::I32, 0, 1),
                 Instruction::return_(::polyasm::ValueType::I32, 0),
             ],
-        ));
+            name: "entry",
+            params: Vec::new(),
+            registers: vec![::polyasm::ValueType::I32],
+            result: Some(::polyasm::ValueType::I32),
+        }));
         module.push_section(executable_section());
         let decoded = decode(&::polyasm::encode(&module).unwrap()).unwrap();
 

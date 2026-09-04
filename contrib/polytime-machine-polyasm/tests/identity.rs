@@ -38,6 +38,7 @@ use ::polyasm_format::{
     executable::Opcode,
     immediate::{Immediate, immediate},
     ir::Program,
+    operands,
 };
 use ::polytime_core::portable::abi::REGISTER_SET_WIDTH;
 use ::polytime_core::portable::{
@@ -86,14 +87,28 @@ fn plain() -> Box<Fixture> {
 /// come back out.
 fn body(machine: &mut Fixture) {
     Emitter::open(machine, 0).expect("a record opened");
-    Emitter::emit_Xconst64(machine, 0, 9)
-        .expect("an integer constant is placed");
-    Emitter::emit_FConst64(machine, 2, f64::to_bits(1.5).cast_signed())
-        .expect("a float constant is placed");
-    Emitter::emit_Xmov(machine, 1, 0).expect("an integer move is written");
-    Emitter::emit_Fmov(machine, 3, 2).expect("a float move is written");
-    Emitter::emit_Xadd64(machine, 1, 0, 0).expect("a sum is written");
-    Emitter::emit_Ret(machine).expect("a return is written");
+    Emitter::emit_Xconst64(machine, &operands::Xconst64 {
+        into: 0,
+        immediate: 9,
+    })
+    .expect("an integer constant is placed");
+    Emitter::emit_FConst64(machine, &operands::FConst64 {
+        into: 2,
+        immediate: f64::to_bits(1.5).cast_signed(),
+    })
+    .expect("a float constant is placed");
+    Emitter::emit_Xmov(machine, &operands::Xmov { into: 1, from: 0 })
+        .expect("an integer move is written");
+    Emitter::emit_Fmov(machine, &operands::Fmov { into: 3, from: 2 })
+        .expect("a float move is written");
+    Emitter::emit_Xadd64(machine, &operands::Xadd64 {
+        into: 1,
+        lhs: 0,
+        rhs: 0,
+    })
+    .expect("a sum is written");
+    Emitter::emit_Ret(machine, &operands::Ret {})
+        .expect("a return is written");
     Emitter::close(machine).expect("a record closed");
 }
 
@@ -163,20 +178,33 @@ fn loaded(bytes: &[u8]) -> Decoded {
 fn direct(machine: &mut Fixture, step: &Instruction) {
     let answer = match step.opcode {
         Opcode::Xconst64 => {
-            Emitter::emit_Xconst64(machine, step.regs[0], step.immediate)
+            let placed = operands::Xconst64 {
+                into: step.regs[0],
+                immediate: step.immediate,
+            };
+            Emitter::emit_Xconst64(machine, &placed)
         }
         Opcode::FConst64 => {
-            Emitter::emit_FConst64(machine, step.regs[0], step.immediate)
+            let placed = operands::FConst64 {
+                into: step.regs[0],
+                immediate: step.immediate,
+            };
+            Emitter::emit_FConst64(machine, &placed)
         }
-        Opcode::Xmov => Emitter::emit_Xmov(machine, step.regs[0], step.regs[1]),
-        Opcode::Fmov => Emitter::emit_Fmov(machine, step.regs[0], step.regs[1]),
-        Opcode::Xadd64 => Emitter::emit_Xadd64(
-            machine,
-            step.regs[0],
-            step.regs[1],
-            step.regs[2],
-        ),
-        Opcode::Ret => Emitter::emit_Ret(machine),
+        Opcode::Xmov => Emitter::emit_Xmov(machine, &operands::Xmov {
+            into: step.regs[0],
+            from: step.regs[1],
+        }),
+        Opcode::Fmov => Emitter::emit_Fmov(machine, &operands::Fmov {
+            into: step.regs[0],
+            from: step.regs[1],
+        }),
+        Opcode::Xadd64 => Emitter::emit_Xadd64(machine, &operands::Xadd64 {
+            into: step.regs[0],
+            lhs: step.regs[1],
+            rhs: step.regs[2],
+        }),
+        Opcode::Ret => Emitter::emit_Ret(machine, &operands::Ret {}),
         other => panic!("this fixture writes no {other:?}"),
     };
     answer.expect("the directive the file spells is one this machine writes");
@@ -214,7 +242,7 @@ fn reemitted(program: &Decoded) -> Vec<u8> {
 fn a_program_that_still_has_its_container_passes_through_unchanged() {
     let bytes = written();
     let program =
-        Image::new(bytes.clone(), None).expect("the file is a program");
+        Image::try_linked(bytes.clone(), None).expect("the file is a program");
 
     assert!(passes_through(&program));
     let mut into = vec![0_u8; bytes.len()];
@@ -235,7 +263,7 @@ fn a_program_that_still_has_its_container_passes_through_unchanged() {
 fn a_pass_through_answers_the_length_of_the_container_and_no_more() {
     let bytes = written();
     let program =
-        Image::new(bytes.clone(), None).expect("the file is a program");
+        Image::try_linked(bytes.clone(), None).expect("the file is a program");
     let mut into = vec![0_u8; bytes.len() + 64];
 
     assert_eq!(
@@ -266,11 +294,12 @@ fn a_program_with_no_container_is_refused() {
 fn a_container_passed_through_is_still_a_file_that_loads() {
     let bytes = written();
     let program =
-        Image::new(bytes.clone(), None).expect("the file is a program");
+        Image::try_linked(bytes.clone(), None).expect("the file is a program");
     let mut into = vec![0_u8; bytes.len()];
     identity(&program, &mut into).expect("the bytes copied");
 
-    let reloaded = Image::new(into, None).expect("the copy is a program");
+    let reloaded =
+        Image::try_linked(into, None).expect("the copy is a program");
     assert_eq!(reloaded.encoded(), Some(bytes.as_slice()));
 }
 

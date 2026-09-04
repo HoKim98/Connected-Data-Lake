@@ -1077,19 +1077,22 @@ fn what_this_host_runs_is_what_the_format_states() {
             }
         }
     }
-    println!("census\tnative_walked\t{walked}");
-    println!("census\tnative_refused\t{refused}");
-    for line in &wrong {
-        println!("census\tnative_wrong\t{line}");
-    }
     assert_eq!(
         refused, 0,
         "this host refused a row this fixture only names because it spells \
          it, so the refusal is a row that stopped being spelled and not a \
-         place nobody asked about"
+         place nobody asked about: {walked} places walked"
     );
-    assert!(walked > 0, "this host spelled none of the rows asked about");
-    assert!(wrong.is_empty(), "{wrong:?}");
+    assert!(
+        walked > 0,
+        "this host spelled none of the rows asked about, refusing {refused} \
+         places"
+    );
+    assert!(
+        wrong.is_empty(),
+        "of {walked} places this host walked, these answer something else: \
+         {wrong:?}"
+    );
 }
 
 /// The interpreter answers, at every place, what the format says it answers.
@@ -1116,13 +1119,15 @@ fn what_the_interpreter_runs_is_what_the_format_states() {
             }
         }
     }
-    println!("census\tinterpreted_walked\t{walked}");
-    println!("census\tinterpreted_refused\t{refused}");
-    for line in &wrong {
-        println!("census\tinterpreted_wrong\t{line}");
-    }
-    assert!(walked > 0, "the interpreter spelled none of the rows");
-    assert!(wrong.is_empty(), "{wrong:?}");
+    assert!(
+        walked > 0,
+        "the interpreter spelled none of the rows, refusing {refused} places"
+    );
+    assert!(
+        wrong.is_empty(),
+        "of {walked} places the interpreter walked, these answer something \
+         else: {wrong:?}"
+    );
 }
 
 /// The two machines answer the same thing wherever both answer at all, and
@@ -1167,17 +1172,11 @@ fn the_two_machines_answer_the_same_thing() {
             }
         }
     }
-    println!("census\tagreed\t{agreed}");
-    for line in &apart {
-        println!("census\tapart\t{line}");
-    }
-    for line in &only_native {
-        println!("census\tonly_native\t{line}");
-    }
-    for line in &only_interpreted {
-        println!("census\tonly_interpreted\t{line}");
-    }
-    assert!(apart.is_empty(), "{apart:?}");
+    assert!(
+        apart.is_empty(),
+        "of {agreed} places the two machines both answer, these two answers \
+         are apart: {apart:?}"
+    );
     assert!(
         only_native.is_empty(),
         "rows this host answers and the interpreter refuses: {only_native:?}"

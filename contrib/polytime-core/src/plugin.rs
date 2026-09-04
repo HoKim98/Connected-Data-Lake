@@ -146,6 +146,34 @@ pub enum Refusal {
     File,
 }
 
+/// One refusal, whole: which answer refused, and the place that asked.
+///
+/// One argument and not two. The place stood beside the reason as
+/// `record: u32, pc: u32, refusal: Refusal`, which [`Site`] narrowed to
+/// `site: Site, refusal: Refusal` — and a list of two is a list an argument
+/// can still be written into out of order the moment either type is reachable
+/// from the other. Bound into one value, the order is the type's and a call
+/// site spells `site:` and `refusal:` or does not compile.
+///
+/// # Why this is not [`crate::machine::Trapped`]
+///
+/// The two look alike and carry different halves. `Trapped` says why the
+/// **guest** stopped, in [`::polyasm_format::fault::Refusal`], which is a
+/// spec-numbered code the guest reads and has four values. This says which of
+/// a guard's **own questions** was answered no, in [`Refusal`], which has
+/// eleven and is never shown to a guest: `Access` and `Write` and `Depth` name
+/// the check that objected, and no guest trap code tells those apart. Folding
+/// this onto that would put eleven answers through four names and report
+/// `Unsupported` for all of them.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    /// The place in the guest program the refused question was asked at.
+    pub site: Site,
+
+    /// Which of this guard's answers the lowering acted on.
+    pub refusal: Refusal,
+}
+
 /// A decision about what one guest body may do.
 ///
 /// The read half of the stage between a frontend and a backend, and the whole
@@ -280,17 +308,14 @@ pub trait Guard {
 
     /// Answers a refusal for the body this guard rejected.
     ///
-    /// `refusal` names the answer the lowering acted on and `site` names the
-    /// place that asked for it, so a refusal says what is refused and not
-    /// only where.
-    ///
-    /// The site arrives as one value. It stood here as `record: u32, pc: u32`
-    /// side by side, which is the loose pair [`Site`] was written to close:
-    /// both halves are `u32`, so a call with them the wrong way round
-    /// type-checks and every guard below reports the wrong instruction of the
-    /// wrong body while refusing the right thing.
+    /// The whole refusal arrives as one value. It stood here as
+    /// `record: u32, pc: u32` side by side, which [`Site`] closed, and then as
+    /// `site: Site, refusal: Refusal` side by side, which nothing closed: a
+    /// second argument is a second chance to write the list in an order that
+    /// still type-checks somewhere, and it is the same hole one width up.
+    /// [`Refused`] names both halves, so what a guard reads it reads by name.
     #[inline]
-    fn refuse(&self, _site: Site, _refusal: Refusal) -> Result<()> {
+    fn refuse(&self, _refused: Refused) -> Result<()> {
         Ok(())
     }
 }
@@ -539,9 +564,9 @@ impl<T1: Guard, T2: Guard> Guard for ChainPlugin<T1, T2> {
     /// is skipped once the first has refused. The reason for that asymmetry is
     /// not recorded here.
     #[inline]
-    fn refuse(&self, site: Site, refusal: Refusal) -> Result<()> {
-        self.first.refuse(site, refusal)?;
-        self.second.refuse(site, refusal)
+    fn refuse(&self, refused: Refused) -> Result<()> {
+        self.first.refuse(refused)?;
+        self.second.refuse(refused)
     }
 }
 
@@ -691,8 +716,8 @@ impl<T: Guard + ?Sized> Guard for &mut T {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn refuse(&self, site: Site, refusal: Refusal) -> Result<()> {
-        (**self).refuse(site, refusal)
+    fn refuse(&self, refused: Refused) -> Result<()> {
+        (**self).refuse(refused)
     }
 }
 
@@ -831,8 +856,8 @@ impl<T: Guard + ?Sized> Guard for Box<T> {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn refuse(&self, site: Site, refusal: Refusal) -> Result<()> {
-        (**self).refuse(site, refusal)
+    fn refuse(&self, refused: Refused) -> Result<()> {
+        (**self).refuse(refused)
     }
 }
 

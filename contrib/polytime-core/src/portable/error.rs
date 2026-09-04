@@ -55,6 +55,58 @@ pub struct Error {
     origin: Option<&'static Location<'static>>,
 }
 
+/// Whichever of the two places a failure is known at.
+///
+/// `function` and `pc` stood as two neighbouring `Option<u32>` parameters.
+/// Nothing separates them but their position, so a call that exchanged them
+/// reported an instruction as the body it sits in and the body as the
+/// instruction, and every reader downstream of it read a coordinate that
+/// verifies against nothing.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct At {
+    /// The body the failure belongs to, and nothing where it belongs to the
+    /// module rather than to a body.
+    pub function: Option<u32>,
+    /// The category the failure falls in.
+    pub kind: ErrorKind,
+    /// The instruction the failure belongs to, and nothing where it belongs
+    /// to a whole body.
+    pub pc: Option<u32>,
+}
+
+/// One failure that belongs to a whole body.
+///
+/// The category and the body stood as two parameters. A caller writing them
+/// the other way round is caught here only because the two types differ
+/// today; a category that ever became a number would make the pair silent.
+/// Named fields do not depend on that accident.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct InFunction {
+    /// The body the failure belongs to.
+    pub function: u32,
+    /// The category the failure falls in.
+    pub kind: ErrorKind,
+}
+
+/// One failure at the place a machine is executing for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct AtSite {
+    /// The category the failure falls in.
+    pub kind: ErrorKind,
+    /// The body and instruction the failure belongs to.
+    pub site: Site,
+}
+
+/// One failure at a place a host-originated access leaves absent.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct InSite {
+    /// The category the failure falls in.
+    pub kind: ErrorKind,
+    /// The body and instruction the failure belongs to, and nothing where no
+    /// guest instruction answers for it.
+    pub site: Option<Site>,
+}
+
 impl Error {
     /// Creates a failure that belongs to one function and to no instruction.
     ///
@@ -63,7 +115,8 @@ impl Error {
     /// point at. The absent instruction is absent in the type, so no reader has
     /// to know which number stands for it.
     #[inline]
-    pub const fn in_function(kind: ErrorKind, function: u32) -> Self {
+    pub const fn in_function(at: InFunction) -> Self {
+        let InFunction { function, kind } = at;
         Self {
             function: Some(function),
             kind,
@@ -94,11 +147,8 @@ impl Error {
     /// `Option`s: taking them apart to pick a constructor and putting them
     /// back together is where a wrong pairing gets written.
     #[inline]
-    pub const fn at(
-        kind: ErrorKind,
-        function: Option<u32>,
-        pc: Option<u32>,
-    ) -> Self {
+    pub const fn at(at: At) -> Self {
+        let At { function, kind, pc } = at;
         Self {
             function,
             kind,
@@ -114,7 +164,8 @@ impl Error {
     /// type accept a swapped argument list without complaint, and the site
     /// fixes their order in the type.
     #[inline]
-    pub const fn at_site(kind: ErrorKind, site: Site) -> Self {
+    pub const fn at_site(at: AtSite) -> Self {
+        let AtSite { kind, site } = at;
         Self {
             function: Some(site.function),
             kind,
@@ -130,9 +181,10 @@ impl Error {
     /// their own behalf, and no guest instruction answers for the access.
     /// They pass `None`, and the failure names the module.
     #[inline]
-    pub const fn in_site(kind: ErrorKind, site: Option<Site>) -> Self {
+    pub const fn in_site(at: InSite) -> Self {
+        let InSite { kind, site } = at;
         match site {
-            Some(site) => Self::at_site(kind, site),
+            Some(site) => Self::at_site(AtSite { kind, site }),
             None => Self::in_module(kind),
         }
     }

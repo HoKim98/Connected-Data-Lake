@@ -12,7 +12,7 @@ opcode 추가 변경 삭제 등은 자유롭게 하라. 벤치마킹 우위 도�
 
 모든 agent 업무처리는 군대식으로, 상하관계를 만들어 진행해야 한다. 나는 정점에 있고, 내가 처음부터 지금까지 말한 모든 명령을 영구적 항구적 재귀적 소급 준수해야 한다. 예를 들어 내 명령과 상급자의 명령이 충돌하면 계급이 가장 높은 내 명령을 복종해야 한다. 모든 일처리와 보고 형식은 군대식으로 진행한다. 모든 agent 는 계급을 가져야 하며, 이에 따라 명령과 작업 공간 충돌 시 군대식으로 처리하라. 예를 들어, polytime-core 를 수정하는 agent 는 machine-host 를 수정하는 agent 보다 계급이 높다. 실행중인 agent 수량의 총합은 5개로 제한한다. 우선순위 또한 계급으로 표현한다.
 
-모든 emit 메소드는 `#[inline]` 처리되어야 한다. `Step::new` 같은 방식은 argument 순서를 니놈들이 분명 까먹기 때문에 금지한다. 순서가 중요한 함수/메소드들은 struct 방식만 허용한다. emit 도 마찬가지다. 예를 들어, `fn emit_XDiv32S(&mut self, a: u8, b: u8, c: u8) -> Result<()>​` 같은 메소드는 훗날 인자 순서가 뒤바뀌었을 때 오류를 잡아내지 못한다. `struct XDiv32S { a: u8, b: u8, c: u8 }` 식의 단일 인자만 받게 하라. `fn emit(&mut self, opcode: &OpCode) -> Result<_>` 에서 모든 `fn emit_*` 이 분기하도록 하라, `enum OpCode { XDiv32S(XDiv32S), ... }` 꼴이어야 한다, 그 외의 호출은 금지한다. 또한, 필드명은 `a`, `b` 꼴이 아니라 `lhs`, `rhs` 등 읽을 수 있는 형태여야만 한다. `fn emit` 또한 `#[inline]` 처리하라, enum 값을 알고 있으므로 사실상 `fn emit_*` 를 호출한 것이 된다. `fn emit` 는 trait 에서 default fn 으로 정의해야 하며, impl 에선 절대 구현할 수 없다. 구현이 안정되면 `fn emit` 는 내가 제거를 명령할 수 있다.
+모든 emit 메소드는 `#[inline]` 처리되어야 한다. `Step::new` 같은 방식은 argument 순서를 니놈들이 분명 까먹기 때문에 금지한다. 순서가 중요한 함수/메소드들은 struct 방식만 허용한다. emit 도 마찬가지다. 예를 들어, `fn emit_XDiv32S(&mut self, a: u8, b: u8, c: u8) -> Result<()>​` 같은 메소드는 훗날 인자 순서가 뒤바뀌었을 때 오류를 잡아내지 못한다. `struct XDiv32S { a: u8, b: u8, c: u8 }` 식의 단일 인자만 받게 하라. `fn emit(&mut self, opcode: &OpCode) -> Result<_>` 에서 모든 `fn emit_*` 이 분기하도록 하라, `enum OpCode { XDiv32S(XDiv32S), ... }` 꼴이어야 한다, 그 외의 호출은 금지한다. 또한, 필드명은 `a`, `b` 꼴이 아니라 `lhs`, `rhs` 등 읽을 수 있는 형태여야만 한다. `fn emit` 또한 `#[inline]` 처리하라, enum 값을 알고 있으므로 사실상 `fn emit_*` 를 호출한 것이 된다. `fn emit` 는 trait 에서 default fn 으로 정의해야 하며, impl 에선 절대 구현할 수 없다. 구현이 안정되면 `fn emit` 는 내가 제거를 명령할 수 있다. 코드 양이 늘어나는 건 아무 상관 없다, 이것이 안전하게 컴파일러를 작성할 수 있는 유일한 방법이다.
 
 난 struct, enum 등 rust 방식으로 모든 필드와 변수에 좋은 이름을 붙이고 이름을 사용하는 것을 강제하는 것을 선호한다. 이러면 한 쪽에서 수정이 발생하면 다른 쪽에서는 잠재적 문제가 발생하지 않고 컴파일 에러를 낼 수 있기 때문이다. 인자를 사용하는 것은 C/C++ 스타일의 잘못된 개발 방식이다.
 
@@ -20,4 +20,6 @@ opcode 추가 변경 삭제 등은 자유롭게 하라. 벤치마킹 우위 도�
 
 `polytime-machine-host` 등은 x86_64 외에 다른 아키텍처도 지원할 수 있도록 `src/arch/x86_64.rs` 등 mod 로 나누어 작성해야 한다.
 
-`SendMessage` 등 agent 에게 중간보고 내리는 방식을 금지한다. agent 를 죽이고 새로 만드는 방법만 허용한다.
+모든 레지스터 표현은 전용 enum 을 만들어 사용해야만 한다. `u8` 표현을 금한다.
+
+`SendMessage` 등 agent 에게 중간보고 내리는 방식을 금지한다. agent 를 죽이고 새로 만드는 방법만 허용한다. cfg feature 로 가드된 tracing 만 사용할 수 있으며, print 및 eprint 계열은 그 어떤 방식으로도 사용할 수 없다. `tracing` feature 를 활성화한 상태로 `wasm-direct` 를 컴파일하면 로그를 확인할 수 있다.

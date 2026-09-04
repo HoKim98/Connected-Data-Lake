@@ -57,16 +57,16 @@ fn chain(records: u32) -> Vec<u8> {
         } else {
             Vec::new()
         };
-        image.push_function(Function::defined(
-            name,
-            Linkage::Export,
-            CallingConvention::Fast,
-            Vec::new(),
-            Vec::new(),
-            1,
-            stream,
+        image.push_function(Function::defined(DefinedFunction {
+            alignment: 1,
+            call_conv: CallingConvention::Fast,
+            linkage: Linkage::Export,
+            name: name.to_owned(),
+            params: Vec::new(),
             relocations,
-        ));
+            returns: Vec::new(),
+            stream,
+        }));
     }
     let section = encode_executable(&image).expect("the image encodes");
     let sections: [Section; 1] = [section];

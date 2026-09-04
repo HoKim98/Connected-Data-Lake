@@ -55,7 +55,11 @@ pub fn shape(
     metrics: &mut Metrics,
 ) -> Result<Bodies> {
     let mut bodies = Bodies::open(program)?;
-    passes::run(&mut bodies, options, metrics);
+    passes::run(passes::Passing {
+        bodies: &mut bodies,
+        options,
+        metrics,
+    });
     Ok(bodies)
 }
 
@@ -85,6 +89,10 @@ where
     P: Program + ?Sized,
 {
     let mut bodies = Bodies::from_ir(program)?;
-    passes::run(&mut bodies, options, metrics);
+    passes::run(passes::Passing {
+        bodies: &mut bodies,
+        options,
+        metrics,
+    });
     Ok(bodies)
 }

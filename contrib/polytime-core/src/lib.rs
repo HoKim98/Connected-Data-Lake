@@ -92,10 +92,10 @@ extern crate std;
 /// reasons.
 macro_rules! refused {
     ($kind:ident, $($arg:tt)*) => {{
-        $crate::stated(
-            ::core::format_args!($($arg)*),
-            ::core::panic::Location::caller(),
-        );
+        $crate::stated($crate::Stated {
+            origin: ::core::panic::Location::caller(),
+            words: ::core::format_args!($($arg)*),
+        });
         ::wasm_direct_core::error::Error::from_kind(
             ::wasm_direct_core::error::ErrorKind::$kind,
         )
@@ -112,31 +112,44 @@ macro_rules! refuse {
     };
 }
 
-/// States the words and the place of one refusal.
-///
-/// The stream is standard error, which is what every caller of a build driver
-/// captures, and the words never reach a `tracing` subscriber that a
-/// measurement build installs none of.
-#[cfg(feature = "std")]
-#[inline]
-pub(crate) fn stated(
-    words: ::core::fmt::Arguments<'_>,
-    origin: &'static ::core::panic::Location<'static>,
-) {
-    ::std::eprintln!("polytime-core: {words}, refused at {origin}");
+/// One refusal's words and the place they were written at.
+pub(crate) struct Stated<'words> {
+    /// The place in this tree that refused.
+    pub origin: &'static ::core::panic::Location<'static>,
+    /// What it said, formatted at the call site.
+    pub words: ::core::fmt::Arguments<'words>,
 }
 
-/// Answers the same call on a build that has no stream to state them on.
+/// States one refusal as an event a subscriber may hold.
+///
+/// The words go to `tracing` and to nothing else: a stream written to
+/// directly is a second road out of this tree that no build can turn off,
+/// and a measurement that captures standard error would read it as the
+/// program's own answer.
+#[cfg(feature = "tracing")]
+#[inline]
+pub(crate) fn stated(stated: Stated<'_>) {
+    let Stated { origin, words } = stated;
+    ::tracing::error!("polytime-core: {words}, refused at {origin}");
+}
+
+/// Answers the same call on a build that links no subscriber to state them to.
 ///
 /// The words are still written at the call site and still type-checked, so a
-/// `no_std` build and a hosted one refuse in the same places for the same
-/// stated reasons, and only one of them has somewhere to say it.
-#[cfg(not(feature = "std"))]
+/// build without `tracing` and one with it refuse in the same places for the
+/// same stated reasons, and only one of them has somewhere to say it.
+///
+/// Both halves are still read out here, which is what keeps the two arms
+/// agreeing that a refusal carries them: a build that only ever wrote them
+/// would have the compiler report them as fields nothing reads, and the
+/// report would be right.
+#[cfg(not(feature = "tracing"))]
 #[inline]
-pub(crate) fn stated(
-    _words: ::core::fmt::Arguments<'_>,
-    _origin: &'static ::core::panic::Location<'static>,
-) {
+pub(crate) fn stated(stated: Stated<'_>) {
+    let Stated {
+        origin: _origin,
+        words: _words,
+    } = stated;
 }
 
 pub mod consts;

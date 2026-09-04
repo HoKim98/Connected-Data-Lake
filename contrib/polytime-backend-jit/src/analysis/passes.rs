@@ -84,11 +84,16 @@ pub fn access(opcode: Opcode) -> Option<Access> {
 /// A slot the registry leaves unnamed answers nothing. An atomic store names
 /// no destination and leaves its first slot empty, and a step like that writes
 /// something this cannot name rather than register zero.
+///
+/// A number naming no register of the file answers nothing too, for the reason
+/// [`Register::named`] is partial: the specification names thirty-two and a
+/// wire byte spells two hundred and fifty-six, so the rest are a step nobody
+/// wrote and a cell built on one would name a register that does not exist.
 fn names_first(step: &Step) -> Option<Banked> {
     let bank = (*step.opcode.banks().slots().first()?)?;
     Some(Banked {
         bank,
-        register: Register::new(*step.regs.first()?),
+        register: Register::named(*step.regs.first()?)?,
     })
 }
 
@@ -218,6 +223,21 @@ fn written(step: &Step) -> Written {
     }
 }
 
+/// What every pass over one program is handed.
+///
+/// The seven passes here took `bodies`, `options` and `metrics` side by side,
+/// which is one parameter list written seven times and seven chances for a
+/// caller to hand one pass another's counters. Named, a pass reads what it was
+/// given by name and a call that leaves something out is a field left out.
+pub struct Passing<'a> {
+    /// The program every pass rewrites in place.
+    pub bodies: &'a mut Bodies,
+    /// Which passes run, how often, and how far each reaches.
+    pub options: &'a ShapeOptions,
+    /// Where each pass writes down what it did.
+    pub metrics: &'a mut Metrics,
+}
+
 /// Drops the frame of every body nothing can reach the frame of.
 ///
 /// A frame is addressable only through the frame pointer and the link
@@ -227,13 +247,14 @@ fn written(step: &Step) -> Written {
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "elide_frames",
     level = tracing::Level::INFO,
-    skip(bodies, options, metrics),
+    skip(named),
 ))]
-pub fn elide_frames(
-    bodies: &mut Bodies,
-    options: &ShapeOptions,
-    metrics: &mut Metrics,
-) {
+pub fn elide_frames(named: Passing<'_>) {
+    let Passing {
+        bodies,
+        options,
+        metrics,
+    } = named;
     if !options.elide_frames {
         return;
     }
@@ -282,7 +303,12 @@ pub fn elide_frames(
 }
 
 /// Answers the step a jump at `target` really reaches.
-fn follow(bodies: &Bodies, target: Option<u32>, limit: usize) -> Option<u32> {
+fn follow(named: &Following<'_>) -> Option<u32> {
+    let &Following {
+        bodies,
+        target,
+        limit,
+    } = named;
     let mut cursor = bodies.live_within(target);
     for _ in 0..limit {
         let at = cursor?;
@@ -312,7 +338,8 @@ fn follow(bodies: &Bodies, target: Option<u32>, limit: usize) -> Option<u32> {
 /// enters, and a caller reaching past it enters with its own registers still
 /// where it left them. That is answered here as "not a thunk", because there
 /// is nothing to reach past to.
-fn thunked(bodies: &Bodies, body: &Body) -> Option<u32> {
+fn thunked(named: &Thunking<'_>) -> Option<u32> {
+    let &Thunking { bodies, body } = named;
     let mut live = bodies.window(body).iter().filter(|step| step.live);
     let entered = live.next()?;
     let returns = live.next()?;
@@ -328,18 +355,19 @@ fn thunked(bodies: &Bodies, body: &Body) -> Option<u32> {
 }
 
 /// Answers the body a call at `target` really enters.
-fn follow_call(
-    bodies: &Bodies,
-    target: Option<u32>,
-    limit: usize,
-) -> Option<u32> {
+fn follow_call(named: &Following<'_>) -> Option<u32> {
+    let &Following {
+        bodies,
+        target,
+        limit,
+    } = named;
     let mut cursor = bodies.live_within(target);
     for _ in 0..limit {
         let at = cursor?;
-        let Some(body) = body_at(bodies, at) else {
+        let Some(body) = body_at(&BodyAt { bodies, index: at }) else {
             return cursor;
         };
-        let Some(entered) = thunked(bodies, body) else {
+        let Some(entered) = thunked(&Thunking { bodies, body }) else {
             return cursor;
         };
         let next = bodies.live_within(Some(entered));
@@ -352,8 +380,43 @@ fn follow_call(
 }
 
 /// Answers the body one step index begins, when it begins one.
-fn body_at(bodies: &Bodies, index: u32) -> Option<&Body> {
+fn body_at<'a>(named: &BodyAt<'a>) -> Option<&'a Body> {
+    let &BodyAt { bodies, index } = named;
     bodies.bodies().iter().find(|body| body.first == index)
+}
+
+/// One transfer this pass walks through, and how far it may walk.
+///
+/// Shared by [`follow`] and [`follow_call`], which read the same three things
+/// and differ only in what they walk through. `target` is where the transfer
+/// lands and `limit` is a count of hops, and the two stood beside one another
+/// as an `Option<u32>` and a `usize`.
+#[derive(Copy, Clone, Debug)]
+struct Following<'a> {
+    /// Every body of the program, and the arenas they name.
+    bodies: &'a Bodies,
+    /// The step the transfer names, where it names one.
+    target: Option<u32>,
+    /// How many transfers may be walked through before the walk gives up.
+    limit: usize,
+}
+
+/// One body, held against the program it belongs to.
+#[derive(Copy, Clone, Debug)]
+struct Thunking<'a> {
+    /// Every body of the program, and the arenas they name.
+    bodies: &'a Bodies,
+    /// The body being read for the one call it stands in front of.
+    body: &'a Body,
+}
+
+/// One step index, held against the program its body belongs to.
+#[derive(Copy, Clone, Debug)]
+struct BodyAt<'a> {
+    /// Every body of the program, and the arenas they name.
+    bodies: &'a Bodies,
+    /// The step index a body may begin at.
+    index: u32,
 }
 
 /// Retargets every transfer past the transfers it would land on.
@@ -381,13 +444,14 @@ fn body_at(bodies: &Bodies, index: u32) -> Option<&Body> {
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "thread_jumps",
     level = tracing::Level::INFO,
-    skip(bodies, options, metrics),
+    skip(named),
 ))]
-pub fn thread_jumps(
-    bodies: &mut Bodies,
-    options: &ShapeOptions,
-    metrics: &mut Metrics,
-) {
+pub fn thread_jumps(named: Passing<'_>) {
+    let Passing {
+        bodies,
+        options,
+        metrics,
+    } = named;
     if !options.thread_jumps {
         return;
     }
@@ -403,10 +467,15 @@ pub fn thread_jumps(
             continue;
         }
         let calls = ::polyasm_format::transfer::calls(step.opcode);
+        let following = Following {
+            bodies,
+            target: step.target,
+            limit: options.thread_limit,
+        };
         let threaded = if calls {
-            follow_call(bodies, step.target, options.thread_limit)
+            follow_call(&following)
         } else {
-            follow(bodies, step.target, options.thread_limit)
+            follow(&following)
         };
         if threaded.is_none() || threaded == step.target {
             continue;
@@ -449,7 +518,10 @@ pub fn thread_jumps(
             && step.call_arguments() == 0
             && !reads_link
         {
-            let entered = body_at(bodies, target);
+            let entered = body_at(&BodyAt {
+                bodies,
+                index: target,
+            });
             let returns = entered.is_some_and(|body| {
                 bodies
                     .window(body)
@@ -480,13 +552,14 @@ pub fn thread_jumps(
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "drop_unreachable",
     level = tracing::Level::INFO,
-    skip(bodies, options, metrics),
+    skip(named),
 ))]
-pub fn drop_unreachable(
-    bodies: &mut Bodies,
-    options: &ShapeOptions,
-    metrics: &mut Metrics,
-) {
+pub fn drop_unreachable(named: Passing<'_>) {
+    let Passing {
+        bodies,
+        options,
+        metrics,
+    } = named;
     if !options.drop_unreachable {
         return;
     }
@@ -523,8 +596,12 @@ pub fn drop_unreachable(
                 .table(step)
                 .iter()
                 .map(|arm| {
-                    let flat = held
-                        .and_then(|held| steps::program_target(*arm, held))?;
+                    let flat = held.and_then(|held| {
+                        steps::program_target(steps::Rebasing {
+                            index: *arm,
+                            window: held,
+                        })
+                    })?;
                     bodies.live_within(Some(flat))
                 })
                 .collect();
@@ -602,13 +679,14 @@ fn inverted(head: &Step) -> Option<Rewritten> {
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "rotate_loops",
     level = tracing::Level::INFO,
-    skip(bodies, options, metrics),
+    skip(named),
 ))]
-pub fn rotate_loops(
-    bodies: &mut Bodies,
-    options: &ShapeOptions,
-    metrics: &mut Metrics,
-) {
+pub fn rotate_loops(named: Passing<'_>) {
+    let Passing {
+        bodies,
+        options,
+        metrics,
+    } = named;
     if !options.rotate_loops {
         return;
     }
@@ -658,7 +736,10 @@ pub fn rotate_loops(
         }
     }
     for (bottom, rewritten, first) in rotations {
-        bodies.rewrite(bottom, rewritten);
+        bodies.rewrite(&steps::Rewriting {
+            index: bottom,
+            into: rewritten,
+        });
         let Some(step) = bodies.steps_mut().get_mut(bottom) else {
             continue;
         };
@@ -700,9 +781,60 @@ struct Cell {
     store: Option<u32>,
 }
 
+/// One access this pass holds a cell against.
+///
+/// The displacement and the width of an access, which both [`Cell::overlaps`]
+/// and [`Cell::names`] read. They arrived as bare parameters beside a base
+/// register number, and the base is a `u8` while the displacement is an `i64`,
+/// so the compiler caught that pair; nothing caught a caller reading one
+/// access's width beside another's displacement.
+#[derive(Copy, Clone, Debug)]
+struct Reach {
+    /// The displacement the access spells.
+    offset: i64,
+    /// How far the access reaches, as the registry's own named span.
+    width: Span,
+}
+
+/// One access, its base and the file it answers into, held against a cell.
+#[derive(Copy, Clone, Debug)]
+struct Naming<'a> {
+    /// What the registry says the access does to memory.
+    memory: &'a Access,
+    /// The register the address is formed from.
+    base: u8,
+    /// The displacement the access spells.
+    offset: i64,
+    /// The file the access reads into or writes out of.
+    bank: Bank,
+}
+
+/// One cell, and the table it is being pushed onto.
+///
+/// `capacity` is how many cells the table may hold and `cell` is the one being
+/// added. Both stood after the table as bare parameters.
+struct Pushing<'a> {
+    /// The cells this straight run knows the values of.
+    cells: &'a mut Vec<Cell>,
+    /// How many cells the run may carry at once.
+    capacity: usize,
+    /// The cell being added.
+    cell: Cell,
+}
+
+/// One file and one width, which together name the row a forward becomes.
+#[derive(Copy, Clone, Debug)]
+struct Copying {
+    /// The file the value being copied is in.
+    bank: Bank,
+    /// Whether the cell holds exactly what a load would answer.
+    whole: bool,
+}
+
 impl Cell {
     #[inline]
-    fn overlaps(&self, offset: i64, width: Span) -> bool {
+    fn overlaps(&self, named: &Reach) -> bool {
+        let &Reach { offset, width } = named;
         let end = self.offset.saturating_add(self.width.bytes().to_i64());
         offset < end
             && self.offset < offset.saturating_add(width.bytes().to_i64())
@@ -716,13 +848,13 @@ impl Cell {
     /// questions are the same question and a table that found a cell by one
     /// spelling and replaced it by another kept both.
     #[inline]
-    fn names(
-        &self,
-        memory: &Access,
-        base: u8,
-        offset: i64,
-        bank: Bank,
-    ) -> bool {
+    fn names(&self, named: &Naming<'_>) -> bool {
+        let &Naming {
+            memory,
+            base,
+            offset,
+            bank,
+        } = named;
         self.family == memory.family
             && self.base == base
             && self.offset == offset
@@ -769,13 +901,14 @@ impl Cell {
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "forward_memory",
     level = tracing::Level::INFO,
-    skip(bodies, options, metrics),
+    skip(named),
 ))]
-pub fn forward_memory(
-    bodies: &mut Bodies,
-    options: &ShapeOptions,
-    metrics: &mut Metrics,
-) {
+pub fn forward_memory(named: Passing<'_>) {
+    let Passing {
+        bodies,
+        options,
+        metrics,
+    } = named;
     if !options.forward_loads && !options.drop_dead_stores {
         return;
     }
@@ -817,13 +950,19 @@ pub fn forward_memory(
                         cells.clear();
                         continue;
                     };
-                    let hit = cells.iter().position(|cell| {
-                        cell.names(&memory, base, offset, answered.bank)
-                    });
+                    let naming = Naming {
+                        memory: &memory,
+                        base,
+                        offset,
+                        bank: answered.bank,
+                    };
+                    let reach = Reach {
+                        offset,
+                        width: memory.width,
+                    };
+                    let hit = cells.iter().position(|cell| cell.names(&naming));
                     for cell in cells.iter_mut() {
-                        if cell.base != base
-                            || cell.overlaps(offset, memory.width)
-                        {
+                        if cell.base != base || cell.overlaps(&reach) {
                             cell.store = None;
                         }
                     }
@@ -838,12 +977,12 @@ pub fn forward_memory(
                         cell.held != answered
                             && !(answered.bank == Bank::Integer
                                 && cell.base == answered.register.number())
-                            && !cell.names(&memory, base, offset, answered.bank)
+                            && !cell.names(&naming)
                     });
-                    push_cell(
-                        &mut cells,
-                        options.forward_cells,
-                        Cell {
+                    push_cell(Pushing {
+                        cells: &mut cells,
+                        capacity: options.forward_cells,
+                        cell: Cell {
                             family: memory.family,
                             base,
                             offset,
@@ -852,7 +991,7 @@ pub fn forward_memory(
                             whole: true,
                             store: None,
                         },
-                    );
+                    });
                 }
                 Some(memory) => {
                     let base = step.regs[1];
@@ -860,6 +999,10 @@ pub fn forward_memory(
                     let Some(stored) = names_first(step) else {
                         cells.clear();
                         continue;
+                    };
+                    let reach = Reach {
+                        offset,
+                        width: memory.width,
                     };
                     let mut overwritten = None;
                     cells.retain(|cell| {
@@ -870,19 +1013,17 @@ pub fn forward_memory(
                         if same {
                             overwritten = cell.store;
                         }
-                        !same
-                            && cell.base == base
-                            && !cell.overlaps(offset, memory.width)
+                        !same && cell.base == base && !cell.overlaps(&reach)
                     });
                     if let Some(overwritten) = overwritten
                         && options.drop_dead_stores
                     {
                         dropped.push(overwritten);
                     }
-                    push_cell(
-                        &mut cells,
-                        options.forward_cells,
-                        Cell {
+                    push_cell(Pushing {
+                        cells: &mut cells,
+                        capacity: options.forward_cells,
+                        cell: Cell {
                             family: memory.family,
                             base,
                             offset,
@@ -891,7 +1032,7 @@ pub fn forward_memory(
                             whole: matches!(memory.width, Span::Eight),
                             store: u32::try_from(index).ok(),
                         },
-                    );
+                    });
                 }
                 None => match written(step) {
                     Written::None => {}
@@ -917,18 +1058,21 @@ pub fn forward_memory(
             };
             step.live = false;
         } else {
-            let Some(opcode) = copying(held.bank, whole) else {
+            let Some(opcode) = copying(&Copying {
+                bank: held.bank,
+                whole,
+            }) else {
                 continue;
             };
-            bodies.rewrite(
+            bodies.rewrite(&steps::Rewriting {
                 index,
-                Rewritten {
+                into: Rewritten {
                     opcode,
                     regs: [destination, held.register.number(), 0, 0, 0, 0],
                     immediate: 0,
                     aux: 0,
                 },
-            );
+            });
         }
         metrics.loads_forwarded += 1;
     }
@@ -961,7 +1105,8 @@ pub fn forward_memory(
 /// answer. Deleting these arms would leave the pass correct by coincidence
 /// rather than by construction, which is what it is before a cell carried
 /// its file at all.
-const fn copying(bank: Bank, whole: bool) -> Option<Opcode> {
+const fn copying(named: &Copying) -> Option<Opcode> {
+    let &Copying { bank, whole } = named;
     Some(match (bank, whole) {
         (Bank::Integer, true) => Opcode::Xmov,
         (Bank::Integer, false) => Opcode::Zext32,
@@ -970,7 +1115,12 @@ const fn copying(bank: Bank, whole: bool) -> Option<Opcode> {
     })
 }
 
-fn push_cell(cells: &mut Vec<Cell>, capacity: usize, cell: Cell) {
+fn push_cell(named: Pushing<'_>) {
+    let Pushing {
+        cells,
+        capacity,
+        cell,
+    } = named;
     if capacity == 0 {
         return;
     }
@@ -984,13 +1134,14 @@ fn push_cell(cells: &mut Vec<Cell>, capacity: usize, cell: Cell) {
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "drop_identity_moves",
     level = tracing::Level::INFO,
-    skip(bodies, options, metrics),
+    skip(named),
 ))]
-pub fn drop_identity_moves(
-    bodies: &mut Bodies,
-    options: &ShapeOptions,
-    metrics: &mut Metrics,
-) {
+pub fn drop_identity_moves(named: Passing<'_>) {
+    let Passing {
+        bodies,
+        options,
+        metrics,
+    } = named;
     if !options.drop_identity_moves {
         return;
     }
@@ -1011,9 +1162,14 @@ pub fn drop_identity_moves(
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "run_passes",
     level = tracing::Level::INFO,
-    skip(bodies, options, metrics),
+    skip(named),
 ))]
-pub fn run(bodies: &mut Bodies, options: &ShapeOptions, metrics: &mut Metrics) {
+pub fn run(named: Passing<'_>) {
+    let Passing {
+        bodies,
+        options,
+        metrics,
+    } = named;
     // SAFETY: every body and every step in this arena entered through
     // `Bodies::push_body` or `Bodies::push_step`, both of which refuse once
     // the count would leave the `u32` numbering, so both lengths fit.
@@ -1022,12 +1178,36 @@ pub fn run(bodies: &mut Bodies, options: &ShapeOptions, metrics: &mut Metrics) {
         metrics.steps_in = u32::from_usize_unchecked(bodies.steps().len());
     }
     for _ in 0..Ord::max(options.sweeps, MINIMUM_SWEEPS) {
-        elide_frames(bodies, options, metrics);
-        drop_identity_moves(bodies, options, metrics);
-        thread_jumps(bodies, options, metrics);
-        drop_unreachable(bodies, options, metrics);
-        rotate_loops(bodies, options, metrics);
-        forward_memory(bodies, options, metrics);
+        elide_frames(Passing {
+            bodies,
+            options,
+            metrics,
+        });
+        drop_identity_moves(Passing {
+            bodies,
+            options,
+            metrics,
+        });
+        thread_jumps(Passing {
+            bodies,
+            options,
+            metrics,
+        });
+        drop_unreachable(Passing {
+            bodies,
+            options,
+            metrics,
+        });
+        rotate_loops(Passing {
+            bodies,
+            options,
+            metrics,
+        });
+        forward_memory(Passing {
+            bodies,
+            options,
+            metrics,
+        });
     }
     let live = bodies.steps().iter().filter(|step| step.live).count();
     // SAFETY: the live steps are a subset of the arena, which

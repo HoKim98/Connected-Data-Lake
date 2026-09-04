@@ -677,7 +677,8 @@ pub fn map_result<T>(
     result: ::polytime_core::portable::error::Result<T>,
 ) -> ::wasm_direct_core::result::Result<T> {
     result.map_err(|error| {
-        ::std::eprintln!("polytime: {error}");
+        #[cfg(feature = "tracing")]
+        ::tracing::error!("polytime: {error}");
         error.into()
     })
 }

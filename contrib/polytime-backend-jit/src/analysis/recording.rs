@@ -160,6 +160,20 @@ pub struct Opened {
     pub bytes: usize,
 }
 
+/// One row being written down, and where its transfer went.
+///
+/// The pair [`Directive::Directed`] carries, taken as the pair rather than as
+/// two values in an order nothing states. It stood as `opcode` beside an
+/// `Option<u32>` in a method every one of the registry's rows calls, which is
+/// one order six hundred and eighty-five call sites had to agree on.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Reaching {
+    /// The registry row being written down.
+    pub opcode: Opcode,
+    /// What the row's transfer reaches, where its schema names one.
+    pub reached: Option<u32>,
+}
+
 /// A machine that writes down every directive instead of spelling one.
 #[derive(Clone, Debug)]
 pub struct RecordingMachine<const REGISTERS: usize> {
@@ -302,7 +316,8 @@ impl<const REGISTERS: usize> RecordingMachine<REGISTERS> {
     /// off a list of vector spellings kept here: a row naming the vector file
     /// in any slot is a vector step whatever it computes.
     #[inline]
-    fn directed(&mut self, opcode: Opcode, reached: Option<u32>) -> Result<()> {
+    fn directed(&mut self, named: &Reaching) -> Result<()> {
+        let &Reaching { opcode, reached } = named;
         if self.capabilities.vector_bytes() == 0
             && opcode
                 .banks()

@@ -15,8 +15,8 @@
 use ::polyasm_format::{
     decode_container, decode_sections,
     executable::{
-        AbiParam, CallingConvention, Function, Image, Linkage, Opcode,
-        ScalarType,
+        AbiParam, CallingConvention, DefinedFunction, Function, Image, Linkage,
+        Opcode, ScalarType, SyscallFunction,
     },
     syscall::Id,
 };
@@ -41,16 +41,16 @@ fn body() -> Body {
 fn file(records: Vec<(&str, Emitted)>) -> Vec<u8> {
     let mut built = Image::new(Some(0));
     for (name, emitted) in records {
-        built.push_function(Function::defined(
-            name,
-            Linkage::Export,
-            CallingConvention::Fast,
-            Vec::new(),
-            vec![AbiParam::normal(ScalarType::I64)],
-            RECORD_ALIGNMENT,
-            emitted.stream,
-            emitted.relocations,
-        ));
+        built.push_function(Function::defined(DefinedFunction {
+            alignment: RECORD_ALIGNMENT,
+            call_conv: CallingConvention::Fast,
+            linkage: Linkage::Export,
+            name: name.to_owned(),
+            params: Vec::new(),
+            relocations: emitted.relocations,
+            returns: vec![AbiParam::normal(ScalarType::I64)],
+            stream: emitted.stream,
+        }));
     }
     image::envelope(&built, 1).expect("a file is written")
 }
@@ -172,37 +172,37 @@ fn a_host_call_carries_the_relocation_the_loader_reads_it_through() {
 
     assert_eq!(entry.relocations.len(), 1);
     let mut built = Image::new(Some(0));
-    built.push_function(Function::defined(
-        "Aentry",
-        Linkage::Export,
-        CallingConvention::Fast,
-        Vec::new(),
-        Vec::new(),
-        RECORD_ALIGNMENT,
-        entry.stream,
-        entry.relocations,
-    ));
+    built.push_function(Function::defined(DefinedFunction {
+        alignment: RECORD_ALIGNMENT,
+        call_conv: CallingConvention::Fast,
+        linkage: Linkage::Export,
+        name: "Aentry".to_owned(),
+        params: Vec::new(),
+        relocations: entry.relocations,
+        returns: Vec::new(),
+        stream: entry.stream,
+    }));
     let descriptor = ::polyasm_format::syscall::by_id(ordinal)
         .expect("the id is registered");
-    built.push_function(Function::syscall(
-        descriptor.name(),
-        CallingConvention::Fast,
-        descriptor
+    built.push_function(Function::syscall(SyscallFunction {
+        call_conv: CallingConvention::Fast,
+        name: descriptor.name().to_owned(),
+        params: descriptor
             .params()
             .iter()
             .map(|slot| {
                 slot.at(::polyasm_format::syscall::PointerWidth::Bits64)
             })
             .collect(),
-        descriptor
+        returns: descriptor
             .returns()
             .iter()
             .map(|slot| {
                 slot.at(::polyasm_format::syscall::PointerWidth::Bits64)
             })
             .collect(),
-        ordinal,
-    ));
+        syscall_id: ordinal,
+    }));
     let bytes = image::envelope(&built, 1).expect("a file is written");
     let (linked, program) = loaded(&bytes);
 
@@ -371,25 +371,25 @@ fn a_data_objects_address_is_placed_in_a_field_the_registry_reads_as_signed() {
     let emitted = reader.finish().expect("the body closed");
 
     let mut built = Image::new(Some(0));
-    built.push_function(Function::defined(
-        "entry",
-        Linkage::Export,
-        CallingConvention::Fast,
-        Vec::new(),
-        vec![AbiParam::normal(ScalarType::I64)],
-        RECORD_ALIGNMENT,
-        emitted.stream,
-        emitted.relocations,
-    ));
-    built.push_data(Data::new(
-        "object",
-        Linkage::Local,
-        Some(1),
-        false,
-        false,
-        vec![7, 7, 7, 7],
-        Vec::new(),
-    ));
+    built.push_function(Function::defined(DefinedFunction {
+        alignment: RECORD_ALIGNMENT,
+        call_conv: CallingConvention::Fast,
+        linkage: Linkage::Export,
+        name: "entry".to_owned(),
+        params: Vec::new(),
+        relocations: emitted.relocations,
+        returns: vec![AbiParam::normal(ScalarType::I64)],
+        stream: emitted.stream,
+    }));
+    built.push_data(Data {
+        alignment: Some(1),
+        bytes: vec![7, 7, 7, 7],
+        linkage: Linkage::Local,
+        name: "object".to_owned(),
+        relocations: Vec::new(),
+        tls: false,
+        writable: false,
+    });
     let bytes = image::envelope(&built, 1).expect("a file is written");
     let (linked, program) = loaded(&bytes);
 

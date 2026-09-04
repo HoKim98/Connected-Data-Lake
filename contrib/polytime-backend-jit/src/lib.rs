@@ -53,7 +53,7 @@ pub use ::polytime_core::{
     capability::Capabilities,
     machine::{Emitter, Machine, Machines},
     placement::{Demands, Placed, Placement},
-    plugin::{Guard, Refusal},
+    plugin::{Guard, Refusal, Refused},
 };
 use ::wasm_direct_core::{
     error::bail,
@@ -106,7 +106,12 @@ impl<M, L> JitBackend<M, L> {
 
     /// Answers whether one record is opened at `reach`.
     #[inline]
-    fn wants(&self, reach: Reach, record: u32, entry: Option<u32>) -> bool {
+    fn wants(&self, named: &Wanting) -> bool {
+        let &Wanting {
+            reach,
+            record,
+            entry,
+        } = named;
         match reach {
             Reach::Loaded => {
                 self.options.open_entry_at_load && entry == Some(record)
@@ -121,64 +126,165 @@ impl<M, L> JitBackend<M, L> {
     /// is built with. A caller holding no backend calls that function
     /// directly.
     #[inline]
-    pub fn settle<P>(
-        &self,
-        program: &P,
-        machines: &M,
-        placement: &L,
-        into: &mut [Placed],
-    ) -> Result<()>
+    pub fn settle<P>(&self, named: Settling<'_, P, M, L>) -> Result<()>
     where
         P: Program + ?Sized,
         M: Machines<P>,
         L: Placement<P>,
     {
-        settle(&self.options.shape, program, machines, placement, into)
+        let Settling {
+            program,
+            machines,
+            placement,
+            into,
+        } = named;
+        settle(Settled {
+            shape: &self.options.shape,
+            program,
+            machines,
+            placement,
+            into,
+        })
     }
 
     /// Opens every record `reach` names, and answers how many that is.
-    fn walk<D, G>(
-        &self,
-        bodies: &Bodies,
-        reach: Reach,
-        plugin: &G,
-        machine: &mut D,
-    ) -> Result<usize>
+    fn walk<D, G>(&self, named: Walking<'_, D, G>) -> Result<usize>
     where
         D: Machine + ?Sized,
         G: Guard + ?Sized,
     {
+        let Walking {
+            bodies,
+            reach,
+            plugin,
+            machine,
+        } = named;
         let entry = bodies.entry();
         let mut scratch = Vec::new();
         let mut opened = 0;
         for body in bodies.bodies() {
-            if !self.wants(reach, body.record, entry) {
+            if !self.wants(&Wanting {
+                reach,
+                record: body.record,
+                entry,
+            }) {
                 continue;
             }
             if !plugin.admits_record(body.record) {
-                plugin.refuse(
-                    ::polytime_core::portable::site::Site {
+                plugin.refuse(Refused {
+                    site: ::polytime_core::portable::site::Site {
                         function: body.record,
                         pc: 0,
                     },
-                    Refusal::Record,
-                )?;
+                    refusal: Refusal::Record,
+                })?;
                 continue;
             }
-            walk::direct(
+            walk::direct(walk::Directing {
                 bodies,
                 body,
                 plugin,
                 machine,
-                &mut scratch,
-                &[],
-                ::polytime_core::consts::DEFAULT_MACHINE.to_usize(),
-            )?;
+                scratch: &mut scratch,
+                placed: &[],
+                here: ::polytime_core::consts::DEFAULT_MACHINE.to_usize(),
+            })?;
             plugin.settled(body.record)?;
             opened += 1;
         }
         Ok(opened)
     }
+}
+
+/// Which record is being asked about, and where the run is.
+///
+/// `record` and the ordinal inside `entry` are both `u32` and stood beside one
+/// another, so a call with them the other way round asks whether the *entry*
+/// is the record being opened — which is true exactly when it should be false.
+#[derive(Copy, Clone, Debug)]
+struct Wanting {
+    /// Where the run currently is.
+    reach: Reach,
+    /// The record being asked about.
+    record: u32,
+    /// The record the program declares as its entry, where it declares one.
+    entry: Option<u32>,
+}
+
+/// Everything [`JitBackend::walk`] is handed.
+struct Walking<'a, D, G>
+where
+    D: Machine + ?Sized,
+    G: Guard + ?Sized,
+{
+    /// The shaped program every record is read out of.
+    bodies: &'a Bodies,
+    /// Where the run is, which decides which records are opened.
+    reach: Reach,
+    /// What decides which bodies and which steps may be lowered.
+    plugin: &'a G,
+    /// The machine every opened record is directed into.
+    machine: &'a mut D,
+}
+
+/// Everything [`JitBackend::settle`] is handed.
+pub struct Settling<'a, P, M, L>
+where
+    P: Program + ?Sized,
+{
+    /// The program whose records are being placed.
+    pub program: &'a P,
+    /// The set of machines the records may go to.
+    pub machines: &'a M,
+    /// The policy that decides which machine each record goes to.
+    pub placement: &'a L,
+    /// Where the answer is written, one entry per record.
+    pub into: &'a mut [Placed],
+}
+
+/// Everything the free [`settle`] is handed.
+///
+/// [`Settling`] with the shaping policy the backend would have supplied. The
+/// two are apart because a caller holding a backend has the policy already and
+/// a caller holding none has to state it.
+pub struct Settled<'a, P, M, L>
+where
+    P: Program + ?Sized,
+{
+    /// How the program is shaped before anything is weighed.
+    pub shape: &'a analysis::ShapeOptions,
+    /// The program whose records are being placed.
+    pub program: &'a P,
+    /// The set of machines the records may go to.
+    pub machines: &'a M,
+    /// The policy that decides which machine each record goes to.
+    pub placement: &'a L,
+    /// Where the answer is written, one entry per record.
+    pub into: &'a mut [Placed],
+}
+
+/// One record, and the policy the body behind it is shaped with.
+struct Weighing<'a, P>
+where
+    P: Program + ?Sized,
+{
+    /// How the program is shaped before the body is read.
+    shape: &'a analysis::ShapeOptions,
+    /// The program the record belongs to.
+    program: &'a P,
+    /// The record being weighed.
+    record: u32,
+}
+
+/// One record, and the program whose constants may name its entry.
+struct Addressing<'a, P>
+where
+    P: Program + ?Sized,
+{
+    /// The program being read for addresses.
+    program: &'a P,
+    /// The record whose callers by address are being found.
+    record: u32,
 }
 
 impl<M, L> Reacher for JitBackend<M, L> {
@@ -222,7 +328,12 @@ impl<M, L> Reacher for JitBackend<M, L> {
             capabilities: *capabilities,
             ..Default::default()
         };
-        self.walk(&bodies, reach, plugin, &mut counting)?;
+        self.walk(Walking {
+            bodies: &bodies,
+            reach,
+            plugin,
+            machine: &mut counting,
+        })?;
         Ok(Extent {
             records: counting.records(),
             directives: counting.directives(),
@@ -251,7 +362,12 @@ impl<M, L> Reacher for JitBackend<M, L> {
     {
         let mut metrics = Metrics::default();
         let bodies = shape(program, &self.options.shape, &mut metrics)?;
-        let opened = self.walk(&bodies, reach, plugin, machine)?;
+        let opened = self.walk(Walking {
+            bodies: &bodies,
+            reach,
+            plugin,
+            machine,
+        })?;
         #[cfg(feature = "tracing")]
         ::tracing::debug!(
             records = metrics.records,
@@ -300,7 +416,12 @@ where
             Placed::Interpreted;
             program.records().to_usize()
         ];
-        self.settle(program, machines, placement, &mut placed)?;
+        self.settle(Settling {
+            program,
+            machines,
+            placement,
+            into: &mut placed,
+        })?;
         Ok(program.entry())
     }
 
@@ -321,7 +442,12 @@ where
             capabilities: *capabilities,
             ..Default::default()
         };
-        self.walk(&bodies, reach, plugin, &mut counting)?;
+        self.walk(Walking {
+            bodies: &bodies,
+            reach,
+            plugin,
+            machine: &mut counting,
+        })?;
         Ok(Extent {
             records: counting.records(),
             directives: counting.directives(),
@@ -356,7 +482,12 @@ where
     {
         let mut metrics = Metrics::default();
         let bodies = shape_ir(program, &self.options.shape, &mut metrics)?;
-        self.walk(&bodies, reach, plugin, machine)
+        self.walk(Walking {
+            bodies: &bodies,
+            reach,
+            plugin,
+            machine,
+        })
     }
 }
 
@@ -379,18 +510,19 @@ where
 /// It is a free function and not only a method because the ahead-of-time
 /// backend settles a placement too and holds the lazy backend behind a
 /// boundary, so it has a shaping policy of its own and no `JitBackend` to ask.
-pub fn settle<P, M, L>(
-    shape: &analysis::ShapeOptions,
-    program: &P,
-    machines: &M,
-    placement: &L,
-    into: &mut [Placed],
-) -> Result<()>
+pub fn settle<P, M, L>(named: Settled<'_, P, M, L>) -> Result<()>
 where
     P: Program + ?Sized,
     M: Machines<P>,
     L: Placement<P>,
 {
+    let Settled {
+        shape,
+        program,
+        machines,
+        placement,
+        into,
+    } = named;
     let records = program.records().to_usize();
     let Some(into) = into.get_mut(..records) else {
         bail!(
@@ -440,7 +572,11 @@ where
         let placed = placement.machine_for(
             program,
             record,
-            &demands_of(shape, program, record),
+            &demands_of(&Weighing {
+                shape,
+                program,
+                record,
+            }),
             &offers,
             from,
         );
@@ -451,7 +587,7 @@ where
                 queue.push((callee, here));
             }
         }
-        for addressed in addressed_by(program, record) {
+        for addressed in addressed_by(&Addressing { program, record }) {
             queue.push((addressed, here));
         }
     }
@@ -473,7 +609,11 @@ where
         *cell = placement.machine_for(
             program,
             record,
-            &demands_of(shape, program, record),
+            &demands_of(&Weighing {
+                shape,
+                program,
+                record,
+            }),
             &offers,
             home,
         );
@@ -499,10 +639,11 @@ where
 ///
 /// [`::polyasm_format::ir::Record::pc`] is the linked program counter, so the
 /// comparison is against the same number the linker wrote into the immediate.
-fn addressed_by<P>(program: &P, record: u32) -> Vec<u32>
+fn addressed_by<P>(named: &Addressing<'_, P>) -> Vec<u32>
 where
     P: Program + ?Sized,
 {
+    let &Addressing { program, record } = named;
     let mut addressed = Vec::new();
     for index in 0..program.length(record) {
         let Some(OpCode::Xpcadd(taken)) = program.at(Site { record, index })
@@ -530,14 +671,15 @@ where
 /// place of them, which is what leaves a policy able to tell a request from
 /// evidence. A program that will not shape demands nothing, because a body
 /// nothing could read is a body no machine can be offered.
-fn demands_of<P>(
-    shape: &analysis::ShapeOptions,
-    program: &P,
-    record: u32,
-) -> Demands
+fn demands_of<P>(named: &Weighing<'_, P>) -> Demands
 where
     P: Program + ?Sized,
 {
+    let &Weighing {
+        shape,
+        program,
+        record,
+    } = named;
     let mut metrics = Metrics::default();
     let Ok(bodies) = shape_ir(program, shape, &mut metrics) else {
         return Demands::default();
@@ -546,5 +688,10 @@ where
     else {
         return Demands::default();
     };
-    walk::demands(&bodies, body, &(), program.attributes(record))
+    walk::demands(&walk::Demanding {
+        bodies: &bodies,
+        body,
+        plugin: &(),
+        requested: program.attributes(record),
+    })
 }

@@ -305,12 +305,12 @@ macro_rules! recorded_emitter {
             &mut self,
             operands: &::polyasm_format::operands::carried::$name<'_>,
         ) -> ::polytime_core::Result<()> {
-            self.directed(
-                ::polyasm_format::executable::Opcode::$name,
-                $crate::rows::reaching!(
+            self.directed(&$crate::analysis::recording::Reaching {
+                opcode: ::polyasm_format::executable::Opcode::$name,
+                reached: $crate::rows::reaching!(
                     operands $($parameter = $source,)*
                 ),
-            )
+            })
         }
     };
 }

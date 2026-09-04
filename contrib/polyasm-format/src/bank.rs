@@ -645,30 +645,168 @@ mod tests {
         use Bank::{Float, Integer, Vector};
 
         for (opcode, expected) in [
-            (Opcode::Feq32, three(Integer, Float, Float)),
-            (Opcode::Flteq64, three(Integer, Float, Float)),
-            (Opcode::FSelect32, four(Float, Integer, Float, Float)),
-            (Opcode::FSelect64, four(Float, Integer, Float, Float)),
-            (Opcode::BitcastIntFromFloat32, two(Integer, Float)),
-            (Opcode::BitcastFloatFromInt64, two(Float, Integer)),
-            (Opcode::F64FromX32S, two(Float, Integer)),
-            (Opcode::X64FromF32USat, two(Integer, Float)),
-            (Opcode::Fload32LeO32, two(Float, Integer)),
-            (Opcode::Fstore64LeZ, two(Float, Integer)),
-            (Opcode::XExtractV16x8, two(Integer, Vector)),
-            (Opcode::FExtractV32x4, two(Float, Vector)),
-            (Opcode::VInsertX32, three(Vector, Vector, Integer)),
-            (Opcode::VInsertF64, three(Vector, Vector, Float)),
-            (Opcode::VectorSplat8X256, two(Vector, Integer)),
-            (Opcode::VectorBitmask8X512, two(Integer, Vector)),
-            (Opcode::VectorShiftLeft8X128, three(Vector, Vector, Integer)),
-            (Opcode::VectorLoadX512, two(Vector, Integer)),
-            (Opcode::Fload64LeG32, four(Float, Integer, Integer, Integer)),
+            (
+                Opcode::Feq32,
+                three(ThreeFiles {
+                    first: Integer,
+                    second: Float,
+                    third: Float,
+                }),
+            ),
+            (
+                Opcode::Flteq64,
+                three(ThreeFiles {
+                    first: Integer,
+                    second: Float,
+                    third: Float,
+                }),
+            ),
+            (
+                Opcode::FSelect32,
+                four(FourFiles {
+                    first: Float,
+                    second: Integer,
+                    third: Float,
+                    fourth: Float,
+                }),
+            ),
+            (
+                Opcode::FSelect64,
+                four(FourFiles {
+                    first: Float,
+                    second: Integer,
+                    third: Float,
+                    fourth: Float,
+                }),
+            ),
+            (
+                Opcode::BitcastIntFromFloat32,
+                two(TwoFiles {
+                    first: Integer,
+                    second: Float,
+                }),
+            ),
+            (
+                Opcode::BitcastFloatFromInt64,
+                two(TwoFiles {
+                    first: Float,
+                    second: Integer,
+                }),
+            ),
+            (
+                Opcode::F64FromX32S,
+                two(TwoFiles {
+                    first: Float,
+                    second: Integer,
+                }),
+            ),
+            (
+                Opcode::X64FromF32USat,
+                two(TwoFiles {
+                    first: Integer,
+                    second: Float,
+                }),
+            ),
+            (
+                Opcode::Fload32LeO32,
+                two(TwoFiles {
+                    first: Float,
+                    second: Integer,
+                }),
+            ),
+            (
+                Opcode::Fstore64LeZ,
+                two(TwoFiles {
+                    first: Float,
+                    second: Integer,
+                }),
+            ),
+            (
+                Opcode::XExtractV16x8,
+                two(TwoFiles {
+                    first: Integer,
+                    second: Vector,
+                }),
+            ),
+            (
+                Opcode::FExtractV32x4,
+                two(TwoFiles {
+                    first: Float,
+                    second: Vector,
+                }),
+            ),
+            (
+                Opcode::VInsertX32,
+                three(ThreeFiles {
+                    first: Vector,
+                    second: Vector,
+                    third: Integer,
+                }),
+            ),
+            (
+                Opcode::VInsertF64,
+                three(ThreeFiles {
+                    first: Vector,
+                    second: Vector,
+                    third: Float,
+                }),
+            ),
+            (
+                Opcode::VectorSplat8X256,
+                two(TwoFiles {
+                    first: Vector,
+                    second: Integer,
+                }),
+            ),
+            (
+                Opcode::VectorBitmask8X512,
+                two(TwoFiles {
+                    first: Integer,
+                    second: Vector,
+                }),
+            ),
+            (
+                Opcode::VectorShiftLeft8X128,
+                three(ThreeFiles {
+                    first: Vector,
+                    second: Vector,
+                    third: Integer,
+                }),
+            ),
+            (
+                Opcode::VectorLoadX512,
+                two(TwoFiles {
+                    first: Vector,
+                    second: Integer,
+                }),
+            ),
+            (
+                Opcode::Fload64LeG32,
+                four(FourFiles {
+                    first: Float,
+                    second: Integer,
+                    third: Integer,
+                    fourth: Integer,
+                }),
+            ),
             (
                 Opcode::Fstore32LeG32,
-                four(Float, Integer, Integer, Integer),
+                four(FourFiles {
+                    first: Float,
+                    second: Integer,
+                    third: Integer,
+                    fourth: Integer,
+                }),
             ),
-            (Opcode::VLoad128G32, four(Vector, Integer, Integer, Integer)),
+            (
+                Opcode::VLoad128G32,
+                four(FourFiles {
+                    first: Vector,
+                    second: Integer,
+                    third: Integer,
+                    fourth: Integer,
+                }),
+            ),
         ] {
             assert_eq!(opcode.banks(), expected, "{opcode:?}");
         }

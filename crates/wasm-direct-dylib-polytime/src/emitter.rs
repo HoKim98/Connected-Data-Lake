@@ -481,7 +481,8 @@ pub(crate) fn compile_shared_object(
             "this host states no private stack for a guest to run on"
         )
     };
-    ::std::println!(
+    #[cfg(feature = "tracing")]
+    ::tracing::info!(
         "machine-host compiled {compiled}/{records} records; {} refused, by \
          cause {refused:?}; {} bytes emitted, {} call sites left open",
         records.saturating_sub(compiled),
@@ -504,7 +505,8 @@ pub(crate) fn compile_shared_object(
         out,
     )?;
 
-    ::std::println!(
+    #[cfg(feature = "tracing")]
+    ::tracing::info!(
         "machine-host bound {} call sites by relocation, {} of them to a \
          record no body stands for; {} records a computed call reaches \
          through the index; {} works publish; {} object bytes link to {} \

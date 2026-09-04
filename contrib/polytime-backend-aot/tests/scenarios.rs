@@ -14,9 +14,10 @@
 use ::polyasm_format::{
     Header, Section, encode_container,
     executable::{
-        CallingConvention, Function, Image, InstructionRecord,
-        InstructionStream, Linkage, Opcode, Relocation, RelocationKind,
-        RelocationTarget, encode as encode_executable,
+        CallingConvention, DefinedFunction, Function, Image,
+        InstructionRecord, InstructionStream, Linkage, Opcode, Relocation,
+        RelocationKind, RelocationTarget, SyscallFunction,
+        encode as encode_executable,
     },
     syscall,
 };
@@ -105,16 +106,16 @@ fn defined(
             )]
         }
     };
-    Function::defined(
-        name,
-        Linkage::Export,
-        CallingConvention::Fast,
-        Vec::new(),
-        Vec::new(),
-        1,
-        stream,
+    Function::defined(DefinedFunction {
+        alignment: 1,
+        call_conv: CallingConvention::Fast,
+        linkage: Linkage::Export,
+        name: name.to_owned(),
+        params: Vec::new(),
         relocations,
-    )
+        returns: Vec::new(),
+        stream,
+    })
 }
 
 /// Builds a program whose first record calls the second and whose second
@@ -165,23 +166,25 @@ fn program() -> Vec<u8> {
         )),
     ));
     image.push_function(defined("gamma", gamma_body, None));
-    image.push_function(Function::syscall(
-        host.name(),
-        CallingConvention::SystemV,
-        host.params()
+    image.push_function(Function::syscall(SyscallFunction {
+        call_conv: CallingConvention::SystemV,
+        name: host.name().to_owned(),
+        params: host
+            .params()
             .iter()
             .map(|slot| {
                 slot.at(::polyasm_format::syscall::PointerWidth::Bits64)
             })
             .collect(),
-        host.returns()
+        returns: host
+            .returns()
             .iter()
             .map(|slot| {
                 slot.at(::polyasm_format::syscall::PointerWidth::Bits64)
             })
             .collect(),
-        host.id().to_byte(),
-    ));
+        syscall_id: host.id().to_byte(),
+    }));
 
     let section = encode_executable(&image).expect("the image encodes");
     let sections: [Section; 1] = [section];

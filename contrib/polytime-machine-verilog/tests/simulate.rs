@@ -996,56 +996,48 @@ fn the_registry_carries_the_widths_this_judge_walks() {
 #[test]
 fn every_row_the_design_spells_computes_what_polyasm_means() {
     let verdicts = verdicts();
-    println!();
     let mut agreed = 0_usize;
     let mut differed = Vec::new();
+    let mut unreached = Vec::new();
     let mut absent = 0_usize;
     let mut judged = 0_usize;
     for verdict in &verdicts {
         match &verdict.absent {
             Some(why) => {
                 absent += 1;
-                println!(
+                unreached.push(format!(
                     "absent\t{:?}\t{:?}\t{why}",
                     verdict.carried, verdict.opcode
-                );
+                ));
             }
             None => {
                 judged += 1;
                 agreed += verdict.agreed;
                 for one in &verdict.differed {
-                    println!(
+                    differed.push(format!(
                         "differed\t{:?}\t{:?}\t{one}",
                         verdict.carried, verdict.opcode
-                    );
-                    differed.push(one.clone());
-                }
-                if verdict.differed.is_empty() {
-                    println!(
-                        "agreed\t{:?}\t{:?}\t{} pairs",
-                        verdict.carried, verdict.opcode, verdict.agreed
-                    );
+                    ));
                 }
             }
         }
     }
-    println!(
-        "census\trows={WALKED}\tjudged={judged}\tabsent={absent}\
-         \tpairs_agreed={agreed}\tpairs_differed={}",
-        differed.len()
-    );
     assert_eq!(
         judged + absent,
         WALKED,
-        "the two answers do not sum to the rows walked"
+        "the two answers do not sum to the rows walked: judged {judged}, \
+         absent {absent}, and the ones this design does not reach are \
+         {unreached:#?}"
     );
     assert!(
         judged > 0 && agreed > 0,
-        "nothing was simulated, so every comparison here is vacuous"
+        "nothing was simulated, so every comparison here is vacuous: judged \
+         {judged}, pairs agreed {agreed}"
     );
     assert!(
         differed.is_empty(),
-        "{} simulated answers are not what PolyASM means: {differed:#?}",
+        "{} simulated answers of {agreed} judged pairs are not what PolyASM \
+         means: {differed:#?}",
         differed.len()
     );
 }
@@ -1076,7 +1068,6 @@ fn the_evaluation_beside_the_design_answers_what_polyasm_means() {
     let mut agreed = 0_usize;
     let mut differed = Vec::new();
     let mut absent = 0_usize;
-    println!();
     for opcode in every_opcode() {
         let Some(carried) = reads(opcode) else {
             continue;
@@ -1122,18 +1113,16 @@ fn the_evaluation_beside_the_design_answers_what_polyasm_means() {
             }
         }
     }
-    for one in &differed {
-        println!("evaluation_differed\t{one}");
-    }
-    println!(
-        "evaluation\tpairs_agreed={agreed}\tpairs_differed={}\
-         \trows_unnamed={absent}",
+    assert!(
+        agreed > 0,
+        "nothing is evaluated, so this proves nothing: {absent} rows are \
+         unnamed and {} pairs differed",
         differed.len()
     );
-    assert!(agreed > 0, "nothing is evaluated, so this proves nothing");
     assert!(
         differed.is_empty(),
-        "{} evaluated answers are not what PolyASM means: {differed:#?}",
+        "{} evaluated answers of {agreed} agreed pairs are not what PolyASM \
+         means, with {absent} rows unnamed: {differed:#?}",
         differed.len()
     );
 }

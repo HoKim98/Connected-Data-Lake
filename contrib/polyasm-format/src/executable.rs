@@ -464,30 +464,85 @@ pub struct Function {
     syscall_id: Option<u8>,
 }
 
+/// What one defined function is built out of.
+///
+/// Eight facts, two of them a `Vec<AbiParam>` standing next to another
+/// `Vec<AbiParam>`. Handed over as positions, a call that put the returns
+/// where the parameters go builds a function whose signature is inverted; it
+/// encodes, it links, and the first caller to reach it reads the wrong slots.
+/// One test in this tree passed the same `vec![AbiParam::normal(I64)]` to
+/// both, so the swap was not even visible in the source. Named, it is a
+/// different sentence and the compiler reads it.
+#[derive(Clone, Debug)]
+pub struct DefinedFunction {
+    /// What the record's placement must be a multiple of.
+    pub alignment: u32,
+
+    /// How the function passes arguments and answers.
+    pub call_conv: CallingConvention,
+
+    /// Whether the name leaves this image.
+    pub linkage: Linkage,
+
+    /// The name the function is linked under.
+    pub name: String,
+
+    /// What the function is handed, slot by slot.
+    pub params: Vec<AbiParam>,
+
+    /// What the encoded body still needs bound.
+    pub relocations: Vec<Relocation>,
+
+    /// What the function answers, slot by slot.
+    pub returns: Vec<AbiParam>,
+
+    /// The framed instructions the function runs.
+    pub stream: InstructionStream,
+}
+
+/// What one registered host-operation import is built out of.
+///
+/// Named for the reason [`DefinedFunction`] is: `params` and `returns` are
+/// one type twice.
+#[derive(Clone, Debug)]
+pub struct SyscallFunction {
+    /// How the host operation passes arguments and answers.
+    pub call_conv: CallingConvention,
+
+    /// The name the import is linked under.
+    pub name: String,
+
+    /// What the host operation is handed, slot by slot.
+    pub params: Vec<AbiParam>,
+
+    /// What the host operation answers, slot by slot.
+    pub returns: Vec<AbiParam>,
+
+    /// Which registered host operation this import names.
+    pub syscall_id: u8,
+}
+
 impl Function {
     /// Creates a defined function over independently framed instructions.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a wire record names every field it carries, and a constructor \\
-                  that took fewer would leave one of them to be set later"
-    )]
-    pub fn defined(
-        name: impl Into<String>,
-        linkage: Linkage,
-        call_conv: CallingConvention,
-        params: Vec<AbiParam>,
-        returns: Vec<AbiParam>,
-        alignment: u32,
-        stream: InstructionStream,
-        relocations: Vec<Relocation>,
-    ) -> Self {
+    #[must_use]
+    pub fn defined(function: DefinedFunction) -> Self {
+        let DefinedFunction {
+            alignment,
+            call_conv,
+            linkage,
+            name,
+            params,
+            relocations,
+            returns,
+            stream,
+        } = function;
         Self {
             alignment,
             call_conv,
             code: stream.bytes,
             code_size: stream.code_size,
             linkage,
-            name: name.into(),
+            name,
             params,
             relocations,
             returns,
@@ -496,20 +551,22 @@ impl Function {
     }
 
     /// Creates one registered host-operation import.
-    pub fn syscall(
-        name: impl Into<String>,
-        call_conv: CallingConvention,
-        params: Vec<AbiParam>,
-        returns: Vec<AbiParam>,
-        syscall_id: u8,
-    ) -> Self {
+    #[must_use]
+    pub fn syscall(function: SyscallFunction) -> Self {
+        let SyscallFunction {
+            call_conv,
+            name,
+            params,
+            returns,
+            syscall_id,
+        } = function;
         Self {
             alignment: 1,
             call_conv,
             code: Vec::new(),
             code_size: 0,
             linkage: Linkage::Import,
-            name: name.into(),
+            name,
             params,
             relocations: Vec::new(),
             returns,
@@ -1446,16 +1503,16 @@ mod tests {
         ])
         .unwrap();
         let mut image = Image::new(Some(0));
-        image.push_function(Function::defined(
-            "entry",
-            Linkage::Export,
-            CallingConvention::Fast,
-            Vec::new(),
-            vec![AbiParam::normal(ScalarType::I32)],
-            1,
+        image.push_function(Function::defined(DefinedFunction {
+            alignment: 1,
+            call_conv: CallingConvention::Fast,
+            linkage: Linkage::Export,
+            name: String::from("entry"),
+            params: Vec::new(),
+            relocations: Vec::new(),
+            returns: vec![AbiParam::normal(ScalarType::I32)],
             stream,
-            Vec::new(),
-        ));
+        }));
         image
     }
 

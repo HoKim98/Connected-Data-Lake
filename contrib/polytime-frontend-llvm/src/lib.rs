@@ -376,19 +376,21 @@ impl LlvmFrontend {
                     };
                     image.push_function(
                         ::polyasm_format::executable::Function::syscall(
-                            name.as_str(),
-                            CallingConvention::SystemV,
-                            descriptor
-                                .params()
-                                .iter()
-                                .map(|slot| slot.at(LANE_POINTER_WIDTH))
-                                .collect(),
-                            descriptor
-                                .returns()
-                                .iter()
-                                .map(|slot| slot.at(LANE_POINTER_WIDTH))
-                                .collect(),
-                            descriptor.id().to_byte(),
+                            ::polyasm_format::executable::SyscallFunction {
+                                call_conv: CallingConvention::SystemV,
+                                name: name.clone(),
+                                params: descriptor
+                                    .params()
+                                    .iter()
+                                    .map(|slot| slot.at(LANE_POINTER_WIDTH))
+                                    .collect(),
+                                returns: descriptor
+                                    .returns()
+                                    .iter()
+                                    .map(|slot| slot.at(LANE_POINTER_WIDTH))
+                                    .collect(),
+                                syscall_id: descriptor.id().to_byte(),
+                            },
                         ),
                     );
                 }
@@ -396,11 +398,11 @@ impl LlvmFrontend {
                     let selected = select(function, &environment);
                     let emitted = match selected {
                         Ok(emitted) => emitted,
-                        Err(error) if self.options.stub_unlowerable => {
+                        Err(_error) if self.options.stub_unlowerable => {
                             #[cfg(feature = "tracing")]
                             ::tracing::warn!(
                                 "stubbed {name}, which this cannot spell: \
-                                 {error}"
+                                 {_error}"
                             );
                             stubbed.push(name.as_str());
                             let mut stub =
@@ -420,17 +422,20 @@ impl LlvmFrontend {
                         };
                     image.push_function(
                         ::polyasm_format::executable::Function::defined(
-                            name.as_str(),
-                            Linkage::Export,
-                            CallingConvention::Fast,
-                            params,
-                            returns,
-                            self.options
-                                .record_align
-                                .max(1)
-                                .next_power_of_two(),
-                            emitted.stream,
-                            emitted.relocations,
+                            ::polyasm_format::executable::DefinedFunction {
+                                alignment: self
+                                    .options
+                                    .record_align
+                                    .max(1)
+                                    .next_power_of_two(),
+                                call_conv: CallingConvention::Fast,
+                                linkage: Linkage::Export,
+                                name: name.clone(),
+                                params,
+                                returns,
+                                relocations: emitted.relocations,
+                                stream: emitted.stream,
+                            },
                         ),
                     );
                 }

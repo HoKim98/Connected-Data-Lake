@@ -51,7 +51,7 @@ use ::polyasm_format::{
     ir::Program,
     operands::OpCode,
     register::Register,
-    saved::carried,
+    saved::{FrameSave, carried},
 };
 use ::polytime_core::{
     Result,
@@ -858,7 +858,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         extent: u32,
         preserved: u32,
     ) -> Result<()> {
-        let Some(word) = carried(extent, preserved) else {
+        let Some(word) = carried(FrameSave {
+            extent_bytes: extent,
+            preserved_mask: preserved,
+        }) else {
             bail!(
                 InvalidInput,
                 "{opcode:?} carries an extent of {extent} beside the bank \

@@ -360,8 +360,10 @@ impl Bodies {
                     )
                 };
                 let table = opened.push_table(arms)?;
-                let mask =
-                    opened.push_mask(instruction.opcode, instruction.mask)?;
+                let mask = opened.push_mask(&Masking {
+                    opcode: instruction.opcode,
+                    value: instruction.mask,
+                })?;
                 opened.push_step(Step {
                     opcode: instruction.opcode,
                     regs: instruction.regs,
@@ -406,7 +408,8 @@ impl Bodies {
     /// What [`crate::analysis::ir`] fills, one record at a time, when a program
     /// arrives as an [`::polyasm_format::ir::PolyasmIr`] and never as
     /// bytes.
-    pub(crate) fn empty(entry: Option<u32>, data: &[u8]) -> Self {
+    pub(crate) fn empty(named: Opening<'_>) -> Self {
+        let Opening { entry, data } = named;
         Self {
             data: data.to_vec(),
             entry,
@@ -490,11 +493,8 @@ impl Bodies {
     /// nothing and is given the arena's current length, which nothing reads:
     /// [`Bodies::mask_of`] asks the registry the same question before it
     /// indexes.
-    pub(crate) fn push_mask(
-        &mut self,
-        opcode: Opcode,
-        value: u128,
-    ) -> Result<u32> {
+    pub(crate) fn push_mask(&mut self, named: &Masking) -> Result<u32> {
+        let &Masking { opcode, value } = named;
         let Some(at) = u32::try_from_usize(self.masks.len()) else {
             bail!(OutOfMemory, "more wide immediates than one can name")
         };
@@ -682,7 +682,8 @@ impl Bodies {
     /// for exactly as long as a hand-written table kept the other thirty-two
     /// out of reach. A row is its operands; handing over half of them is
     /// handing over a different row.
-    pub fn rewrite(&mut self, index: usize, into: Rewritten) {
+    pub fn rewrite(&mut self, named: &Rewriting) {
+        let &Rewriting { index, into } = named;
         let Some(step) = self.steps.get_mut(index) else {
             return;
         };
@@ -786,7 +787,10 @@ impl Bodies {
                     landings.push(target);
                 }
                 for arm in self.table(step) {
-                    if let Some(landing) = self::program_target(*arm, held) {
+                    if let Some(landing) = self::program_target(Rebasing {
+                        index: *arm,
+                        window: held,
+                    }) {
                         landings.push(landing);
                     }
                 }
@@ -837,8 +841,9 @@ pub struct Window {
 /// program, and the two have to agree or one program read two ways would
 /// disagree with itself.
 #[inline]
-pub fn local_target(target: Option<u32>, window: Window) -> Option<u32> {
-    let local = target?.checked_sub(window.first)?;
+pub fn local_target(named: Rebasing) -> Option<u32> {
+    let Rebasing { index, window } = named;
+    let local = index?.checked_sub(window.first)?;
     (local < window.count).then_some(local)
 }
 
@@ -848,8 +853,58 @@ pub fn local_target(target: Option<u32>, window: Window) -> Option<u32> {
 /// step count names no step of that record, so it answers `None` rather than
 /// the step of whichever record happens to follow it.
 #[inline]
-pub fn program_target(local: Option<u32>, window: Window) -> Option<u32> {
-    let local = local?;
+pub fn program_target(named: Rebasing) -> Option<u32> {
+    let Rebasing { index, window } = named;
+    let local = index?;
     (local < window.count).then_some(())?;
     window.first.checked_add(local)
+}
+
+/// What an arena is opened empty with.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Opening<'a> {
+    /// The record the program declares as its entry, where it declares one.
+    pub entry: Option<u32>,
+    /// The program's own data section, carried across unchanged.
+    pub data: &'a [u8],
+}
+
+/// One wide immediate, beside the row that carries it.
+///
+/// The opcode decides whether the value is stored at all, so the two travel
+/// together: a value pushed for the wrong row is a slot the registry says
+/// nothing reads.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Masking {
+    /// The row the wide immediate belongs to.
+    pub opcode: Opcode,
+    /// The wide immediate itself.
+    pub value: u128,
+}
+
+/// One step of the arena, and the row it is being rewritten into.
+///
+/// A whole row and not an opcode beside some registers, for the reason
+/// [`Rewritten`] states: half a row handed over is a different row.
+#[derive(Copy, Clone, Debug)]
+pub struct Rewriting {
+    /// Which step of the arena is rewritten.
+    pub index: usize,
+    /// The row it becomes.
+    pub into: Rewritten,
+}
+
+/// One step index, and the record's span it is rebased against.
+///
+/// Both [`local_target`] and [`program_target`] read exactly this, and both
+/// took it as an `Option<u32>` beside a [`Window`]. Named, a caller cannot
+/// hand one record's window to another record's index without writing the
+/// wrong field, and the direction the rebasing goes is the function's name
+/// rather than something the argument order has to carry.
+#[derive(Copy, Clone, Debug)]
+pub struct Rebasing {
+    /// The index being rebased, absent where nothing resolved one.
+    pub index: Option<u32>,
+    /// The span of the record it is rebased against.
+    pub window: Window,
 }

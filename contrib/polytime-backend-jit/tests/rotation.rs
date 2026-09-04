@@ -19,18 +19,78 @@
 //! a body this backend will not direct is a body some machine will not be
 //! given, and the reason it gives is the only thing that says whether that is
 //! a decision or an omission.
+//!
+//! **Every permission this backend asks is adjudicated here, and it could not
+//! be before.** The only [`Guard`] this tree carried answered `true` to every
+//! question, so a walk that never asked and a walk that asked and was told yes
+//! produced the same image and the same counts: the read permission a
+//! read-modify-write was never held to was invisible, because nothing had ever
+//! said no. A guard that declines is what turns those into a value, and the
+//! three the registry's memory column names are separated below — the fixed
+//! access, the vector access, and the counted run that is asked nothing at
+//! all.
 
-use ::polyasm_format::executable::REGISTER_SET_WIDTH;
+use ::core::cell::RefCell;
+
+use ::polyasm_format::{
+    access::{self, Direction},
+    executable::REGISTER_SET_WIDTH,
+    plugin::Role,
+};
 use ::polytime_backend_jit::{
-    Capabilities,
+    Capabilities, Guard, Refusal,
     analysis::{
         Metrics, ShapeOptions, recording::RecordingMachine, shape,
         steps::Bodies,
     },
-    walk::{Shape, direct},
+    walk::{Directing, Shape, direct},
 };
+use ::polytime_core::{Result, portable::site::Site};
 
 mod common;
+
+/// A guard that declines the permissions it was told to and records every
+/// refusal it is handed.
+///
+/// The point of this type is that it can say **no**. `impl Guard for ()` is
+/// the only other one in this tree and it admits everything, which makes it
+/// the negative canary and nothing else: a filter that answers yes to every
+/// question separates no two programs, so no site that asks it has ever been
+/// shown to matter. Both canaries are run below and the counts are held
+/// against each other.
+///
+/// The two permissions are named fields rather than one policy, because the
+/// whole of what is being adjudicated is whether the read half and the write
+/// half of one access are asked apart. A guard with a single "admit" knob
+/// cannot tell a row held to both from a row held to neither.
+#[derive(Debug, Default)]
+struct Declining {
+    /// Whether an unguarded read is admitted.
+    reads: bool,
+    /// Whether an unguarded write is admitted.
+    writes: bool,
+    /// Every refusal this guard was handed, in the order it was handed them.
+    refused: RefCell<Vec<(Site, Refusal)>>,
+}
+
+impl Guard for Declining {
+    fn name(&self) -> Role {
+        Role::Bounds
+    }
+
+    fn admits_access(&self, _offset: i64, _width: access::Span) -> bool {
+        self.reads
+    }
+
+    fn admits_write(&self, _offset: i64, _width: access::Span) -> bool {
+        self.writes
+    }
+
+    fn refuse(&self, site: Site, refusal: Refusal) -> Result<()> {
+        self.refused.borrow_mut().push((site, refusal));
+        Ok(())
+    }
+}
 
 /// A machine wide enough and able enough to refuse nothing for its own sake.
 type Recorder = RecordingMachine<REGISTER_SET_WIDTH>;
@@ -55,6 +115,100 @@ fn directed(bodies: &Bodies) -> usize {
     bodies.bodies().len() - refusals(bodies).len()
 }
 
+/// Walks every body of the guest against one guard and answers what it
+/// refused.
+///
+/// The same walk the backend runs, and the guard is the only thing that
+/// differs between calls. A count that moves between two calls of this moved
+/// because a permission was declined and for no other reason.
+fn declined(bodies: &Bodies, guard: &Declining) -> Vec<(Site, Refusal)> {
+    let mut scratch: Vec<(u32, Shape)> = Vec::new();
+    for body in bodies.bodies() {
+        let mut recorder = Recorder {
+            capabilities: Capabilities::NATIVE,
+            ..Default::default()
+        };
+        let _walked = direct(Directing {
+            bodies,
+            body,
+            plugin: guard,
+            machine: &mut recorder,
+            scratch: &mut scratch,
+            placed: &[],
+            here: 0,
+        });
+    }
+    guard.refused.borrow().clone()
+}
+
+/// What the registry says the guest's live steps touch, beside what this
+/// backend actually asks a guard about.
+///
+/// Both halves are read off `polyasm-format`'s own memory column, so a row
+/// that joins the registry is counted the day it joins. The gap between them
+/// is the whole finding: `polytime_backend_jit::analysis::passes::access` and
+/// its vector twin are **filtered** readings of that column, and every row the
+/// filter drops reaches the walk's tail with no memory permission asked at
+/// all.
+#[derive(Copy, Clone, Debug, Default)]
+struct Touching {
+    /// Live steps the registry gives a fixed-width access.
+    registry_access: usize,
+    /// Live steps the registry gives a counted run.
+    registry_runs: usize,
+    /// Of [`Self::registry_access`], those that read and write the same cell.
+    read_modify_write: usize,
+    /// Live steps this backend asks the integer access permissions about.
+    asked_integer: usize,
+    /// Live steps this backend asks the vector access permissions about.
+    asked_vector: usize,
+    /// Live steps that touch memory and are asked no permission at all.
+    asked_nothing: usize,
+    /// Of [`Self::read_modify_write`], those asked no permission at all.
+    read_modify_write_unasked: usize,
+}
+
+/// Counts the live steps of the guest both ways.
+fn touching(bodies: &Bodies) -> Touching {
+    use ::polytime_backend_jit::analysis::passes;
+
+    let mut answer = Touching::default();
+    for step in bodies.steps().iter().filter(|step| step.live) {
+        let registry = access::access(step.opcode);
+        let run = access::run(step.opcode);
+        if registry.is_none() && run.is_none() {
+            continue;
+        }
+        let asked = passes::access(step.opcode).is_some();
+        let vectored = passes::vector_access(step.opcode).is_some();
+        let modified = registry
+            .is_some_and(|shape| matches!(shape.direction, Direction::ReadModifyWrite));
+
+        if registry.is_some() {
+            answer.registry_access += 1;
+        }
+        if run.is_some() {
+            answer.registry_runs += 1;
+        }
+        if modified {
+            answer.read_modify_write += 1;
+        }
+        if asked {
+            answer.asked_integer += 1;
+        }
+        if vectored {
+            answer.asked_vector += 1;
+        }
+        if !asked && !vectored {
+            answer.asked_nothing += 1;
+            if modified {
+                answer.read_modify_write_unasked += 1;
+            }
+        }
+    }
+    answer
+}
+
 /// Walks every body and answers the reason each refusal gives.
 fn refusals(bodies: &Bodies) -> Vec<(u32, String)> {
     let mut scratch: Vec<(u32, Shape)> = Vec::new();
@@ -64,9 +218,15 @@ fn refusals(bodies: &Bodies) -> Vec<(u32, String)> {
             capabilities: Capabilities::NATIVE,
             ..Default::default()
         };
-        if let Err(error) =
-            direct(bodies, body, &(), &mut recorder, &mut scratch, &[], 0)
-        {
+        if let Err(error) = direct(Directing {
+            bodies,
+            body,
+            plugin: &(),
+            machine: &mut recorder,
+            scratch: &mut scratch,
+            placed: &[],
+            here: 0,
+        }) {
             answer.push((body.record, format!("{error}")));
         }
     }
@@ -327,5 +487,113 @@ fn the_rows_spelled_like_moves_that_are_not_moves_are_named_by_the_format() {
         "the guest spells no row the format calls a move out of {live} live \
          steps, so the set this backend disagreed about is empty here and \
          neither count below says anything",
+    );
+}
+
+/// Both canaries answer, so the permission questions are adjudicated.
+///
+/// A filter is a filter when a positive and a negative canary both come out
+/// right. `impl Guard for ()` is the negative one and it is the only guard
+/// this tree carried: it admits everything, so every walk driven by it
+/// produces the same answer whether the permission is asked or not, and no
+/// count taken through it has ever separated the two. [`Declining`] is the
+/// positive one.
+///
+/// What is asserted is the pair. A guard that declines both halves and refuses
+/// nothing would say the questions are never asked; a guard that admits both
+/// and refuses something would say the walk refuses without being told to.
+/// Neither number means anything without the other, so both are held.
+#[test]
+fn a_guard_that_declines_is_what_makes_the_permissions_answerable() {
+    let (bodies, _) = opened();
+
+    let admitting = Declining {
+        reads: true,
+        writes: true,
+        ..Default::default()
+    };
+    let refusing = Declining::default();
+
+    let admitted = declined(&bodies, &admitting);
+    let refused = declined(&bodies, &refusing);
+
+    let counted = |held: &[(Site, Refusal)], reason: Refusal| {
+        held.iter().filter(|(_, given)| *given == reason).count()
+    };
+
+    println!("refusals_under_a_guard_that_admits\t{}", admitted.len());
+    println!("refusals_under_a_guard_that_declines\t{}", refused.len());
+    println!(
+        "declined_for_a_read\t{}",
+        counted(&refused, Refusal::Access)
+    );
+    println!(
+        "declined_for_a_write\t{}",
+        counted(&refused, Refusal::Write)
+    );
+
+    assert!(
+        admitted.is_empty(),
+        "a guard that admits every access is handed {} refusals, so this walk \
+         refuses accesses nobody declined",
+        admitted.len(),
+    );
+    assert!(
+        !refused.is_empty(),
+        "a guard that declines every access is handed no refusal at all, so \
+         every permission site in this walk is unreachable and the guard \
+         interface buys this backend nothing",
+    );
+}
+
+/// The three shapes the registry's memory column has, and which are asked.
+///
+/// A read-modify-write touches its cell both ways, and this walk now asks both
+/// permissions for one — that is the first two of the three, the fixed access
+/// and the vector access, and the guard above is what makes them answerable
+/// rather than assumed.
+///
+/// **The third is a hole and it is named here rather than papered over.**
+/// `polytime_backend_jit::analysis::passes::access` is a *filtered* reading of
+/// the registry's memory column: it drops every atomic, every row whose
+/// address is formed some way the walk cannot place, and every big-endian row.
+/// Its vector twin drops the same set. A row either filter drops falls through
+/// to the walk's tail as a plain shape, and no memory permission is asked for
+/// it at all — so a guard that bounds where a body may write does not bound
+/// those rows. Beside them stand the counted runs, which the registry answers
+/// under its other shape and which name no [`::polyasm_format::access::Span`]
+/// for `admits_write` to be handed.
+///
+/// `asked_nothing` is that hole as a number. It is printed rather than
+/// asserted to zero, because closing it is not this crate's to close: the
+/// counted runs need a `Guard` method `polytime-core` does not declare, and
+/// the filtered-out accesses need the walk to ask before it decides it can
+/// place them. Both are reported up with this count beside them.
+#[test]
+fn every_row_that_touches_memory_is_counted_against_what_is_asked() {
+    let (bodies, _) = opened();
+    let held = touching(&bodies);
+
+    println!("registry_access_steps\t{}", held.registry_access);
+    println!("registry_counted_run_steps\t{}", held.registry_runs);
+    println!("read_modify_write_steps\t{}", held.read_modify_write);
+    println!("asked_integer_permissions\t{}", held.asked_integer);
+    println!("asked_vector_permissions\t{}", held.asked_vector);
+    println!("asked_no_permission_at_all\t{}", held.asked_nothing);
+    println!(
+        "read_modify_write_asked_nothing\t{}",
+        held.read_modify_write_unasked
+    );
+
+    assert!(
+        held.registry_access + held.registry_runs > 0,
+        "no live step of this guest touches memory, so every count here is \
+         zero out of zero and the filter is not shown to be alive",
+    );
+    assert_eq!(
+        held.registry_access + held.registry_runs,
+        held.asked_integer + held.asked_vector + held.asked_nothing,
+        "a step is counted as asked and as unasked at once, so this tally is \
+         not reading one set of steps",
     );
 }

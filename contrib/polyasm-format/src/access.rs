@@ -145,17 +145,34 @@ pub struct GuardedRegisters {
 impl GuardedRegisters {
     /// Recovers the three registers one guarded address word names.
     ///
-    /// Total, because the mask leaves five bits and every five-bit value is a
-    /// register number this file can hold. Nothing here can fail, so nothing
-    /// here answers a failure: a `Result` would make every caller carry a
-    /// case the masking excludes.
+    /// Answers nothing for a word whose field names no register. The mask
+    /// leaves five bits and [`Register`] names a bank that wide, so the two
+    /// agree today and the refusal is the same one [`Self::into_word`]
+    /// answers from the other side — held there rather than in a fallback
+    /// register nobody wrote.
     #[inline]
-    pub const fn from_word(word: u32) -> Self {
-        Self {
-            address: field(word, GUARDED_ADDRESS_SHIFT),
-            base: field(word, GUARDED_BASE_SHIFT),
-            bound: field(word, GUARDED_BOUND_SHIFT),
-        }
+    pub const fn from_word(word: u32) -> Option<Self> {
+        let (Some(address), Some(base), Some(bound)) = (
+            field(PlacedField {
+                word,
+                shift: GUARDED_ADDRESS_SHIFT,
+            }),
+            field(PlacedField {
+                word,
+                shift: GUARDED_BASE_SHIFT,
+            }),
+            field(PlacedField {
+                word,
+                shift: GUARDED_BOUND_SHIFT,
+            }),
+        ) else {
+            return None;
+        };
+        Some(Self {
+            address,
+            base,
+            bound,
+        })
     }
 
     /// Packs the three registers back into a word beside one immediate half.
@@ -449,16 +466,32 @@ pub const fn compares() -> Touch {
     })
 }
 
+/// Where one register field sits inside a guarded address word.
+///
+/// Two `u32` side by side, and the compiler had nothing to say about a call
+/// that handed the shift where the word belonged. Named, it does.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct PlacedField {
+    /// The guarded address word the field is read out of.
+    word: u32,
+
+    /// How far up the word the field begins.
+    shift: u32,
+}
+
 /// Reads one register field out of a guarded address word.
 ///
-/// The mask leaves five bits, so the narrowing cannot lose anything and the
-/// second arm is unreachable. It answers register zero rather than refusing,
-/// because a refusal the mask excludes is a failure this crate
-/// would be inventing and every caller would then have to carry.
-const fn field(word: u32, shift: u32) -> Register {
+/// The mask leaves five bits, so the narrowing cannot lose anything and
+/// [`Register`] names every value it leaves. Both refusals are therefore
+/// unreached today and neither is invented: one is the narrowing's and the
+/// other is the register file's own answer to a number it does not name, and
+/// answering some register instead would put a name nobody wrote into a slot
+/// a rewrite then trusts.
+const fn field(placed: PlacedField) -> Option<Register> {
+    let PlacedField { word, shift } = placed;
     match u8::try_from((word >> shift) & GUARDED_REGISTER_MASK) {
-        Ok(number) => Register::new(number),
-        Err(_) => Register::new(0),
+        Ok(number) => Register::named(number),
+        Err(_) => None,
     }
 }
 
@@ -599,12 +632,23 @@ impl Span {
     }
 }
 
+/// A byte order and the span it was stated for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Ordered {
+    /// How wide the access is.
+    span: Span,
+
+    /// The order the row stated.
+    order: ByteOrder,
+}
+
 /// Answers the byte order an access of one span names, or `None` for one
 /// byte.
 ///
 /// Written once because every constructor below answers it the same way, and
 /// a registry row therefore never states it for a byte-wide access.
-const fn byte_order(span: Span, order: ByteOrder) -> Option<ByteOrder> {
+const fn byte_order(ordered: Ordered) -> Option<ByteOrder> {
+    let Ordered { span, order } = ordered;
     if span.is_ordered() { Some(order) } else { None }
 }
 
@@ -620,44 +664,94 @@ const fn byte_order(span: Span, order: ByteOrder) -> Option<ByteOrder> {
 /// **one** memory column. A second column would be a second place a row could
 /// say it touches memory, and then "this row said nothing" would no longer be
 /// the whole answer -- which is the one property this module exists to hold.
-pub const fn integer(
-    direction: Direction,
-    family: AddressFamily,
-    address_bytes: u8,
-    width: Span,
-    signed: bool,
-    order: ByteOrder,
-) -> Touch {
+pub const fn integer(access: IntegerAccess) -> Touch {
+    let IntegerAccess {
+        direction,
+        family,
+        address_bytes,
+        width,
+        signed,
+        order,
+    } = access;
     Touch::Access(Access {
         address_bytes,
         atomic: None,
         direction,
         family,
-        order: byte_order(width, order),
+        order: byte_order(Ordered { span: width, order }),
         value: Value::Integer { signed },
         whole: width.is_whole_register(),
         width,
     })
 }
 
+/// What a registry row states about one integer access.
+///
+/// Six facts, and two of them are a bare `4` and a bare `false` when they are
+/// written as positions: nothing in the call said which number was the address
+/// width and which flag was the sign. Named, a row says both out loud.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct IntegerAccess {
+    /// Whether the instruction reads memory, writes it, or does both.
+    pub direction: Direction,
+
+    /// How the instruction forms its address.
+    pub family: AddressFamily,
+
+    /// How many bytes wide the address operand is.
+    pub address_bytes: u8,
+
+    /// How many bytes of guest memory the access touches.
+    pub width: Span,
+
+    /// Whether a load narrower than the register keeps its sign.
+    pub signed: bool,
+
+    /// The byte order the access reads or writes in.
+    pub order: ByteOrder,
+}
+
 /// Declares one floating-point access, for a row of the opcode registry.
-pub const fn float(
-    direction: Direction,
-    family: AddressFamily,
-    address_bytes: u8,
-    width: Span,
-    order: ByteOrder,
-) -> Touch {
+pub const fn float(access: FloatAccess) -> Touch {
+    let FloatAccess {
+        direction,
+        family,
+        address_bytes,
+        width,
+        order,
+    } = access;
     Touch::Access(Access {
         address_bytes,
         atomic: None,
         direction,
         family,
-        order: byte_order(width, order),
+        order: byte_order(Ordered { span: width, order }),
         value: Value::Float,
         whole: width.is_whole_register(),
         width,
     })
+}
+
+/// What a registry row states about one floating-point access.
+///
+/// The same facts an [`IntegerAccess`] states less the sign, which a float
+/// has no reading for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FloatAccess {
+    /// Whether the instruction reads memory or writes it.
+    pub direction: Direction,
+
+    /// How the instruction forms its address.
+    pub family: AddressFamily,
+
+    /// How many bytes wide the address operand is.
+    pub address_bytes: u8,
+
+    /// How many bytes of guest memory the access touches.
+    pub width: Span,
+
+    /// The byte order the access reads or writes in.
+    pub order: ByteOrder,
 }
 
 /// Declares one vector access, for a row of the opcode registry.
@@ -685,7 +779,10 @@ pub const fn vector(packing: Packing) -> Touch {
         atomic: None,
         direction,
         family,
-        order: byte_order(lane, ByteOrder::Little),
+        order: byte_order(Ordered {
+            span: lane,
+            order: ByteOrder::Little,
+        }),
         value: Value::Vector {
             lane_bytes: lane.bytes(),
             lane_register_bytes,
@@ -740,22 +837,39 @@ pub struct Packing {
 /// An atomic forms its address the one way the encoding allows (a base register
 /// and a signed thirty-two-bit displacement), so a row states the operation,
 /// the direction and the width and nothing else.
-pub const fn atomic(
-    operation: AtomicOperation,
-    direction: Direction,
-    width: Span,
-    order: ByteOrder,
-) -> Touch {
+pub const fn atomic(access: AtomicAccess) -> Touch {
+    let AtomicAccess {
+        operation,
+        direction,
+        width,
+        order,
+    } = access;
     Touch::Access(Access {
         address_bytes: ATOMIC_ADDRESS_BYTES,
         atomic: Some(operation),
         direction,
         family: AddressFamily::Offset,
-        order: byte_order(width, order),
+        order: byte_order(Ordered { span: width, order }),
         value: Value::Integer { signed: false },
         whole: width.is_whole_register(),
         width,
     })
+}
+
+/// What a registry row states about one atomic access.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct AtomicAccess {
+    /// Which read-modify-write the instruction performs.
+    pub operation: AtomicOperation,
+
+    /// Whether the instruction reads memory, writes it, or does both.
+    pub direction: Direction,
+
+    /// How many bytes of guest memory the access touches.
+    pub width: Span,
+
+    /// The byte order the access reads or writes in.
+    pub order: ByteOrder,
 }
 
 /// Answers the access one opcode performs, or `None` where it performs none.
@@ -1449,19 +1563,34 @@ mod tests {
     /// other field's register.
     #[test]
     fn a_guarded_word_round_trips_every_register_it_can_name() {
+        let mut walked = 0_usize;
         for number in 0..=GUARDED_REGISTER_MASK {
-            let Ok(register) = u8::try_from(number) else {
+            let Ok(number) = u8::try_from(number) else {
+                continue;
+            };
+            let (Some(address), Some(base), Some(bound)) = (
+                Register::named(number),
+                Register::named(GUARDED_REGISTER_MASK_U8 - number),
+                Register::named(number / 2),
+            ) else {
                 continue;
             };
             let named = GuardedRegisters {
-                address: Register::new(register),
-                base: Register::new(GUARDED_REGISTER_MASK_U8 - register),
-                bound: Register::new(register / 2),
+                address,
+                base,
+                bound,
             };
             let word = named.into_word(u16::MAX).expect("a register fits");
 
-            assert_eq!(GuardedRegisters::from_word(word), named);
+            walked += 1;
+            assert_eq!(GuardedRegisters::from_word(word), Some(named));
         }
+
+        assert_eq!(
+            walked,
+            Register::WIDTH,
+            "the walk did not reach every register the field can name",
+        );
     }
 
     /// The low half of a guarded word is left to the opcode's own family.
@@ -1474,28 +1603,52 @@ mod tests {
     #[test]
     fn the_low_half_crosses_this_type_untouched() {
         let named = GuardedRegisters {
-            address: Register::new(1),
-            base: Register::new(2),
-            bound: Register::new(3),
+            address: Register::R1,
+            base: Register::R2,
+            bound: Register::R3,
         };
         for low in [0, 1, 0x00ff, 0xff00, u16::MAX] {
             let word = named.into_word(low).expect("a register fits");
 
             assert_eq!(guarded_immediate(word), low);
-            assert_eq!(GuardedRegisters::from_word(word), named);
+            assert_eq!(GuardedRegisters::from_word(word), Some(named));
         }
     }
 
-    /// A register the file cannot name is refused rather than truncated.
+    /// No register this type can hold is one the word cannot spell.
+    ///
+    /// The refusal a number outside the file used to be caught by is gone
+    /// from run time because the file is named: there is no thirty-second
+    /// register to build one out of, so the case cannot be written any more
+    /// and this walks the whole file to say that nothing inside it is
+    /// refused. The denominator is [`Register::WIDTH`], which is the file's
+    /// own size and not a number written here, and a name added past what the
+    /// guarded word can spell turns this red by refusing.
     #[test]
-    fn a_register_outside_the_file_is_refused() {
-        let named = GuardedRegisters {
-            address: Register::new(GUARDED_REGISTER_MASK_U8 + 1),
-            base: Register::new(0),
-            bound: Register::new(0),
-        };
+    fn no_register_the_file_names_is_refused_by_the_word() {
+        let mut walked = 0_usize;
+        for number in 0..=u8::MAX {
+            let Some(register) = Register::named(number) else {
+                continue;
+            };
+            let named = GuardedRegisters {
+                address: register,
+                base: register,
+                bound: register,
+            };
 
-        assert_eq!(named.into_word(0), None);
+            walked += 1;
+            assert!(
+                named.into_word(0).is_some(),
+                "the guarded word cannot spell {register:?}",
+            );
+        }
+
+        assert_eq!(
+            walked,
+            Register::WIDTH,
+            "the walk did not reach every register the file names",
+        );
     }
 
     /// Every guarded row names three registers beside its value.

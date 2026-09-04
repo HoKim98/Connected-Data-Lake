@@ -1,11 +1,11 @@
-//! The one operand a step cannot carry, and what this machine writes for it.
+//! The lane order three rows carry, and the bytes this machine writes for it.
 //!
 //! Three rows of the registry spell a constant lane order beside their three
-//! registers. The order is a hundred and twenty-eight bits, which is wider
-//! than either immediate a [`Step`] holds, so the format keeps it out of the
-//! step and answers it through [`Program::mask`]. That split is the whole
-//! subject here: a machine that only ever sees a step cannot learn the order,
-//! and one that encodes what the step carried would write sixteen zero bytes.
+//! registers. The order is a hundred and twenty-eight bits, wider than either
+//! immediate the rest of the registry names, and it rides in the row's own
+//! `mask` field under that name. That field is the whole subject here: a
+//! machine that dropped it would write sixteen zero bytes and nothing on the
+//! wire would disagree.
 //!
 //! # Why zero is not the harmless answer
 //!
@@ -21,14 +21,13 @@
 //! The bytes, and never a second reading of what the machine happened to
 //! write. The tag is [`Opcode::tag`]'s, the three registers are the ones
 //! handed in, and the order is the little-endian spelling of the number the
-//! program answers, each written out at the assertion.
-//!
-//! [`Step`]: ::polyasm_format::ir::Step
+//! row carries, each written out at the assertion.
 
 use ::polyasm_format::{
+    error::{Error, ErrorKind},
     executable::{Opcode, OperandLayout},
-    ir::{Attributes, Program, Record, STEP_REGISTERS, Step},
-    register::Register,
+    ir::{Program, Record, Site},
+    operands::{self, OpCode},
     result::Result as FormatResult,
 };
 use ::polytime_core::machine::{Emitter, Machine};
@@ -48,41 +47,21 @@ const PITCH: u16 = ::polytime_machine_polyasm::consts::OPERAND_OFFSET;
 /// The record every fixture here holds its one step in.
 const RECORD: u32 = 0;
 
-/// One record of steps, each with the wide immediate it carries.
+/// One record of instructions, each carrying whatever its own row carries.
 ///
-/// The smallest thing that answers [`Program`]: what is under test is which
-/// of the trait's two halves the machine reads, so the implementation says
-/// exactly what a step carries and what stands beside it and nothing more.
+/// The smallest thing that answers [`Program`]: what is under test is that
+/// the order reaches the wire, so the implementation says exactly what a
+/// record holds and nothing more.
 struct Ordered {
-    /// The steps of the single record, in order.
-    steps: Vec<Step>,
-
-    /// The lane order each step carries, at the same index.
-    ///
-    /// Parallel to `steps` and not a field of one, because that is the
-    /// separation the format makes and the one this judge is about.
-    masks: Vec<u128>,
+    /// The instructions of the single record, in order.
+    steps: Vec<OpCode<'static>>,
 }
 
 impl Ordered {
-    /// Answers a record of one shuffle, ordered as named.
-    fn one(opcode: Opcode, registers: [u8; 3], order: u128) -> Self {
-        let mut named = [Register::ZERO; STEP_REGISTERS];
-        for (slot, register) in named.iter_mut().zip(registers) {
-            *slot = Register::new(register);
-        }
+    /// Answers a record holding the one instruction named.
+    fn one(step: OpCode<'static>) -> Self {
         Self {
-            steps: ::std::vec![Step {
-                opcode,
-                registers: named,
-                immediate: 0,
-                auxiliary: 0,
-                mask: 0,
-                target: None,
-                callee: None,
-                pc: 0,
-            }],
-            masks: ::std::vec![order],
+            steps: ::std::vec![step],
         }
     }
 }
@@ -113,77 +92,41 @@ impl Program for Ordered {
         ""
     }
 
-    fn attributes(&self, _record: u32) -> Attributes {
-        Attributes::NONE
-    }
-
-    fn steps(&self, record: u32) -> u32 {
+    fn length(&self, record: u32) -> u32 {
         if record != RECORD {
             return 0;
         }
         u32::try_from(self.steps.len()).unwrap_or(0)
     }
 
-    fn step(&self, record: u32, index: u32) -> Option<Step> {
-        if record != RECORD {
+    fn at(&self, site: Site) -> Option<OpCode<'_>> {
+        if site.record != RECORD {
             return None;
         }
-        self.steps.get(usize::try_from(index).ok()?).copied()
+        self.steps.get(usize::try_from(site.index).ok()?).copied()
     }
 
-    fn callee(&self, _record: u32, _index: u32) -> Option<u32> {
+    fn callee(&self, _site: Site) -> Option<u32> {
         None
     }
 
-    fn replace_step(
-        &mut self,
-        _record: u32,
-        index: u32,
-        step: Step,
-    ) -> FormatResult<()> {
-        match usize::try_from(index)
-            .ok()
-            .and_then(|at| self.steps.get_mut(at))
-        {
-            Some(slot) => {
-                *slot = step;
-                Ok(())
-            }
-            None => panic!("a fixture replaced a step it does not hold"),
-        }
+    /// Answers no counter: these records have no image behind them.
+    fn counter(&self, _site: Site) -> Option<u32> {
+        None
     }
 
-    fn table(
-        &self,
-        _record: u32,
-        _index: u32,
-        _arms: &mut [Option<u32>],
-    ) -> usize {
-        0
-    }
-
-    fn mask(&self, record: u32, index: u32) -> u128 {
-        if record != RECORD {
-            return 0;
-        }
-        usize::try_from(index)
-            .ok()
-            .and_then(|at| self.masks.get(at))
-            .copied()
-            .unwrap_or(0)
+    /// Refuses, because these fixtures rewrite nothing.
+    fn replace(&mut self, _site: Site, _opcode: &OpCode<'_>) -> FormatResult<()> {
+        Err(Error::module(ErrorKind::InvalidSection))
     }
 
     fn constants(&self) -> &[u8] {
         &[]
     }
 
-    fn stage(
-        &mut self,
-        record: u32,
-        index: u32,
-        step: Step,
-    ) -> FormatResult<()> {
-        self.replace_step(record, index, step)
+    /// Refuses, because these fixtures insert nothing.
+    fn stage(&mut self, _site: Site, _opcode: &OpCode<'_>) -> FormatResult<()> {
+        Err(Error::module(ErrorKind::InvalidSection))
     }
 
     fn commit(&mut self) -> FormatResult<()> {
@@ -193,9 +136,8 @@ impl Program for Ordered {
 
 /// Selects one whole record and answers the bytes it becomes.
 ///
-/// Through [`Machine::region`] and never [`Emitter::select`] alone, because
-/// the difference between the two is the subject: `region` is handed the
-/// program and can reach the order, and `select` is handed a step and cannot.
+/// Through [`Machine::region`], which is handed the program and reaches every
+/// instruction of the record in the order the record holds them.
 fn written(program: &Ordered) -> Vec<u8> {
     let machine = Written::default();
     let room = Machine::upper_bound(&machine, program, RECORD);
@@ -207,6 +149,17 @@ fn written(program: &Ordered) -> Vec<u8> {
         .expect("a selection is written");
     bytes.truncate(length);
     bytes
+}
+
+/// Answers one shuffle of the widest width, ordered as named.
+fn shuffled(registers: [u8; 3], order: u128) -> OpCode<'static> {
+    let [into, lhs, rhs] = registers;
+    OpCode::VectorShuffle8X128(operands::VectorShuffle8X128 {
+        into,
+        lhs,
+        rhs,
+        mask: order,
+    })
 }
 
 /// Answers the operand bytes [`Body`] writes for the same shuffle.
@@ -241,7 +194,7 @@ fn distinct_order() -> u128 {
 #[test]
 fn a_shuffle_is_its_tag_three_registers_and_the_order_little_end_first() {
     let order = distinct_order();
-    let program = Ordered::one(Opcode::VectorShuffle8X128, [4, 2, 3], order);
+    let program = Ordered::one(shuffled([4, 2, 3], order));
 
     let bytes = written(&program);
 
@@ -255,7 +208,7 @@ fn a_shuffle_is_its_tag_three_registers_and_the_order_little_end_first() {
 #[test]
 fn the_schema_this_machine_measures_is_the_one_the_format_frames() {
     let order = distinct_order();
-    let program = Ordered::one(Opcode::VectorShuffle8X128, [4, 2, 3], order);
+    let program = Ordered::one(shuffled([4, 2, 3], order));
 
     let bytes = written(&program);
 
@@ -281,10 +234,8 @@ fn a_different_order_is_a_different_instruction() {
     let second = distinct_order().reverse_bits();
     assert_ne!(first, second, "the two orders this compares differ");
 
-    let one =
-        written(&Ordered::one(Opcode::VectorShuffle8X128, [4, 2, 3], first));
-    let other =
-        written(&Ordered::one(Opcode::VectorShuffle8X128, [4, 2, 3], second));
+    let one = written(&Ordered::one(shuffled([4, 2, 3], first)));
+    let other = written(&Ordered::one(shuffled([4, 2, 3], second)));
 
     assert_ne!(
         one, other,
@@ -294,7 +245,7 @@ fn a_different_order_is_a_different_instruction() {
 
 #[test]
 fn an_order_of_zero_is_written_and_never_skipped() {
-    let program = Ordered::one(Opcode::VectorShuffle8X128, [4, 2, 3], 0);
+    let program = Ordered::one(shuffled([4, 2, 3], 0));
 
     let bytes = written(&program);
 
@@ -310,18 +261,35 @@ fn an_order_of_zero_is_written_and_never_skipped() {
 
 #[test]
 fn every_width_that_carries_an_order_reaches_this_spelling() {
-    for opcode in [
-        Opcode::VectorShuffle8X128,
-        Opcode::VectorShuffle8X256,
-        Opcode::VectorShuffle8X512,
-    ] {
+    let order = distinct_order();
+    let widths = [
+        OpCode::VectorShuffle8X128(operands::VectorShuffle8X128 {
+            into: 1,
+            lhs: 2,
+            rhs: 3,
+            mask: order,
+        }),
+        OpCode::VectorShuffle8X256(operands::VectorShuffle8X256 {
+            into: 1,
+            lhs: 2,
+            rhs: 3,
+            mask: order,
+        }),
+        OpCode::VectorShuffle8X512(operands::VectorShuffle8X512 {
+            into: 1,
+            lhs: 2,
+            rhs: 3,
+            mask: order,
+        }),
+    ];
+    for step in widths {
+        let opcode = step.opcode();
         assert_eq!(
             opcode.operand_layout(),
             OperandLayout::ThreeRegistersU128,
             "{opcode:?} is one of the rows that carry a lane order"
         );
-        let order = distinct_order();
-        let bytes = written(&Ordered::one(opcode, [1, 2, 3], order));
+        let bytes = written(&Ordered::one(step));
 
         let mut expected = opcode.tag().to_le_bytes().to_vec();
         expected.extend_from_slice(&[1, 2, 3]);
@@ -330,27 +298,29 @@ fn every_width_that_carries_an_order_reaches_this_spelling() {
     }
 }
 
+/// The order travels with the instruction and reaches the selection.
+///
+/// Selecting the one instruction the record holds, by itself, still carries
+/// the order: it is a field of the row rather than something standing beside
+/// it, so there is no path by which a machine sees the registers and not the
+/// order.
 #[test]
-fn a_step_alone_carries_no_order_and_the_selection_says_so() {
+fn the_order_reaches_a_selection_made_from_the_instruction_alone() {
     let machine = Written::default();
     let order = distinct_order();
-    let program = Ordered::one(Opcode::VectorShuffle8X128, [4, 2, 3], order);
-    let step = Program::step(&program, RECORD, 0).expect("the record steps");
+    let program = Ordered::one(shuffled([4, 2, 3], order));
+    let step = Program::at(&program, Site {
+        record: RECORD,
+        index: 0,
+    })
+    .expect("the record holds the step");
 
     let mut alone = [Selected::default(); 1];
-    let count = Emitter::select(&machine, step, &mut alone)
+    let count = Emitter::select(&machine, &step, &mut alone)
         .expect("a shuffle is selected");
     assert_eq!(count, 1);
-
     assert_eq!(
-        alone[0].mask, 0,
-        "a step names no order, so a selection made from one names none"
-    );
-    let mut carried = ::std::vec![Selected::default(); 1];
-    Machine::region(&machine, &program, RECORD, &mut carried)
-        .expect("a record is selected");
-    assert_eq!(
-        carried[0].mask, order,
-        "the order reaches the selection through the program and not the step"
+        alone[0].mask, order,
+        "the order is a field of the row and travels with it"
     );
 }

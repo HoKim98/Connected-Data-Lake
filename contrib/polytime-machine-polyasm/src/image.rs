@@ -49,13 +49,14 @@
 //! borrows only the envelope, through [`envelope`]. Both end in the same
 //! bytes written by the same encoders.
 
+use ::alloc::string::String;
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
     Header, encode_container,
     executable::{
-        self, CallingConvention, Function, Image, InstructionRecord,
-        InstructionStream, Linkage, Opcode, OperandSite, Relocation,
-        RelocationKind, RelocationTarget,
+        self, CallingConvention, DefinedFunction, Function, Image,
+        InstructionRecord, InstructionStream, Linkage, Opcode, OperandSite,
+        Relocation, RelocationKind, RelocationTarget, SyscallFunction,
     },
     syscall::{self, Descriptor},
 };
@@ -207,21 +208,21 @@ pub fn image<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     }
     let width = Capabilities::POLYASM64.pointer_width;
     for descriptor in hosts(machine)? {
-        built.push_function(Function::syscall(
-            descriptor.name(),
-            CallingConvention::Fast,
-            descriptor
+        built.push_function(Function::syscall(SyscallFunction {
+            call_conv: CallingConvention::Fast,
+            name: String::from(descriptor.name()),
+            params: descriptor
                 .params()
                 .iter()
                 .map(|slot| slot.at(width))
                 .collect(),
-            descriptor
+            returns: descriptor
                 .returns()
                 .iter()
                 .map(|slot| slot.at(width))
                 .collect(),
-            descriptor.id().to_byte(),
-        ));
+            syscall_id: descriptor.id().to_byte(),
+        }));
     }
     Ok(built)
 }
@@ -262,16 +263,16 @@ fn record<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     let mut spelling = [0_u8; RECORD_NAME_BYTES];
     let name = record_name(ordinal, &mut spelling)?;
     let Some(frames) = machine.record(ordinal) else {
-        return Ok(Function::defined(
-            name,
-            Linkage::Export,
-            CallingConvention::Fast,
-            Vec::new(),
-            Vec::new(),
-            options.record_align,
-            refusal()?,
-            Vec::new(),
-        ));
+        return Ok(Function::defined(DefinedFunction {
+            alignment: options.record_align,
+            call_conv: CallingConvention::Fast,
+            linkage: Linkage::Export,
+            name: String::from(name),
+            params: Vec::new(),
+            relocations: Vec::new(),
+            returns: Vec::new(),
+            stream: refusal()?,
+        }));
     };
     let mut records = Vec::with_capacity(frames.len());
     for frame in frames {
@@ -290,16 +291,16 @@ fn record<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
         Ok(stream) => stream,
     };
     let relocations = relocations(machine, ordinal, &stream)?;
-    Ok(Function::defined(
-        name,
-        Linkage::Export,
-        CallingConvention::Fast,
-        Vec::new(),
-        Vec::new(),
-        options.record_align,
-        stream,
+    Ok(Function::defined(DefinedFunction {
+        alignment: options.record_align,
+        call_conv: CallingConvention::Fast,
+        linkage: Linkage::Export,
+        name: String::from(name),
+        params: Vec::new(),
         relocations,
-    ))
+        returns: Vec::new(),
+        stream,
+    }))
 }
 
 /// Answers the body of a record nothing opened.

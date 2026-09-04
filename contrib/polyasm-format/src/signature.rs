@@ -203,8 +203,8 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: u8 = (register 0),
-            base: u8 = (register 1),
+            into: $crate::register::Register = (register 0),
+            base: $crate::register::Register = (register 1),
             displacement: i32 = (signed)
         ] }
     };
@@ -213,19 +213,19 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            base: u8 = (register 1),
+            base: $crate::register::Register = (register 1),
             displacement: i32 = (signed),
-            operand: u8 = (register 2)
+            operand: $crate::register::Register = (register 2)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident Atomic $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: u8 = (register 0),
-            base: u8 = (register 1),
+            into: $crate::register::Register = (register 0),
+            base: $crate::register::Register = (register 1),
             displacement: i32 = (signed),
-            operand: u8 = (register 2)
+            operand: $crate::register::Register = (register 2)
         ] }
     };
 
@@ -234,17 +234,17 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: u8 = (register 0), value: u32 = (unsigned)] }
+            [into: $crate::register::Register = (register 0), value: u32 = (unsigned)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident AddressGuardedLoad
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            value: u8 = (register 0),
-            memory: u8 = (register 1),
-            bound: u8 = (register 2),
-            address: u8 = (register 3),
+            value: $crate::register::Register = (register 0),
+            memory: $crate::register::Register = (register 1),
+            bound: $crate::register::Register = (register 2),
+            address: $crate::register::Register = (register 3),
             displacement: u32 = (unsigned)
         ] }
     };
@@ -253,10 +253,10 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            value: u8 = (register 0),
-            memory: u8 = (register 1),
-            bound: u8 = (register 2),
-            address: u8 = (register 3),
+            value: $crate::register::Register = (register 0),
+            memory: $crate::register::Register = (register 1),
+            bound: $crate::register::Register = (register 2),
+            address: $crate::register::Register = (register 3),
             displacement: u32 = (unsigned)
         ] }
     };
@@ -265,8 +265,8 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            value: u8 = (register 0),
-            base: u8 = (register 1),
+            value: $crate::register::Register = (register 0),
+            base: $crate::register::Register = (register 1),
             displacement: i32 = (signed)
         ] }
     };
@@ -275,8 +275,8 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            value: u8 = (register 0),
-            base: u8 = (register 1),
+            value: $crate::register::Register = (register 0),
+            base: $crate::register::Register = (register 1),
             displacement: i32 = (signed)
         ] }
     };
@@ -286,9 +286,9 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            value: u8 = (register 0),
-            base: u8 = (register 1),
-            index: u8 = (register 2),
+            value: $crate::register::Register = (register 0),
+            base: $crate::register::Register = (register 1),
+            index: $crate::register::Register = (register 2),
             scale: u8 = (unsigned),
             displacement: i32 = (signed)
         ] }
@@ -298,9 +298,9 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            value: u8 = (register 0),
-            base: u8 = (register 1),
-            index: u8 = (register 2),
+            value: $crate::register::Register = (register 0),
+            base: $crate::register::Register = (register 1),
+            index: $crate::register::Register = (register 2),
             scale: u8 = (unsigned),
             displacement: i32 = (signed)
         ] }
@@ -322,15 +322,15 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [argument0: u8 = (register 0), record: u32 = (record)] }
+            [argument0: $crate::register::Register = (register 0), record: u32 = (record)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegistersTarget(2)
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            argument0: u8 = (register 0),
-            argument1: u8 = (register 1),
+            argument0: $crate::register::Register = (register 0),
+            argument1: $crate::register::Register = (register 1),
             record: u32 = (record)
         ] }
     };
@@ -339,9 +339,9 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            argument0: u8 = (register 0),
-            argument1: u8 = (register 1),
-            argument2: u8 = (register 2),
+            argument0: $crate::register::Register = (register 0),
+            argument1: $crate::register::Register = (register 1),
+            argument2: $crate::register::Register = (register 2),
             record: u32 = (record)
         ] }
     };
@@ -350,10 +350,10 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            argument0: u8 = (register 0),
-            argument1: u8 = (register 1),
-            argument2: u8 = (register 2),
-            argument3: u8 = (register 3),
+            argument0: $crate::register::Register = (register 0),
+            argument1: $crate::register::Register = (register 1),
+            argument2: $crate::register::Register = (register 2),
+            argument3: $crate::register::Register = (register 3),
             record: u32 = (record)
         ] }
     };
@@ -361,35 +361,35 @@ macro_rules! operand_signature {
         $name:ident Register $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: u8 = (register 0)] }
+            [into: $crate::register::Register = (register 0)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterIndirect $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [target: u8 = (register 0)] }
+            [target: $crate::register::Register = (register 0)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterTarget
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [condition: u8 = (register 0), target: u32 = (target)] }
+            [condition: $crate::register::Register = (register 0), target: u32 = (target)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterDisplacement
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: u8 = (register 0), address: u32 = (address)] }
+            [into: $crate::register::Register = (register 0), address: u32 = (address)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident TwoRegistersTarget
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            lhs: u8 = (register 0),
-            rhs: u8 = (register 1),
+            lhs: $crate::register::Register = (register 0),
+            rhs: $crate::register::Register = (register 1),
             target: u32 = (target)
         ] }
     };
@@ -398,7 +398,7 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            lhs: u8 = (register 0),
+            lhs: $crate::register::Register = (register 0),
             rhs: u8 = (unsigned),
             target: u32 = (target)
         ] }
@@ -408,7 +408,7 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            lhs: u8 = (register 0),
+            lhs: $crate::register::Register = (register 0),
             rhs: u32 = (unsigned),
             target: u32 = (target)
         ] }
@@ -417,61 +417,61 @@ macro_rules! operand_signature {
         $name:ident JumpTable $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [index: u8 = (register 0), arms: &[Option<u32>] = (arms)] }
+            [index: $crate::register::Register = (register 0), arms: &[Option<u32>] = (arms)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident TwoRegisters
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: u8 = (register 0), from: u8 = (register 1)] }
+            [into: $crate::register::Register = (register 0), from: $crate::register::Register = (register 1)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterI8 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: u8 = (register 0), immediate: i8 = (signed)] }
+            [into: $crate::register::Register = (register 0), immediate: i8 = (signed)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterI16 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: u8 = (register 0), immediate: i16 = (signed)] }
+            [into: $crate::register::Register = (register 0), immediate: i16 = (signed)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterI32 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: u8 = (register 0), immediate: i32 = (signed)] }
+            [into: $crate::register::Register = (register 0), immediate: i32 = (signed)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterI64 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: u8 = (register 0), immediate: i64 = (signed)] }
+            [into: $crate::register::Register = (register 0), immediate: i64 = (signed)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterF64 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: u8 = (register 0), immediate: i64 = (signed)] }
+            [into: $crate::register::Register = (register 0), immediate: i64 = (signed)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident PackedRegisters
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: u8 = (register 0),
-            lhs: u8 = (register 1),
-            rhs: u8 = (register 2)
+            into: $crate::register::Register = (register 0),
+            lhs: $crate::register::Register = (register 1),
+            rhs: $crate::register::Register = (register 2)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident PackedU6 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: u8 = (register 0),
-            from: u8 = (register 1),
+            into: $crate::register::Register = (register 0),
+            from: $crate::register::Register = (register 1),
             by: u8 = (unsigned)
         ] }
     };
@@ -480,8 +480,8 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: u8 = (register 0),
-            from: u8 = (register 1),
+            into: $crate::register::Register = (register 0),
+            from: $crate::register::Register = (register 1),
             immediate:u8 = (signed)
         ] }
     };
@@ -490,8 +490,8 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: u8 = (register 0),
-            from: u8 = (register 1),
+            into: $crate::register::Register = (register 0),
+            from: $crate::register::Register = (register 1),
             immediate:i8 = (signed)
         ] }
     };
@@ -500,8 +500,8 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: u8 = (register 0),
-            from: u8 = (register 1),
+            into: $crate::register::Register = (register 0),
+            from: $crate::register::Register = (register 1),
             immediate:u32 = (unsigned)
         ] }
     };
@@ -510,9 +510,9 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: u8 = (register 0),
-            lhs: u8 = (register 1),
-            rhs: u8 = (register 2)
+            into: $crate::register::Register = (register 0),
+            lhs: $crate::register::Register = (register 1),
+            rhs: $crate::register::Register = (register 2)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -520,9 +520,9 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: u8 = (register 0),
-            from: u8 = (register 1),
-            lane_source: u8 = (register 2),
+            into: $crate::register::Register = (register 0),
+            from: $crate::register::Register = (register 1),
+            lane_source: $crate::register::Register = (register 2),
             lane: u8 = (unsigned)
         ] }
     };
@@ -531,9 +531,9 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: u8 = (register 0),
-            lhs: u8 = (register 1),
-            rhs: u8 = (register 2),
+            into: $crate::register::Register = (register 0),
+            lhs: $crate::register::Register = (register 1),
+            rhs: $crate::register::Register = (register 2),
             mask: u128 = (wide)
         ] }
     };
@@ -542,10 +542,10 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: u8 = (register 0),
-            lhs: u8 = (register 1),
-            rhs: u8 = (register 2),
-            addend: u8 = (register 3)
+            into: $crate::register::Register = (register 0),
+            lhs: $crate::register::Register = (register 1),
+            rhs: $crate::register::Register = (register 2),
+            addend: $crate::register::Register = (register 3)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -553,10 +553,10 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into: u8 = (register 0),
-            condition: u8 = (register 1),
-            if_true: u8 = (register 2),
-            if_false: u8 = (register 3)
+            into: $crate::register::Register = (register 0),
+            condition: $crate::register::Register = (register 1),
+            if_true: $crate::register::Register = (register 2),
+            if_false: $crate::register::Register = (register 3)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -564,10 +564,10 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into_low: u8 = (register 0),
-            into_high: u8 = (register 1),
-            lhs: u8 = (register 2),
-            rhs: u8 = (register 3)
+            into_low: $crate::register::Register = (register 0),
+            into_high: $crate::register::Register = (register 1),
+            lhs: $crate::register::Register = (register 2),
+            rhs: $crate::register::Register = (register 3)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -575,9 +575,9 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            destination: u8 = (register 0),
-            source: u8 = (register 1),
-            count: u8 = (register 2)
+            destination: $crate::register::Register = (register 0),
+            source: $crate::register::Register = (register 1),
+            count: $crate::register::Register = (register 2)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -585,9 +585,9 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            destination: u8 = (register 0),
-            fill: u8 = (register 1),
-            count: u8 = (register 2)
+            destination: $crate::register::Register = (register 0),
+            fill: $crate::register::Register = (register 1),
+            count: $crate::register::Register = (register 2)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -595,10 +595,10 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            answer: u8 = (register 0),
-            lhs: u8 = (register 1),
-            rhs: u8 = (register 2),
-            count: u8 = (register 3)
+            answer: $crate::register::Register = (register 0),
+            lhs: $crate::register::Register = (register 1),
+            rhs: $crate::register::Register = (register 2),
+            count: $crate::register::Register = (register 3)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -606,12 +606,12 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
-            into_low: u8 = (register 0),
-            into_high: u8 = (register 1),
-            lhs_low: u8 = (register 2),
-            lhs_high: u8 = (register 3),
-            rhs_low: u8 = (register 4),
-            rhs_high: u8 = (register 5)
+            into_low: $crate::register::Register = (register 0),
+            into_high: $crate::register::Register = (register 1),
+            lhs_low: $crate::register::Register = (register 2),
+            lhs_high: $crate::register::Register = (register 3),
+            rhs_low: $crate::register::Register = (register 4),
+            rhs_high: $crate::register::Register = (register 5)
         ] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -619,7 +619,7 @@ macro_rules! operand_signature {
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [into: u8 = (register 0), value: u128 = (wide)] }
+            [into: $crate::register::Register = (register 0), value: u128 = (wide)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident U32 $($rest:tt)*) => {

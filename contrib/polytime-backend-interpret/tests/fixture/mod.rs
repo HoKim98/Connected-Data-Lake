@@ -247,7 +247,11 @@ impl Body {
     /// frontend would, and the mask it hands over is refused before a step is
     /// built where the format answers nothing for it.
     pub fn push_frame_save(&mut self, bytes: u32, mask: u32) -> Option<()> {
-        let word = ::polyasm_format::saved::carried(bytes, mask)?;
+        let word =
+            ::polyasm_format::saved::carried(::polyasm_format::saved::FrameSave {
+                extent_bytes: bytes,
+                preserved_mask: mask,
+            })?;
         self.built.push(Built::Plain(
             Opcode::PushFrameSave,
             word.to_le_bytes().to_vec(),
@@ -257,7 +261,11 @@ impl Body {
 
     /// Closes the frame [`Self::push_frame_save`] opened, restoring the bank.
     pub fn pop_frame_restore(&mut self, bytes: u32, mask: u32) -> Option<()> {
-        let word = ::polyasm_format::saved::carried(bytes, mask)?;
+        let word =
+            ::polyasm_format::saved::carried(::polyasm_format::saved::FrameSave {
+                extent_bytes: bytes,
+                preserved_mask: mask,
+            })?;
         self.built.push(Built::Plain(
             Opcode::PopFrameRestore,
             word.to_le_bytes().to_vec(),
@@ -624,16 +632,16 @@ impl Guest {
 
         let mut image = Image::new(self.entry);
         for ((name, body), start) in self.named.iter().zip(&starts) {
-            image.push_function(Function::defined(
-                name,
-                Linkage::Export,
-                CallingConvention::Fast,
-                Vec::new(),
-                vec![AbiParam::normal(ScalarType::I32)],
-                RECORD_ALIGNMENT,
-                framed(&body.built, *start, &starts)?,
-                Vec::new(),
-            ))
+            image.push_function(Function::defined(DefinedFunction {
+                alignment: RECORD_ALIGNMENT,
+                call_conv: CallingConvention::Fast,
+                linkage: Linkage::Export,
+                name: name.to_string(),
+                params: Vec::new(),
+                returns: vec![AbiParam::normal(ScalarType::I32)],
+                relocations: Vec::new(),
+                stream: framed(&body.built, *start, &starts)?,
+            }))
         }
 
         let section =

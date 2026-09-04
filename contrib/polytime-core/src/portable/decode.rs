@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use polyasm_format::{
     access::{GuardedRegisters, guarded_immediate},
+    bank::SCHEMA_SLOTS,
     decode::{Fields, decoded},
     error::{Error as FormatError, ErrorKind as FormatErrorKind},
     executable::{
@@ -25,8 +26,7 @@ use crate::portable::site::Site;
 use crate::{
     consts::{BUCKET_SHIFT, BUCKETS_PAST_THE_LAST},
     portable::{
-        abi::REGISTER_SET_WIDTH,
-        error::{Error, ErrorKind, Result},
+        error::{At, AtSite, Error, ErrorKind, Result},
         link::RawFunction,
     },
 };
@@ -72,7 +72,17 @@ pub struct Instruction {
     pub next_index: Option<u32>,
     pub opcode: Opcode,
     pub pc: u32,
-    pub regs: [u8; 6],
+    /// The register slots this row's schema named, in schema order.
+    ///
+    /// A closed name per slot and never a wire byte. Six bytes stood here and
+    /// they held two hundred and fifty-six values each where the format names
+    /// thirty-two, so a slot the schema does not name and a slot naming
+    /// register zero were the same number and nothing downstream could tell
+    /// them apart. Absence is the `Option`, which is
+    /// [`::polyasm_format::decode::Fields::registers`]'s own statement of the
+    /// same fact, so the value this decoder fills travels into that reader
+    /// unchanged.
+    pub regs: [Option<Register>; SCHEMA_SLOTS],
     /// Program-wide index of the instruction at `immediate`, absent where
     /// this opcode names no target.
     ///
@@ -344,7 +354,10 @@ pub fn decode(functions: &[RawFunction]) -> Result<Program> {
                 function: function.record,
                 pc: function.start,
             }))?;
-        decode_function(function, &mut instructions)?;
+        decode_function(DecodingBody {
+            function,
+            instructions: &mut instructions,
+        })?;
         let count = u32::try_from(instructions.len())
             .map_err(|_| invalid(Site {
                 function: function.record,
@@ -467,10 +480,19 @@ fn buckets(instructions: &[Instruction]) -> Result<Vec<u32>> {
     Ok(buckets)
 }
 
-fn decode_function(
-    function: &RawFunction,
-    instructions: &mut Vec<Instruction>,
-) -> Result<()> {
+/// One raw body, and the program's own step list it decodes onto the end of.
+struct DecodingBody<'a, 'steps> {
+    /// The body being decoded.
+    function: &'a RawFunction,
+    /// Every step decoded so far, appended to.
+    instructions: &'steps mut Vec<Instruction>,
+}
+
+fn decode_function(decoding: DecodingBody<'_, '_>) -> Result<()> {
+    let DecodingBody {
+        function,
+        instructions,
+    } = decoding;
     let frames =
         executable::instructions(&function.code, function.code_size)
             .map_err(|_| invalid(Site {
@@ -558,7 +580,7 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
         next_index: None,
         opcode,
         pc,
-        regs: [0; 6],
+        regs: [None; SCHEMA_SLOTS],
         target_index: None,
         arms: Vec::new(),
     };
@@ -580,38 +602,38 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
                 pc,
             }))?;
             for register in named {
-                *register = cursor.reg()?;
+                *register = Some(cursor.reg()?);
             }
             instruction.immediate = i64::from(cursor.target(pc)?);
         }
         OperandLayout::Register => instruction.regs[0] = cursor.reg()?,
         OperandLayout::RegisterIndirect => instruction.regs[0] = cursor.reg()?,
         OperandLayout::RegisterTarget => {
-            instruction.regs[0] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
             instruction.immediate = i64::from(cursor.target(pc)?);
         }
         OperandLayout::RegisterDisplacement => {
-            instruction.regs[0] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
             instruction.address = cursor.target(pc)?;
             instruction.immediate = i64::from(instruction.address);
         }
         OperandLayout::TwoRegistersTarget => {
-            instruction.regs[0] = cursor.reg()?;
-            instruction.regs[1] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.regs[1] = Some(cursor.reg()?);
             instruction.immediate = i64::from(cursor.target(pc)?);
         }
         OperandLayout::RegisterImmediate8Target => {
-            instruction.regs[0] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
             instruction.aux = u32::from(cursor.byte()?);
             instruction.immediate = i64::from(cursor.target(pc)?);
         }
         OperandLayout::RegisterImmediate32Target => {
-            instruction.regs[0] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
             instruction.aux = cursor.u32()?;
             instruction.immediate = i64::from(cursor.target(pc)?);
         }
         OperandLayout::JumpTable => {
-            instruction.regs[0] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
             let count = usize::try_from(cursor.u32()?)
                 .ok()
                 .filter(|count| *count != 0)
@@ -632,27 +654,27 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
             }
         }
         OperandLayout::TwoRegisters => {
-            instruction.regs[0] = cursor.reg()?;
-            instruction.regs[1] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.regs[1] = Some(cursor.reg()?);
         }
         OperandLayout::RegisterI8 => {
-            instruction.regs[0] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
             instruction.immediate = i64::from(cursor.byte()?.cast_signed());
         }
         OperandLayout::RegisterI16 => {
-            instruction.regs[0] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
             instruction.immediate = i64::from(cursor.i16()?);
         }
         OperandLayout::RegisterI32 => {
-            instruction.regs[0] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
             instruction.immediate = i64::from(cursor.i32()?);
         }
         OperandLayout::RegisterI64 => {
-            instruction.regs[0] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
             instruction.immediate = cursor.i64()?;
         }
         OperandLayout::RegisterF64 => {
-            instruction.regs[0] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
             instruction.immediate = cursor.i64()?;
         }
         OperandLayout::PackedRegisters => {
@@ -676,18 +698,18 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
             );
         }
         OperandLayout::TwoRegistersU8 => {
-            instruction.regs[0] = cursor.reg()?;
-            instruction.regs[1] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.regs[1] = Some(cursor.reg()?);
             instruction.immediate = i64::from(cursor.byte()?);
         }
         OperandLayout::TwoRegistersI8 => {
-            instruction.regs[0] = cursor.reg()?;
-            instruction.regs[1] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.regs[1] = Some(cursor.reg()?);
             instruction.immediate = i64::from(cursor.byte()?.cast_signed());
         }
         OperandLayout::TwoRegistersU32 => {
-            instruction.regs[0] = cursor.reg()?;
-            instruction.regs[1] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.regs[1] = Some(cursor.reg()?);
             instruction.aux = cursor.u32()?;
         }
         OperandLayout::AccumulateRegisters
@@ -695,55 +717,65 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
         | OperandLayout::WideMultiply
         | OperandLayout::CountedCompare => {
             for register in &mut instruction.regs[..4] {
-                *register = cursor.reg()?;
+                *register = Some(cursor.reg()?);
             }
         }
         OperandLayout::CountedCopy | OperandLayout::CountedFill => {
             for register in &mut instruction.regs[..3] {
-                *register = cursor.reg()?;
+                *register = Some(cursor.reg()?);
             }
         }
         OperandLayout::AddressOffsetLoad => {
-            instruction.regs[0] = cursor.reg()?;
-            instruction.regs[1] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.regs[1] = Some(cursor.reg()?);
             instruction.immediate = i64::from(cursor.i32()?);
         }
         OperandLayout::AddressOffsetStore => {
-            instruction.regs[1] = cursor.reg()?;
+            instruction.regs[1] = Some(cursor.reg()?);
             instruction.immediate = i64::from(cursor.i32()?);
-            instruction.regs[0] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
         }
         OperandLayout::AddressGuardedLoad => {
-            instruction.regs[0] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
             let word = cursor.u32()?;
-            let named = GuardedRegisters::from_word(word);
-            instruction.regs[1] = named.base.number();
-            instruction.regs[2] = named.bound.number();
-            instruction.regs[3] = named.address.number();
+            let named = GuardedRegisters::from_word(word).ok_or_else(|| {
+                invalid(Site {
+                    function: cursor.function,
+                    pc,
+                })
+            })?;
+            instruction.regs[1] = Some(named.base);
+            instruction.regs[2] = Some(named.bound);
+            instruction.regs[3] = Some(named.address);
             instruction.aux = u32::from(guarded_immediate(word));
         }
         OperandLayout::AddressGuardedStore => {
             let word = cursor.u32()?;
-            instruction.regs[0] = cursor.reg()?;
-            let named = GuardedRegisters::from_word(word);
-            instruction.regs[1] = named.base.number();
-            instruction.regs[2] = named.bound.number();
-            instruction.regs[3] = named.address.number();
+            instruction.regs[0] = Some(cursor.reg()?);
+            let named = GuardedRegisters::from_word(word).ok_or_else(|| {
+                invalid(Site {
+                    function: cursor.function,
+                    pc,
+                })
+            })?;
+            instruction.regs[1] = Some(named.base);
+            instruction.regs[2] = Some(named.bound);
+            instruction.regs[3] = Some(named.address);
             instruction.aux = u32::from(guarded_immediate(word));
         }
         OperandLayout::AddressIndexedLoad => {
-            instruction.regs[0] = cursor.reg()?;
-            instruction.regs[1] = cursor.reg()?;
-            instruction.regs[2] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.regs[1] = Some(cursor.reg()?);
+            instruction.regs[2] = Some(cursor.reg()?);
             instruction.aux = u32::from(cursor.byte()?);
             instruction.immediate = i64::from(cursor.i32()?);
         }
         OperandLayout::AddressIndexedStore => {
-            instruction.regs[1] = cursor.reg()?;
-            instruction.regs[2] = cursor.reg()?;
+            instruction.regs[1] = Some(cursor.reg()?);
+            instruction.regs[2] = Some(cursor.reg()?);
             instruction.aux = u32::from(cursor.byte()?);
             instruction.immediate = i64::from(cursor.i32()?);
-            instruction.regs[0] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
         }
         OperandLayout::U32 => {
             instruction.aux = cursor.u32()?;
@@ -764,50 +796,50 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
             instruction.aux = u32::from(id);
         }
         OperandLayout::RegisterU32 => {
-            instruction.regs[0] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
             instruction.aux = cursor.u32()?;
         }
         OperandLayout::ThreeRegisters => {
             for register in &mut instruction.regs[..3] {
-                *register = cursor.reg()?;
+                *register = Some(cursor.reg()?);
             }
         }
         OperandLayout::ThreeRegistersU8 => {
             for register in &mut instruction.regs[..3] {
-                *register = cursor.reg()?;
+                *register = Some(cursor.reg()?);
             }
             instruction.aux = u32::from(cursor.byte()?);
         }
         OperandLayout::RegisterU128 => {
-            instruction.regs[0] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
             instruction.mask = cursor.u128()?;
         }
         OperandLayout::ThreeRegistersU128 => {
             for register in &mut instruction.regs[..3] {
-                *register = cursor.reg()?;
+                *register = Some(cursor.reg()?);
             }
             instruction.mask = cursor.u128()?;
         }
         OperandLayout::SixRegisters => {
             for register in &mut instruction.regs {
-                *register = cursor.reg()?;
+                *register = Some(cursor.reg()?);
             }
         }
         OperandLayout::AtomicLoad => {
-            instruction.regs[0] = cursor.reg()?;
-            instruction.regs[1] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.regs[1] = Some(cursor.reg()?);
             instruction.immediate = i64::from(cursor.i32()?);
         }
         OperandLayout::AtomicStore => {
-            instruction.regs[1] = cursor.reg()?;
+            instruction.regs[1] = Some(cursor.reg()?);
             instruction.immediate = i64::from(cursor.i32()?);
-            instruction.regs[2] = cursor.reg()?;
+            instruction.regs[2] = Some(cursor.reg()?);
         }
         OperandLayout::Atomic => {
-            instruction.regs[0] = cursor.reg()?;
-            instruction.regs[1] = cursor.reg()?;
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.regs[1] = Some(cursor.reg()?);
             instruction.immediate = i64::from(cursor.i32()?);
-            instruction.regs[2] = cursor.reg()?;
+            instruction.regs[2] = Some(cursor.reg()?);
         }
     }
     Ok(instruction)
@@ -983,7 +1015,12 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
     Ok(())
 }
 
-fn packed_registers(bits: u16) -> [u8; 6] {
+/// Cuts the three registers one packed half-word names.
+///
+/// The three slots the schema does not name hold nothing. They held register
+/// zero, which the schema never wrote and which a reader could not tell from
+/// a slot the wire really did spell as register zero.
+fn packed_registers(bits: u16) -> [Option<Register>; SCHEMA_SLOTS] {
     [
         packed_field(PackedField {
             bits,
@@ -1000,9 +1037,9 @@ fn packed_registers(bits: u16) -> [u8; 6] {
             mask: PACKED_REGISTER_MASK,
             shift: PACKED_REGISTER_BITS * 2,
         }),
-        Register::ZERO.number(),
-        Register::ZERO.number(),
-        Register::ZERO.number(),
+        None,
+        None,
+        None,
     ]
 }
 
@@ -1021,21 +1058,28 @@ struct PackedField {
     shift: u16,
 }
 
-/// Answers one field of a packed operand, masked before it is narrowed.
+/// Answers whichever register one field of a packed operand names.
 ///
 /// The mask is what makes the narrowing lossless, so a field wider than a
-/// byte cannot arrive here. A field that somehow did answers zero, which is
-/// register zero and is refused wherever the step's registers are checked.
+/// byte cannot arrive here. A field that somehow did names no register, and
+/// so does a field whose five bits fall outside the bank the format declares.
+/// Both are the same absence and both are answered as one: a fallback of
+/// register zero stood here, and it was a register name no wire byte spelled
+/// that every reader below took for one the guest had written.
 #[inline]
-fn packed_field(field: PackedField) -> u8 {
+fn packed_field(field: PackedField) -> Option<Register> {
     u8::try_from((field.bits >> field.shift) & field.mask)
-        .unwrap_or(Register::ZERO.number())
+        .ok()
+        .and_then(Register::named)
 }
 
 /// One decode failure at the instruction the walk had reached.
 #[inline]
 fn invalid(site: Site) -> Error {
-    Error::at_site(ErrorKind::InvalidModule, site)
+    Error::at_site(AtSite {
+        kind: ErrorKind::InvalidModule,
+        site,
+    })
 }
 
 /// One decode failure that belongs to the module and to no body.
@@ -1054,13 +1098,20 @@ fn invalid_module() -> Error {
 /// beside it.
 #[inline]
 fn invalid_at(pc: u32) -> Error {
-    Error::at(ErrorKind::InvalidModule, None, Some(pc))
+    Error::at(At {
+        function: None,
+        kind: ErrorKind::InvalidModule,
+        pc: Some(pc),
+    })
 }
 
 /// One decode refusal of an opcode this decoder declines to walk.
 #[inline]
 fn unsupported(site: Site) -> Error {
-    Error::at_site(ErrorKind::UnsupportedInstruction, site)
+    Error::at_site(AtSite {
+        kind: ErrorKind::UnsupportedInstruction,
+        site,
+    })
 }
 
 struct Cursor<'a> {
@@ -1121,16 +1172,24 @@ impl<'a> Cursor<'a> {
             .saturating_add(u32::from_usize_or_max(self.position))
     }
 
-    fn reg(&mut self) -> Result<u8> {
+    /// Names the register one wire byte spells, or refuses the instruction.
+    ///
+    /// The width test that stood here compared the byte against
+    /// [`REGISTER_SET_WIDTH`] and answered the byte. That is
+    /// [`Register::named`]'s own test written a second time, right only while
+    /// the two agree, and it answered a number that still had to be trusted
+    /// by everything downstream. Asking the format narrows the wire byte to a
+    /// name at the boundary it is read at, which is the only place the
+    /// refusal can name the instruction it came from.
+    fn reg(&mut self) -> Result<Register> {
         let pc = self.pc();
         let register = self.byte()?;
-        if usize::from(register) >= REGISTER_SET_WIDTH {
-            return Err(invalid(Site {
+        Register::named(register).ok_or_else(|| {
+            invalid(Site {
                 function: self.function,
                 pc,
-            }));
-        }
-        Ok(register)
+            })
+        })
     }
 
     fn take(&mut self, len: usize) -> Result<&'a [u8]> {
@@ -1283,7 +1342,10 @@ impl IrProgram for Program {
             immediate: instruction.immediate,
             auxiliary: instruction.aux,
             mask: instruction.mask,
-            landing: self.landing(function, instruction),
+            landing: self.landing(Landing {
+                function,
+                instruction,
+            }),
             address: instruction.address,
             arms: &instruction.arms,
             site: instruction.pc,
@@ -1418,14 +1480,35 @@ impl Program {
     /// the absence itself, and a row that names one and is handed the absence
     /// is refused by the reader rather than sent to step zero.
     #[inline]
-    fn landing(
-        &self,
-        function: &Function,
-        instruction: &Instruction,
-    ) -> Option<u32> {
-        self.entered(instruction)
-            .or_else(|| local_target(function, instruction.target_index))
+    fn landing(&self, landing: Landing<'_>) -> Option<u32> {
+        let Landing {
+            function,
+            instruction,
+        } = landing;
+        self.entered(instruction).or_else(|| {
+            local_target(LocalTarget {
+                function,
+                resolved: instruction.target_index,
+            })
+        })
     }
+}
+
+/// One step, and the body whose numbering its landing is read against.
+struct Landing<'a> {
+    /// The body the step sits in.
+    function: &'a Function,
+    /// The step whose landing field is read.
+    instruction: &'a Instruction,
+}
+
+/// One program-wide transfer index, and the body it is read as an index into.
+struct LocalTarget<'a> {
+    /// The body whose first step and step count fix the numbering.
+    function: &'a Function,
+    /// The transfer's program-wide index, and nothing where the transfer was
+    /// never resolved.
+    resolved: Option<u32>,
 }
 
 /// Answers one program-wide transfer index as an index within its record.
@@ -1433,7 +1516,8 @@ impl Program {
 /// `None` where the transfer is never resolved or where it leaves the
 /// record, because the trait's target is an index into one record and a
 /// number that is not one would be read as if it are.
-fn local_target(function: &Function, resolved: Option<u32>) -> Option<u32> {
+fn local_target(target: LocalTarget<'_>) -> Option<u32> {
+    let LocalTarget { function, resolved } = target;
     let local = resolved?.checked_sub(function.first)?;
     (local < function.count).then_some(local)
 }

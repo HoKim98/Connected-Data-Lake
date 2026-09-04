@@ -962,7 +962,6 @@ fn every_float_shape_names_the_two_widths_the_registry_states() {
         "these rows stand in the list beside this machine's tables and \
          neither table shapes them: {unread:#?}"
     );
-    println!("float_crossing\tshaped={crossed}\taccessed={moved}");
     assert_eq!(
         (crossed, moved),
         (63, 16),
@@ -1669,11 +1668,12 @@ fn a_frame_that_preserves_a_bank_reserves_the_extent_and_not_the_packed_word()
 {
     const EXTENT: u32 = 64;
 
-    let word = ::polyasm_format::saved::carried(
-        EXTENT,
-        ::polyasm_format::saved::every(),
-    )
-    .expect("the extent and the bank each fit their half");
+    let word =
+        ::polyasm_format::saved::carried(::polyasm_format::saved::FrameSave {
+            extent_bytes: EXTENT,
+            preserved_mask: ::polyasm_format::saved::every(),
+        })
+        .expect("the extent and the bank each fit their half");
     assert_ne!(
         word, EXTENT,
         "the bank this fixture packs is empty, so the two readings it is \

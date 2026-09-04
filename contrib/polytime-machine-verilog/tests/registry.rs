@@ -485,18 +485,6 @@ fn the_rows_this_design_does_not_write_are_counted_by_what_stops_them() {
         .filter(|opcode| access(*opcode).is_none() && bulk(*opcode).is_none())
         .collect();
 
-    println!(
-        "census\tregistry={}\tunwritten={}\tfile={}\tflow={}\tatomic={}\t\
-         access={}\tcounted={}\trest={}",
-        rows.len(),
-        unwritten.len(),
-        file.len(),
-        flow.len(),
-        indivisible.len(),
-        addressed.len(),
-        counted.len(),
-        rest.len()
-    );
     assert_eq!(
         file.len()
             + flow.len()
@@ -505,7 +493,17 @@ fn the_rows_this_design_does_not_write_are_counted_by_what_stops_them() {
             + counted.len()
             + rest.len(),
         unwritten.len(),
-        "a row this design does not write fell between the six reasons",
+        "a row this design does not write fell between the six reasons: the \
+         registry holds {} rows, {} go unwritten, and the six reasons hold \
+         file {}, flow {}, atomic {}, access {}, counted {}, rest {}",
+        rows.len(),
+        unwritten.len(),
+        file.len(),
+        flow.len(),
+        indivisible.len(),
+        addressed.len(),
+        counted.len(),
+        rest.len(),
     );
     assert_eq!(
         counted,
@@ -580,10 +578,6 @@ fn the_rows_this_design_writes_and_walks_are_counted() {
         .filter(|opcode| writes(*opcode))
         .filter(|opcode| !refuses_to_walk(*opcode))
         .count();
-    println!(
-        "census\twrites={writes_count}\twalks={walks_count}\tunwalked={}",
-        writes_count.saturating_sub(walks_count)
-    );
     assert!(
         writes_count >= WRITES_AT_LEAST,
         "this design writes {writes_count} rows and the floor is \
@@ -592,6 +586,7 @@ fn the_rows_this_design_writes_and_walks_are_counted() {
     assert!(
         walks_count >= WALKS_AT_LEAST,
         "this design walks {walks_count} of the rows it writes and the floor \
-         is {WALKS_AT_LEAST}"
+         is {WALKS_AT_LEAST}, leaving {} unwalked",
+        writes_count.saturating_sub(walks_count)
     );
 }

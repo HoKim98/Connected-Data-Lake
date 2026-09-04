@@ -36,7 +36,7 @@ use ::polytime_core::{
     environment::Environment,
     machine::{Emitter, Machine, Promoted, Trapped},
     placement::{Demands, Needs, Placed},
-    plugin::{Guard, Refusal},
+    plugin::{Guard, Refusal, Refused},
     portable::site::Site,
 };
 use ::wasm_direct_core::{
@@ -589,16 +589,17 @@ const fn constant(opcode: Opcode) -> bool {
 /// the code a refused site is closed with, and that is read where the refusal
 /// is issued rather than where the shape is chosen. A parameter nothing reads
 /// is a parameter that states a dependency the function does not have.
-pub fn plan<G>(
-    bodies: &Bodies,
-    body: &Body,
-    plugin: &G,
-    capabilities: &Capabilities,
-    plan: &mut Vec<(u32, Shape)>,
-) -> Result<()>
+pub fn plan<G>(named: Planning<'_, '_, G>) -> Result<()>
 where
     G: Guard + ?Sized,
 {
+    let Planning {
+        bodies,
+        body,
+        plugin,
+        capabilities,
+        plan,
+    } = named;
     plan.clear();
     let Some(window) = bodies.steps().get(Bodies::range(body)) else {
         bail!(InvalidData, "a body names steps outside the arena")
@@ -623,16 +624,61 @@ where
             .checked_sub(1)
             .and_then(|at| live.get(at))
             .and_then(|index| bodies.steps().get(index.to_usize()));
-        let shape = shape_of::<G>(
+        let shape = shape_of::<G>(&Shaping {
             step,
-            Neighbours { previous, next },
+            beside: Neighbours { previous, next },
             plugin,
             capabilities,
-            body.record,
-        )?;
+            record: body.record,
+        })?;
         plan.push((*index, shape));
     }
     Ok(())
+}
+
+/// Everything [`plan`] reads, and the plan it fills.
+///
+/// One named field per thing the walk was handed. It stood as five parameters,
+/// four of which are references the caller holds anyway; the fifth is where
+/// the answer goes, and a call that put the plan where the capabilities belong
+/// was a call nothing here could refuse.
+pub struct Planning<'a, 'p, G>
+where
+    G: Guard + ?Sized,
+{
+    /// Every body of the program, and the arenas they name.
+    pub bodies: &'a Bodies,
+    /// The body whose surviving steps are being planned.
+    pub body: &'a Body,
+    /// What decides which of those steps may be lowered at all.
+    pub plugin: &'a G,
+    /// What the machine taking this body states it can do.
+    pub capabilities: &'a Capabilities,
+    /// Where the planned steps are written, one entry per survivor.
+    pub plan: &'p mut Vec<(u32, Shape)>,
+}
+
+/// Everything [`shape_of`] reads about one step.
+///
+/// The record is the *last* field and the step the first, because both halves
+/// of a refusal are numbers: a call spelling them the other way round named
+/// the wrong body at the wrong counter and type-checked. Named fields are what
+/// closes that, here as [`::polytime_core::plugin::Site`] closes it one call
+/// further down.
+struct Shaping<'a, G>
+where
+    G: Guard + ?Sized,
+{
+    /// The step being directed.
+    step: &'a Step,
+    /// The live steps either side of it in the same body.
+    beside: Neighbours<'a>,
+    /// What decides whether this step may be lowered.
+    plugin: &'a G,
+    /// What the machine taking this body states it can do.
+    capabilities: &'a Capabilities,
+    /// The record the step belongs to, for a refusal to name its site.
+    record: u32,
 }
 
 /// Answers which way one step moves the frame, by how much, and what bank it
@@ -732,48 +778,62 @@ struct Neighbours<'a> {
 /// writes in a range and refused reads outside it let every atomic accumulate
 /// read wherever it liked. Two `bool`s read off the three, and the refusal
 /// names which half was declined.
-fn shape_of<G>(
-    step: &Step,
-    beside: Neighbours<'_>,
-    plugin: &G,
-    capabilities: &Capabilities,
-    record: u32,
-) -> Result<Shape>
+///
+/// The registry's memory column has two shapes and only one of them is bounded
+/// here. A fixed-width access names a [`Span`], which is what
+/// `admits_access` and `admits_write` are declared to take; a **counted run**
+/// names none, because its length arrives in a register and is not a fact
+/// about the instruction. So the four counted-run rows pass through this with
+/// `admits_opcode` asked and neither range permission asked at all, and no
+/// guard in this tree can bound where a `memcpy` writes. That is not something
+/// this crate can close: it is a method `::polytime_core::plugin::Guard` does
+/// not declare, and the parameters it would take (a base register and a count
+/// register) are not numbers a walk holds. It is measured rather than papered
+/// over — see the permission adjudication beside this crate's tests — and
+/// refusing every counted run instead would be a default that trades a hole
+/// for a machine handed nothing.
+fn shape_of<G>(named: &Shaping<'_, G>) -> Result<Shape>
 where
     G: Guard + ?Sized,
 {
-    let Neighbours { previous, next } = beside;
+    let &Shaping {
+        step,
+        beside: Neighbours { previous, next },
+        plugin,
+        capabilities,
+        record,
+    } = named;
     if !plugin.admits_opcode(step.opcode) {
-        plugin.refuse(
-            Site {
+        plugin.refuse(Refused {
+            site: Site {
                 function: record,
                 pc: step.pc,
             },
-            Refusal::Opcode,
-        )?;
+            refusal: Refusal::Opcode,
+        })?;
         return Ok(Shape::Refused);
     }
     if let Some(access) = passes::access(step.opcode) {
         let reads = !matches!(access.direction, Direction::Write);
         let writes = !matches!(access.direction, Direction::Read);
         if reads && !plugin.admits_access(step.immediate, access.width) {
-            plugin.refuse(
-                Site {
+            plugin.refuse(Refused {
+                site: Site {
                     function: record,
                     pc: step.pc,
                 },
-                Refusal::Access,
-            )?;
+                refusal: Refusal::Access,
+            })?;
             return Ok(Shape::Refused);
         }
         if writes && !plugin.admits_write(step.immediate, access.width) {
-            plugin.refuse(
-                Site {
+            plugin.refuse(Refused {
+                site: Site {
                     function: record,
                     pc: step.pc,
                 },
-                Refusal::Write,
-            )?;
+                refusal: Refusal::Write,
+            })?;
             return Ok(Shape::Refused);
         }
         return Ok(match access.direction {
@@ -785,23 +845,23 @@ where
         let reads = !matches!(access.direction, Direction::Write);
         let writes = !matches!(access.direction, Direction::Read);
         if reads && !plugin.admits_access(step.immediate, access.width) {
-            plugin.refuse(
-                Site {
+            plugin.refuse(Refused {
+                site: Site {
                     function: record,
                     pc: step.pc,
                 },
-                Refusal::Access,
-            )?;
+                refusal: Refusal::Access,
+            })?;
             return Ok(Shape::Refused);
         }
         if writes && !plugin.admits_write(step.immediate, access.width) {
-            plugin.refuse(
-                Site {
+            plugin.refuse(Refused {
+                site: Site {
                     function: record,
                     pc: step.pc,
                 },
-                Refusal::Write,
-            )?;
+                refusal: Refusal::Write,
+            })?;
             return Ok(Shape::Refused);
         }
         return Ok(match access.direction {
@@ -876,13 +936,13 @@ where
                 Shape::MultiplyAccumulate
             } else {
                 let Some(pair) = compose::fused(opcode) else {
-                    plugin.refuse(
-                        Site {
+                    plugin.refuse(Refused {
+                        site: Site {
                             function: record,
                             pc: step.pc,
                         },
-                        Refusal::Shape,
-                    )?;
+                        refusal: Refusal::Shape,
+                    })?;
                     bail!(
                         Unsupported,
                         "no multiply and add answer the accumulate spelled {}",
@@ -897,13 +957,13 @@ where
                 OperandLayout::Record => Shape::Call(0),
                 OperandLayout::RegistersTarget(named) => Shape::Call(named),
                 _ => {
-                    plugin.refuse(
-                        Site {
+                    plugin.refuse(Refused {
+                        site: Site {
                             function: record,
                             pc: step.pc,
                         },
-                        Refusal::Shape,
-                    )?;
+                        refusal: Refusal::Shape,
+                    })?;
                     bail!(
                         Unsupported,
                         "a direct call is spelled {} and carries no schema a \
@@ -934,13 +994,13 @@ where
                 {
                     Shape::BinaryConstant
                 } else if step.regs[0] == step.regs[1] {
-                    plugin.refuse(
-                        Site {
+                    plugin.refuse(Refused {
+                        site: Site {
                             function: record,
                             pc: step.pc,
                         },
-                        Refusal::Shape,
-                    )?;
+                        refusal: Refusal::Shape,
+                    })?;
                     bail!(
                         Unsupported,
                         "this machine folds no immediate, and a step that \
@@ -949,13 +1009,13 @@ where
                     )
                 } else {
                     let Some(widened) = compose::register_form(opcode) else {
-                        plugin.refuse(
-                        Site {
+                        plugin.refuse(Refused {
+                        site: Site {
                             function: record,
                             pc: step.pc,
                         },
-                        Refusal::Shape,
-                    )?;
+                        refusal: Refusal::Shape,
+                    })?;
                         bail!(
                             Unsupported,
                             "no register-operand form answers {}",
@@ -967,13 +1027,13 @@ where
             } else if ::polyasm_format::transfer::branches(step.opcode) {
                 Shape::Branch
             } else {
-                plugin.refuse(
-                    Site {
+                plugin.refuse(Refused {
+                    site: Site {
                         function: record,
                         pc: step.pc,
                     },
-                    Refusal::Shape,
-                )?;
+                    refusal: Refusal::Shape,
+                })?;
                 bail!(
                     Unsupported,
                     "this backend directs no step spelled {}",
@@ -1003,21 +1063,28 @@ where
     skip(bodies, body, plugin, machine, scratch),
     err(Display),
 ))]
-pub fn direct<M, G>(
-    bodies: &Bodies,
-    body: &Body,
-    plugin: &G,
-    machine: &mut M,
-    scratch: &mut Vec<(u32, Shape)>,
-    placed: &[Placed],
-    here: usize,
-) -> Result<u32>
+pub fn direct<M, G>(named: Directing<'_, '_, M, G>) -> Result<u32>
 where
     M: Machine + ?Sized,
     G: Guard + ?Sized,
 {
+    let Directing {
+        bodies,
+        body,
+        plugin,
+        machine,
+        scratch,
+        placed,
+        here,
+    } = named;
     let capabilities = machine.capabilities();
-    plan::<G>(bodies, body, plugin, &capabilities, scratch)?;
+    plan::<G>(Planning {
+        bodies,
+        body,
+        plugin,
+        capabilities: &capabilities,
+        plan: scratch,
+    })?;
     let mut ordinals = Vec::new();
     let mut ordinal = 0_u32;
     for (index, shape) in scratch.iter() {
@@ -1034,57 +1101,91 @@ where
         Ok(*ordinal)
     };
 
+    let walking = Walking {
+        bodies,
+        plan: scratch,
+        width: M::REGISTERS,
+    };
     let mut arriving = Vec::new();
     let mut leaving = Vec::new();
-    self::liveness(bodies, scratch, M::REGISTERS, &mut arriving, &mut leaving)?;
+    self::liveness(Liveness {
+        walking,
+        arriving: &mut arriving,
+        leaving: &mut leaving,
+    })?;
     let mut joined = Vec::new();
-    self::arrivals(bodies, scratch, &mut joined)?;
+    self::arrivals(Arrivals {
+        bodies,
+        plan: scratch,
+        joined: &mut joined,
+    })?;
     let mut narrow = Vec::new();
-    self::narrowed(bodies, scratch, M::REGISTERS, &mut narrow)?;
+    self::narrowed(Narrowing {
+        walking,
+        narrow: &mut narrow,
+    })?;
     let mut chained = Vec::new();
-    self::chained(bodies, scratch, M::REGISTERS, &arriving, &mut chained)?;
+    self::chained(Chaining {
+        walking,
+        arriving: &arriving,
+        chained: &mut chained,
+    })?;
 
-    machine.pressure(self::touching(bodies, scratch, M::REGISTERS)?);
+    machine.pressure(self::touching(&walking)?);
     machine.open(body.record)?;
     let mut at_cell = Vec::new();
-    machine.promote(self::promotable(
-        bodies,
-        scratch,
-        M::REGISTERS,
-        &mut at_cell,
-    )?);
-    machine.resident(self::residents(bodies, scratch, M::REGISTERS)?)?;
+    machine.promote(self::promotable(Promoting {
+        walking,
+        at_cell: &mut at_cell,
+    })?);
+    machine.resident(self::residents(&walking)?)?;
     let mut directives = 0_u32;
     for (position, (index, shape)) in scratch.iter().enumerate() {
         let Some(step) = bodies.steps().get(index.to_usize()) else {
             bail!(InvalidData, "a planned step names nothing in the arena")
         };
-        held::<G>(step, M::REGISTERS, body.record, plugin)?;
+        held::<G>(&Holding {
+            step,
+            registers: M::REGISTERS,
+            record: body.record,
+            plugin,
+        })?;
+        let Some(read) = Beside::at(&Parallel {
+            arriving: &arriving,
+            leaving: &leaving,
+            joined: &joined,
+            narrow: &narrow,
+            at_cell: &at_cell,
+            chained: &chained,
+            position,
+        }) else {
+            bail!(
+                InvalidData,
+                "a planned step at {position} is answered by no decision, so \
+                 a pass filled its answers for fewer steps than the plan holds"
+            )
+        };
         machine.at_pc(step.pc);
         if step.landed {
             let Some((_, ordinal)) = ordinals.get(position).copied() else {
                 bail!(InvalidData, "a landing is planned with no ordinal")
             };
-            machine.live(
-                arriving.get(position).copied().unwrap_or(EVERY_REGISTER),
-            );
-            match joined.get(position).copied().unwrap_or(true) {
+            machine.live(read.arriving);
+            match read.joined {
                 true => machine.joined(),
                 false => machine.entered_once(),
             }
-            machine.counted(narrow.get(position).copied().unwrap_or_default());
+            machine.counted(read.narrow);
             machine.emit_label(ordinal)?;
             directives += 1;
         }
-        machine.live(leaving.get(position).copied().unwrap_or(EVERY_REGISTER));
-        machine.reaching(
-            arriving.get(position).copied().unwrap_or(EVERY_REGISTER),
-        );
-        match at_cell.get(position).copied().unwrap_or(false) {
+        machine.live(read.leaving);
+        machine.reaching(read.arriving);
+        match read.at_cell {
             true => machine.at_cell(),
             false => machine.off_cell(),
         }
-        match chained.get(position).copied().unwrap_or(true) {
+        match read.chained {
             true => machine.on_chain(),
             false => machine.off_chain(),
         }
@@ -1200,7 +1301,10 @@ where
                             aux: value,
                             wide: None,
                             target: Some(named(steps::program_target(
-                                *arm, held,
+                                steps::Rebasing {
+                                    index: *arm,
+                                    window: held,
+                                },
                             ))?),
                             ..spelled
                         },
@@ -1212,7 +1316,10 @@ where
                         opcode: TABLE_DEFAULT,
                         wide: None,
                         target: Some(named(steps::program_target(
-                            *last, held,
+                            steps::Rebasing {
+                                index: *last,
+                                window: held,
+                            },
                         ))?),
                         ..spelled
                     },
@@ -1239,7 +1346,10 @@ where
             }
             Shape::Refused => machine.emit_trap(Trapped {
                 refusal: ::polyasm_format::fault::Refusal::Unsupported,
-                site: step.pc,
+                site: Site {
+                    function: body.record,
+                    pc: step.pc,
+                },
             })?,
             Shape::FramePointer
             | Shape::ReturnAddress
@@ -1271,6 +1381,49 @@ where
     }
     machine.close()?;
     Ok(directives)
+}
+
+/// Everything [`direct`] is handed to walk one body into one machine.
+///
+/// Seven fields, and `here` is a bare `usize` that was the last of them: a
+/// call that put a placement's own index where the count before it belonged
+/// would have every direct call in the body decide "this record is elsewhere"
+/// against the wrong machine, and the whole of what refuses that now is the
+/// field's name.
+pub struct Directing<'a, 'p, M, G>
+where
+    M: Machine + ?Sized,
+    G: Guard + ?Sized,
+{
+    /// Every body of the program, and the arenas they name.
+    pub bodies: &'a Bodies,
+    /// The body being walked.
+    pub body: &'a Body,
+    /// What decides which of its steps may be lowered at all.
+    pub plugin: &'a G,
+    /// The machine each surviving step is directed into.
+    pub machine: &'p mut M,
+    /// Where the plan is built, reused across bodies so nothing reallocates.
+    pub scratch: &'p mut Vec<(u32, Shape)>,
+    /// Where every record of the program was placed.
+    pub placed: &'a [Placed],
+    /// Which member of the placement this machine is.
+    pub here: usize,
+}
+
+/// Everything [`demands`] reads about one body.
+pub struct Demanding<'a, G>
+where
+    G: Guard + ?Sized,
+{
+    /// Every body of the program, and the arenas they name.
+    pub bodies: &'a Bodies,
+    /// The body whose demands are being answered.
+    pub body: &'a Body,
+    /// What states what it has established about that body.
+    pub plugin: &'a G,
+    /// What the image itself asked for.
+    pub requested: Attributes,
 }
 
 /// Every guest register at once, which is what this walk answers where it
@@ -1359,14 +1512,18 @@ const fn surrenders(shape: &Shape) -> bool {
 /// two. Named, that day is a compile error rather than a register cache
 /// quietly holding half of what it should.
 #[inline]
-fn integer_bit(naming: Naming<'_>, slot: usize) -> u32 {
-    let banks: Banks = naming.step.opcode.banks();
+fn integer_bit(named: &Slot<'_>) -> u32 {
+    let &Slot {
+        naming: Naming { step, file },
+        slot,
+    } = named;
+    let banks: Banks = step.opcode.banks();
     let named = banks.slots().get(slot).copied().flatten();
-    let Some(register) = naming.step.regs.get(slot).copied() else {
+    let Some(register) = step.regs.get(slot).copied() else {
         return 0;
     };
     match named {
-        Some(Bank::Integer) if usize::from(register) < naming.file => {
+        Some(Bank::Integer) if usize::from(register) < file => {
             1_u32 << u32::from(register)
         }
         Some(Bank::Integer) | Some(Bank::Float) | Some(Bank::Vector) | None => {
@@ -1407,6 +1564,181 @@ struct Naming<'a> {
     file: usize,
 }
 
+/// One slot of one step, held against the file it must name a register in.
+///
+/// [`integer_bit`] took the naming and the slot side by side, and the slot is
+/// the third `usize` in a row through this file. Named, a caller cannot hand
+/// the file width where the slot index belongs.
+#[derive(Copy, Clone, Debug)]
+struct Slot<'a> {
+    /// The step and the width of the file its registers are held against.
+    naming: Naming<'a>,
+    /// Which operand slot of that step is being read.
+    slot: usize,
+}
+
+/// One step of a plan, beside what the walk directs it as.
+///
+/// The pair every reading of a step's register traffic starts from. Both are
+/// references and the compiler tells them apart, but they were spelled side by
+/// side in five functions and a caller reading the shape of the *previous*
+/// step out of one plan and the step out of another type-checks in every one.
+#[derive(Copy, Clone, Debug)]
+struct Directed<'a> {
+    /// What the step is directed as.
+    shape: &'a Shape,
+    /// The step itself.
+    step: &'a Step,
+}
+
+/// One directed step held against the register file a machine answers.
+///
+/// The width is a `usize` and the third bare parameter in a row through this
+/// file, which is what [`Slot`] closes one call further in.
+#[derive(Copy, Clone, Debug)]
+struct Moving<'a> {
+    /// The step and what it is directed as.
+    directed: Directed<'a>,
+    /// How many registers the machine's integer file holds.
+    width: usize,
+}
+
+/// What one directed step carries forward, held against what it was handed.
+#[derive(Copy, Clone, Debug)]
+struct Carrying<'a> {
+    /// The step and what it is directed as.
+    directed: Directed<'a>,
+    /// How far the frame this body opened reaches.
+    frame_bytes: i64,
+    /// What each register is known to hold where this step is arrived at.
+    known: &'a [Known],
+}
+
+/// One plan, and the file width every answer over it is computed against.
+///
+/// The three things every pass over a directed plan reads. They stood as three
+/// bare parameters in nine functions here, and the width is a `usize` beside a
+/// slice whose length is also a count of steps.
+#[derive(Copy, Clone, Debug)]
+struct Walking<'a> {
+    /// Every body of the program, and the arenas they name.
+    bodies: &'a Bodies,
+    /// The surviving steps of one body, in the order the record spells them.
+    plan: &'a [(u32, Shape)],
+    /// How many registers the machine taking this body carries.
+    width: usize,
+}
+
+/// The plan [`liveness`] runs over, and the two sets it fills.
+///
+/// `arriving` and `leaving` are both `&mut Vec<u32>` and stood adjacent in the
+/// parameter list, which is the one shape in this crate that no compiler
+/// anywhere refuses: a call with the two the other way round hands every later
+/// reader the set live *after* a step where the set live *before* it belongs,
+/// and a machine writes back registers nothing reads while dropping ones the
+/// next step needs. Named, that call cannot be written.
+struct Liveness<'a, 'p> {
+    /// The plan the sets are computed over.
+    walking: Walking<'a>,
+    /// Filled with what is live where each step is arrived at.
+    arriving: &'p mut Vec<u32>,
+    /// Filled with what is live after each step.
+    leaving: &'p mut Vec<u32>,
+}
+
+/// The plan [`chained`] runs over, what it was told, and what it fills.
+struct Chaining<'a, 'p> {
+    /// The plan the answer is computed over.
+    walking: Walking<'a>,
+    /// What is live where each step is arrived at, as [`liveness`] answered.
+    arriving: &'a [u32],
+    /// Filled with whether each step sits on a chain a loop carries round.
+    chained: &'p mut Vec<bool>,
+}
+
+/// The plan [`arrivals`] runs over, and what it fills.
+///
+/// No width, because nothing here reads one: whether more than one edge
+/// reaches a step is a fact about the plan's transfers and not about the file
+/// a machine carries.
+struct Arrivals<'a, 'p> {
+    /// Every body of the program, and the arenas they name.
+    bodies: &'a Bodies,
+    /// The surviving steps of one body, in the order the record spells them.
+    plan: &'a [(u32, Shape)],
+    /// Filled with whether more than one edge arrives at each step.
+    joined: &'p mut Vec<bool>,
+}
+
+/// The plan [`narrowed`] runs over, and what it fills.
+struct Narrowing<'a, 'p> {
+    /// The plan the answer is computed over.
+    walking: Walking<'a>,
+    /// Filled with the narrowed register set each landing is counted with.
+    narrow: &'p mut Vec<u32>,
+}
+
+/// The plan [`promotable`] runs over, and what it fills.
+struct Promoting<'a, 'p> {
+    /// The plan the answer is computed over.
+    walking: Walking<'a>,
+    /// Filled with whether each step addresses a cell the walk proved.
+    at_cell: &'p mut Vec<bool>,
+}
+
+/// One position of a plan, and where the positions it reaches are written.
+///
+/// `indices` and `position` are a slice and an index into the numbering that
+/// slice spells, and they stood beside one another with nothing but their
+/// types between them.
+struct Successors<'a, 'p> {
+    /// Every body of the program, and the arenas they name.
+    bodies: &'a Bodies,
+    /// The surviving steps of one body, in the order the record spells them.
+    plan: &'a [(u32, Shape)],
+    /// The step index each planned position names, in ascending order.
+    indices: &'a [u32],
+    /// Which position of the plan is being left.
+    position: usize,
+    /// Filled with the positions that position reaches.
+    into: &'p mut Vec<usize>,
+}
+
+/// The positions [`reaches`] starts from, and where what it reached is marked.
+///
+/// `indices` is a numbering of steps and `from` a set of positions in that
+/// numbering. Both are slices of an unsigned integer, they stood side by side,
+/// and a call with them the other way round walks the plan from whichever
+/// positions the *step numbers* happened to name.
+struct Reaching<'a, 'p> {
+    /// Every body of the program, and the arenas they name.
+    bodies: &'a Bodies,
+    /// The surviving steps of one body, in the order the record spells them.
+    plan: &'a [(u32, Shape)],
+    /// The step index each planned position names, in ascending order.
+    indices: &'a [u32],
+    /// The positions the walk starts from.
+    from: &'a [usize],
+    /// A position the walk may not pass through, where there is one.
+    blocked: Option<usize>,
+    /// Marked at every position the walk reached.
+    seen: &'p mut Vec<bool>,
+}
+
+/// The plan [`settles`] runs the fixed point over, and the two it fills.
+struct Settling<'a, 'p> {
+    /// The plan the fixed point runs over.
+    walking: Walking<'a>,
+    /// The step index each planned position names, in ascending order.
+    indices: &'a [u32],
+    /// How far the frame this body opened reaches.
+    frame_bytes: i64,
+    /// Filled with what each register is known to hold at each position.
+    states: &'p mut Vec<Vec<Known>>,
+    /// Marked at every position the fixed point reached.
+    visited: &'p mut Vec<bool>,
+}
+
 /// Answers the integer registers one step reads and the ones it writes.
 ///
 /// The directions are the ones the emission below acts on, read off the same
@@ -1421,8 +1753,15 @@ struct Naming<'a> {
 /// writes a register would have every later reader believe the old value
 /// survived it, and the catch-all would have said so without anybody writing
 /// it down. Named, the shape that joins is a compile error here.
-fn traffic(shape: &Shape, step: &Step, width: usize) -> Traffic {
-    let bit = |slot: usize| integer_bit(Naming { step, file: width }, slot);
+fn traffic(named: &Moving<'_>) -> Traffic {
+    let &Moving {
+        directed: Directed { shape, step },
+        width,
+    } = named;
+    let bit = |slot: usize| integer_bit(&Slot {
+        naming: Naming { step, file: width },
+        slot,
+    });
     match shape {
         Shape::Folded | Shape::Jump => Traffic {
             reads: 0,
@@ -1499,13 +1838,16 @@ fn traffic(shape: &Shape, step: &Step, width: usize) -> Traffic {
 /// moves. A single sweep answers this wrongly wherever a register is written
 /// and read inside one turn of a loop: the read is reached again through the
 /// back edge, and only the write that kills it before that read says so.
-fn liveness(
-    bodies: &Bodies,
-    plan: &[(u32, Shape)],
-    width: usize,
-    into: &mut Vec<u32>,
-    out: &mut Vec<u32>,
-) -> Result<()> {
+fn liveness(named: Liveness<'_, '_>) -> Result<()> {
+    let Liveness {
+        walking: Walking {
+            bodies,
+            plan,
+            width,
+        },
+        arriving: into,
+        leaving: out,
+    } = named;
     let steps = plan.len();
     into.clear();
     out.clear();
@@ -1528,7 +1870,10 @@ fn liveness(
                 reads: EVERY_REGISTER,
                 writes: 0,
             },
-            false => self::traffic(shape, step, width),
+            false => self::traffic(&Moving {
+                directed: Directed { shape, step },
+                width,
+            }),
         };
         read.push(moved.reads);
         written.push(moved.writes);
@@ -1642,13 +1987,16 @@ fn liveness(
 ///
 /// A width this walk cannot spell one bit per register for answers every
 /// position chained, which leaves the machine exactly where it was.
-fn chained(
-    bodies: &Bodies,
-    plan: &[(u32, Shape)],
-    width: usize,
-    arriving: &[u32],
-    into: &mut Vec<bool>,
-) -> Result<()> {
+fn chained(named: Chaining<'_, '_>) -> Result<()> {
+    let Chaining {
+        walking: Walking {
+            bodies,
+            plan,
+            width,
+        },
+        arriving,
+        chained: into,
+    } = named;
     let steps = plan.len();
     into.clear();
     into.resize(steps, true);
@@ -1672,7 +2020,10 @@ fn chained(
                 reads: EVERY_REGISTER,
                 writes: 0,
             },
-            false => self::traffic(shape, step, width),
+            false => self::traffic(&Moving {
+                directed: Directed { shape, step },
+                width,
+            }),
         };
         read.push(moved.reads);
         written.push(moved.writes);
@@ -1680,7 +2031,13 @@ fn chained(
 
     let mut next = Vec::new();
     for tail in 0..steps {
-        self::successors(bodies, plan, &indices, tail, &mut next)?;
+        self::successors(Successors {
+            bodies,
+            plan,
+            indices: &indices,
+            position: tail,
+            into: &mut next,
+        })?;
         for head in next.iter() {
             if *head > tail {
                 continue;
@@ -1746,15 +2103,16 @@ fn chained(
 /// to a machine that spells no divide, because nothing held this list to that
 /// one. The format's judge already states the family is exactly these eight,
 /// so the read is the declaration and the copy is gone.
-pub fn demands<G>(
-    bodies: &Bodies,
-    body: &Body,
-    plugin: &G,
-    requested: Attributes,
-) -> Demands
+pub fn demands<G>(named: &Demanding<'_, G>) -> Demands
 where
     G: Guard + ?Sized,
 {
+    let &Demanding {
+        bodies,
+        body,
+        plugin,
+        requested,
+    } = named;
     let mut answer = Demands {
         record: Some(body.record),
         requested,
@@ -1820,10 +2178,16 @@ where
 /// naming register sixty-three, which no step of them does. An unnamed slot
 /// decodes as zero and is skipped here rather than compared, so the only
 /// numbers this reaches are the ones the format calls registers.
-fn held<G>(step: &Step, registers: usize, record: u32, plugin: &G) -> Result<()>
+fn held<G>(named: &Holding<'_, G>) -> Result<()>
 where
     G: Guard + ?Sized,
 {
+    let &Holding {
+        step,
+        registers,
+        record,
+        plugin,
+    } = named;
     let banks: &Banks = &step.opcode.banks();
     if banks
         .slots()
@@ -1832,13 +2196,13 @@ where
         .filter(|(bank, _)| bank.is_some())
         .any(|(_, register)| usize::from(*register) >= registers)
     {
-        plugin.refuse(
-            Site {
+        plugin.refuse(Refused {
+            site: Site {
                 function: record,
                 pc: step.pc,
             },
-            Refusal::File,
-        )?;
+            refusal: Refusal::File,
+        })?;
         bail!(
             InvalidInput,
             "a step names a register past the end of the file this machine \
@@ -1846,6 +2210,99 @@ where
         )
     }
     Ok(())
+}
+
+/// Everything [`held`] reads.
+///
+/// `registers` and `record` are both plain counts and stood beside one another
+/// as bare parameters, so a call with the two the other way round held the
+/// step's registers against a record number and refused, or admitted, whatever
+/// that comparison happened to say. Named, neither can arrive where the other
+/// belongs.
+struct Holding<'a, G>
+where
+    G: Guard + ?Sized,
+{
+    /// The step whose register numbers are being held to the file.
+    step: &'a Step,
+    /// How many registers the machine taking this body carries.
+    registers: usize,
+    /// The record the step belongs to, for a refusal to name its site.
+    record: u32,
+    /// What is told which step named a register the file has not got.
+    plugin: &'a G,
+}
+
+/// The per-step answers every pass over a plan wrote, read at one position.
+///
+/// Each of these is filled to `plan.len()` by the pass that answers it, so a
+/// position the plan holds is a position every one of them holds. Reading them
+/// through `get` and substituting a value where the answer is missing said the
+/// opposite: it turned a pass that had answered for fewer steps than the plan
+/// carries into a machine directed with `EVERY_REGISTER` live, an unwritten
+/// count of zero, and a step off the chain — six decisions invented at the one
+/// place that could have said the passes and the plan had come apart.
+struct Parallel<'a> {
+    /// What is live where each step is arrived at.
+    arriving: &'a [u32],
+    /// What is live after each step.
+    leaving: &'a [u32],
+    /// Whether more than one edge arrives at each step.
+    joined: &'a [bool],
+    /// The narrowed register set each landing is counted with.
+    narrow: &'a [u32],
+    /// Whether each step addresses a cell the walk proved.
+    at_cell: &'a [bool],
+    /// Whether each step sits on a chain a loop carries round.
+    chained: &'a [bool],
+    /// The position in the plan all six are read at.
+    position: usize,
+}
+
+/// One position's worth of [`Parallel`], read as one answer or none.
+///
+/// Six reads and one absence. A position missing from any one of the six is
+/// the passes and the plan having come apart, and there is nothing to direct
+/// after that; answering `None` once is what lets the caller say so in one
+/// refusal instead of six substitutions nobody sees.
+#[derive(Copy, Clone, Debug)]
+struct Beside {
+    /// What is live where this step is arrived at.
+    arriving: u32,
+    /// What is live after this step.
+    leaving: u32,
+    /// Whether more than one edge arrives here.
+    joined: bool,
+    /// The narrowed register set this landing is counted with.
+    narrow: u32,
+    /// Whether this step addresses a cell the walk proved.
+    at_cell: bool,
+    /// Whether this step sits on a chain a loop carries round.
+    chained: bool,
+}
+
+impl Beside {
+    /// Reads one position out of every pass's answer, or none.
+    #[inline]
+    fn at(named: &Parallel<'_>) -> Option<Self> {
+        let &Parallel {
+            arriving,
+            leaving,
+            joined,
+            narrow,
+            at_cell,
+            chained,
+            position,
+        } = named;
+        Some(Self {
+            arriving: arriving.get(position).copied()?,
+            leaving: leaving.get(position).copied()?,
+            joined: joined.get(position).copied()?,
+            narrow: narrow.get(position).copied()?,
+            at_cell: at_cell.get(position).copied()?,
+            chained: chained.get(position).copied()?,
+        })
+    }
 }
 
 /// The machine that writes nothing down and counts what it is asked for.
@@ -2077,8 +2534,17 @@ const fn foreign(shape: &Shape) -> bool {
 /// call every frame address escaped. The shapes it cannot name each read a
 /// bounded list, and a frame opening or closing reads the stack pointer
 /// without letting it out, which is why those two answer nothing at all.
-fn escapes_through(shape: &Shape, step: &Step, width: usize) -> u32 {
-    let bit = |slot: usize| integer_bit(Naming { step, file: width }, slot);
+fn escapes_through(named: &Moving<'_>) -> u32 {
+    let &Moving {
+        directed: Directed { shape, step },
+        width,
+    } = named;
+    let bit = |slot: usize| {
+        integer_bit(&Slot {
+            naming: Naming { step, file: width },
+            slot,
+        })
+    };
     match shape {
         Shape::FrameOpen(_)
         | Shape::FrameClose(_)
@@ -2128,7 +2594,11 @@ fn escapes_through(shape: &Shape, step: &Step, width: usize) -> u32 {
         | Shape::Shuffle
         | Shape::Store
         | Shape::Unary
-        | Shape::Vector => traffic(shape, step, width).reads,
+        | Shape::Vector => traffic(&Moving {
+            directed: Directed { shape, step },
+            width,
+        })
+        .reads,
     }
 }
 
@@ -2138,8 +2608,17 @@ fn escapes_through(shape: &Shape, step: &Step, width: usize) -> u32 {
 /// A shape [`foreign`] answers for is left out: what it writes is the
 /// callee's answer, and no promoted access is reachable from one, so nothing
 /// a promotion rests on can read what it left.
-fn writes_of(shape: &Shape, step: &Step, width: usize) -> u32 {
-    let bit = |slot: usize| integer_bit(Naming { step, file: width }, slot);
+fn writes_of(named: &Moving<'_>) -> u32 {
+    let &Moving {
+        directed: Directed { shape, step },
+        width,
+    } = named;
+    let bit = |slot: usize| {
+        integer_bit(&Slot {
+            naming: Naming { step, file: width },
+            slot,
+        })
+    };
     match shape {
         Shape::AddWide | Shape::MultiplyWide => bit(0) | bit(1),
         Shape::Fence
@@ -2178,7 +2657,11 @@ fn writes_of(shape: &Shape, step: &Step, width: usize) -> u32 {
         | Shape::Shuffle
         | Shape::Store
         | Shape::Unary
-        | Shape::Vector => traffic(shape, step, width).writes,
+        | Shape::Vector => traffic(&Moving {
+            directed: Directed { shape, step },
+            width,
+        })
+        .writes,
     }
 }
 
@@ -2196,13 +2679,14 @@ fn writes_of(shape: &Shape, step: &Step, width: usize) -> u32 {
 /// silently, and every set built on top of it — reachability, liveness, the
 /// registers a machine is told it may use — would be built on a graph missing
 /// an edge.
-fn successors(
-    bodies: &Bodies,
-    plan: &[(u32, Shape)],
-    indices: &[u32],
-    position: usize,
-    into: &mut Vec<usize>,
-) -> Result<()> {
+fn successors(named: Successors<'_, '_>) -> Result<()> {
+    let Successors {
+        bodies,
+        plan,
+        indices,
+        position,
+        into,
+    } = named;
     into.clear();
     let Some((index, shape)) = plan.get(position) else {
         bail!(InvalidData, "a planned position names no step")
@@ -2224,8 +2708,12 @@ fn successors(
         Shape::Table(_) => {
             let held = bodies.owning(*index);
             for arm in bodies.table(step) {
-                let flat =
-                    held.and_then(|held| steps::program_target(*arm, held));
+                let flat = held.and_then(|held| {
+                    steps::program_target(steps::Rebasing {
+                        index: *arm,
+                        window: held,
+                    })
+                });
                 if let Some(there) = at(flat) {
                     into.push(there);
                 }
@@ -2294,11 +2782,12 @@ fn successors(
 /// dropped: [`successors`] answers `Shape::Jump` and `Shape::Branch` with no
 /// target only where the plan holds no such step, and that is a body this
 /// backend already refuses to emit.
-fn arrivals(
-    bodies: &Bodies,
-    plan: &[(u32, Shape)],
-    into: &mut Vec<bool>,
-) -> Result<()> {
+fn arrivals(named: Arrivals<'_, '_>) -> Result<()> {
+    let Arrivals {
+        bodies,
+        plan,
+        joined: into,
+    } = named;
     into.clear();
     into.resize(plan.len(), false);
     let mut indices = Vec::with_capacity(plan.len());
@@ -2312,7 +2801,13 @@ fn arrivals(
     }
     let mut next = Vec::new();
     for position in 0..plan.len() {
-        self::successors(bodies, plan, &indices, position, &mut next)?;
+        self::successors(Successors {
+            bodies,
+            plan,
+            indices: &indices,
+            position,
+            into: &mut next,
+        })?;
         for there in next.iter() {
             let Some(slot) = counted.get_mut(*there) else {
                 bail!(InvalidData, "a successor names no planned position")
@@ -2342,7 +2837,8 @@ fn arrivals(
 /// instruction selection a second time. The set this answers is therefore
 /// smaller than the truth, which is the direction that costs an instruction
 /// rather than a value.
-fn widening(shape: &Shape, step: &Step) -> bool {
+fn widening(named: &Directed<'_>) -> bool {
+    let &Directed { shape, step } = named;
     matches!(shape, Shape::Unary)
         && matches!(
             step.opcode,
@@ -2382,12 +2878,15 @@ fn widening(shape: &Shape, step: &Step) -> bool {
 ///
 /// A width this walk cannot spell one bit per register for answers the empty
 /// set everywhere, which leaves the machine exactly where it was.
-fn narrowed(
-    bodies: &Bodies,
-    plan: &[(u32, Shape)],
-    width: usize,
-    into: &mut Vec<u32>,
-) -> Result<()> {
+fn narrowed(named: Narrowing<'_, '_>) -> Result<()> {
+    let Narrowing {
+        walking: Walking {
+            bodies,
+            plan,
+            width,
+        },
+        narrow: into,
+    } = named;
     into.clear();
     into.resize(plan.len(), 0);
     if width > u32::BITS.to_usize() {
@@ -2420,14 +2919,21 @@ fn narrowed(
         let carried = match self::surrenders(shape) {
             true => 0,
             false => {
-                let writes = self::traffic(shape, step, width).writes;
-                match self::widening(shape, step) {
+                let directed = Directed { shape, step };
+                let writes = self::traffic(&Moving { directed, width }).writes;
+                match self::widening(&directed) {
                     true => (arriving & !writes) | writes,
                     false => arriving & !writes,
                 }
             }
         };
-        self::successors(bodies, plan, &indices, position, &mut leaving)?;
+        self::successors(Successors {
+            bodies,
+            plan,
+            indices: &indices,
+            position,
+            into: &mut leaving,
+        })?;
         for there in leaving.iter() {
             let Some(seen) = visited.get(*there).copied() else {
                 bail!(InvalidData, "a transfer names a position off the plan")
@@ -2465,14 +2971,15 @@ fn narrowed(
 /// question a promotion rests on: a definition dominates every use exactly
 /// when no use is reachable from the record's first position without passing
 /// it.
-fn reaches(
-    bodies: &Bodies,
-    plan: &[(u32, Shape)],
-    indices: &[u32],
-    from: &[usize],
-    blocked: Option<usize>,
-    seen: &mut Vec<bool>,
-) -> Result<()> {
+fn reaches(named: Reaching<'_, '_>) -> Result<()> {
+    let Reaching {
+        bodies,
+        plan,
+        indices,
+        from,
+        blocked,
+        seen,
+    } = named;
     seen.clear();
     seen.resize(plan.len(), false);
     let mut pending = Vec::new();
@@ -2490,7 +2997,13 @@ fn reaches(
         pending.push(*start);
     }
     while let Some(position) = pending.pop() {
-        self::successors(bodies, plan, indices, position, &mut next)?;
+        self::successors(Successors {
+            bodies,
+            plan,
+            indices,
+            position,
+            into: &mut next,
+        })?;
         for there in next.iter() {
             if Some(*there) == blocked {
                 continue;
@@ -2555,12 +3068,12 @@ struct Reached {
 /// catch-all here would have taken it silently and answered `Known::Nothing`,
 /// which is the right answer, and nobody would have been asked. The next
 /// shape's right answer will not be the one nothing chose.
-fn carries(
-    shape: &Shape,
-    step: &Step,
-    frame_bytes: i64,
-    known: &[Known],
-) -> Known {
+fn carries(named: &Carrying<'_>) -> Known {
+    let &Carrying {
+        directed: Directed { shape, step },
+        frame_bytes,
+        known,
+    } = named;
     let carried = |slot: usize| -> Known {
         let banks: Banks = step.opcode.banks();
         let named = banks.slots().get(slot).copied().flatten();
@@ -2679,15 +3192,18 @@ fn carries(
 /// `visited` answers which positions a path reaches at all. A position no
 /// path reaches executes never, and reading an access off one would promote
 /// on the strength of a step nothing runs.
-fn settles(
-    bodies: &Bodies,
-    plan: &[(u32, Shape)],
-    indices: &[u32],
-    width: usize,
-    frame_bytes: i64,
-    states: &mut Vec<Vec<Known>>,
-    visited: &mut Vec<bool>,
-) -> Result<()> {
+fn settles(named: Settling<'_, '_>) -> Result<()> {
+    let Settling {
+        walking: Walking {
+            bodies,
+            plan,
+            width,
+        },
+        indices,
+        frame_bytes,
+        states,
+        visited,
+    } = named;
     states.clear();
     visited.clear();
     for _ in plan.iter() {
@@ -2714,8 +3230,13 @@ fn settles(
         };
         carried.clear();
         carried.extend_from_slice(state);
-        let answer = self::carries(shape, step, frame_bytes, &carried);
-        let written = self::writes_of(shape, step, width);
+        let directed = Directed { shape, step };
+        let answer = self::carries(&Carrying {
+            directed,
+            frame_bytes,
+            known: &carried,
+        });
+        let written = self::writes_of(&Moving { directed, width });
         for register in 0..width {
             let named = u32::try_from_usize(register)
                 .is_some_and(|slot| written & (1_u32 << slot) != 0);
@@ -2726,7 +3247,13 @@ fn settles(
                 *slot = answer;
             }
         }
-        self::successors(bodies, plan, indices, position, &mut leaving)?;
+        self::successors(Successors {
+            bodies,
+            plan,
+            indices,
+            position,
+            into: &mut leaving,
+        })?;
         for there in leaving.iter() {
             let Some(seen) = visited.get(*there).copied() else {
                 bail!(InvalidData, "a transfer names a position off the plan")
@@ -2779,11 +3306,12 @@ fn settles(
 /// about what this record names. Leaving it out can only make the answer
 /// smaller, and a smaller answer buys a narrower bank, which is the bank
 /// every record had before there was a wider one to buy.
-fn touching(
-    bodies: &Bodies,
-    plan: &[(u32, Shape)],
-    width: usize,
-) -> Result<u32> {
+fn touching(named: &Walking<'_>) -> Result<u32> {
+    let &Walking {
+        bodies,
+        plan,
+        width,
+    } = named;
     if width == 0 || width > u32::BITS.to_usize() {
         return Ok(u32::BITS);
     }
@@ -2795,7 +3323,10 @@ fn touching(
         if self::foreign(shape) || self::surrenders(shape) {
             continue;
         }
-        let moved = self::traffic(shape, step, width);
+        let moved = self::traffic(&Moving {
+            directed: Directed { shape, step },
+            width,
+        });
         named |= moved.reads | moved.writes;
     }
     Ok(named.count_ones())
@@ -2837,11 +3368,12 @@ fn touching(
 /// than it took out, against 40,831 fewer writes, and grew it by 191,666
 /// bytes: the reads a bank owes at an entry are the whole cost and the count
 /// has to clear them.
-fn residents(
-    bodies: &Bodies,
-    plan: &[(u32, Shape)],
-    width: usize,
-) -> Result<u32> {
+fn residents(named: &Walking<'_>) -> Result<u32> {
+    let &Walking {
+        bodies,
+        plan,
+        width,
+    } = named;
     if width == 0 || width > u32::BITS.to_usize() {
         return Ok(0);
     }
@@ -2863,7 +3395,10 @@ fn residents(
         if self::surrenders(shape) {
             continue;
         }
-        let moved = self::traffic(shape, step, width);
+        let moved = self::traffic(&Moving {
+            directed: Directed { shape, step },
+            width,
+        });
         for register in 0..width {
             let named = u32::try_from_usize(register).is_some_and(|slot| {
                 (moved.reads | moved.writes) & (1_u32 << slot) != 0
@@ -2955,12 +3490,13 @@ fn residents(
 /// [`Promoted`] and the machine answers, which is the same division
 /// `at_cell` already draws between what the walk proves and what the machine
 /// recognises.
-fn promotable(
-    bodies: &Bodies,
-    plan: &[(u32, Shape)],
-    width: usize,
-    at_cell: &mut Vec<bool>,
-) -> Result<Option<Promoted>> {
+fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
+    let Promoting { walking, at_cell } = named;
+    let Walking {
+        bodies,
+        plan,
+        width,
+    } = walking;
     at_cell.clear();
     at_cell.resize(plan.len(), false);
     if width == 0 || width > u32::BITS.to_usize() {
@@ -2993,15 +3529,13 @@ fn promotable(
 
     let mut states = Vec::new();
     let mut visited = Vec::new();
-    self::settles(
-        bodies,
-        plan,
-        &indices,
-        width,
+    self::settles(Settling {
+        walking,
+        indices: &indices,
         frame_bytes,
-        &mut states,
-        &mut visited,
-    )?;
+        states: &mut states,
+        visited: &mut visited,
+    })?;
 
     let mut escaped = false;
     let mut reached: Vec<Reached> = Vec::new();
@@ -3016,8 +3550,13 @@ fn promotable(
         let Some(known) = states.get(position) else {
             bail!(InvalidData, "a reached position carries no state")
         };
-        let read = self::escapes_through(shape, step, width);
-        let answer = self::carries(shape, step, frame_bytes, known);
+        let directed = Directed { shape, step };
+        let read = self::escapes_through(&Moving { directed, width });
+        let answer = self::carries(&Carrying {
+            directed,
+            frame_bytes,
+            known,
+        });
 
         if matches!(shape, Shape::Load | Shape::Store) {
             let base = step.regs.get(1).copied().unwrap_or_default();
@@ -3155,12 +3694,25 @@ fn promotable(
         let mut leaving = Vec::new();
         let mut starts = Vec::new();
         for position in sources.iter() {
-            self::successors(bodies, plan, &indices, *position, &mut leaving)?;
+            self::successors(Successors {
+                bodies,
+                plan,
+                indices: &indices,
+                position: *position,
+                into: &mut leaving,
+            })?;
             for there in leaving.iter() {
                 starts.push(*there);
             }
         }
-        self::reaches(bodies, plan, &indices, &starts, None, &mut seen)?;
+        self::reaches(Reaching {
+            bodies,
+            plan,
+            indices: &indices,
+            from: &starts,
+            blocked: None,
+            seen: &mut seen,
+        })?;
         for position in positions.iter() {
             if seen.get(*position).copied().unwrap_or(true) {
                 return Ok(None);

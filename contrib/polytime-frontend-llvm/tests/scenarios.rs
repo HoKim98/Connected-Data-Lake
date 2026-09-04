@@ -184,7 +184,6 @@ fn the_frontend_names_the_language_it_accepts() {
     assert_eq!(LlvmFrontend::default().language(), Some("llvm-ir"));
 }
 
-#[test]
 /// A body that does nothing reserves nothing and still pays its promise.
 ///
 /// This held that such a body never touches the stack pointer, which was a

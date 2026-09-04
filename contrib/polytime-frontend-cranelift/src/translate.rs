@@ -4,8 +4,8 @@ use ::alloc::vec::Vec;
 use ::polyasm_format::{
     Header, SectionKind, encode_container,
     executable::{
-        AbiParam, CallingConvention, Function, Image, InstructionStream,
-        Linkage, Relocation, ScalarType, encode,
+        AbiParam, CallingConvention, DefinedFunction, Function, Image,
+        InstructionStream, Linkage, Relocation, ScalarType, encode,
     },
 };
 use ::polytime_core::{Result, frontend::Frontend, ir::Image as ProgramImage};
@@ -103,16 +103,16 @@ impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
                 ));
             }
             let stream = wire(InstructionStream::new(&answer.records))?;
-            image.push_function(Function::defined(
-                record.name(),
-                Linkage::Export,
-                CallingConvention::Fast,
-                ::alloc::vec![AbiParam::normal(ScalarType::I64)],
-                ::alloc::vec![AbiParam::normal(ScalarType::I64)],
-                self.options.record_alignment,
-                stream,
+            image.push_function(Function::defined(DefinedFunction {
+                alignment: self.options.record_alignment,
+                call_conv: CallingConvention::Fast,
+                linkage: Linkage::Export,
+                name: ::alloc::string::String::from(record.name()),
+                params: ::alloc::vec![AbiParam::normal(ScalarType::I64)],
                 relocations,
-            ));
+                returns: ::alloc::vec![AbiParam::normal(ScalarType::I64)],
+                stream,
+            }));
         }
         Ok(image)
     }

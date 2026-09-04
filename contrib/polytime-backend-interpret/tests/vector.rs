@@ -488,19 +488,16 @@ fn the_declared_vector_rows_this_backend_performs_none_of_are_these() {
             walked.push(opcode);
         }
     }
-    println!(
-        "census\tplace=interpret\tdeclared={}\twalked={}\tunwalked={}",
-        declared.len(),
-        walked.len(),
-        unwalked.len()
-    );
-
     assert_eq!(
         walked.len(),
         SETTLED.len().saturating_sub(WIDER_THAN_ONE_REGISTER_OF_LANES),
         "the rows this walk sees run are not the settled set less the lane \
          orders nothing writes down, so this walk is refusing rows for its \
-         own reasons and its count of the rest says nothing",
+         own reasons and its count of the rest says nothing: {} declared, {} \
+         walked, {} unwalked",
+        declared.len(),
+        walked.len(),
+        unwalked.len(),
     );
     assert_eq!(
         unwalked,
@@ -641,14 +638,10 @@ fn placed(body: &mut Body, opcode: Opcode) {
         OperandLayout::ThreeRegistersU8 => {
             body.three_registers_lane(opcode, 1, 2, 3, 0);
         }
-        OperandLayout::AddressOffset => {
-            match access(opcode).map(|shape| shape.direction) {
-                Some(::polyasm_format::access::Direction::Write) => {
-                    body.vector_store(opcode, 1, 0, 2);
-                }
-                _ => body.vector_load(opcode, 1, 2, 0),
-            }
+        OperandLayout::AddressOffsetStore => {
+            body.vector_store(opcode, 1, 0, 2);
         }
+        OperandLayout::AddressOffsetLoad => body.vector_load(opcode, 1, 2, 0),
         other => panic!("{opcode:?} carries the unexpected schema {other:?}"),
     }
 }
@@ -1171,9 +1164,7 @@ fn shifted(held: &[u8], lane: impl Fn(u8) -> u8) -> Vec<u8> {
 /// is are the registry's two numbers, and a fixture carrying its own copy
 /// would agree with itself while the walk read something else.
 fn lane_shape(opcode: Opcode) -> Lane {
-    packed(opcode)
-        .and_then(|shape| shape.lane)
-        .expect("a lane row declares the lane it indexes")
+    packed(opcode).expect("a lane row declares the lane it indexes")
 }
 
 /// Answers the register file one slot of one row names.
@@ -1465,7 +1456,7 @@ fn the_vector_files_own_move_copies_whatever_a_register_holds() {
 fn a_lane_index_past_the_count_the_register_holds_is_refused() {
     let width = width_of(Opcode::VectorLoadX128);
     for opcode in THE_LANE_ROWS {
-        let Some(lane) = packed(opcode).and_then(|shape| shape.lane) else {
+        let Some(lane) = packed(opcode) else {
             continue;
         };
         let beyond = lane.lanes;

@@ -21,7 +21,7 @@ use crate::{
         Access,
         AddressFamily::{Guarded, Indexed, Offset, Zero},
         Direction::{Read, ReadModifyWrite, Write},
-        Packing, Run,
+        AtomicAccess, FloatAccess, IntegerAccess, Packing, Run,
         Span::{Eight, Four, One, Sixteen, SixtyFour, ThirtyTwo, Two},
         Touch, atomic, compares, copies, fills, float, integer, vector,
     },
@@ -478,154 +478,204 @@ macro_rules! opcode_registry {
                 Xulteq32 = 4223 => PackedRegisters => integers(3) => None;
                 XLoad8U32O32 = 4224 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,4, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 4, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XLoad8S32O32 = 4225 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,4, One, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 4, width: One,
+                        signed: true, order: ByteOrder::Little });
                 XLoad16LeU32O32 = 4226 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,4, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 4, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XLoad16LeS32O32 = 4227 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,4, Two, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 4, width: Two,
+                        signed: true, order: ByteOrder::Little });
                 XLoad32LeO32 = 4228 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,4, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 4, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XLoad64LeO32 = 4229 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,4, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 4, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 XStore8O32 = 4230 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Write, Offset,4, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Offset, address_bytes: 4, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XStore16LeO32 = 4231 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Write, Offset,4, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Offset, address_bytes: 4, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XStore32LeO32 = 4232 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Write, Offset,4, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Offset, address_bytes: 4, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XStore64LeO32 = 4233 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Write, Offset,4, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Offset, address_bytes: 4, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 XLoad8U32Z = 4234 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Zero, 4, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Zero, address_bytes: 4, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XLoad8S32Z = 4235 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Zero, 4, One, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Zero, address_bytes: 4, width: One,
+                        signed: true, order: ByteOrder::Little });
                 XLoad16LeU32Z = 4236 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Zero, 4, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Zero, address_bytes: 4, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XLoad16LeS32Z = 4237 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Zero, 4, Two, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Zero, address_bytes: 4, width: Two,
+                        signed: true, order: ByteOrder::Little });
                 XLoad32LeZ = 4238 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Zero, 4, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Zero, address_bytes: 4, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XLoad64LeZ = 4239 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Zero, 4, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Zero, address_bytes: 4, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 XStore8Z = 4240 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Zero, 4, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Zero, address_bytes: 4, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XStore16LeZ = 4241 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Zero, 4, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Zero, address_bytes: 4, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XStore32LeZ = 4242 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Zero, 4, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Zero, address_bytes: 4, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XStore64LeZ = 4243 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(Write, Zero, 4, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Zero, address_bytes: 4, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 XLoad8U32G32 = 4244 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,4, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 4, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XLoad8S32G32 = 4245 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,4, One, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 4, width: One,
+                        signed: true, order: ByteOrder::Little });
                 XLoad16LeU32G32 = 4246 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,4, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 4, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XLoad16LeS32G32 = 4247 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,4, Two, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 4, width: Two,
+                        signed: true, order: ByteOrder::Little });
                 XLoad32LeG32 = 4248 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,4, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 4, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XLoad64LeG32 = 4249 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,4, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 4, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 XStore8G32 = 4250 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Write, Guarded,4, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Guarded, address_bytes: 4, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XStore16LeG32 = 4251 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Write, Guarded,4, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Guarded, address_bytes: 4, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XStore32LeG32 = 4252 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Write, Guarded,4, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Guarded, address_bytes: 4, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XStore64LeG32 = 4253 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Write, Guarded,4, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Guarded, address_bytes: 4, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 XLoad8U32G32Bne = 4254 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,4, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 4, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XLoad8S32G32Bne = 4255 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,4, One, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 4, width: One,
+                        signed: true, order: ByteOrder::Little });
                 XLoad16LeU32G32Bne = 4256 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,4, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 4, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XLoad16LeS32G32Bne = 4257 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,4, Two, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 4, width: Two,
+                        signed: true, order: ByteOrder::Little });
                 XLoad32LeG32Bne = 4258 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,4, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 4, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XLoad64LeG32Bne = 4259 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,4, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 4, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 XStore8G32Bne = 4260 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Write, Guarded,4, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Guarded, address_bytes: 4, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XStore16LeG32Bne = 4261 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Write, Guarded,4, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Guarded, address_bytes: 4, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XStore32LeG32Bne = 4262 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Write, Guarded,4, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Guarded, address_bytes: 4, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XStore64LeG32Bne = 4263 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Write, Guarded,4, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Guarded, address_bytes: 4, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 PushFrame = 4264 => None => nothing() => None;
                 PopFrame = 4265 => None => nothing() => None;
                 PushFrameSave = 4266 => TwoU16 => nothing()
@@ -710,78 +760,109 @@ macro_rules! opcode_registry {
                 Xbmask64 = 4328 => TwoRegisters => integers(2) => None;
                 XLoad16BeU32O32 = 4329 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,4, Two, false, ByteOrder::Big);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 4, width: Two,
+                        signed: false, order: ByteOrder::Big });
                 XLoad16BeS32O32 = 4330 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,4, Two, true, ByteOrder::Big);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 4, width: Two,
+                        signed: true, order: ByteOrder::Big });
                 XLoad32BeO32 = 4331 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,4, Four, false, ByteOrder::Big);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 4, width: Four,
+                        signed: false, order: ByteOrder::Big });
                 XLoad64BeO32 = 4332 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,4, Eight, false, ByteOrder::Big);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 4, width: Eight,
+                        signed: false, order: ByteOrder::Big });
                 XStore16BeO32 = 4333 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Write, Offset,4, Two, false, ByteOrder::Big);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Offset, address_bytes: 4, width: Two,
+                        signed: false, order: ByteOrder::Big });
                 XStore32BeO32 = 4334 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Write, Offset,4, Four, false, ByteOrder::Big);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Offset, address_bytes: 4, width: Four,
+                        signed: false, order: ByteOrder::Big });
                 XStore64BeO32 = 4335 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Write, Offset,4, Eight, false, ByteOrder::Big);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Offset, address_bytes: 4, width: Eight,
+                        signed: false, order: ByteOrder::Big });
                 Fload32BeO32 = 4336 => AddressOffsetLoad
                     => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
-                    => float(Read, Offset, 4, Four, ByteOrder::Big);
+                    => float(FloatAccess {
+                        direction: Read, family: Offset, address_bytes: 4,
+                        width: Four, order: ByteOrder::Big });
                 Fload64BeO32 = 4337 => AddressOffsetLoad
                     => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
-                    => float(Read, Offset, 4, Eight, ByteOrder::Big);
+                    => float(FloatAccess {
+                        direction: Read, family: Offset, address_bytes: 4,
+                        width: Eight, order: ByteOrder::Big });
                 Fstore32BeO32 = 4338 => AddressOffsetStore
                     => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
-                    => float(Write, Offset, 4, Four, ByteOrder::Big);
+                    => float(FloatAccess {
+                        direction: Write, family: Offset, address_bytes: 4,
+                        width: Four, order: ByteOrder::Big });
                 Fstore64BeO32 = 4339 => AddressOffsetStore
                     => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
-                    => float(Write, Offset, 4, Eight, ByteOrder::Big);
+                    => float(FloatAccess {
+                        direction: Write, family: Offset, address_bytes: 4,
+                        width: Eight, order: ByteOrder::Big });
                 Fload32LeO32 = 4340 => AddressOffsetLoad
                     => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
-                    => float(Read, Offset, 4, Four, ByteOrder::Little);
+                    => float(FloatAccess {
+                        direction: Read, family: Offset, address_bytes: 4,
+                        width: Four, order: ByteOrder::Little });
                 Fload64LeO32 = 4341 => AddressOffsetLoad
                     => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
-                    => float(Read, Offset, 4, Eight, ByteOrder::Little);
+                    => float(FloatAccess {
+                        direction: Read, family: Offset, address_bytes: 4,
+                        width: Eight, order: ByteOrder::Little });
                 Fstore32LeO32 = 4342 => AddressOffsetStore
                     => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
-                    => float(Write, Offset, 4, Four, ByteOrder::Little);
+                    => float(FloatAccess {
+                        direction: Write, family: Offset, address_bytes: 4,
+                        width: Four, order: ByteOrder::Little });
                 Fstore64LeO32 = 4343 => AddressOffsetStore
                     => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
-                    => float(Write, Offset, 4, Eight, ByteOrder::Little);
+                    => float(FloatAccess {
+                        direction: Write, family: Offset, address_bytes: 4,
+                        width: Eight, order: ByteOrder::Little });
                 Fload32LeZ = 4344 => AddressOffsetLoad => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
-                    => float(Read, Zero, 4, Four, ByteOrder::Little);
+                    => float(FloatAccess {
+                        direction: Read, family: Zero, address_bytes: 4,
+                        width: Four, order: ByteOrder::Little });
                 Fload64LeZ = 4345 => AddressOffsetLoad => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
-                    => float(Read, Zero, 4, Eight, ByteOrder::Little);
+                    => float(FloatAccess {
+                        direction: Read, family: Zero, address_bytes: 4,
+                        width: Eight, order: ByteOrder::Little });
                 Fstore32LeZ = 4346 => AddressOffsetStore
                     => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
-                    => float(Write, Zero, 4, Four, ByteOrder::Little);
+                    => float(FloatAccess {
+                        direction: Write, family: Zero, address_bytes: 4,
+                        width: Four, order: ByteOrder::Little });
                 Fstore64LeZ = 4347 => AddressOffsetStore
                     => two(TwoFiles { first: Float, second: Integer })
                     => Some(Signed)
-                    => float(Write, Zero, 4, Eight, ByteOrder::Little);
+                    => float(FloatAccess {
+                        direction: Write, family: Zero, address_bytes: 4,
+                        width: Eight, order: ByteOrder::Little });
                 Fload32LeG32 = 4348 => AddressGuardedLoad
                     => four(FourFiles {
                         first: Float,
@@ -790,7 +871,9 @@ macro_rules! opcode_registry {
                         fourth: Integer,
                     })
                     => Some(Unsigned)
-                    => float(Read, Guarded, 4, Four, ByteOrder::Little);
+                    => float(FloatAccess {
+                        direction: Read, family: Guarded, address_bytes: 4,
+                        width: Four, order: ByteOrder::Little });
                 Fload64LeG32 = 4349 => AddressGuardedLoad
                     => four(FourFiles {
                         first: Float,
@@ -799,7 +882,9 @@ macro_rules! opcode_registry {
                         fourth: Integer,
                     })
                     => Some(Unsigned)
-                    => float(Read, Guarded, 4, Eight, ByteOrder::Little);
+                    => float(FloatAccess {
+                        direction: Read, family: Guarded, address_bytes: 4,
+                        width: Eight, order: ByteOrder::Little });
                 Fstore32LeG32 = 4350 => AddressGuardedStore
                     => four(FourFiles {
                         first: Float,
@@ -808,7 +893,9 @@ macro_rules! opcode_registry {
                         fourth: Integer,
                     })
                     => Some(Unsigned)
-                    => float(Write, Guarded, 4, Four, ByteOrder::Little);
+                    => float(FloatAccess {
+                        direction: Write, family: Guarded, address_bytes: 4,
+                        width: Four, order: ByteOrder::Little });
                 Fstore64LeG32 = 4351 => AddressGuardedStore
                     => four(FourFiles {
                         first: Float,
@@ -817,7 +904,9 @@ macro_rules! opcode_registry {
                         fourth: Integer,
                     })
                     => Some(Unsigned)
-                    => float(Write, Guarded, 4, Eight, ByteOrder::Little);
+                    => float(FloatAccess {
+                        direction: Write, family: Guarded, address_bytes: 4,
+                        width: Eight, order: ByteOrder::Little });
                 VLoad128O32 = 4352 => AddressOffsetLoad
                     => two(TwoFiles { first: Vector, second: Integer })
                     => Some(Signed)
@@ -1146,48 +1235,60 @@ macro_rules! opcode_registry {
                 Xwidemul64S = 4624 => WideMultiply => integers(4) => None;
                 Xwidemul64U = 4625 => WideMultiply => integers(4) => None;
                 AtomicLoadI8 = 4626 => AtomicLoad => integers(2) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Load,
-                        Read,
-                        One,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Load,
+                        direction: Read,
+                        width: One,
+                        order: ByteOrder::Little,
+                    });
                 AtomicLoadI16Little = 4627 => AtomicLoad => integers(2)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Load,
-                        Read,
-                        Two,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Load,
+                        direction: Read,
+                        width: Two,
+                        order: ByteOrder::Little,
+                    });
                 AtomicLoadI16Big = 4628 => AtomicLoad => integers(2)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Load, Read,Two, ByteOrder::Big);
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Load,
+                        direction: Read,
+                        width: Two,
+                        order: ByteOrder::Big,
+                    });
                 AtomicLoadI32Little = 4629 => AtomicLoad => integers(2)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Load,
-                        Read,
-                        Four,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Load,
+                        direction: Read,
+                        width: Four,
+                        order: ByteOrder::Little,
+                    });
                 AtomicLoadI32Big = 4630 => AtomicLoad => integers(2)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Load, Read,Four, ByteOrder::Big);
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Load,
+                        direction: Read,
+                        width: Four,
+                        order: ByteOrder::Big,
+                    });
                 AtomicLoadI64Little = 4631 => AtomicLoad => integers(2)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Load,
-                        Read,
-                        Eight,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Load,
+                        direction: Read,
+                        width: Eight,
+                        order: ByteOrder::Little,
+                    });
                 AtomicLoadI64Big = 4632 => AtomicLoad => integers(2)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Load, Read,Eight, ByteOrder::Big);
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Load,
+                        direction: Read,
+                        width: Eight,
+                        order: ByteOrder::Big,
+                    });
                 AtomicStoreI8 = 4633 => AtomicStore
                     => Banks([
                         None,
@@ -1198,12 +1299,12 @@ macro_rules! opcode_registry {
                         None,
                     ])
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Store,
-                        Write,
-                        One,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Store,
+                        direction: Write,
+                        width: One,
+                        order: ByteOrder::Little,
+                    });
                 AtomicStoreI16Little = 4634 => AtomicStore
                     => Banks([
                         None,
@@ -1214,12 +1315,12 @@ macro_rules! opcode_registry {
                         None,
                     ])
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Store,
-                        Write,
-                        Two,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Store,
+                        direction: Write,
+                        width: Two,
+                        order: ByteOrder::Little,
+                    });
                 AtomicStoreI16Big = 4635 => AtomicStore
                     => Banks([
                         None,
@@ -1230,8 +1331,12 @@ macro_rules! opcode_registry {
                         None,
                     ])
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Store, Write,Two, ByteOrder::Big);
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Store,
+                        direction: Write,
+                        width: Two,
+                        order: ByteOrder::Big,
+                    });
                 AtomicStoreI32Little = 4636 => AtomicStore
                     => Banks([
                         None,
@@ -1242,12 +1347,12 @@ macro_rules! opcode_registry {
                         None,
                     ])
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Store,
-                        Write,
-                        Four,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Store,
+                        direction: Write,
+                        width: Four,
+                        order: ByteOrder::Little,
+                    });
                 AtomicStoreI32Big = 4637 => AtomicStore
                     => Banks([
                         None,
@@ -1258,8 +1363,12 @@ macro_rules! opcode_registry {
                         None,
                     ])
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Store, Write,Four, ByteOrder::Big);
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Store,
+                        direction: Write,
+                        width: Four,
+                        order: ByteOrder::Big,
+                    });
                 AtomicStoreI64Little = 4638 => AtomicStore
                     => Banks([
                         None,
@@ -1270,12 +1379,12 @@ macro_rules! opcode_registry {
                         None,
                     ])
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Store,
-                        Write,
-                        Eight,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Store,
+                        direction: Write,
+                        width: Eight,
+                        order: ByteOrder::Little,
+                    });
                 AtomicStoreI64Big = 4639 => AtomicStore
                     => Banks([
                         None,
@@ -1286,655 +1395,659 @@ macro_rules! opcode_registry {
                         None,
                     ])
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Store, Write,Eight, ByteOrder::Big);
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Store,
+                        direction: Write,
+                        width: Eight,
+                        order: ByteOrder::Big,
+                    });
                 AtomicCompareAndSwapI8 = 4640 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::CompareAndSwap,
-                        ReadModifyWrite,
-                        One,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::CompareAndSwap,
+                        direction: ReadModifyWrite,
+                        width: One,
+                        order: ByteOrder::Little,
+                    });
                 AtomicCompareAndSwapI16Little = 4641 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::CompareAndSwap,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::CompareAndSwap,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Little,
+                    });
                 AtomicCompareAndSwapI16Big = 4642 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::CompareAndSwap,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::CompareAndSwap,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Big,
+                    });
                 AtomicCompareAndSwapI32Little = 4643 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::CompareAndSwap,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::CompareAndSwap,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Little,
+                    });
                 AtomicCompareAndSwapI32Big = 4644 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::CompareAndSwap,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::CompareAndSwap,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Big,
+                    });
                 AtomicCompareAndSwapI64Little = 4645 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::CompareAndSwap,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::CompareAndSwap,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Little,
+                    });
                 AtomicCompareAndSwapI64Big = 4646 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::CompareAndSwap,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::CompareAndSwap,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Big,
+                    });
                 AtomicAddI8 = 4647 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Add,
-                        ReadModifyWrite,
-                        One,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Add,
+                        direction: ReadModifyWrite,
+                        width: One,
+                        order: ByteOrder::Little,
+                    });
                 AtomicAddI16Little = 4648 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Add,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Add,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Little,
+                    });
                 AtomicAddI16Big = 4649 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Add,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Add,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Big,
+                    });
                 AtomicAddI32Little = 4650 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Add,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Add,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Little,
+                    });
                 AtomicAddI32Big = 4651 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Add,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Add,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Big,
+                    });
                 AtomicAddI64Little = 4652 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Add,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Add,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Little,
+                    });
                 AtomicAddI64Big = 4653 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Add,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Add,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Big,
+                    });
                 AtomicSubI8 = 4654 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Sub,
-                        ReadModifyWrite,
-                        One,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Sub,
+                        direction: ReadModifyWrite,
+                        width: One,
+                        order: ByteOrder::Little,
+                    });
                 AtomicSubI16Little = 4655 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Sub,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Sub,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Little,
+                    });
                 AtomicSubI16Big = 4656 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Sub,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Sub,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Big,
+                    });
                 AtomicSubI32Little = 4657 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Sub,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Sub,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Little,
+                    });
                 AtomicSubI32Big = 4658 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Sub,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Sub,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Big,
+                    });
                 AtomicSubI64Little = 4659 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Sub,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Sub,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Little,
+                    });
                 AtomicSubI64Big = 4660 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Sub,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Sub,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Big,
+                    });
                 AtomicAndI8 = 4661 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::And,
-                        ReadModifyWrite,
-                        One,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::And,
+                        direction: ReadModifyWrite,
+                        width: One,
+                        order: ByteOrder::Little,
+                    });
                 AtomicAndI16Little = 4662 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::And,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::And,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Little,
+                    });
                 AtomicAndI16Big = 4663 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::And,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::And,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Big,
+                    });
                 AtomicAndI32Little = 4664 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::And,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::And,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Little,
+                    });
                 AtomicAndI32Big = 4665 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::And,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::And,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Big,
+                    });
                 AtomicAndI64Little = 4666 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::And,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::And,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Little,
+                    });
                 AtomicAndI64Big = 4667 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::And,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::And,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Big,
+                    });
                 AtomicNandI8 = 4668 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Nand,
-                        ReadModifyWrite,
-                        One,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Nand,
+                        direction: ReadModifyWrite,
+                        width: One,
+                        order: ByteOrder::Little,
+                    });
                 AtomicNandI16Little = 4669 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Nand,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Nand,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Little,
+                    });
                 AtomicNandI16Big = 4670 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Nand,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Nand,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Big,
+                    });
                 AtomicNandI32Little = 4671 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Nand,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Nand,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Little,
+                    });
                 AtomicNandI32Big = 4672 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Nand,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Nand,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Big,
+                    });
                 AtomicNandI64Little = 4673 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Nand,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Nand,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Little,
+                    });
                 AtomicNandI64Big = 4674 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Nand,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Nand,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Big,
+                    });
                 AtomicOrI8 = 4675 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Or,
-                        ReadModifyWrite,
-                        One,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Or,
+                        direction: ReadModifyWrite,
+                        width: One,
+                        order: ByteOrder::Little,
+                    });
                 AtomicOrI16Little = 4676 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Or,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Or,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Little,
+                    });
                 AtomicOrI16Big = 4677 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Or,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Or,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Big,
+                    });
                 AtomicOrI32Little = 4678 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Or,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Or,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Little,
+                    });
                 AtomicOrI32Big = 4679 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Or,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Or,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Big,
+                    });
                 AtomicOrI64Little = 4680 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Or,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Or,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Little,
+                    });
                 AtomicOrI64Big = 4681 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Or,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Or,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Big,
+                    });
                 AtomicXorI8 = 4682 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Xor,
-                        ReadModifyWrite,
-                        One,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Xor,
+                        direction: ReadModifyWrite,
+                        width: One,
+                        order: ByteOrder::Little,
+                    });
                 AtomicXorI16Little = 4683 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Xor,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Xor,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Little,
+                    });
                 AtomicXorI16Big = 4684 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Xor,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Xor,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Big,
+                    });
                 AtomicXorI32Little = 4685 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Xor,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Xor,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Little,
+                    });
                 AtomicXorI32Big = 4686 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Xor,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Xor,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Big,
+                    });
                 AtomicXorI64Little = 4687 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Xor,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Xor,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Little,
+                    });
                 AtomicXorI64Big = 4688 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Xor,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Xor,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Big,
+                    });
                 AtomicExchangeI8 = 4689 => Atomic => integers(3) => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Exchange,
-                        ReadModifyWrite,
-                        One,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Exchange,
+                        direction: ReadModifyWrite,
+                        width: One,
+                        order: ByteOrder::Little,
+                    });
                 AtomicExchangeI16Little = 4690 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Exchange,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Exchange,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Little,
+                    });
                 AtomicExchangeI16Big = 4691 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Exchange,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Exchange,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Big,
+                    });
                 AtomicExchangeI32Little = 4692 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Exchange,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Exchange,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Little,
+                    });
                 AtomicExchangeI32Big = 4693 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Exchange,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Exchange,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Big,
+                    });
                 AtomicExchangeI64Little = 4694 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Exchange,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Exchange,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Little,
+                    });
                 AtomicExchangeI64Big = 4695 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::Exchange,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::Exchange,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Big,
+                    });
                 AtomicSignedMinI8 = 4696 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::SignedMin,
-                        ReadModifyWrite,
-                        One,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::SignedMin,
+                        direction: ReadModifyWrite,
+                        width: One,
+                        order: ByteOrder::Little,
+                    });
                 AtomicSignedMinI16Little = 4697 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::SignedMin,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::SignedMin,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Little,
+                    });
                 AtomicSignedMinI16Big = 4698 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::SignedMin,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::SignedMin,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Big,
+                    });
                 AtomicSignedMinI32Little = 4699 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::SignedMin,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::SignedMin,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Little,
+                    });
                 AtomicSignedMinI32Big = 4700 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::SignedMin,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::SignedMin,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Big,
+                    });
                 AtomicSignedMinI64Little = 4701 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::SignedMin,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::SignedMin,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Little,
+                    });
                 AtomicSignedMinI64Big = 4702 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::SignedMin,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::SignedMin,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Big,
+                    });
                 AtomicSignedMaxI8 = 4703 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::SignedMax,
-                        ReadModifyWrite,
-                        One,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::SignedMax,
+                        direction: ReadModifyWrite,
+                        width: One,
+                        order: ByteOrder::Little,
+                    });
                 AtomicSignedMaxI16Little = 4704 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::SignedMax,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::SignedMax,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Little,
+                    });
                 AtomicSignedMaxI16Big = 4705 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::SignedMax,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::SignedMax,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Big,
+                    });
                 AtomicSignedMaxI32Little = 4706 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::SignedMax,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::SignedMax,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Little,
+                    });
                 AtomicSignedMaxI32Big = 4707 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::SignedMax,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::SignedMax,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Big,
+                    });
                 AtomicSignedMaxI64Little = 4708 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::SignedMax,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::SignedMax,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Little,
+                    });
                 AtomicSignedMaxI64Big = 4709 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::SignedMax,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::SignedMax,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Big,
+                    });
                 AtomicUnsignedMinI8 = 4710 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::UnsignedMin,
-                        ReadModifyWrite,
-                        One,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::UnsignedMin,
+                        direction: ReadModifyWrite,
+                        width: One,
+                        order: ByteOrder::Little,
+                    });
                 AtomicUnsignedMinI16Little = 4711 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::UnsignedMin,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::UnsignedMin,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Little,
+                    });
                 AtomicUnsignedMinI16Big = 4712 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::UnsignedMin,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::UnsignedMin,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Big,
+                    });
                 AtomicUnsignedMinI32Little = 4713 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::UnsignedMin,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::UnsignedMin,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Little,
+                    });
                 AtomicUnsignedMinI32Big = 4714 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::UnsignedMin,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::UnsignedMin,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Big,
+                    });
                 AtomicUnsignedMinI64Little = 4715 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::UnsignedMin,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::UnsignedMin,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Little,
+                    });
                 AtomicUnsignedMinI64Big = 4716 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::UnsignedMin,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::UnsignedMin,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Big,
+                    });
                 AtomicUnsignedMaxI8 = 4717 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::UnsignedMax,
-                        ReadModifyWrite,
-                        One,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::UnsignedMax,
+                        direction: ReadModifyWrite,
+                        width: One,
+                        order: ByteOrder::Little,
+                    });
                 AtomicUnsignedMaxI16Little = 4718 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::UnsignedMax,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::UnsignedMax,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Little,
+                    });
                 AtomicUnsignedMaxI16Big = 4719 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::UnsignedMax,
-                        ReadModifyWrite,
-                        Two,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::UnsignedMax,
+                        direction: ReadModifyWrite,
+                        width: Two,
+                        order: ByteOrder::Big,
+                    });
                 AtomicUnsignedMaxI32Little = 4720 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::UnsignedMax,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::UnsignedMax,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Little,
+                    });
                 AtomicUnsignedMaxI32Big = 4721 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::UnsignedMax,
-                        ReadModifyWrite,
-                        Four,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::UnsignedMax,
+                        direction: ReadModifyWrite,
+                        width: Four,
+                        order: ByteOrder::Big,
+                    });
                 AtomicUnsignedMaxI64Little = 4722 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::UnsignedMax,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Little,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::UnsignedMax,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Little,
+                    });
                 AtomicUnsignedMaxI64Big = 4723 => Atomic => integers(3)
                     => Some(Signed)
-                    => atomic(
-                        AtomicOperation::UnsignedMax,
-                        ReadModifyWrite,
-                        Eight,
-                        ByteOrder::Big,
-                    );
+                    => atomic(AtomicAccess {
+                        operation: AtomicOperation::UnsignedMax,
+                        direction: ReadModifyWrite,
+                        width: Eight,
+                        order: ByteOrder::Big,
+                    });
                 AtomicFence = 4724 => None => nothing() => None;
                 VectorSplat8X128 = 4800 => TwoRegisters => two(TwoFiles { first: Vector, second: Integer })
                     => None;
@@ -2084,201 +2197,251 @@ macro_rules! opcode_registry {
                     => Some(Unsigned);
                 XLoad8U32O64 = 4844 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,8, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 8, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XLoad8S32O64 = 4845 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,8, One, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 8, width: One,
+                        signed: true, order: ByteOrder::Little });
                 XLoad16LeU32O64 = 4846 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,8, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 8, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XLoad16LeS32O64 = 4847 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,8, Two, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 8, width: Two,
+                        signed: true, order: ByteOrder::Little });
                 XLoad32LeO64 = 4848 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,8, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 8, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XLoad64LeO64 = 4849 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,8, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 8, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 XStore8O64 = 4850 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Write, Offset,8, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Offset, address_bytes: 8, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XStore16LeO64 = 4851 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Write, Offset,8, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Offset, address_bytes: 8, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XStore32LeO64 = 4852 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Write, Offset,8, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Offset, address_bytes: 8, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XStore64LeO64 = 4853 => AddressOffsetStore => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Write, Offset,8, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Offset, address_bytes: 8, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 XLoad8U32G64 = 4854 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,8, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 8, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XLoad8S32G64 = 4855 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,8, One, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 8, width: One,
+                        signed: true, order: ByteOrder::Little });
                 XLoad16LeU32G64 = 4856 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,8, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 8, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XLoad16LeS32G64 = 4857 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,8, Two, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 8, width: Two,
+                        signed: true, order: ByteOrder::Little });
                 XLoad32LeG64 = 4858 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,8, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 8, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XLoad64LeG64 = 4859 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,8, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 8, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 XStore8G64 = 4860 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Write, Guarded,8, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Guarded, address_bytes: 8, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XStore16LeG64 = 4861 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Write, Guarded,8, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Guarded, address_bytes: 8, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XStore32LeG64 = 4862 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Write, Guarded,8, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Guarded, address_bytes: 8, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XStore64LeG64 = 4863 => AddressGuardedStore => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Write, Guarded,8, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Guarded, address_bytes: 8, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 XLoad32LeS64O32 = 4864 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,4, Four, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 4, width: Four,
+                        signed: true, order: ByteOrder::Little });
                 XLoad32LeS64Z = 4865 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(Read, Zero, 4, Four, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Zero, address_bytes: 4, width: Four,
+                        signed: true, order: ByteOrder::Little });
                 XLoad32LeS64G32 = 4866 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,4, Four, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 4, width: Four,
+                        signed: true, order: ByteOrder::Little });
                 XLoad32LeS64G32Bne = 4867 => AddressGuardedLoad
                     => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,4, Four, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 4, width: Four,
+                        signed: true, order: ByteOrder::Little });
                 XLoad32LeS64O64 = 4868 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,8, Four, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 8, width: Four,
+                        signed: true, order: ByteOrder::Little });
                 XLoad32LeS64G64 = 4869 => AddressGuardedLoad => integers(4)
                     => Some(Unsigned)
-                    => integer(
-                        Read, Guarded,8, Four, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Guarded, address_bytes: 8, width: Four,
+                        signed: true, order: ByteOrder::Little });
                 XLoad32BeS64O32 = 4870 => AddressOffsetLoad => integers(2)
                     => Some(Signed)
-                    => integer(
-                        Read, Offset,4, Four, true, ByteOrder::Big);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Offset, address_bytes: 4, width: Four,
+                        signed: true, order: ByteOrder::Big });
                 VectorXorX128 = 4880 => ThreeRegisters => vectors(3) => None;
                 XLoad8U32X32 = 4896 => AddressIndexedLoad => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Read, Indexed, 4, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Indexed, address_bytes: 4, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XLoad8S32X32 = 4897 => AddressIndexedLoad => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Read, Indexed, 4, One, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Indexed, address_bytes: 4, width: One,
+                        signed: true, order: ByteOrder::Little });
                 XLoad16LeU32X32 = 4898 => AddressIndexedLoad => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Read, Indexed, 4, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Indexed, address_bytes: 4, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XLoad16LeS32X32 = 4899 => AddressIndexedLoad => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Read, Indexed, 4, Two, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Indexed, address_bytes: 4, width: Two,
+                        signed: true, order: ByteOrder::Little });
                 XLoad32LeX32 = 4900 => AddressIndexedLoad => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Read, Indexed, 4, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Indexed, address_bytes: 4, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XLoad64LeX32 = 4901 => AddressIndexedLoad => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Read, Indexed, 4, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Indexed, address_bytes: 4, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 XLoad32LeS64X32 = 4902 => AddressIndexedLoad => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Read, Indexed, 4, Four, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Indexed, address_bytes: 4, width: Four,
+                        signed: true, order: ByteOrder::Little });
                 XStore8X32 = 4903 => AddressIndexedStore => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Write, Indexed, 4, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Indexed, address_bytes: 4, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XStore16LeX32 = 4904 => AddressIndexedStore => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Write, Indexed, 4, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Indexed, address_bytes: 4, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XStore32LeX32 = 4905 => AddressIndexedStore => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Write, Indexed, 4, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Indexed, address_bytes: 4, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XStore64LeX32 = 4906 => AddressIndexedStore => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Write, Indexed, 4, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Indexed, address_bytes: 4, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 XLoad8U32X64 = 4907 => AddressIndexedLoad => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Read, Indexed, 8, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Indexed, address_bytes: 8, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XLoad8S32X64 = 4908 => AddressIndexedLoad => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Read, Indexed, 8, One, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Indexed, address_bytes: 8, width: One,
+                        signed: true, order: ByteOrder::Little });
                 XLoad16LeU32X64 = 4909 => AddressIndexedLoad => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Read, Indexed, 8, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Indexed, address_bytes: 8, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XLoad16LeS32X64 = 4910 => AddressIndexedLoad => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Read, Indexed, 8, Two, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Indexed, address_bytes: 8, width: Two,
+                        signed: true, order: ByteOrder::Little });
                 XLoad32LeX64 = 4911 => AddressIndexedLoad => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Read, Indexed, 8, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Indexed, address_bytes: 8, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XLoad64LeX64 = 4912 => AddressIndexedLoad => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Read, Indexed, 8, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Indexed, address_bytes: 8, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 XLoad32LeS64X64 = 4913 => AddressIndexedLoad => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Read, Indexed, 8, Four, true, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Read, family: Indexed, address_bytes: 8, width: Four,
+                        signed: true, order: ByteOrder::Little });
                 XStore8X64 = 4914 => AddressIndexedStore => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Write, Indexed, 8, One, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Indexed, address_bytes: 8, width: One,
+                        signed: false, order: ByteOrder::Little });
                 XStore16LeX64 = 4915 => AddressIndexedStore => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Write, Indexed, 8, Two, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Indexed, address_bytes: 8, width: Two,
+                        signed: false, order: ByteOrder::Little });
                 XStore32LeX64 = 4916 => AddressIndexedStore => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Write, Indexed, 8, Four, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Indexed, address_bytes: 8, width: Four,
+                        signed: false, order: ByteOrder::Little });
                 XStore64LeX64 = 4917 => AddressIndexedStore => integers(3)
                     => Some(Signed)
-                    => integer(
-                        Write, Indexed, 8, Eight, false, ByteOrder::Little);
+                    => integer(IntegerAccess {
+                        direction: Write, family: Indexed, address_bytes: 8, width: Eight,
+                        signed: false, order: ByteOrder::Little });
                 MemoryCopy = 5120 => CountedCopy => integers(3) => None
                     => copies(true);
                 MemoryMove = 5121 => CountedCopy => integers(3) => None

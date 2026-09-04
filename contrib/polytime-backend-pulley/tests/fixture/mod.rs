@@ -457,16 +457,16 @@ pub fn program() -> Program {
 
     let mut image = Image::new(Some(0));
     for (recipe, (_name, start)) in recipes.iter().zip(&starts) {
-        image.push_function(Function::defined(
-            recipe.name,
-            Linkage::Export,
-            CallingConvention::Fast,
-            Vec::new(),
-            vec![AbiParam::normal(ScalarType::I32)],
-            1,
-            framed(&recipe.built, *start, &starts),
-            Vec::new(),
-        ))
+        image.push_function(Function::defined(DefinedFunction {
+            alignment: 1,
+            call_conv: CallingConvention::Fast,
+            linkage: Linkage::Export,
+            name: recipe.name.to_owned(),
+            params: Vec::new(),
+            relocations: Vec::new(),
+            returns: vec![AbiParam::normal(ScalarType::I32)],
+            stream: framed(&recipe.built, *start, &starts),
+        }))
     }
     let section = encode(&image).expect("the image encodes");
     let functions = u32::try_from_usize(image.functions().len())

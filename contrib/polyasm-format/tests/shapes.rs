@@ -82,14 +82,14 @@ fn no_step_adds_a_new() {
     let spelled = named.len();
 
     assert!(
-        spelled <= 4,
-        "this crate spells {spelled} `fn new`, and the gate is four. \
+        spelled <= 3,
+        "this crate spells {spelled} `fn new`, and the gate is three. \
          `::new` is forbidden: make the fields public and let the caller \
          write the literal, and name a checked construction `try_*` for what \
          it checks. Where they are: {named:?}",
     );
     assert_eq!(
-        spelled, 4,
+        spelled, 3,
         "the gate is higher than what this crate spells, so it would let the \
          next step put one back without saying anything. Lower it to \
          {spelled}. What is left: {named:?}",
@@ -105,6 +105,14 @@ fn no_step_adds_a_new() {
 /// Counted with the parameter list flattened, because a signature written
 /// across several lines is the same signature and a counter that read lines
 /// would answer zero for exactly the longest ones.
+///
+/// The gate is zero and no longer pinned. It stood at six while `two`,
+/// `three` and `four` handed over runs of [`Bank`], `carried` handed over two
+/// `u32`, and `Function::defined` and `Function::syscall` handed over a
+/// `Vec<AbiParam>` beside a `Vec<AbiParam>`; all six now take one named
+/// struct, so there is nothing left for a pin to describe.
+///
+/// [`Bank`]: polyasm_format::bank::Bank
 #[test]
 fn no_step_adds_a_signature_with_two_adjacent_parameters_of_one_type() {
     let mut named = Vec::new();
@@ -141,13 +149,8 @@ fn no_step_adds_a_signature_with_two_adjacent_parameters_of_one_type() {
     let silent = named.len();
 
     assert!(
-        silent <= 6,
+        silent == 0,
         "this crate holds {silent} signatures with two adjacent parameters \
-         of one type, and the gate is six: {named:?}",
-    );
-    assert_eq!(
-        silent, 6,
-        "the gate is higher than what this crate holds. Lower it to \
-         {silent}. What is left: {named:?}",
+         of one type, and the gate is none: {named:?}",
     );
 }

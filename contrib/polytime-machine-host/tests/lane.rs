@@ -155,7 +155,7 @@ fn the_declared_vector_rows_this_machine_writes_nothing_for_are_these() {
             unwalked.push(opcode);
         }
     }
-    println!(
+    let census = format!(
         "census\tplace=machine-host\tdeclared={}\twalked={}\tunwalked={}",
         declared.len(),
         walked.len(),
@@ -166,7 +166,7 @@ fn the_declared_vector_rows_this_machine_writes_nothing_for_are_these() {
         assert!(
             walked.contains(&opcode),
             "{opcode:?} is one of the thirteen this census exists to find and \
-             this machine writes nothing for it",
+             this machine writes nothing for it\n{census}",
         );
     }
     assert_eq!(
@@ -208,7 +208,7 @@ fn the_declared_vector_rows_this_machine_writes_nothing_for_are_these() {
             Opcode::VectorShuffle8X512,
         ],
         "the declared vector rows this machine writes nothing for are not \
-         the ones written down",
+         the ones written down\n{census}",
     );
 }
 

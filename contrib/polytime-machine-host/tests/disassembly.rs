@@ -1281,8 +1281,9 @@ fn every_float_row_this_machine_writes_names_its_precision_to_the_decoder() {
              {read}"
         );
     }
-    println!(
-        "float_precision\tcrossed={crossed}\tmarkerless={}\tunwritten={unwritten}",
+    let census = format!(
+        "float_precision\tcrossed={crossed}\tmarkerless={}\t\
+         unwritten={unwritten}",
         markerless.len()
     );
     assert_eq!(
@@ -1295,7 +1296,7 @@ fn every_float_row_this_machine_writes_names_its_precision_to_the_decoder() {
             "BitcastFloatFromInt64",
         ],
         "the rows this machine writes without naming a precision in the \
-         mnemonic are not the move and the four bitcasts"
+         mnemonic are not the move and the four bitcasts\n{census}"
     );
     for (narrow, wide) in [
         (Opcode::BitcastFloatFromInt32, Opcode::BitcastFloatFromInt64),

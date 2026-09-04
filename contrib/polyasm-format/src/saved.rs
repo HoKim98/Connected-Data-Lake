@@ -172,21 +172,40 @@ pub const fn preservable(mask: u32) -> bool {
 /// bank above it.
 #[inline]
 #[must_use]
-pub const fn carried(bytes: u32, mask: u32) -> Option<u32> {
-    if !preservable(mask) {
+pub const fn carried(save: FrameSave) -> Option<u32> {
+    let FrameSave {
+        extent_bytes,
+        preserved_mask,
+    } = save;
+    if !preservable(preserved_mask) {
         return None;
     }
     let half = u32::BITS.wrapping_div(2);
     let Some(ceiling) = 1_u32.checked_shl(half) else {
         return None;
     };
-    if bytes >= ceiling {
+    if extent_bytes >= ceiling {
         return None;
     }
-    let Some(bank) = mask.checked_shl(half) else {
+    let Some(bank) = preserved_mask.checked_shl(half) else {
         return None;
     };
-    Some(bytes | bank)
+    Some(extent_bytes | bank)
+}
+
+/// The two halves one frame-save row's word carries.
+///
+/// Two `u32` handed over in a row is the shape the doc above describes going
+/// wrong: a frontend that put the bank where the extent belonged reserved
+/// forty-nine thousand bytes of frame and nothing refused it. The names are
+/// what the compiler now reads instead of the order.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FrameSave {
+    /// How many bytes of frame the row reserves or releases.
+    pub extent_bytes: u32,
+
+    /// Which callee-saved registers the row preserves.
+    pub preserved_mask: u32,
 }
 
 /// Answers the frame extent one frame-save row's word carries.
@@ -304,8 +323,11 @@ mod tests {
     fn what_the_word_carries_is_what_the_halves_answer() {
         for bytes in [0_u32, 8, 16, 4096, 0xffff] {
             for mask in [0_u32, 1, 1 << 3, every()] {
-                let word = carried(bytes, mask)
-                    .expect("the extent and the bank each fit their half");
+                let word = carried(FrameSave {
+                    extent_bytes: bytes,
+                    preserved_mask: mask,
+                })
+                .expect("the extent and the bank each fit their half");
                 assert_eq!(
                     extent(word),
                     bytes,
@@ -330,8 +352,11 @@ mod tests {
     /// than in the machine that stored them.
     #[test]
     fn the_bank_half_is_a_mask_the_register_reading_speaks() {
-        let word =
-            carried(16, every()).expect("the whole bank fits its half");
+        let word = carried(FrameSave {
+            extent_bytes: 16,
+            preserved_mask: every(),
+        })
+        .expect("the whole bank fits its half");
         assert!(
             preservable(preserved(word)),
             "the bank half {:#x} names a register no body may preserve",

@@ -320,13 +320,13 @@ where
     ) -> Result<Self::Artifact> {
         let mut placed =
             vec![PlacedOn::Interpreted; program.records().to_usize()];
-        ::polytime_backend_jit::settle(
-            &self.options.shape,
+        ::polytime_backend_jit::settle(::polytime_backend_jit::Settled {
+            shape: &self.options.shape,
             program,
             machines,
             placement,
-            &mut placed,
-        )?;
+            into: &mut placed,
+        })?;
         let mut object = Vec::new();
         #[cfg(feature = "tracing")]
         let mut compiled = 0;

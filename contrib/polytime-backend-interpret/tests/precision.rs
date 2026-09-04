@@ -701,15 +701,22 @@ fn every_floating_row_is_either_spelled_or_named() {
             unspelled.push(format!("{opcode:?}"));
         }
     }
-    println!("census\tfloating_rows\t{}", narrow.saturating_add(whole));
-    println!("census\tfloating_narrow\t{narrow}");
-    println!("census\tfloating_whole\t{whole}");
-    println!("census\tfloating_spelled\t{}", asked().len());
-    for line in &unspelled {
-        println!("census\tfloating_unspelled\t{line}");
-    }
-    assert_eq!(narrow, 27, "the single-precision half holds twenty-seven");
-    assert_eq!(whole, 28, "the double-precision half holds twenty-eight");
+    assert_eq!(
+        narrow,
+        27,
+        "the single-precision half holds twenty-seven, against {} floating \
+         rows of which this judge spells {}",
+        narrow.saturating_add(whole),
+        asked().len()
+    );
+    assert_eq!(
+        whole,
+        28,
+        "the double-precision half holds twenty-eight, against {} floating \
+         rows of which this judge spells {}",
+        narrow.saturating_add(whole),
+        asked().len()
+    );
     assert_eq!(
         unspelled.len(),
         8,
@@ -769,16 +776,6 @@ fn every_floating_row_leaves_zeroes_above_its_answer() {
             }
         }
     }
-    println!("census\tprecision_rows_asked\t{asked_rows}");
-    for line in &refused {
-        println!("census\tprecision_refused\t{line}");
-    }
-    for line in &unwritten {
-        println!("census\tprecision_unwritten\t{line}");
-    }
-    for line in &wrong {
-        println!("census\tprecision_above_wrong\t{line}");
-    }
     assert_eq!(
         asked().len(),
         47,
@@ -804,8 +801,16 @@ fn every_floating_row_leaves_zeroes_above_its_answer() {
          because neither machine does, and a row that stopped being refused \
          has to be judged rather than counted: {refused:?}"
     );
-    assert!(unwritten.is_empty(), "{unwritten:?}");
-    assert!(wrong.is_empty(), "{wrong:?}");
+    assert!(
+        unwritten.is_empty(),
+        "of {asked_rows} rows both machines spell, these leave their answer \
+         unwritten: {unwritten:?}"
+    );
+    assert!(
+        wrong.is_empty(),
+        "of {asked_rows} rows both machines spell, these leave something \
+         above their answer: {wrong:?}"
+    );
 }
 
 /// The two machines leave the same thing above every floating answer.
@@ -835,11 +840,6 @@ fn the_two_machines_leave_the_same_thing_above_a_floating_answer() {
             ));
         }
     }
-    println!("census\tprecision_agreed\t{agreed}");
-    for line in &apart {
-        println!("census\tprecision_apart\t{line}");
-    }
-    println!("census\tprecision_agreed_refused\t{refused}");
     assert_eq!(
         agreed, 31,
         "the floating rows the two machines are actually compared at reach a \
@@ -848,7 +848,12 @@ fn the_two_machines_leave_the_same_thing_above_a_floating_answer() {
          increments exactly one of the three per row, so the sum was \
          `asked().len()` spelled as arithmetic: it could not have caught the \
          row it said it was watching for, because no row of the walk can miss \
-         all three"
+         all three, and this walk agreed at {agreed} rows and refused \
+         {refused}"
     );
-    assert!(apart.is_empty(), "{apart:?}");
+    assert!(
+        apart.is_empty(),
+        "of {agreed} rows the two machines both answer, these leave different \
+         things above the answer: {apart:?}"
+    );
 }

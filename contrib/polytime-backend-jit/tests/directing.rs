@@ -31,7 +31,7 @@ use ::polytime_backend_jit::{
         steps::Bodies,
     },
     walk::{
-        FRAME_CLOSED, FRAME_OPENED, MATERIALISED_CONSTANT, Shape,
+        Directing, FRAME_CLOSED, FRAME_OPENED, MATERIALISED_CONSTANT, Shape,
         TABLE_ARM_TEST, TABLE_DEFAULT, direct,
     },
 };
@@ -83,8 +83,15 @@ fn walked(bodies: &Bodies) -> Vec<(u32, Result<Recorder, ()>)> {
                 capabilities: Capabilities::NATIVE,
                 ..Default::default()
             };
-            let directed =
-                direct(bodies, body, &(), &mut recorder, &mut scratch, &[], 0);
+            let directed = direct(Directing {
+                bodies,
+                body,
+                plugin: &(),
+                machine: &mut recorder,
+                scratch: &mut scratch,
+                placed: &[],
+                here: 0,
+            });
             (
                 body.record,
                 match directed {
@@ -115,13 +122,14 @@ fn allowed(bodies: &Bodies, record: u32) -> Vec<Opcode> {
                 .filter(|step| step.live)
                 .map(|step| step.opcode),
         );
-        let planned = ::polytime_backend_jit::walk::plan(
-            bodies,
-            body,
-            &(),
-            &Capabilities::NATIVE,
-            &mut plan,
-        );
+        let planned =
+            ::polytime_backend_jit::walk::plan(::polytime_backend_jit::walk::Planning {
+                bodies,
+                body,
+                plugin: &(),
+                capabilities: &Capabilities::NATIVE,
+                plan: &mut plan,
+            });
         if planned.is_err() {
             continue;
         }
@@ -210,28 +218,28 @@ fn the_counter_and_the_recorder_agree_on_every_body() {
             capabilities: Capabilities::NATIVE,
             ..Default::default()
         };
-        let recorded = direct(
-            &bodies,
+        let recorded = direct(Directing {
+            bodies: &bodies,
             body,
-            &(),
-            &mut recorder,
-            &mut scratch,
-            &[],
-            0,
-        );
+            plugin: &(),
+            machine: &mut recorder,
+            scratch: &mut scratch,
+            placed: &[],
+            here: 0,
+        });
         let mut counter = Counting {
             capabilities: Capabilities::NATIVE,
             ..Default::default()
         };
-        let counted = direct(
-            &bodies,
+        let counted = direct(Directing {
+            bodies: &bodies,
             body,
-            &(),
-            &mut counter,
-            &mut scratch,
-            &[],
-            0,
-        );
+            plugin: &(),
+            machine: &mut counter,
+            scratch: &mut scratch,
+            placed: &[],
+            here: 0,
+        });
         let (Ok(_), Ok(_)) = (recorded, counted) else {
             continue;
         };

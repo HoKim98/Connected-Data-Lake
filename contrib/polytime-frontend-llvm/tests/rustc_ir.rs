@@ -27,17 +27,14 @@ use ::tracing::{
     span::{Attributes, Id, Record},
 };
 
-/// What the listener hears, kept apart per thread.
-///
-/// Thread local because the subscriber runs on whichever thread emitted the
-/// event and `cargo test` gives more than one. One collection shared across
-/// threads interleaves two runs into one sequence, and "the first event after
-/// a reset" then names whatever another thread happened to say.
-///
-/// One block, because the three are one collection split by what each holds
-/// and a reader looking for the listener's state finds all of it in one place.
 thread_local! {
     /// Whatever the first refusal says about itself.
+    ///
+    /// Thread local, as every static in this block is, because the subscriber
+    /// runs on whichever thread emitted the event and `cargo test` gives more
+    /// than one. One collection shared across threads interleaves two runs
+    /// into one sequence, and "the first event after a reset" then names
+    /// whatever another thread happened to say.
     ///
     /// `wasm_direct_core` carries a refusal's reason in a `tracing` event and
     /// keeps it out of the error, so listening is the way to it. The first

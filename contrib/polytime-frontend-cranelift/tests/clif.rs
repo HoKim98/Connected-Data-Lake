@@ -485,16 +485,16 @@ fn container(function: &ClifFunction, options: &Options) -> Vec<u8> {
     let stream = InstructionStream::new(&lowered.records)
         .expect("the lowered records do not encode");
     let mut image = Image::new(Some(ONLY_RECORD));
-    image.push_function(Function::defined(
-        RECORD_NAME,
-        Linkage::Export,
-        CallingConvention::Fast,
-        vec![AbiParam::normal(ScalarType::I64)],
-        vec![AbiParam::normal(ScalarType::I64)],
-        options.record_alignment,
+    image.push_function(Function::defined(DefinedFunction {
+        alignment: options.record_alignment,
+        call_conv: CallingConvention::Fast,
+        linkage: Linkage::Export,
+        name: RECORD_NAME.to_owned(),
+        params: vec![AbiParam::normal(ScalarType::I64)],
+        relocations: Vec::new(),
+        returns: vec![AbiParam::normal(ScalarType::I64)],
         stream,
-        Vec::new(),
-    ));
+    }));
     let header = Header::new(options.memory_bytes, image.entry(), 1, 0);
     let section = encode(&image).expect("the image does not encode");
     encode_container(header, &[], &[section])
@@ -1457,28 +1457,28 @@ fn a_call_unit_agrees(unit: &str, spelling: Opcode, arity: usize) {
     );
 
     let mut image = Image::new(Some(ONLY_RECORD));
-    image.push_function(Function::defined(
-        RECORD_NAME,
-        Linkage::Export,
-        CallingConvention::Fast,
-        vec![AbiParam::normal(ScalarType::I64)],
-        vec![AbiParam::normal(ScalarType::I64)],
-        options.record_alignment,
-        InstructionStream::new(&lowered_caller.records)
+    image.push_function(Function::defined(DefinedFunction {
+        alignment: options.record_alignment,
+        call_conv: CallingConvention::Fast,
+        linkage: Linkage::Export,
+        name: RECORD_NAME.to_owned(),
+        params: vec![AbiParam::normal(ScalarType::I64)],
+        relocations: lowered_caller.relocations.clone(),
+        returns: vec![AbiParam::normal(ScalarType::I64)],
+        stream: InstructionStream::new(&lowered_caller.records)
             .expect("the caller does not encode"),
-        lowered_caller.relocations.clone(),
-    ));
-    image.push_function(Function::defined(
-        CALLEE_NAME,
-        Linkage::Export,
-        CallingConvention::Fast,
-        vec![AbiParam::normal(ScalarType::I64); arity],
-        vec![AbiParam::normal(ScalarType::I64)],
-        options.record_alignment,
-        InstructionStream::new(&lowered_callee.records)
+    }));
+    image.push_function(Function::defined(DefinedFunction {
+        alignment: options.record_alignment,
+        call_conv: CallingConvention::Fast,
+        linkage: Linkage::Export,
+        name: CALLEE_NAME.to_owned(),
+        params: vec![AbiParam::normal(ScalarType::I64); arity],
+        relocations: Vec::new(),
+        returns: vec![AbiParam::normal(ScalarType::I64)],
+        stream: InstructionStream::new(&lowered_callee.records)
             .expect("the callee does not encode"),
-        Vec::new(),
-    ));
+    }));
     let header =
         Header::new(options.memory_bytes, image.entry(), UNIT_RECORDS, 0);
     let section = encode(&image).expect("the image does not encode");

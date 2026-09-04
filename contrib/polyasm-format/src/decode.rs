@@ -69,6 +69,7 @@ use crate::{
     error::{Error, ErrorKind},
     executable::Opcode,
     operands::{OpCode, carried},
+    register::Register,
     result::Result,
 };
 
@@ -91,7 +92,13 @@ pub struct Fields<'a> {
     /// Indexed exactly as [`crate::bank::banks`] is, so the two are read
     /// together: this says which register each slot holds and that says which
     /// file the slot indexes.
-    pub registers: [u8; SCHEMA_SLOTS],
+    ///
+    /// A slot the row's schema does not name holds nothing, and a slot whose
+    /// wire byte names no register of the file holds nothing either — the two
+    /// are the same statement to a reader, which is that there is no register
+    /// here. A fill register stood here before and it was a name a rewrite
+    /// downstream could not tell from one the wire spelled.
+    pub registers: [Option<Register>; SCHEMA_SLOTS],
 
     /// The signed immediate the row's schema named.
     pub immediate: i64,
@@ -158,6 +165,7 @@ pub struct Fields<'a> {
 macro_rules! read {
     ($fields:ident, $kind:ty, (register $slot:literal)) => {
         $fields.registers[$slot]
+            .ok_or(Error::module(ErrorKind::InvalidSection))?
     };
     ($fields:ident, $kind:ty, (signed)) => {
         <$kind>::try_from($fields.immediate)
@@ -271,7 +279,7 @@ mod tests {
     fn nothing<'a>(opcode: Opcode, arms: &'a [Option<u32>]) -> Fields<'a> {
         Fields {
             opcode,
-            registers: [0; SCHEMA_SLOTS],
+            registers: [Some(Register::R0); SCHEMA_SLOTS],
             immediate: 0,
             auxiliary: 0,
             mask: 0,
@@ -347,6 +355,70 @@ mod tests {
         }
 
         assert_eq!(walked, 550, "the walk did not reach every row");
+    }
+
+    /// The rows that read a register are exactly the rows the registry says
+    /// name one.
+    ///
+    /// Two statements of one fact, neither of which knows the other. The
+    /// registry declares, per row and per slot, which register file the slot
+    /// indexes; [`crate::signature`] declares, per row, which slots the row's
+    /// operands are read out of. A row whose bank column names three files
+    /// and whose signature reads two operands out of the slots is a row where
+    /// one register reaches no machine — and while a slot held a fill
+    /// register, nothing could tell that apart from a slot the wire spelled.
+    ///
+    /// The walk hands every slot as absent and parts the registry in two: the
+    /// rows that refuse are the rows that read at least one slot, and
+    /// [`crate::bank::banks`] says which rows those should be. Both sides are
+    /// counted, so a walk that refused nothing (or everything) is red rather
+    /// than quietly vacuous.
+    #[test]
+    fn a_row_that_reads_a_register_is_refused_without_one() {
+        let arms = [Some(0_u32)];
+        let mut refused = Vec::new();
+        let mut built = Vec::new();
+        for opcode in (0..=u16::MAX).filter_map(Opcode::from_tag) {
+            let mut fields = nothing(opcode, &arms);
+            fields.registers = [None; SCHEMA_SLOTS];
+            match decoded(&fields) {
+                Ok(_) => built.push(opcode),
+                Err(error) => {
+                    assert_eq!(
+                        error.kind(),
+                        ErrorKind::InvalidSection,
+                        "{opcode:?} refuses an absent register some other way",
+                    );
+                    refused.push(opcode);
+                }
+            }
+        }
+
+        for opcode in &refused {
+            assert!(
+                crate::bank::banks(*opcode).named() > 0,
+                "{opcode:?} reads a register slot the registry says it does \
+                 not name",
+            );
+        }
+        for opcode in &built {
+            assert_eq!(
+                crate::bank::banks(*opcode).named(),
+                0,
+                "{opcode:?} names a register slot its signature never reads",
+            );
+        }
+
+        assert_eq!(
+            (refused.is_empty(), built.is_empty()),
+            (false, false),
+            "the walk parted the registry into one side and nothing",
+        );
+        assert_eq!(
+            refused.len() + built.len(),
+            550,
+            "the walk did not reach every row of the registry",
+        );
     }
 
     /// The one row that borrows keeps the slice it was handed.

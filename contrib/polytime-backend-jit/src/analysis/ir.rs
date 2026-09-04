@@ -40,7 +40,8 @@ use ::wasm_direct_core::{
 };
 
 use crate::analysis::steps::{
-    Bodies, Body, Step, Window, local_target, program_target,
+    Bodies, Body, Masking, Opening, Rebasing, Step, Window, local_target,
+    program_target,
 };
 
 impl Bodies {
@@ -96,7 +97,10 @@ impl Bodies {
         err(Display),
     ))]
     pub fn from_ir(program: &(impl Program + ?Sized)) -> Result<Self> {
-        let mut opened = Self::empty(program.entry(), program.constants());
+        let mut opened = Self::empty(Opening {
+            entry: program.entry(),
+            data: program.constants(),
+        });
         let mut calls: Vec<(u32, u32)> = Vec::new();
         for ordinal in 0..program.records() {
             let Some(record) = program.record(ordinal) else {
@@ -156,7 +160,10 @@ impl Bodies {
                 };
                 step.table = opened.push_table(carried.arms)?;
                 step.table_len = table_len;
-                step.mask = opened.push_mask(step.opcode, carried.mask)?;
+                step.mask = opened.push_mask(&Masking {
+                    opcode: step.opcode,
+                    value: carried.mask,
+                })?;
                 if let Some(callee) = carried.callee {
                     calls.push((opened.step_count()?, callee));
                 }
@@ -245,11 +252,21 @@ impl Bodies {
 /// that reason: the two are the same number only while an image numbers its
 /// records densely from zero, and one function answering both questions is
 /// the whole of the defect that pair of lookups was split over.
-fn called(bodies: &Bodies, step: &Step) -> Option<u32> {
+fn called(named: &Calling<'_>) -> Option<u32> {
+    let &Calling { bodies, step } = named;
     if !::polyasm_format::transfer::calls_direct(step.opcode) {
         return None;
     }
     bodies.entered(step).ok()
+}
+
+/// One step, held against the program whose records it may enter.
+#[derive(Copy, Clone, Debug)]
+struct Calling<'a> {
+    /// Every body of the program, and the arenas they name.
+    bodies: &'a Bodies,
+    /// The step that may be a direct call.
+    step: &'a Step,
 }
 
 impl Program for Bodies {
@@ -335,8 +352,12 @@ impl Program for Bodies {
         };
         let at = body.first.checked_add(site.index)?.to_usize();
         let step = self.steps().get(at)?;
-        let landing = self::called(self, step)
-            .or_else(|| self::local_target(step.target, held));
+        let landing = self::called(&Calling { bodies: self, step }).or_else(|| {
+            self::local_target(Rebasing {
+                index: step.target,
+                window: held,
+            })
+        });
         if crate::schema::schema(step.opcode).names_a_landing
             && landing.is_none()
         {
@@ -368,7 +389,10 @@ impl Program for Bodies {
             return None;
         }
         let at = body.first.checked_add(site.index)?.to_usize();
-        self::called(self, self.steps().get(at)?)
+        self::called(&Calling {
+            bodies: self,
+            step: self.steps().get(at)?,
+        })
     }
 
     /// Answers the counter the image gave one step.
@@ -534,7 +558,12 @@ macro_rules! read_operand {
         $held.pc = $c.$p;
     };
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (target)) => {
-        let Some(landing) = self::program_target(Some($c.$p), $window) else {
+        let Some(landing) = self::program_target(
+            $crate::analysis::steps::Rebasing {
+                index: Some($c.$p),
+                window: $window,
+            }
+        ) else {
             bail!(
                 InvalidData,
                 "a transfer lands outside the record that makes it"
@@ -624,7 +653,12 @@ macro_rules! written_operand {
         $held.pc = $c.$p;
     };
     ($held:ident $window:ident $c:ident $p:ident (target)) => {
-        $held.target = self::program_target(Some($c.$p), $window);
+        $held.target = self::program_target(
+            $crate::analysis::steps::Rebasing {
+                index: Some($c.$p),
+                window: $window,
+            }
+        );
     };
     ($held:ident $window:ident $c:ident $p:ident (address)) => {
         $held.address = $c.$p;
